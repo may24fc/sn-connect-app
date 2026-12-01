@@ -1,4 +1,5 @@
 import { listIntakeDocs } from '@/lib/bsb/drive';
+import { configuredIntakeFolders } from '@/lib/bsb/intake';
 import { isSameInstant } from '@/lib/bsb/okf';
 import { inngest } from '@/lib/inngest/client';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
@@ -6,13 +7,6 @@ import { type NextRequest, NextResponse } from 'next/server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
-
-export function configuredIntakeFolders(raw: string | undefined): string[] {
-  const folders = [...new Set((raw ?? '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean))];
-  if (folders.some((id) => !/^[A-Za-z0-9_-]{20,128}$/.test(id)))
-    throw new Error('Invalid BSB_INTAKE_FOLDER_IDS');
-  return folders;
-}
 
 export async function GET(request: NextRequest) {
   const secret = process.env.CRON_SECRET;

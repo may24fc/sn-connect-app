@@ -11,6 +11,13 @@ const DRAFT_RESET = {
 
 export type IntakeResult = 'created' | 'refreshed' | 'unchanged' | 'revoked' | 'outside_folder';
 
+export function configuredIntakeFolders(raw: string | undefined): string[] {
+  const folders = [...new Set((raw ?? '').split(/[\s,]+/).map((id) => id.trim()).filter(Boolean))];
+  if (folders.some((id) => !/^[A-Za-z0-9_-]{20,128}$/.test(id)))
+    throw new Error('Invalid BSB_INTAKE_FOLDER_IDS');
+  return folders;
+}
+
 export function intakeErrorCode(error: unknown): 'unsupported_content' | 'google_access' | 'source_changed' | 'intake_error' {
   const message = error instanceof Error ? error.message : '';
   if (message.includes('20 to 200,000 characters') || message.includes('Unsupported document size'))
@@ -35,8 +42,7 @@ export async function clearIntakeFailure(fileId: string) {
 }
 
 export async function syncIntakeDoc(fileId: string, folderPath: string[]): Promise<IntakeResult> {
-  const configuredFolders = new Set((process.env.BSB_INTAKE_FOLDER_IDS ?? '')
-    .split(/[\s,]+/).map((id) => id.trim()).filter(Boolean));
+  const configuredFolders = new Set(configuredIntakeFolders(process.env.BSB_INTAKE_FOLDER_IDS));
   if (!/^[A-Za-z0-9_-]{20,128}$/.test(fileId)
     || !configuredFolders.has(folderPath[0] ?? '')
     || folderPath.length > 20 || folderPath.some((id) => !/^[A-Za-z0-9_-]{20,128}$/.test(id)))

@@ -4,7 +4,8 @@ vi.mock('@/lib/bsb/drive', () => ({ listIntakeDocs: vi.fn() }));
 vi.mock('@/lib/inngest/client', () => ({ inngest: { send: vi.fn() } }));
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseAdminClient: vi.fn() }));
 
-import { GET, configuredIntakeFolders } from '@/app/api/cron/bsb-intake/route';
+import { GET } from '@/app/api/cron/bsb-intake/route';
+import { configuredIntakeFolders } from '@/lib/bsb/intake';
 import { listIntakeDocs } from '@/lib/bsb/drive';
 import { inngest } from '@/lib/inngest/client';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
