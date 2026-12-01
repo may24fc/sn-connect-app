@@ -58,7 +58,7 @@ test('non-admin chatbot does not offer Business Second Brain mode', async ({ pag
   expect(pageErrors).toEqual([]);
 });
 
-test('draft review sends Never retention and the named reader for server confirmation', async ({ page }, testInfo) => {
+test('automatic draft review and intake issue stay visible on desktop and mobile', async ({ page }, testInfo) => {
   test.setTimeout(120_000); // Cold local dev builds can delay unrelated page resources.
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -68,11 +68,12 @@ test('draft review sends Never retention and the named reader for server confirm
         facts: [{ id: 'F1', exactQuote: 'A source passage for review.' }] } } });
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: [{
       id: '11111111-1111-4111-8111-111111111111', title: 'Configured meeting note', drive_file_id: 'configured-source',
-      decision: 'draft', classification: null, source_owner_email: 'owner@example.com', retention_rule: 'pending',
+      decision: 'draft', import_source: 'auto', classification: null, source_owner_email: 'owner@example.com', retention_rule: 'pending',
       retention_until: null, organizer_approval_ref: null, business_approval_ref: null, notice_ref: null,
       independent_review_ref: null, acl_checked_at: null, acl_evidence_ref: null, reviewer_id: null,
       expires_at: null, revoked_at: null, allowed_principals: [],
-    }] } });
+    }], failures: [{ drive_file_id: 'invalid-doc-id', error_code: 'unsupported_content',
+      last_seen_at: '2026-12-01T00:00:00Z' }] } });
     return route.fulfill({ status: 400, json: { error: 'Complete the source details' } });
   });
   await page.goto('/admin/ai-knowledge', { waitUntil: 'domcontentloaded' });
@@ -83,22 +84,27 @@ test('draft review sends Never retention and the named reader for server confirm
     return Boolean(managerBox && registerBox && registerBox.y >= managerBox.y + managerBox.height);
   }, { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole('button', { name: 'Re-import Configured meeting note' })).toBeVisible();
+  await expect(page.getByText('(automatic import)')).toBeVisible();
+  await expect(page.getByText('Docs needing intake attention (1)')).toBeVisible();
+  await expect(page.getByText('Unsupported Doc length or structure')).toBeVisible();
   await page.getByRole('button', { name: 'Review' }).click();
   await expect(page.getByText('Read 1 imported passages')).toBeVisible();
   await page.getByRole('combobox', { name: 'Retention rule' }).click();
   await page.getByRole('option', { name: 'Never' }).click();
   await expect(page.getByLabel('Retention until (ISO date/time, if applicable)')).toHaveCount(0);
   await page.getByLabel('Classification').fill('Recording');
-  await page.getByLabel('Approved reader emails (one per line)').fill('cefjumaoas29@gmail.com');
+  await expect(page.getByText('Approved Docs are available to active admins and super-admins.')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('bsb-review-form-1440.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 900 });
   await expect(page.getByRole('button', { name: 'Approve with OpenAI' })).toBeVisible();
+  await expect(page.getByText('Docs needing intake attention (1)')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('bsb-review-form-390.png'), fullPage: true });
   const requestPromise = page.waitForRequest((request) => request.url().endsWith('/api/bsb/sources') && request.method() === 'PATCH');
   await page.getByRole('button', { name: 'Approve with OpenAI' }).click();
   const payload = (await requestPromise).postDataJSON();
   expect(payload).toMatchObject({ action: 'approve', processor: 'openai', retentionRule: 'never',
-    classification: 'Recording', allowedPrincipals: ['cefjumaoas29@gmail.com'] });
+    classification: 'Recording' });
+  expect(payload).not.toHaveProperty('allowedPrincipals');
   await expect(page.getByRole('status').filter({ hasText: 'Complete the source details' })).toBeVisible();
   await expect(page.getByText('draft', { exact: true })).toBeVisible();
   expect(pageErrors).toEqual([]);

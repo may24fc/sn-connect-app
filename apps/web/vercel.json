@@ -17,6 +17,10 @@
       "schedule": "0 2 * * *"
     },
     {
+      "path": "/api/cron/bsb-intake",
+      "schedule": "15 2 * * *"
+    },
+    {
       "path": "/api/cron/recognition-generate",
       "schedule": "0 1 * * 1"
     },

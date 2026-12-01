@@ -1,6 +1,7 @@
 import { serve } from 'inngest/next';
 import { inngest } from '@/lib/inngest/client';
 import { processDriveDoc } from '@/lib/inngest/functions/process-drive-doc';
+import { processBsbIntake } from '@/lib/inngest/functions/process-bsb-intake';
 import { parseResume } from '@/lib/inngest/functions/parse-resume';
 import { evaluateResume } from '@/lib/inngest/functions/evaluate-resume';
 import { processProjectIntake } from '@/lib/inngest/functions/process-project-intake';
@@ -14,6 +15,7 @@ export const { GET, POST, PUT } = serve({
   client: inngest,
   functions: [
     processDriveDoc,
+    processBsbIntake,
     parseResume,
     evaluateResume,
     processProjectIntake,

@@ -9,15 +9,14 @@ vi.mock('@/app/api/ai/_lib', () => ({
 }));
 vi.mock('@/lib/bsb/drive', () => ({
   readDocVersion: vi.fn(),
-  hasCurrentDirectAccess: vi.fn(),
 }));
 vi.mock('openai', () => ({
   default: vi.fn().mockImplementation(() => ({ chat: { completions: { create: openAiCreate } } })),
 }));
 
 import { POST } from '@/app/api/bsb/chat/route';
-import { getAdminClient, getAuthedSupabase } from '@/app/api/ai/_lib';
-import { hasCurrentDirectAccess, readDocVersion } from '@/lib/bsb/drive';
+import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
+import { readDocVersion } from '@/lib/bsb/drive';
 import { parseOkfV02 } from '@/lib/bsb/okf';
 import type { NextRequest } from 'next/server';
 
@@ -30,7 +29,7 @@ const approvedRow = {
   source_modified_at: '2026-11-24T02:01:16.986+00:00',
   source_owner_email: 'owner@example.com', classification: 'Recording', retention_rule: 'never',
   retention_until: null, processor: 'openai', acl_checked_at: '2026-11-24T03:00:00+00:00', expires_at: null,
-  allowed_principals: [READER], revoked_at: null, okf,
+  allowed_principals: [], revoked_at: null, okf,
 };
 const LIVE_VERSION = '2026-11-24T02:01:16.986Z';
 const secondRow = { ...approvedRow, id: 'source-2', title: 'Second note', drive_file_id: 'second-doc-id',
@@ -41,6 +40,11 @@ function chainable(result: unknown) {
   for (const method of ['select', 'eq', 'is', 'contains']) builder[method] = vi.fn(() => builder);
   builder.maybeSingle = vi.fn().mockResolvedValue(result);
   builder.limit = vi.fn().mockResolvedValue(result);
+  builder.order = vi.fn(() => builder);
+  builder.range = vi.fn((from: number, to: number) => Promise.resolve({
+    data: Array.isArray((result as { data?: unknown }).data)
+      ? ((result as { data: unknown[] }).data).slice(from, to + 1) : [], error: null,
+  }));
   return builder;
 }
 
@@ -68,10 +72,10 @@ describe('/api/bsb/chat live source checks', () => {
     process.env.OPENAI_API_KEY = 'test-key';
     mockSession([approvedRow]);
     vi.mocked(readDocVersion).mockResolvedValue(LIVE_VERSION);
-    vi.mocked(hasCurrentDirectAccess).mockResolvedValue(true);
+    vi.mocked(isAiAdmin).mockReturnValue(true);
   });
 
-  it('answers an authorized reader with a verbatim cited passage when the source is unchanged', async () => {
+  it('answers an active admin without a per-Doc reader grant when the source is unchanged', async () => {
     openAiCreate.mockResolvedValue({ choices: [{ message: { content: '{"id":"S1-F1"}' } }] });
     const response = await ask('When will the team ship the onboarding checklist?');
     expect(response.status).toBe(200);
@@ -95,11 +99,12 @@ describe('/api/bsb/chat live source checks', () => {
     expect(openAiCreate).not.toHaveBeenCalled();
   });
 
-  it('denies when the reader lost direct Drive access', async () => {
-    vi.mocked(hasCurrentDirectAccess).mockResolvedValue(false);
+  it('denies non-admins before loading a source or calling the model', async () => {
+    vi.mocked(isAiAdmin).mockReturnValue(false);
     const response = await ask('When will the team ship the onboarding checklist?');
     expect(response.status).toBe(404);
     expect(openAiCreate).not.toHaveBeenCalled();
+    expect(readDocVersion).not.toHaveBeenCalled();
   });
 
   it('abstains when the model selects a passage that was not offered', async () => {
@@ -109,7 +114,7 @@ describe('/api/bsb/chat live source checks', () => {
     expect(body).not.toContain('"sources"');
   });
 
-  it('returns 404 when the reader is on no approved source', async () => {
+  it('returns 404 when there is no approved source', async () => {
     mockSession([]);
     const response = await ask('When will the team ship the onboarding checklist?');
     expect(response.status).toBe(404);
@@ -126,6 +131,16 @@ describe('/api/bsb/chat live source checks', () => {
     // Only the Doc that contributed passages is checked live.
     expect(readDocVersion).toHaveBeenCalledTimes(1);
     expect(readDocVersion).toHaveBeenCalledWith('second-doc-id');
+  });
+
+  it('includes approved Docs beyond the first 100 rows', async () => {
+    const filler = Array.from({ length: 100 }, (_, index) => ({ ...approvedRow,
+      id: `filler-${index}`, okf: parseOkfV02('An unrelated note about quarterly planning and budgets.') }));
+    mockSession([...filler, secondRow]);
+    openAiCreate.mockResolvedValue({ choices: [{ message: { content: '{"id":"S101-F1"}' } }] });
+    const response = await ask('When does the hiring freeze end?');
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('The hiring freeze ends in January.');
   });
 
   it('drops an edited Doc but still answers from a live one', async () => {

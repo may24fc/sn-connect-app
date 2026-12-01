@@ -21,12 +21,12 @@ describe('BSB OKF publication gate', () => {
     expect(isOkfV02({ ...parseOkfV02(text), facts: [{ id: 'F1', exactQuote: 'An invented claim.' }] })).toBe(false);
   });
 
-  it('requires evidence, an approved processor, readers, and live dates', () => {
+  it('requires source details, an approved processor, and live dates for admin-wide publication', () => {
     expect(isPublishable(approved, now)).toBe(true);
     expect(isPublishable({ ...approved, organizer_approval_ref: null }, now)).toBe(true);
     expect(isPublishable({ ...approved, retention_evidence_ref: null }, now)).toBe(true);
     expect(isPublishable({ ...approved, processor: 'vertex-ai' }, now)).toBe(false);
-    expect(isPublishable({ ...approved, allowed_principals: [] }, now)).toBe(false);
+    expect(isPublishable({ ...approved, allowed_principals: [] }, now)).toBe(true);
     expect(isPublishable({ ...approved, expires_at: '2026-11-23T00:00:00Z' }, now)).toBe(false);
     expect(isPublishable({ ...approved, retention_rule: 'never', retention_until: null }, now)).toBe(true);
     expect(isPublishable({ ...approved, expires_at: null }, now)).toBe(true);
