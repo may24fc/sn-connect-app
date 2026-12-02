@@ -109,6 +109,7 @@ const MARKETING_METRIC_UNIT_OPTIONS = [
   { value: REPORT_CURRENCY_UNIT, label: `${REPORT_CURRENCY_SYMBOL}` },
   { value: 'x', label: 'Multiplier (x)' },
   { value: 'seconds', label: 'Seconds (sec)' },
+  { value: 'position', label: 'Position (rank)' },
 ] as const;
 const MARKETING_CAMPAIGN_TYPE_SET = new Set(
   MARKETING_CAMPAIGN_TYPE_OPTIONS.map((option) => option.value)
