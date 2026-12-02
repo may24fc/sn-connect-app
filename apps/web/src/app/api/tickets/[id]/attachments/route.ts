@@ -71,10 +71,12 @@ export async function GET(_: NextRequest, context: RouteContext) {
     const attachments = (data || []) as Array<TicketAttachmentRow>;
 
     return NextResponse.json({
-      data: attachments.map((attachment) => ({
-        ...attachment,
-        view_url: getTicketAttachmentViewUrl(id, attachment.id),
-      })),
+      data: attachments.map((attachment) => {
+        const viewUrl = getTicketAttachmentViewUrl(id, attachment.id);
+        // `signed_url` aliases the stable link so tabs still running the pre-2026-12-02 bundle
+        // (which only renders `signed_url`) keep a working "View attachment" link.
+        return { ...attachment, view_url: viewUrl, signed_url: viewUrl };
+      }),
     });
   } catch (error) {
     console.error('Unexpected error in GET /api/tickets/[id]/attachments:', error);
