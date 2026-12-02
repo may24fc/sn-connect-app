@@ -20,7 +20,7 @@ Rules:
 For now, treat **local** and **production** as the only active Supabase targets.
 
 - Use the local Supabase stack for development, migration validation, and manual testing.
-- Apply production migrations only when the user explicitly requests a production deployment.
+- For a user-requested feature intended for release, apply production migrations and deploy without asking for a separate production approval once the required local tests, build or preview checks, migration validation, and production configuration checks pass. If a gate fails or required access is unavailable, fix it or report the specific blocker; do not claim the release is live.
 - Do not target, switch to, deploy to, or validate against staging unless the user explicitly asks to resume staging work.
 - Before any database-changing command, state the target environment and use an explicit local or production command/path rather than relying on an implicit linked project.
 
