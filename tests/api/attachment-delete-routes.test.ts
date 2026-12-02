@@ -6,6 +6,7 @@ vi.mock('@/lib/supabase/server', () => ({
   createSupabaseAdminClient: vi.fn(),
 }));
 vi.mock('@/lib/audit', () => ({ logActivity: vi.fn() }));
+vi.mock('@/lib/auth/active-role', () => ({ getActiveUserRole: vi.fn() }));
 vi.mock('../../apps/web/src/app/api/performance/_lib', () => ({
   getAuthedPerformanceContext: vi.fn(),
   resolveEmployeeIdForUser: vi.fn(),
@@ -19,8 +20,10 @@ vi.mock('../../apps/web/src/app/api/onboarding/_lib', () => ({
   isOnboardingAdmin: (role: string | null) => role === 'admin' || role === 'super_admin',
 }));
 
-import { getAuthedSupabase } from '../../apps/web/src/app/api/announcements/_lib';
+import { getActiveUserRole } from '@/lib/auth/active-role';
+import type { KnownDbRole } from '@/lib/auth/role';
 import { DELETE as deleteAnnouncementAttachment } from '../../apps/web/src/app/api/announcements/[id]/attachments/[attachmentId]/route';
+import { getAuthedSupabase } from '../../apps/web/src/app/api/announcements/_lib';
 import { DELETE as deleteDocument } from '../../apps/web/src/app/api/documents/[id]/route';
 import { getAuthedOnboardingContext } from '../../apps/web/src/app/api/onboarding/_lib';
 import { DELETE as deleteOnboardingDocument } from '../../apps/web/src/app/api/onboarding/documents/[id]/route';
@@ -75,7 +78,9 @@ function fakeClient(results: Record<string, Array<Result>>) {
   };
 }
 
-function signedInAs(role: string) {
+function signedInAs(role: KnownDbRole) {
+  // Routes authorize from the active users-row role, not the JWT claim.
+  vi.mocked(getActiveUserRole).mockResolvedValue(role);
   vi.mocked(createSupabaseServerClient).mockResolvedValue({
     auth: {
       getUser: async () => ({

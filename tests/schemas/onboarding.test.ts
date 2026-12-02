@@ -12,7 +12,6 @@ const validPersonalInfo = {
   lastName: 'Doe',
   position: 'Software Engineer',
   personalEmail: 'jane.personal@example.com',
-  companyEmail: 'jane.doe@company.com',
   departmentId: null,
   startDate: null,
   nationality: 'Filipino',
@@ -23,7 +22,11 @@ const validPersonalInfo = {
   major: 'Computer Science',
   birthday: '1995-05-15',
   age: 30,
-  address: '123 Main Street',
+  streetAddress: '123 Main Street',
+  city: 'Makati',
+  province: 'Metro Manila',
+  country: 'Philippines',
+  zipcode: '1200',
   emergencyContactName: 'John Doe',
   emergencyContactNumber: '9177654321',
   emergencyContactCountryCode: 'PH',
@@ -47,7 +50,11 @@ const validPaymentInfo = {
   paymentZipcode: '1200',
 } as const;
 
-function getIssuePaths(result: ReturnType<typeof personalInfoSchema.safeParse> | ReturnType<typeof paymentInfoSchema.safeParse>): string[] {
+function getIssuePaths(
+  result:
+    | ReturnType<typeof personalInfoSchema.safeParse>
+    | ReturnType<typeof paymentInfoSchema.safeParse>
+): Array<string> {
   if (result.success) {
     return [];
   }
@@ -73,12 +80,14 @@ describe('onboarding schemas', () => {
     'lastName',
     'position',
     'personalEmail',
-    'companyEmail',
     'nationality',
     'contactNumber',
     'education',
     'birthday',
-    'address',
+    'streetAddress',
+    'city',
+    'province',
+    'country',
     'emergencyContactName',
     'emergencyContactNumber',
     'emergencyContactRelationship',
@@ -92,22 +101,50 @@ describe('onboarding schemas', () => {
     expect(getIssuePaths(parsed)).toContain(fieldName);
   });
 
-  it.each([
-    'paymentAccountName',
-    'paymentAccountNumber',
-    'paymentEmail',
-    'paymentPhoneNumber',
-    'paymentAddress',
-    'paymentCity',
-    'paymentProvince',
-  ])('requires payment info field %s', (fieldName) => {
+  it.each(['paymentAccountName', 'paymentAccountNumber', 'paymentEmail', 'paymentPhoneNumber'])(
+    'requires payment info field %s',
+    (fieldName) => {
+      const parsed = paymentInfoSchema.safeParse({
+        ...validPaymentInfo,
+        [fieldName]: '',
+      });
+
+      expect(parsed.success).toBe(false);
+      expect(getIssuePaths(parsed)).toContain(fieldName);
+    }
+  );
+
+  it('allows blank payment address fields for Philippine accounts', () => {
     const parsed = paymentInfoSchema.safeParse({
       ...validPaymentInfo,
-      [fieldName]: '',
+      paymentAddress: '',
+      paymentCity: '',
+      paymentProvince: '',
+      paymentZipcode: null,
+    });
+
+    expect(parsed.success).toBe(true);
+  });
+
+  it('requires payment city for non-Philippine accounts', () => {
+    const parsed = paymentInfoSchema.safeParse({
+      ...validPaymentInfo,
+      paymentCountryCode: 'US',
+      paymentCity: '',
     });
 
     expect(parsed.success).toBe(false);
-    expect(getIssuePaths(parsed)).toContain(fieldName);
+    expect(getIssuePaths(parsed)).toContain('paymentCity');
+  });
+
+  it('requires a bank name when the bank selection is Other', () => {
+    const parsed = paymentInfoSchema.safeParse({
+      ...validPaymentInfo,
+      paymentBankName: '',
+    });
+
+    expect(parsed.success).toBe(false);
+    expect(getIssuePaths(parsed)).toContain('paymentBankName');
   });
 
   it('rejects invalid personal and emergency email formats when provided', () => {
@@ -166,6 +203,7 @@ describe('onboarding schemas', () => {
       emailAddress: '',
       emergencyContactEmail: '',
       linkedinProfileUrl: '',
+      zipcode: '',
     });
 
     expect(parsed.success).toBe(true);

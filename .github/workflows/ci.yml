@@ -9,9 +9,8 @@ on:
 env:
   NODE_VERSION: '20'
   PNPM_VERSION: '9.15.0'
-  # Flip to 'true' once the pre-existing unit-test failures on main are fixed
-  # (docs/features/e2e-validation/task-tracker.md).
-  UNIT_TESTS_REQUIRED: 'false'
+  # Include unit tests in CI Success (reporting only; CI Success is not a required check).
+  UNIT_TESTS_REQUIRED: 'true'
 
 # Automatically cancel in-progress actions on the same branch
 concurrency:
@@ -96,6 +95,9 @@ jobs:
 
       - name: Run unit tests with coverage
         run: pnpm exec vitest run --coverage
+
+      - name: Run public site (www) unit tests
+        run: pnpm test:www
 
       - name: Upload coverage reports
         uses: codecov/codecov-action@v4

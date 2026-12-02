@@ -31,7 +31,7 @@ describe('ServerPagination', () => {
       />
     );
 
-    expect(screen.getByText('26-50 of 130 resources')).toBeInTheDocument();
+    expect(screen.getByText('26–50 of 130 resources')).toBeInTheDocument();
     expect(screen.getByText('2 / 6')).toBeInTheDocument();
   });
 
@@ -44,7 +44,7 @@ describe('ServerPagination', () => {
       />
     );
 
-    expect(screen.getByText('126-130 of 130 resources')).toBeInTheDocument();
+    expect(screen.getByText('126–130 of 130 resources')).toBeInTheDocument();
   });
 
   it('hides the page controls when everything fits on one page', () => {

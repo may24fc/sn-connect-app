@@ -33,6 +33,7 @@
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:integration": "playwright test --config playwright.integration.config.ts",
     "test:rls": "vitest run --config vitest.rls.config.ts",
+    "test:www": "pnpm --filter @sn-group/www test",
     "e2e:seed": "node scripts/accounts/setup-sample-accounts.mjs",
     "e2e:affected": "node scripts/e2e/affected-specs.mjs",
     "e2e:hygiene": "node scripts/e2e/check-spec-hygiene.mjs",
