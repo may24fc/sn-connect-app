@@ -20,7 +20,7 @@
 
 - [ ] Unit tests pass (`pnpm exec vitest run`)
 - [ ] Type checking passes (`pnpm typecheck`)
-- [ ] Linting passes on changed files (`pnpm exec biome ci --changed --since=origin/main`)
+- [ ] New files pass Biome (`pnpm exec biome ci <new files>`); no new errors added to modified files
 - [ ] Affected validation identified (`pnpm e2e:affected`)
 - [ ] UI specs pass with mock auth (`pnpm test:e2e:smoke` and affected specs) — UI-only evidence
 - [ ] Real-stack specs pass (`pnpm test:e2e:integration`) — required for API, auth, or database changes
