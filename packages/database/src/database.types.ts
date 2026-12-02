@@ -2212,6 +2212,7 @@ export type Database = {
           phone_country_code: string | null
           position: string | null
           postal_code: string | null
+          preferred_name: string | null
           probation_end_date: string | null
           province: string | null
           termination_reason: string | null
@@ -2262,6 +2263,7 @@ export type Database = {
           phone_country_code?: string | null
           position?: string | null
           postal_code?: string | null
+          preferred_name?: string | null
           probation_end_date?: string | null
           province?: string | null
           termination_reason?: string | null
@@ -2312,6 +2314,7 @@ export type Database = {
           phone_country_code?: string | null
           position?: string | null
           postal_code?: string | null
+          preferred_name?: string | null
           probation_end_date?: string | null
           province?: string | null
           termination_reason?: string | null
@@ -12252,6 +12255,7 @@ export type Database = {
             | Database["public"]["Enums"]["internship_status"]
             | null
           last_name: string | null
+          legal_full_name: string | null
           linkedin_profile_url: string | null
           middle_name: string | null
           nationality: string | null
@@ -12267,6 +12271,7 @@ export type Database = {
           personal_email: string | null
           position: string | null
           postal_code: string | null
+          preferred_name: string | null
           program: string | null
           province: string | null
           required_hours: number | null

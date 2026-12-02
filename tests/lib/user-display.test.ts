@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { resolveUserDisplayName } from '../../apps/web/src/lib/user-display';
+import {
+  buildPreferredDisplayName,
+  resolveUserDisplayName,
+} from '../../apps/web/src/lib/user-display';
 
 describe('resolveUserDisplayName', () => {
   it('prefers employee names and preserves middle names', () => {
@@ -46,5 +49,34 @@ describe('resolveUserDisplayName', () => {
 
   it('uses the fallback label when there is no usable data', () => {
     expect(resolveUserDisplayName({ fallbackLabel: 'Team member' })).toBe('Team member');
+  });
+
+  it('uses the preferred first name with the last name and drops the middle name', () => {
+    expect(
+      resolveUserDisplayName({
+        employeePreferredName: 'LJ',
+        employeeFirstName: 'Lolita',
+        employeeMiddleName: 'Jane',
+        employeeLastName: 'Santos',
+        metadataFullName: 'Lolita Jane Santos',
+      })
+    ).toBe('LJ Santos');
+  });
+
+  it('prefers the synced auth-metadata preferred name over the registration full name', () => {
+    expect(
+      resolveUserDisplayName({
+        metadataPreferredFullName: 'LJ Santos',
+        metadataFullName: 'Lolita Jane Santos',
+      })
+    ).toBe('LJ Santos');
+  });
+});
+
+describe('buildPreferredDisplayName', () => {
+  it('replaces the legal first name only when a preferred name is set', () => {
+    expect(buildPreferredDisplayName('LJ', 'Lolita', 'Santos')).toBe('LJ Santos');
+    expect(buildPreferredDisplayName('  ', 'Lolita', 'Santos')).toBe('Lolita Santos');
+    expect(buildPreferredDisplayName(null, 'Lolita', 'Santos')).toBe('Lolita Santos');
   });
 });

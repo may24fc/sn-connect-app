@@ -293,7 +293,7 @@ export async function listPaTaskAccessGrants() {
 
   const { data: employees, error: employeeError } = await admin
     .from('employees')
-    .select('user_id, first_name, middle_name, last_name, position, department')
+    .select('user_id, first_name, middle_name, last_name, preferred_name, position, department')
     .in('user_id', allIds)
     .is('deleted_at', null);
 
@@ -311,6 +311,7 @@ export async function listPaTaskAccessGrants() {
 
     const fullName = employee
       ? resolveUserDisplayName({
+          employeePreferredName: employee.preferred_name,
           employeeFirstName: employee.first_name,
           employeeMiddleName: employee.middle_name,
           employeeLastName: employee.last_name,
@@ -321,6 +322,7 @@ export async function listPaTaskAccessGrants() {
 
     const grantedByName = granterEmployee
       ? resolveUserDisplayName({
+          employeePreferredName: granterEmployee.preferred_name,
           employeeFirstName: granterEmployee.first_name,
           employeeMiddleName: granterEmployee.middle_name,
           employeeLastName: granterEmployee.last_name,

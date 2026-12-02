@@ -20,6 +20,7 @@ import {
   type MarketingReportType,
   type MarketingSubmissionKind,
 } from '@/lib/schemas/report.schema';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 
 export type MarketingCampaignFilterValue = 'all' | MarketingCampaignType;
 export type MarketingObjectiveFilterValue = 'all' | MarketingObjective;
@@ -1580,6 +1581,7 @@ export function matchesMarketingReportFilters(
     employees?: {
       first_name: string;
       last_name: string;
+      preferred_name?: string | null;
       department: string;
     };
   },
@@ -1618,6 +1620,13 @@ export function matchesMarketingReportFilters(
 
   const haystack = [
     report.employees ? `${report.employees.first_name} ${report.employees.last_name}` : '',
+    report.employees?.preferred_name
+      ? buildPreferredDisplayName(
+          report.employees.preferred_name,
+          report.employees.first_name,
+          report.employees.last_name
+        )
+      : '',
     report.employees?.department || '',
     report.notes || '',
     getMarketingReportDisplayName(marketingContext),

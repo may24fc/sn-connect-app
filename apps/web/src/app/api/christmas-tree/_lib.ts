@@ -3,6 +3,7 @@ import { getActiveUserRole } from '@/lib/auth/active-role';
 import type { KnownDbRole } from '@/lib/auth/role';
 import type { ChristmasStrandGeometry } from '@/lib/schemas/christmas-tree.schema';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 
 export type ChristmasTreeAdminClient = ReturnType<typeof createSupabaseAdminClient>;
 
@@ -958,7 +959,7 @@ async function getOrnamentOwnerNames(
 
   const { data: employees, error } = await adminClient
     .from('employees')
-    .select('user_id, first_name, last_name')
+    .select('user_id, first_name, last_name, preferred_name')
     .in('user_id', userIds)
     .is('deleted_at', null);
   if (error) throw new Error('Failed to load Christmas Tree member names');
@@ -966,7 +967,8 @@ async function getOrnamentOwnerNames(
   return new Map(
     (employees ?? []).map((employee) => [
       employee.user_id,
-      [employee.first_name, employee.last_name].filter(Boolean).join(' ') || 'Team member',
+      buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name) ||
+        'Team member',
     ])
   );
 }

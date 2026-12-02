@@ -1,5 +1,6 @@
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { createOKRTargetEvidenceSchema } from '@/lib/schemas/performance.schema';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   getAuthedPerformanceContext,
@@ -257,12 +258,19 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     if (submitterIds.length > 0) {
       const { data: employees } = await supabaseAdmin
         .from('employees')
-        .select('user_id, first_name, last_name')
+        .select('user_id, first_name, last_name, preferred_name')
         .in('user_id', submitterIds)
         .is('deleted_at', null);
 
       for (const employee of employees || []) {
-        namesMap.set(employee.user_id, `${employee.first_name} ${employee.last_name}`);
+        namesMap.set(
+          employee.user_id,
+          buildPreferredDisplayName(
+            employee.preferred_name,
+            employee.first_name,
+            employee.last_name
+          )
+        );
       }
     }
 

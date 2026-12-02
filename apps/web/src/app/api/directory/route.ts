@@ -20,6 +20,7 @@ function isValidIsoDate(value: string): boolean {
 interface DirectoryRow {
   employee_id: string | null;
   full_name: string | null;
+  legal_full_name?: string | null;
   email: string | null;
   position: string | null;
   role: string | null;
@@ -38,7 +39,8 @@ function fuzzyScore(entry: DirectoryRow, rawSearch: string): number {
   const search = rawSearch.trim().toLowerCase();
   if (!search) return 0;
 
-  const haystacks = [entry.full_name, entry.email, entry.position]
+  // Match the legal name too, so "Lolita" still finds someone shown by a preferred name.
+  const haystacks = [entry.full_name, entry.legal_full_name, entry.email, entry.position]
     .map((value) => (value || '').toLowerCase())
     .filter(Boolean);
 

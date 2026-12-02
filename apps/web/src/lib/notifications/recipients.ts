@@ -1,5 +1,10 @@
 import { getNotificationUserIdentities } from '@/lib/notifications/user-identity';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import {
+  buildDisplayName,
+  buildPreferredDisplayName,
+  normalizeDisplayText,
+} from '@/lib/user-display';
 
 export interface NotificationRecipientContact {
   userId: string;
@@ -15,6 +20,7 @@ interface EmployeeNotificationIdentityRow {
   first_name: string | null;
   middle_name?: string | null;
   last_name: string | null;
+  preferred_name?: string | null;
   company_email: string | null;
   personal_email?: string | null;
 }
@@ -40,9 +46,9 @@ function buildEmployeeDisplayName(employee: EmployeeNotificationIdentityRow | nu
     return null;
   }
 
-  const fullName = `${employee.first_name ?? ''} ${employee.middle_name ?? ''} ${employee.last_name ?? ''}`
-    .trim()
-    .replace(/\s+/g, ' ');
+  const fullName = normalizeDisplayText(employee.preferred_name)
+    ? buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name)
+    : buildDisplayName(employee.first_name, employee.middle_name, employee.last_name);
 
   return fullName || employee.company_email || employee.personal_email || null;
 }
@@ -74,7 +80,9 @@ export async function getEmployeeContactByEmployeeId(
   const admin = createSupabaseAdminClient();
   const { data: employee, error: employeeError } = await admin
     .from('employees')
-    .select('id, user_id, first_name, middle_name, last_name, company_email, personal_email')
+    .select(
+      'id, user_id, first_name, middle_name, last_name, preferred_name, company_email, personal_email'
+    )
     .eq('id', employeeId)
     .is('deleted_at', null)
     .maybeSingle();
@@ -115,7 +123,7 @@ export async function getEmployeeDisplayNameByEmployeeId(
   const admin = createSupabaseAdminClient();
   const { data: employee, error } = await admin
     .from('employees')
-    .select('id, first_name, middle_name, last_name, company_email, personal_email')
+    .select('id, first_name, middle_name, last_name, preferred_name, company_email, personal_email')
     .eq('id', employeeId)
     .is('deleted_at', null)
     .maybeSingle();

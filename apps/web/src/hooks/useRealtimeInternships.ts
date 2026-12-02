@@ -20,6 +20,7 @@ export interface ActiveInternship {
     first_name: string;
     middle_name?: string | null;
     last_name: string;
+    preferred_name?: string | null;
     company_email: string | null;
     user_id: string;
   } | null;
@@ -82,6 +83,7 @@ export function useRealtimeInternships() {
             first_name,
             middle_name,
             last_name,
+            preferred_name,
             company_email,
             user_id
           )
@@ -149,6 +151,7 @@ export function useRealtimeInternships() {
                 first_name,
                 middle_name,
                 last_name,
+                preferred_name,
                 company_email,
                 user_id
               )
@@ -210,6 +213,7 @@ export function useRealtimeInternships() {
                 first_name,
                 middle_name,
                 last_name,
+                preferred_name,
                 company_email,
                 user_id
               )

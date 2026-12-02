@@ -87,7 +87,7 @@ export async function resolveReviewerIdentities(userIds: string[]): Promise<Map<
 
   const { data: employeeRows, error: employeeError } = await admin
     .from('employees')
-    .select('user_id, first_name, middle_name, last_name')
+    .select('user_id, first_name, middle_name, last_name, preferred_name')
     .in('user_id', uniqueIds)
     .is('deleted_at', null);
 
@@ -98,6 +98,7 @@ export async function resolveReviewerIdentities(userIds: string[]): Promise<Map<
       identityMap.set(employee.user_id, {
         id: employee.user_id,
         displayName: resolveUserDisplayName({
+          employeePreferredName: employee.preferred_name,
           employeeFirstName: employee.first_name,
           employeeMiddleName: employee.middle_name,
           employeeLastName: employee.last_name,
@@ -207,7 +208,7 @@ export async function listAtsAccessGrants() {
 
   const { data: employeeRows, error: employeeError } = await admin
     .from('employees')
-    .select('user_id, first_name, middle_name, last_name, position, department')
+    .select('user_id, first_name, middle_name, last_name, preferred_name, position, department')
     .in('user_id', userIds)
     .is('deleted_at', null);
 
@@ -226,6 +227,7 @@ export async function listAtsAccessGrants() {
     const granterIdentity = row.granted_by ? identities.get(row.granted_by) : null;
     const fullName = employee
       ? resolveUserDisplayName({
+          employeePreferredName: employee.preferred_name,
           employeeFirstName: employee.first_name,
           employeeMiddleName: employee.middle_name,
           employeeLastName: employee.last_name,

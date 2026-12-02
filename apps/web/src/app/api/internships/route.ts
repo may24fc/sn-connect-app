@@ -6,6 +6,7 @@ import {
 } from '@/lib/people/directory-people';
 import { createInternshipSchema, internshipFiltersSchema } from '@/lib/schemas/internship.schema';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { buildDisplayName, buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedInternshipContext, isInternshipAdmin, resolveEmployeeByUserId } from './_lib';
 
@@ -39,6 +40,7 @@ interface EmployeeRow {
   user_id: string;
   first_name: string;
   last_name: string;
+  preferred_name: string | null;
   company_email: string | null;
   personal_email: string | null;
   department: string;
@@ -154,7 +156,7 @@ export async function GET(request: NextRequest) {
         supabase
           .from('employees')
           .select(
-            'id, user_id, first_name, last_name, company_email, personal_email, department, position, users!employees_user_id_fkey(avatar_url, division_id)'
+            'id, user_id, first_name, last_name, preferred_name, company_email, personal_email, department, position, users!employees_user_id_fkey(avatar_url, division_id)'
           )
           .in('id', employeeIds)
           .is('deleted_at', null),
@@ -212,7 +214,11 @@ export async function GET(request: NextRequest) {
         const progressPercentage =
           requiredHours > 0 ? Math.min(Math.round((completedHours / requiredHours) * 100), 100) : 0;
 
-        const fullName = `${employee.first_name} ${employee.last_name}`.trim();
+        const fullName = buildPreferredDisplayName(
+          employee.preferred_name,
+          employee.first_name,
+          employee.last_name
+        );
 
         return {
           id: row.id,
@@ -250,8 +256,13 @@ export async function GET(request: NextRequest) {
       .filter((item) => {
         if (!filters.search) return true;
         const queryValue = filters.search.toLowerCase();
+        const employee = employeeMap.get(item.employeeId);
+        const legalName = employee
+          ? buildDisplayName(employee.first_name, employee.last_name).toLowerCase()
+          : '';
         return (
           item.name.toLowerCase().includes(queryValue) ||
+          legalName.includes(queryValue) ||
           (item.email ?? '').toLowerCase().includes(queryValue) ||
           (item.program ?? '').toLowerCase().includes(queryValue)
         );

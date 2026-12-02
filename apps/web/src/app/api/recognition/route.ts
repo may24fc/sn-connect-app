@@ -1,4 +1,5 @@
 import { RECOGNITION_CATEGORIES, requireRecognitionUser } from '@/lib/recognition';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -24,7 +25,7 @@ export async function GET() {
   const { data: employees } = userIds.length
     ? await auth.admin
         .from('employees')
-        .select('user_id,first_name,last_name,position')
+        .select('user_id,first_name,last_name,preferred_name,position')
         .in('user_id', userIds)
         .is('deleted_at', null)
     : { data: [] };
@@ -38,7 +39,11 @@ export async function GET() {
     categories: RECOGNITION_CATEGORIES,
     nominees: (employees ?? []).map((employee) => ({
       userId: employee.user_id,
-      name: `${employee.first_name} ${employee.last_name}`.trim(),
+      name: buildPreferredDisplayName(
+        employee.preferred_name,
+        employee.first_name,
+        employee.last_name
+      ),
       position: employee.position,
     })),
     nominations: nominations ?? [],

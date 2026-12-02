@@ -34,6 +34,7 @@ export interface DirectoryEntry {
   first_name: string | null;
   middle_name: string | null;
   last_name: string | null;
+  preferred_name?: string | null;
   role: string;
   department_name: string | null;
   department_id: string | null;

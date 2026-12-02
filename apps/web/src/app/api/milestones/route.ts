@@ -1,4 +1,5 @@
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 
 export async function GET(request: NextRequest) {
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
     const { data: employees, error } = await supabase
       .from('employees')
       .select(
-        'id, user_id, first_name, last_name, birthday, date_hired, position, department, date_terminated'
+        'id, user_id, first_name, last_name, preferred_name, birthday, date_hired, position, department, date_terminated'
       )
       .is('deleted_at', null)
       .is('date_terminated', null);
@@ -77,7 +78,7 @@ export async function GET(request: NextRequest) {
       // this is a secondary guard for accounts where only users.status was updated.
       if (userData?.status === 'terminated') continue;
 
-      const fullName = `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
+      const fullName = buildPreferredDisplayName(emp.preferred_name, emp.first_name, emp.last_name);
 
       // Check birthdays
       if ((type === 'all' || type === 'birthday') && emp.birthday) {

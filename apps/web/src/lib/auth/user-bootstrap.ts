@@ -161,6 +161,10 @@ function resolveAuthUserName(
   onboardingProfile: OnboardingRecord | null
 ): string {
   return resolveUserDisplayName({
+    metadataPreferredFullName:
+      typeof authUser.user_metadata?.preferred_full_name === 'string'
+        ? authUser.user_metadata.preferred_full_name
+        : null,
     metadataFullName:
       typeof authUser.user_metadata?.full_name === 'string'
         ? authUser.user_metadata.full_name

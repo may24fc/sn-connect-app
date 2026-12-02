@@ -2,6 +2,7 @@ import { logActivity } from '@/lib/audit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { marketingDeliverablesReminderRecipientSchema } from '@/lib/schemas/report.schema';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
+import { resolveUserDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 
 interface MarketingReminderRecipient {
@@ -52,8 +53,15 @@ function formatFullName(employee: {
   first_name: string | null;
   middle_name: string | null;
   last_name: string | null;
+  preferred_name: string | null;
 }): string {
-  return [employee.first_name, employee.middle_name, employee.last_name].filter(Boolean).join(' ');
+  return resolveUserDisplayName({
+    employeePreferredName: employee.preferred_name,
+    employeeFirstName: employee.first_name,
+    employeeMiddleName: employee.middle_name,
+    employeeLastName: employee.last_name,
+    fallbackLabel: 'Unnamed employee',
+  });
 }
 
 export async function GET() {
@@ -66,7 +74,7 @@ export async function GET() {
     const admin = createSupabaseAdminClient();
     const { data: employees, error: employeesError } = await admin
       .from('employees')
-      .select('id, first_name, middle_name, last_name, position, user_id')
+      .select('id, first_name, middle_name, last_name, preferred_name, position, user_id')
       .ilike('department', 'marketing')
       .is('deleted_at', null)
       .order('last_name', { ascending: true });

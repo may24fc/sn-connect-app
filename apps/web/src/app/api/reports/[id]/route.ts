@@ -46,7 +46,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     const { data, error } = await supabaseAdmin
       .from('reports')
       .select(
-        '*, employees(id, user_id, first_name, last_name, department, position), report_metrics(*)'
+        '*, employees(id, user_id, first_name, last_name, preferred_name, department, position), report_metrics(*)'
       )
       .eq('id', id)
       .is('deleted_at', null)
@@ -252,7 +252,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     const { data, error } = await supabaseAdmin
       .from('reports')
-      .select('*, employees(id, user_id, first_name, last_name, department), report_metrics(*)')
+      .select(
+        '*, employees(id, user_id, first_name, last_name, preferred_name, department), report_metrics(*)'
+      )
       .eq('id', id)
       .is('deleted_at', null)
       .single();

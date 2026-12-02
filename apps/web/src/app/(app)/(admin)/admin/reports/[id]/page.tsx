@@ -22,6 +22,7 @@ import {
   getReportTypeLabel,
   parseNoteSections,
 } from '@/lib/report-utils';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Badge,
   Button,
@@ -264,7 +265,11 @@ export default function AdminReportDetailPage({
           <p>
             <span className="text-muted-foreground">Employee:</span>{' '}
             {report.employees
-              ? `${report.employees.first_name} ${report.employees.last_name}`
+              ? buildPreferredDisplayName(
+                  report.employees.preferred_name,
+                  report.employees.first_name,
+                  report.employees.last_name
+                )
               : '—'}
           </p>
           <p>

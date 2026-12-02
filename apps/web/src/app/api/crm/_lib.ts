@@ -1,6 +1,7 @@
 import { normalizeDbRoleClaim } from '@/lib/auth/role';
 import { resolveAccountingSfoAccess } from '@/lib/sfo-access';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
+import { buildPreferredDisplayName, resolveUserDisplayName } from '@/lib/user-display';
 
 export const CRM_TRACKER_VALUES = ['meta_leads', 'google_ads_leads', 'sn_tech_inquiries'] as const;
 export type CrmTrackerKey = (typeof CRM_TRACKER_VALUES)[number];
@@ -147,7 +148,7 @@ export async function listCrmAccessGrants(
 
   const { data: employeeRows, error: employeeError } = await admin
     .from('employees')
-    .select('user_id, first_name, middle_name, last_name, position, department')
+    .select('user_id, first_name, middle_name, last_name, preferred_name, position, department')
     .in('user_id', userIds)
     .is('deleted_at', null);
 
@@ -173,13 +174,23 @@ export async function listCrmAccessGrants(
     // Prefer the `employees` table (or `employee_directory` view) for display names
     const fullName = (
       employee
-        ? [employee.first_name, employee.middle_name, employee.last_name].filter(Boolean).join(' ').trim()
+        ? resolveUserDisplayName({
+            employeePreferredName: employee.preferred_name,
+            employeeFirstName: employee.first_name,
+            employeeMiddleName: employee.middle_name,
+            employeeLastName: employee.last_name,
+            fallbackLabel: 'CRM user',
+          })
         : authEmailById.get(row.user_id) ?? null
     ) || 'CRM user';
 
     const granterEmployee = row.granted_by ? employeeByUserId.get(row.granted_by) : null;
     const grantedByName = granterEmployee
-      ? [granterEmployee.first_name, granterEmployee.last_name].filter(Boolean).join(' ').trim() || null
+      ? buildPreferredDisplayName(
+          granterEmployee.preferred_name,
+          granterEmployee.first_name,
+          granterEmployee.last_name
+        ) || null
       : null;
 
     return {

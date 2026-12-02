@@ -174,7 +174,7 @@ export async function listRevenueForecastAccessGrants(): Promise<
 
   const { data: employeeRows, error: employeeError } = await admin
     .from('employees')
-    .select('user_id, first_name, middle_name, last_name, position, department')
+    .select('user_id, first_name, middle_name, last_name, preferred_name, position, department')
     .in('user_id', [...new Set([...userIds, ...granterIds])])
     .is('deleted_at', null);
 
@@ -198,6 +198,7 @@ export async function listRevenueForecastAccessGrants(): Promise<
     const granterEmployee = row.granted_by ? employeeByUserId.get(row.granted_by) : null;
     const fullName = employee
       ? resolveUserDisplayName({
+          employeePreferredName: employee.preferred_name,
           employeeFirstName: employee.first_name,
           employeeMiddleName: employee.middle_name,
           employeeLastName: employee.last_name,
@@ -207,6 +208,7 @@ export async function listRevenueForecastAccessGrants(): Promise<
 
     const grantedByName = granterEmployee
       ? resolveUserDisplayName({
+          employeePreferredName: granterEmployee.preferred_name,
           employeeFirstName: granterEmployee.first_name,
           employeeMiddleName: granterEmployee.middle_name,
           employeeLastName: granterEmployee.last_name,

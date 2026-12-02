@@ -3,6 +3,7 @@ import {
   paTaskCreateSchema,
   paTaskFiltersSchema,
 } from '@/lib/schemas/pa-task.schema';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   getPaTaskAuthedContext,
@@ -14,6 +15,7 @@ interface EmployeeNameRow {
   user_id: string;
   first_name: string;
   last_name: string;
+  preferred_name: string | null;
 }
 
 interface TaskAttachmentRow {
@@ -249,7 +251,7 @@ export async function GET(request: NextRequest) {
       const [{ data: employees }, { data: assigneeUsers }] = await Promise.all([
         supabaseAdmin
           .from('employees')
-          .select('user_id, first_name, last_name')
+          .select('user_id, first_name, last_name, preferred_name')
           .in('user_id', userIds)
           .is('deleted_at', null),
         assigneeIds.length > 0
@@ -258,7 +260,10 @@ export async function GET(request: NextRequest) {
       ]);
 
       for (const employee of (employees ?? []) as Array<EmployeeNameRow>) {
-        namesByUserId.set(employee.user_id, `${employee.first_name} ${employee.last_name}`);
+        namesByUserId.set(
+          employee.user_id,
+          buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name)
+        );
       }
 
       for (const user of (assigneeUsers ?? []) as Array<{ id: string; avatar_url: string | null }>) {

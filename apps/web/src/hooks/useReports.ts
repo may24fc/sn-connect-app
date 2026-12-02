@@ -27,6 +27,7 @@ export interface ReportRecord {
     user_id: string;
     first_name: string;
     last_name: string;
+    preferred_name?: string | null;
     department: string;
     position: string | null;
   };

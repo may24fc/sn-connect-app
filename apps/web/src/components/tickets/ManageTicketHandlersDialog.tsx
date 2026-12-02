@@ -2,6 +2,7 @@
 
 import { useEmployees } from '@/hooks/useEmployees';
 import { useAddTicketHandler, useRemoveTicketHandler, useTicketHandlers } from '@/hooks/useTicketHandlers';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Button,
   Dialog,
@@ -110,7 +111,11 @@ export function ManageTicketHandlersDialog({
                   ) : (
                     availableEmployees.map((employee) => (
                       <SelectItem key={employee.user_id} value={employee.user_id}>
-                        {employee.first_name} {employee.last_name}
+                        {buildPreferredDisplayName(
+                          employee.preferred_name,
+                          employee.first_name,
+                          employee.last_name
+                        )}
                       </SelectItem>
                     ))
                   )}

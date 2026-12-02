@@ -1,6 +1,7 @@
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { normalizeDepartmentName, resolveDepartmentName } from '@/lib/people/directory-people';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
+import { buildPreferredDisplayName, resolvePreferredFirstName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import { type OkrStateTargetRow, applyComputedOkrState } from '../../_okr-state';
 
@@ -77,7 +78,7 @@ export async function GET(
       .from('employees')
       .select(
         `
-        id, user_id, first_name, last_name, position, department,
+        id, user_id, first_name, last_name, preferred_name, position, department,
         employment_type, date_hired
       `
       )
@@ -156,13 +157,13 @@ export async function GET(
     if (evaluatorIds.length > 0) {
       const { data: evaluatorEmployees } = await db
         .from('employees')
-        .select('user_id, first_name, position')
+        .select('user_id, first_name, preferred_name, position')
         .in('user_id', evaluatorIds)
         .is('deleted_at', null);
 
       for (const evaluator of evaluatorEmployees || []) {
         evaluatorDirectory.set(evaluator.user_id, {
-          firstName: evaluator.first_name ?? null,
+          firstName: resolvePreferredFirstName(evaluator.preferred_name, evaluator.first_name),
           position: evaluator.position ?? null,
           role: evaluatorRoleDirectory.get(evaluator.user_id) ?? null,
         });
@@ -288,7 +289,11 @@ export async function GET(
       employee: {
         id: employee.id,
         userId: employee.user_id,
-        fullName: `${employee.first_name || ''} ${employee.last_name || ''}`.trim(),
+        fullName: buildPreferredDisplayName(
+          employee.preferred_name,
+          employee.first_name,
+          employee.last_name
+        ),
         position: employee.position,
         department: departmentName,
         status: identity?.status ?? null,

@@ -59,12 +59,13 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status') || '';
 
     // Fetch all directory data for export (exclude terminated unless explicitly filtered)
+    // HR exports are records, so they keep the legal name rather than the preferred one.
     let query = supabase
       .from('employee_directory')
       .select(
-        'full_name, role, department_name, division_name, position, status, employment_type, start_date, email, contact_number'
+        'full_name:legal_full_name, role, department_name, division_name, position, status, employment_type, start_date, email, contact_number'
       )
-      .order('full_name', { ascending: true });
+      .order('legal_full_name', { ascending: true });
 
     if (!status) query = query.neq('status', 'terminated');
 

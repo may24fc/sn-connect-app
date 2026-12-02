@@ -7,11 +7,19 @@ import { z } from 'zod';
 import { resolveDepartmentById, resolveDivisionById } from '@/app/api/users/_organization';
 import { validatePersonAssignment } from '@/lib/people/assignment-validation';
 import { UNASSIGNED_DEPARTMENT, normalizeDepartmentName } from '@/lib/people/directory-people';
+import { PREFERRED_NAME_MAX_LENGTH, buildPreferredDisplayName } from '@/lib/user-display';
 import { LINKED_DEPARTMENT_EMBED, withResolvedIdentity } from '../_identity';
 
 const employeePatchSchema = z.object({
   first_name: z.string().trim().min(1).max(120).nullable().optional(),
   last_name: z.string().trim().min(1).max(120).nullable().optional(),
+  preferred_name: z
+    .string()
+    .trim()
+    .max(PREFERRED_NAME_MAX_LENGTH)
+    .nullable()
+    .optional()
+    .transform((value) => (value === '' ? null : value)),
   departmentId: z.string().uuid().nullable().optional(),
   divisionId: z.string().uuid().nullable().optional(),
   department: z.string().max(150).optional(),
@@ -131,8 +139,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       'date_hired',
     ];
     const hasAdminFields = adminOnlyFields.some((field) => field in body);
+    const changesPreferredName = typeof body.preferred_name !== 'undefined';
 
-    if (hasAdminFields) {
+    let isAdmin = false;
+    if (hasAdminFields || changesPreferredName) {
       const { data: userData, error: userError } = await supabase
         .from('users')
         .select('role')
@@ -144,12 +154,29 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         return NextResponse.json({ error: 'User not found' }, { status: 404 });
       }
 
-      if (userData.role !== 'super_admin' && userData.role !== 'admin') {
-        return NextResponse.json({ error: 'Forbidden: admin privileges required' }, { status: 403 });
-      }
+      isAdmin = userData.role === 'super_admin' || userData.role === 'admin';
+    }
+
+    if (hasAdminFields && !isAdmin) {
+      return NextResponse.json({ error: 'Forbidden: admin privileges required' }, { status: 403 });
     }
 
     const adminClient = createSupabaseAdminClient();
+
+    // A preferred name is self-service: the employee may set their own; admins may set anyone's.
+    if (changesPreferredName && !isAdmin) {
+      const { data: target } = await adminClient
+        .from('employees')
+        .select('user_id')
+        .eq('id', id)
+        .is('deleted_at', null)
+        .maybeSingle();
+
+      if (!target || target.user_id !== user.id) {
+        return NextResponse.json({ error: 'Employee not found' }, { status: 404 });
+      }
+    }
+
     const updates: Omit<Partial<Employee>, 'date_hired' | 'immediate_head'> & {
       division?: string | null;
       date_hired?: string | null;
@@ -162,6 +189,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     if (typeof body.last_name !== 'undefined') {
       updates.last_name = body.last_name as Employee['last_name'];
+    }
+
+    if (changesPreferredName) {
+      updates.preferred_name = body.preferred_name ?? null;
     }
 
     if (typeof body.position !== 'undefined') {
@@ -290,12 +321,26 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }
     }
 
+    // Keep the signed-in shell name (read from auth metadata) in step with the casual name.
+    if (changesPreferredName || 'first_name' in updates || 'last_name' in updates) {
+      const preferredFullName = data.preferred_name
+        ? buildPreferredDisplayName(data.preferred_name, data.first_name, data.last_name)
+        : null;
+      const { error: metadataError } = await adminClient.auth.admin.updateUserById(data.user_id, {
+        user_metadata: { preferred_full_name: preferredFullName },
+      });
+
+      if (metadataError) {
+        console.error('Error syncing preferred name to auth metadata:', metadataError.message);
+      }
+    }
+
     logActivity(supabase, {
       userId: user.id,
       action: 'update_employee',
       tableName: 'employees',
       recordId: id,
-      metadata: { employeeId: id },
+      metadata: { employeeId: id, fields: Object.keys(updates) },
     });
 
     return NextResponse.json({ data });

@@ -1,6 +1,7 @@
 import { loadDirectoryPeople } from '@/lib/people/directory-people';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { normalizeDbRoleClaim } from '@/lib/auth/role';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 
 export const TICKET_TEAMS = ['hr', 'it'] as const;
 export const TICKET_PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
@@ -60,6 +61,7 @@ interface EmployeeProfileRow {
   user_id: string;
   first_name: string | null;
   last_name: string | null;
+  preferred_name: string | null;
   company_email: string | null;
   personal_email: string | null;
 }
@@ -237,7 +239,7 @@ export async function getEmployeeProfilesByUserId(
 
   const { data, error } = await supabaseAdmin
     .from('employees')
-    .select('user_id, first_name, last_name, company_email, personal_email')
+    .select('user_id, first_name, last_name, preferred_name, company_email, personal_email')
     .in('user_id', userIds)
     .is('deleted_at', null);
 
@@ -258,6 +260,7 @@ export async function getEmployeeProfilesByUserId(
         user_id: userId,
         first_name: null,
         last_name: null,
+        preferred_name: null,
         company_email: person.email,
         personal_email: null,
       });
@@ -299,12 +302,13 @@ export async function getUserAvatarsByUserId(
   return avatars;
 }
 
-/** Employee name, else the account's email; the fallback is only for users that no longer exist. */
+/** Employee name (preferred first name when set), else the account's email; the fallback is only for users that no longer exist. */
 export function getDisplayName(
   profile:
     | {
         first_name: string | null;
         last_name: string | null;
+        preferred_name?: string | null;
         company_email?: string | null;
         personal_email?: string | null;
       }
@@ -315,10 +319,11 @@ export function getDisplayName(
     return fallback;
   }
 
-  const name = [profile.first_name, profile.last_name]
-    .map((part) => part?.trim())
-    .filter(Boolean)
-    .join(' ');
+  const name = buildPreferredDisplayName(
+    profile.preferred_name,
+    profile.first_name,
+    profile.last_name
+  );
 
   return name || profile.company_email?.trim() || profile.personal_email?.trim() || fallback;
 }

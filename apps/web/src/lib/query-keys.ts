@@ -315,6 +315,7 @@ export const queryKeys = {
     list: (filters: EmployeeFilters) => [...queryKeys.employees.lists(), filters] as const,
     details: () => [...queryKeys.employees.all, 'detail'] as const,
     detail: (id: string) => [...queryKeys.employees.details(), id] as const,
+    preferredName: () => [...queryKeys.employees.all, 'preferred-name', 'me'] as const,
   },
 
   // Departments

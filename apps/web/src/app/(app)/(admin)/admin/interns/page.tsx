@@ -23,6 +23,7 @@ import {
 } from '@/lib/onboarding-review-state';
 import { getOnboardingStepLabel } from '@/lib/onboarding-step';
 import type { InternshipFilters } from '@/lib/query-keys';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Avatar,
   AvatarFallback,
@@ -342,7 +343,9 @@ export default function AdminInternsPage(): ReactNode {
   const sortedDailyLogs = eodSort.sortItems(dailyLogs, {
     associate: (l) => {
       const emp = l.internship?.employee;
-      return emp ? `${emp.first_name} ${emp.last_name}`.toLowerCase() : '';
+      return emp
+        ? buildPreferredDisplayName(emp.preferred_name, emp.first_name, emp.last_name).toLowerCase()
+        : '';
     },
     date: (l) => l.log_date ?? '',
     school: (l) => l.internship?.school?.toLowerCase() ?? '',
@@ -1737,7 +1740,11 @@ export default function AdminInternsPage(): ReactNode {
                     {dailyLogs.length > 0 ? (
                       sortedDailyLogs.map((log) => {
                         const internName = log.internship?.employee
-                          ? `${log.internship.employee.first_name} ${log.internship.employee.last_name}`
+                          ? buildPreferredDisplayName(
+                              log.internship.employee.preferred_name,
+                              log.internship.employee.first_name,
+                              log.internship.employee.last_name
+                            )
                           : 'Unknown Associate';
 
                         return (

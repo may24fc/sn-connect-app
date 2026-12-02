@@ -82,7 +82,7 @@ export async function GET(request: NextRequest) {
     // Use admin client to avoid nested RLS failures on cross-table subqueries
     let query = supabaseAdmin
       .from('reports')
-      .select('*, employees(id, user_id, first_name, last_name, department, position), report_metrics(*)', {
+      .select('*, employees(id, user_id, first_name, last_name, preferred_name, department, position), report_metrics(*)', {
         count: 'exact',
       })
       .order('created_at', { ascending: false });

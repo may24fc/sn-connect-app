@@ -192,6 +192,10 @@ export function AuthProvider({
         return {
           id: authUser.id,
           name: resolveUserDisplayName({
+            metadataPreferredFullName:
+              typeof authUser.user_metadata?.preferred_full_name === 'string'
+                ? authUser.user_metadata.preferred_full_name
+                : null,
             metadataFullName:
               typeof authUser.user_metadata?.full_name === 'string'
                 ? authUser.user_metadata.full_name

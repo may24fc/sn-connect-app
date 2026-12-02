@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
     let query = supabaseAdmin
       .from('performance_reviews')
       .select(
-        '*, review_cycles(id, name, start_date, end_date, status), employees(id, first_name, last_name, department, immediate_head)'
+        '*, review_cycles(id, name, start_date, end_date, status), employees(id, first_name, last_name, preferred_name, department, immediate_head)'
       )
       .order('created_at', { ascending: false });
 

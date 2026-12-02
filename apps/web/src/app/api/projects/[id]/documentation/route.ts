@@ -3,6 +3,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { getProjectAuthedContext, isProjectAdmin, userCanAccessProject } from '../../_lib';
 import { mapMimeTypeToResourceType } from '@/lib/mux/server';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 
 const PROJECT_DOCUMENTATION_BUCKET = 'project-documentations';
 const RESOURCE_LIBRARY_BUCKET = 'resources-library';
@@ -170,13 +171,16 @@ async function getSubmittedByNames(supabaseAdmin: any, userIds: string[]): Promi
 
   const { data: employees } = await supabaseAdmin
     .from('employees')
-    .select('user_id, first_name, last_name')
+    .select('user_id, first_name, last_name, preferred_name')
     .in('user_id', userIds)
     .is('deleted_at', null);
 
   const names = new Map<string, string>();
   for (const employee of employees ?? []) {
-    names.set(employee.user_id, `${employee.first_name} ${employee.last_name}`);
+    names.set(
+      employee.user_id,
+      buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name)
+    );
   }
 
   return names;
