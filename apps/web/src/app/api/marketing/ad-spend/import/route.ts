@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const rowSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  platform: z.enum(['meta','google','email','seo']),
+  platform: z.enum(['meta', 'google', 'email', 'seo', 'linkedin', 'tiktok']),
   transactionId: z.string().trim().min(1).max(120),
   amount: z.coerce.number().positive(),
   currency: z.literal('AUD'),

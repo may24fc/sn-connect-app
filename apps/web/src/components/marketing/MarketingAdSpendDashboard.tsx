@@ -92,6 +92,8 @@ const manualEntryTabs = [
   { value: 'google', label: 'Google Ads' },
   { value: 'email', label: 'Email Marketing' },
   { value: 'seo', label: 'SEO' },
+  { value: 'linkedin', label: 'LinkedIn Ads' },
+  { value: 'tiktok', label: 'TikTok Ads' },
 ] as const;
 
 const defaultOverview = [
@@ -99,6 +101,8 @@ const defaultOverview = [
   { platform: 'Google Ads', total: '$0.00' },
   { platform: 'Email Marketing', total: '$0.00' },
   { platform: 'SEO', total: '$0.00' },
+  { platform: 'LinkedIn Ads', total: '$0.00' },
+  { platform: 'TikTok Ads', total: '$0.00' },
   { platform: 'Total', total: '$0.00', isTotal: true },
 ];
 
@@ -115,7 +119,7 @@ const defaultMonthly = [
   { month: 'October', meta: '$0.00', google: '$0.00', email: '$0.00', total: '$0.00' },
   { month: 'November', meta: '$0.00', google: '$0.00', email: '$0.00', total: '$0.00' },
   { month: 'December', meta: '$0.00', google: '$0.00', email: '$0.00', total: '$0.00' },
-].map((row) => ({ ...row, seo: '$0.00' }));
+].map((row) => ({ ...row, seo: '$0.00', linkedin: '$0.00', tiktok: '$0.00' }));
 
 const monthOptions = [
   { value: 'all', label: 'All months' },
@@ -157,6 +161,8 @@ function normalizePlatformKey(name: string): string {
   if (value.includes('google')) return 'google';
   if (value.includes('email')) return 'email';
   if (value.includes('seo')) return 'seo';
+  if (value.includes('linkedin')) return 'linkedin';
+  if (value.includes('tiktok')) return 'tiktok';
 
   return 'meta';
 }
@@ -939,6 +945,8 @@ export function MarketingAdSpendDashboard({
                         <TableHead>Google Ads</TableHead>
                         <TableHead>Email Mktg</TableHead>
                         <TableHead>SEO</TableHead>
+                        <TableHead>LinkedIn Ads</TableHead>
+                        <TableHead>TikTok Ads</TableHead>
                         <TableHead>Total per month</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -950,6 +958,8 @@ export function MarketingAdSpendDashboard({
                           <TableCell>{row.google}</TableCell>
                           <TableCell>{row.email}</TableCell>
                           <TableCell>{row.seo}</TableCell>
+                          <TableCell>{row.linkedin}</TableCell>
+                          <TableCell>{row.tiktok}</TableCell>
                           <TableCell className="font-medium">{row.total}</TableCell>
                         </TableRow>
                       ))}
@@ -1421,9 +1431,9 @@ export function MarketingAdSpendDashboard({
               />
             </label>
             <p className="mt-3 text-muted-foreground">
-              CSV columns: date, platform (meta/google/email/seo), transactionId, amount, currency
-              (AUD). Optional: paymentMethod, invoiceReference, invoiceFileName, notes. Existing
-              platform transaction IDs are skipped.
+              CSV columns: date, platform (meta/google/email/seo/linkedin/tiktok), transactionId,
+              amount, currency (AUD). Optional: paymentMethod, invoiceReference, invoiceFileName,
+              notes. Existing platform transaction IDs are skipped.
             </p>
           </div>
           <Tabs
