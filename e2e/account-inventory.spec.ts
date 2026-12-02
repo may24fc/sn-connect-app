@@ -119,7 +119,11 @@ test('super admin invites a non-workforce user with per-workspace permissions', 
     .getByLabel('Workspace access purpose')
     .fill('Operate the SFO workspace without workforce membership');
   await page.getByRole('checkbox', { name: 'Seafood Factory Outlet', exact: true }).check();
-  await page.getByLabel('Seafood Factory Outlet permission').selectOption('write');
+  await page.getByRole('combobox', { name: 'Seafood Factory Outlet permission' }).click();
+  await page.getByRole('option', { name: 'Can write', exact: true }).click();
+  await expect(
+    page.getByRole('combobox', { name: 'Seafood Factory Outlet permission' })
+  ).toHaveText('Can write');
 
   const requestPromise = page.waitForRequest(
     (request) => request.url().endsWith('/api/account-inventory/workspace-accounts') && request.method() === 'POST'

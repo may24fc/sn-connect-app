@@ -6,7 +6,13 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { FilterSearchInput, FilterSelect } from '@/components/data-display/FilterControls';
 import { PaginationBar } from '@/components/data-display/PaginationBar';
-import { Button, Textarea, tableHeaderClassName, tableHeadTextClassName } from '@hr-portal/ui';
+import {
+  Button,
+  Label,
+  Textarea,
+  tableHeaderClassName,
+  tableHeadTextClassName,
+} from '@hr-portal/ui';
 import { Eye, EyeOff } from 'lucide-react';
 
 type StatusFilter = 'all' | InvoiceRecord['status'];
@@ -182,17 +188,19 @@ export function FinanceInvoiceRegister({
             An approved invoice may be added to a Wise batch. It is not Paid until a completed
             transfer is verified.
           </p>
-          <label className="mt-3 block text-sm">
+          {/* Label by id: wrapping the Textarea would add its character counter to the name. */}
+          <Label htmlFor="invoice-decision-notes" className="mt-3 block text-sm font-normal">
             Decision notes
-            <Textarea
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              maxLength={5000}
-              rows={2}
-              className="mt-1"
-              placeholder="Required for rejection"
-            />
-          </label>
+          </Label>
+          <Textarea
+            id="invoice-decision-notes"
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            maxLength={5000}
+            rows={2}
+            className="mt-1"
+            placeholder="Required for rejection"
+          />
           <div className="mt-3 flex flex-wrap gap-2">
             <Button type="button" disabled={decide.isPending} onClick={() => void submit('approved')}>
               Approve invoice

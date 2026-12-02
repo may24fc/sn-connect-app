@@ -380,24 +380,25 @@ export default function AccountInventoryPage() {
                       />
                       {workspace.label}
                     </label>
-                    <select
-                      aria-label={`${workspace.label} permission`}
-                      disabled={!accessLevel}
+                    <Select
                       value={accessLevel ?? 'read'}
-                      onChange={(event) =>
+                      disabled={!accessLevel}
+                      onValueChange={(next) => {
+                        if (next !== 'read' && next !== 'write') return;
                         setWorkspaceInvite((value) => ({
                           ...value,
-                          grants: {
-                            ...value.grants,
-                            [workspace.id]: event.target.value as WorkspaceAccessLevel,
-                          },
-                        }))
-                      }
-                      className="rounded-md border border-slate-300 px-2 py-1.5 text-sm disabled:opacity-50"
+                          grants: { ...value.grants, [workspace.id]: next },
+                        }));
+                      }}
                     >
-                      <option value="read">Read-only</option>
-                      <option value="write">Can write</option>
-                    </select>
+                      <SelectTrigger aria-label={`${workspace.label} permission`} className="w-36">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="read">Read-only</SelectItem>
+                        <SelectItem value="write">Can write</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
                 );
               })}
