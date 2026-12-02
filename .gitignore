@@ -21,8 +21,11 @@ ios/
 coverage/
 perf-results/
 playwright-report/
+playwright-report-integration/
 test-results/
 playwright-auth.json
+# Browser verification artifacts belong in test-results/ or scratch, never in source folders.
+e2e/screenshots/
 
 # Environment variables
 .env
