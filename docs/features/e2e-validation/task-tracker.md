@@ -4,7 +4,7 @@ Strategy and production-like environment plan: [docs/guides/e2e-validation.md](.
 
 ## Current Status
 
-Three validation layers exist and run locally: `ui-mocked` (mock auth, stubbed APIs), `real-stack` (real Supabase Auth, API routes, and RLS against local Supabase), and `rls` (policy tests with real sessions). CI (`ci.yml`) now targets `main`/`dev` and has an `E2E and RLS` job on a fresh local Supabase. The first RLS tests found a self-service privilege escalation on `public.users`; the fix (`20261202000003`) is applied locally and in production. `CI Success` is not yet a required check.
+Three validation layers exist and run locally: `ui-mocked` (mock auth, stubbed APIs), `real-stack` (real Supabase Auth, API routes, and RLS against local Supabase), and `rls` (policy tests with real sessions). CI (`ci.yml`) now targets `main`/`dev` and has an `E2E and RLS` job on a fresh local Supabase. The first RLS tests found a self-service privilege escalation on `public.users`; the fix (`20261202000003`) is applied locally and in production. CI is green on GitHub and reports on every push/PR; by decision it does not block merges or pushes yet.
 
 ## Tasks
 
@@ -22,11 +22,11 @@ Three validation layers exist and run locally: `ui-mocked` (mock auth, stubbed A
 - [x] Agent rules and PR template - 2026-12-02; `AGENTS.md` (validation layers table, API/auth/migration/RLS changes need `real-stack` or `rls` evidence, skipped ≠ pass, spec conventions), `CLAUDE.md`, `.github/pull_request_template.md` (Validation table with layer and result), `.gitignore` (`e2e/screenshots/`, `playwright-report-integration/`); 62 committed screenshots untracked (local copies kept)
 - [x] Spec map and hygiene - 2026-12-02; `e2e/spec-map.json`, `scripts/e2e/affected-specs.mjs` (`pnpm e2e:affected`), `scripts/e2e/check-spec-hygiene.mjs` (`pnpm e2e:hygiene`), `e2e/hygiene-baseline.json` (52 legacy specs, including the then-uncommitted `e2e/preferred-name.spec.ts` and `e2e/sfo-pricing-lookup.spec.ts` from in-progress work that predates the rules, so their pushes are not blocked; migrate them with the rest); validation: hygiene passed; glob matcher cases passed; affected run listed specs and layers
 - [x] Production-like environment plan - 2026-12-02; tiers A (local production build), B (preprod project + Vercel environment with synthetic data and sandboxed integrations, gating promotion), C (read-only production synthetic smoke with a write-blocking fixture) in `docs/guides/e2e-validation.md`
+- [x] Apply `20261202000003` to production - 2026-12-02; user approved. Target `tccdupkjmwwxcvpqnpeb`. Production also had two unrelated pending migrations from uncommitted in-progress work (`20261126000001_sfo_xero_pricing_lookup`, `20261202000002_employee_preferred_name`), so the push ran from a temporary copy of `supabase/` without those two files (the working tree was not modified). `pnpm exec supabase db push --linked --dry-run` listed only `20261202000003`; the push succeeded; `pnpm exec supabase migration list --linked` shows `20261202000003` applied and the two others still pending. Schema-dump confirmation failed (`pg_dump` server version mismatch in CLI 1.226.4); no functional production check, because it would require a write as a real account
 
 ### In Progress
 
-- [ ] Make `CI Success` a required check on `main` - `ci.yml` is green on GitHub (run 46822382653 on `5e88e41f`: Code Quality, Security Audit, Build Packages, Build Web App, E2E and RLS all passed; RLS 7 passed, `@smoke` 3 passed, real-stack 3 passed on a fresh Supabase that applied every migration). Next: a repo admin adds `CI Success` under branch protection. Note that required checks also block direct pushes to `main` unless admins bypass, so the team's direct-push workflow would change
-- [x] Apply `20261202000003` to production - 2026-12-02; user approved. Target `tccdupkjmwwxcvpqnpeb`. Production also had two unrelated pending migrations from uncommitted in-progress work (`20261126000001_sfo_xero_pricing_lookup`, `20261202000002_employee_preferred_name`), so the push ran from a temporary copy of `supabase/` without those two files (the working tree was not modified). `pnpm exec supabase db push --linked --dry-run` listed only `20261202000003`; the push succeeded; `pnpm exec supabase migration list --linked` shows `20261202000003` applied and the two others still pending. Schema-dump confirmation failed (`pg_dump` server version mismatch in CLI 1.226.4); no functional production check, because it would require a write as a real account
+- (none)
 
 ### Deferred
 
@@ -42,6 +42,7 @@ Three validation layers exist and run locally: `ui-mocked` (mock auth, stubbed A
 
 ### Skipped
 
+- [ ] Make `CI Success` a required check on `main` - 2026-12-02: user decided no blocking for now; CI runs and reports on every push/PR to `main`/`dev` but does not gate merges or direct pushes. `ci.yml` is green (run 46822382653 on `5e88e41f`). Reconsider when the team moves to PR-based merges or wants enforcement; a repo admin then adds `CI Success` under branch protection
 - [ ] Running the full UI suite as a required PR check or nightly job - too slow and not green (see the legacy-spec entry); CI runs `@smoke` plus real-stack instead. Reconsider once the baseline is green
 
 ### Blocked

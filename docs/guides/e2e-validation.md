@@ -49,7 +49,7 @@ pnpm test:e2e:smoke
 
 [ci.yml](../../.github/workflows/ci.yml) runs on pushes and PRs to `main` and `dev`. The `E2E and RLS` job starts a fresh local Supabase (every migration applied to an empty database), seeds the sample accounts, then runs `test:rls`, `test:e2e:smoke`, and `test:e2e:integration`. `CI Success` gates on quality (Biome on new files, a non-blocking Biome report on modified files because of the pre-existing backlog, spec hygiene, typecheck), the web build, and that job. Unit tests are reported and become gating when `UNIT_TESTS_REQUIRED` is set to `'true'`.
 
-To make the gate mandatory after `ci.yml` is on `main` and green, a repository admin adds `CI Success` as a required status check for `main` (Settings → Branches, or `gh api -X PUT repos/may24fc/sn-connect-app/branches/main/protection ...`).
+CI reports results but does not block merges or direct pushes (team decision, 2026-12-02). To enforce it later, a repository admin adds `CI Success` as a required status check for `main` (Settings → Branches); this also blocks direct pushes to `main` unless admins bypass.
 
 ## Plan: testing that changes work in a production-like environment
 
