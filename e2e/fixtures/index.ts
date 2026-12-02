@@ -94,8 +94,9 @@ export const test = base.extend<Fixtures & E2EOptions>({
       });
       page.on('requestfailed', (request) => {
         const failure = request.failure()?.errorText ?? 'unknown';
-        // Navigations and superseded fetches are aborted routinely by the browser.
-        if (/ERR_ABORTED|NS_BINDING_ABORTED|cancelled/i.test(failure)) return;
+        // Navigations and superseded fetches are aborted routinely by the browser, and a host
+        // network change (Wi-Fi/VPN switch) aborts every in-flight request without an app fault.
+        if (/ERR_ABORTED|NS_BINDING_ABORTED|cancelled|ERR_NETWORK_CHANGED/i.test(failure)) return;
         problems.push(`requestfailed: ${request.method()} ${request.url()} (${failure})`);
       });
       page.on('response', (response) => {
@@ -131,10 +132,20 @@ export const test = base.extend<Fixtures & E2EOptions>({
   loginAs: async ({ page }, use) => {
     await use(async (role) => {
       await page.goto('/login', { waitUntil: 'domcontentloaded' });
-      await page.getByLabel('Email Address').fill(E2E_ACCOUNTS[role]);
-      await page.locator('#password').fill(E2E_PASSWORD);
-      await page.getByRole('button', { name: 'Sign in' }).click();
-      await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30_000 });
+      // Let `next dev` finish loading the login chunks so the form is hydrated.
+      await page.waitForLoadState('networkidle');
+      const email = page.getByLabel('Email Address');
+      // Submit, then wait for the redirect. Resubmit only if the form is still showing
+      // (an ignored pre-hydration click); otherwise the next route is still compiling.
+      await expect(async () => {
+        if (!new URL(page.url()).pathname.startsWith('/login')) return;
+        if (await email.isVisible()) {
+          await email.fill(E2E_ACCOUNTS[role]);
+          await page.locator('#password').fill(E2E_PASSWORD);
+          await page.getByRole('button', { name: 'Sign in' }).click();
+        }
+        await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30_000 });
+      }).toPass({ timeout: 100_000 });
     });
   },
 
