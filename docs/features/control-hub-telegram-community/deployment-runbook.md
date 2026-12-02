@@ -6,7 +6,7 @@ Production rollout is not part of the local implementation. Use this runbook onl
 
 - Create a dedicated Control Hub Forum bot and add it to the Telegram Forum. Keep the existing notification/linking bot and its n8n `Control Hub Notifications` credential unchanged.
 - Allow it to read forum messages and send messages in General & Ideas, Help & Bug Report, Ticket Progress Feed, and Community Highlights. If Telegram privacy mode prevents replied-to command context from reaching the webhook, update the BotFather group privacy setting deliberately and document the change.
-- Keep ticket-title visibility in mind: titles are public in Ticket Progress Feed; descriptions, people, comments, attachments, assignments, and resolution notes are never posted.
+- Keep ticket-title visibility in mind: titles are public in Ticket Progress Feed; descriptions, people, comments, attachments, and assignments are never posted. A resolution summary is posted only when the resolver ticks **Share resolution summary in the Telegram forum** while resolving an IT ticket; it then appears in the Resolved feed post and, for forum-created tickets, as a reply to the original post.
 - Set `TELEGRAM_COMMUNITY_BOT_TOKEN`, `TELEGRAM_COMMUNITY_BOT_USERNAME`, a strong `TELEGRAM_COMMUNITY_WEBHOOK_SECRET`, and `CRON_SECRET` in the production web project. Do not overwrite the existing `TELEGRAM_BOT_*` variables.
 
 ## Topic discovery and environment

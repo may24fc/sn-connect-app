@@ -46,6 +46,96 @@ export async function queuePendingTicketDeliveries(ticketId?: string) {
   return data.length;
 }
 
+const TICKET_EVENT_LABELS: Record<string, string> = {
+  created: 'Created',
+  assigned: 'Assigned',
+  in_progress: 'In progress',
+  waiting_on_user: 'Waiting on user',
+  resolved: 'Resolved',
+  closed: 'Closed',
+};
+
+/** Keeps shared summaries well inside Telegram's 4096-character message limit. */
+export const MAX_SHARED_RESOLUTION_LENGTH = 3000;
+
+export interface TicketDeliveryMessage {
+  chatId: string;
+  text: string;
+  messageThreadId?: number;
+  replyToMessageId?: number;
+}
+
+function readString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function readNonZeroInteger(value: unknown): number | null {
+  const parsed = typeof value === 'string' ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed !== 0
+    ? parsed
+    : null;
+}
+
+function truncateSummary(summary: string): string {
+  return summary.length > MAX_SHARED_RESOLUTION_LENGTH
+    ? `${summary.slice(0, MAX_SHARED_RESOLUTION_LENGTH - 1).trimEnd()}…`
+    : summary;
+}
+
+/**
+ * Builds the Telegram message for one outbox event, or null when the event cannot be routed.
+ * Milestones go to Ticket Progress Feed; `resolution_reply` answers the original forum post.
+ */
+export function buildTicketDeliveryMessage(
+  eventType: string,
+  payload: Record<string, unknown>,
+  createdAt: string,
+  config: Pick<ReturnType<typeof getTelegramCommunityConfig>, 'chatId' | 'progressTopicId'>
+): TicketDeliveryMessage | null {
+  const reference = readString(payload.reference) ?? '';
+  const title = readString(payload.title) ?? 'Untitled ticket';
+  const resolutionSummary = readString(payload.resolutionSummary);
+
+  if (eventType === 'resolution_reply') {
+    const chatId = readNonZeroInteger(payload.chatId);
+    const sourceMessageId = readNonZeroInteger(payload.sourceMessageId);
+    const topicId = readNonZeroInteger(payload.topicId);
+    if (!chatId || !sourceMessageId || !resolutionSummary) return null;
+    return {
+      chatId: String(chatId),
+      replyToMessageId: sourceMessageId,
+      ...(topicId ? { messageThreadId: topicId } : {}),
+      text: [
+        `✅ Ticket ${reference} has been resolved`,
+        title,
+        '',
+        truncateSummary(resolutionSummary),
+      ].join('\n'),
+    };
+  }
+
+  if (!config.chatId || !config.progressTopicId) return null;
+  const category = readString(payload.category) ?? 'other_it';
+  const featureArea = readString(payload.featureArea);
+  const occurredAt = readString(payload.occurredAt) ?? createdAt;
+  return {
+    chatId: config.chatId,
+    messageThreadId: config.progressTopicId,
+    text: [
+      `🎫 Ticket ${reference} — ${TICKET_EVENT_LABELS[eventType] ?? eventType}`,
+      title,
+      `Category: ${category.replaceAll('_', ' ')}`,
+      featureArea ? `Area: ${featureArea.replaceAll('_', ' ')}` : null,
+      `Updated: ${new Date(occurredAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}`,
+      eventType === 'resolved' && resolutionSummary
+        ? `\nResolution:\n${truncateSummary(resolutionSummary)}`
+        : null,
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n'),
+  };
+}
+
 export async function deliverTicketEvent(deliveryEventId: string) {
   const admin = createSupabaseAdminClient();
   const { data: event } = await admin
@@ -55,19 +145,14 @@ export async function deliverTicketEvent(deliveryEventId: string) {
     .maybeSingle();
   if (!event || event.status === 'sent') return { skipped: true };
 
-  const config = getTelegramCommunityConfig();
-  if (!config.chatId || !config.progressTopicId)
-    throw new Error('Telegram ticket feed is not configured');
+  const message = buildTicketDeliveryMessage(
+    event.event_type,
+    (event.payload ?? {}) as Record<string, unknown>,
+    event.created_at,
+    getTelegramCommunityConfig()
+  );
+  if (!message) throw new Error('Telegram ticket delivery is not configured for this event');
 
-  const payload = event.payload as Record<string, string | null>;
-  const labels: Record<string, string> = {
-    created: 'Created',
-    assigned: 'Assigned',
-    in_progress: 'In progress',
-    waiting_on_user: 'Waiting on user',
-    resolved: 'Resolved',
-    closed: 'Closed',
-  };
   const { data: claimed } = await admin
     .from('telegram_ticket_delivery_events')
     .update({
@@ -81,19 +166,7 @@ export async function deliverTicketEvent(deliveryEventId: string) {
     .maybeSingle();
   if (!claimed) return { skipped: true };
 
-  const result = await sendCommunityTelegramMessage({
-    chatId: config.chatId,
-    messageThreadId: config.progressTopicId,
-    text: [
-      `🎫 Ticket ${payload.reference ?? ''} — ${labels[event.event_type] ?? event.event_type}`,
-      payload.title ?? 'Untitled ticket',
-      `Category: ${(payload.category ?? 'other_it').replaceAll('_', ' ')}`,
-      payload.featureArea ? `Area: ${payload.featureArea.replaceAll('_', ' ')}` : null,
-      `Updated: ${new Date(payload.occurredAt ?? event.created_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}`,
-    ]
-      .filter(Boolean)
-      .join('\n'),
-  });
+  const result = await sendCommunityTelegramMessage(message);
   if (!result.sent) {
     await admin
       .from('telegram_ticket_delivery_events')

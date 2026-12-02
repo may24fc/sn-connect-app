@@ -151,7 +151,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }
     }
 
-    const updates: Record<string, string | null> = {};
+    const updates: Record<string, string | boolean | null> = {};
     const nextTeam = parsed.data.team ?? existingTicket.team;
 
     if (isSuperAdminRole(role)) {
@@ -207,6 +207,35 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       updates.resolved_at = null;
     }
 
+    // Sharing is consented per resolution: the Telegram outbox trigger reads this flag only on the
+    // transition into `resolved`, so it is reset on every new resolution.
+    const isResolvingNow = effectiveStatus === 'resolved' && existingTicket.status !== 'resolved';
+    const effectiveTeam = (updates.team as TicketTeam | undefined) ?? existingTicket.team;
+    const effectiveSummary =
+      parsed.data.resolutionSummary !== undefined
+        ? parsed.data.resolutionSummary
+        : existingTicket.resolution_summary;
+
+    if (parsed.data.shareResolutionInTelegram) {
+      if (!isResolvingNow || effectiveTeam !== 'it') {
+        return NextResponse.json(
+          { error: 'A resolution summary can only be shared to Telegram when resolving an IT ticket' },
+          { status: 400 }
+        );
+      }
+
+      if (!effectiveSummary?.trim()) {
+        return NextResponse.json(
+          { error: 'Add a resolution summary before sharing it to Telegram' },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (isResolvingNow) {
+      updates.share_resolution_in_telegram = parsed.data.shareResolutionInTelegram === true;
+    }
+
     const { data, error } = await supabaseAdmin
       .from('tickets')
       .update(updates)
@@ -254,6 +283,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         team: ticket.team,
         status: ticket.status,
         assignedTo: ticket.assigned_to,
+        ...(isResolvingNow
+          ? { sharedResolutionInTelegram: updates.share_resolution_in_telegram === true }
+          : {}),
       },
     });
 

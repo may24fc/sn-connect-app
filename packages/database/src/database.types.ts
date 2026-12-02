@@ -10098,6 +10098,7 @@ export type Database = {
           priority: Database["public"]["Enums"]["ticket_priority"]
           resolution_summary: string | null
           resolved_at: string | null
+          share_resolution_in_telegram: boolean
           status: Database["public"]["Enums"]["ticket_status"]
           steps_to_reproduce: string | null
           submitted_by: string
@@ -10124,6 +10125,7 @@ export type Database = {
           priority?: Database["public"]["Enums"]["ticket_priority"]
           resolution_summary?: string | null
           resolved_at?: string | null
+          share_resolution_in_telegram?: boolean
           status?: Database["public"]["Enums"]["ticket_status"]
           steps_to_reproduce?: string | null
           submitted_by: string
@@ -10150,6 +10152,7 @@ export type Database = {
           priority?: Database["public"]["Enums"]["ticket_priority"]
           resolution_summary?: string | null
           resolved_at?: string | null
+          share_resolution_in_telegram?: boolean
           status?: Database["public"]["Enums"]["ticket_status"]
           steps_to_reproduce?: string | null
           submitted_by?: string
