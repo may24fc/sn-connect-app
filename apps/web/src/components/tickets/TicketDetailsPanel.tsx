@@ -110,19 +110,15 @@ export function TicketDetailsPanel({
                   <p className="font-medium text-foreground">{attachment.file_name}</p>
                   <p className="text-xs text-muted-foreground">Added {formatDate(attachment.created_at)}</p>
                 </div>
-                {attachment.signed_url ? (
-                  <a
-                    href={attachment.signed_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300"
-                  >
-                    View attachment
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                ) : (
-                  <span className="text-xs text-muted-foreground">Preview unavailable</span>
-                )}
+                <a
+                  href={attachment.view_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300"
+                >
+                  View attachment
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
               </div>
             ))}
           </div>

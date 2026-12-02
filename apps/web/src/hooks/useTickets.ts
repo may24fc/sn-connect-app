@@ -70,7 +70,7 @@ export interface TicketAttachmentRecord {
   file_size: number;
   mime_type: string;
   created_at: string;
-  signed_url: string | null;
+  view_url: string;
 }
 
 export interface TicketCommentRecord {

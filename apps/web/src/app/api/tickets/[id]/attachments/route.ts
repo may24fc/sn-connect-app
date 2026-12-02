@@ -3,10 +3,10 @@ import { logActivity } from '@/lib/audit';
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   canAccessTicket,
+  getTicketAttachmentViewUrl,
   getTicketAuthedContext,
   getTicketWriteErrorMessage,
-  type TicketAuthedContext,
-  type TicketAccessRow,
+  loadTicketAccess,
 } from '../../_lib';
 
 interface RouteContext {
@@ -36,24 +36,6 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 const MAX_SIZE = 10 * 1024 * 1024;
-
-async function loadTicketAccess(
-  ticketId: string,
-  auth: TicketAuthedContext
-): Promise<TicketAccessRow | null> {
-  const { data, error } = await auth.supabaseAdmin
-    .from('tickets')
-    .select('submitted_by, assigned_to, team')
-    .eq('id', ticketId)
-    .is('deleted_at', null)
-    .maybeSingle();
-
-  if (error || !data) {
-    return null;
-  }
-
-  return data as TicketAccessRow;
-}
 
 export async function GET(_: NextRequest, context: RouteContext) {
   try {
@@ -87,20 +69,13 @@ export async function GET(_: NextRequest, context: RouteContext) {
     }
 
     const attachments = (data || []) as Array<TicketAttachmentRow>;
-    const attachmentData = await Promise.all(
-      attachments.map(async (attachment) => {
-        const { data: signedData, error: signedError } = await supabaseAdmin.storage
-          .from('ticket-attachments')
-          .createSignedUrl(attachment.file_path, 60 * 10);
 
-        return {
-          ...attachment,
-          signed_url: signedError ? null : signedData?.signedUrl ?? null,
-        };
-      })
-    );
-
-    return NextResponse.json({ data: attachmentData });
+    return NextResponse.json({
+      data: attachments.map((attachment) => ({
+        ...attachment,
+        view_url: getTicketAttachmentViewUrl(id, attachment.id),
+      })),
+    });
   } catch (error) {
     console.error('Unexpected error in GET /api/tickets/[id]/attachments:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
@@ -194,12 +169,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
     });
 
     const attachment = data as TicketAttachmentRow;
-    const { data: signedData } = await supabaseAdmin.storage
-      .from('ticket-attachments')
-      .createSignedUrl(attachment.file_path, 60 * 10);
 
     return NextResponse.json(
-      { data: { ...attachment, signed_url: signedData?.signedUrl ?? null } },
+      { data: { ...attachment, view_url: getTicketAttachmentViewUrl(id, attachment.id) } },
       { status: 201 }
     );
   } catch (error) {

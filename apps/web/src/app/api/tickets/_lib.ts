@@ -32,6 +32,29 @@ export interface TicketAuthedContext {
   isItHandler: boolean;
 }
 
+export async function loadTicketAccess(
+  ticketId: string,
+  auth: TicketAuthedContext
+): Promise<TicketAccessRow | null> {
+  const { data, error } = await auth.supabaseAdmin
+    .from('tickets')
+    .select('submitted_by, assigned_to, team')
+    .eq('id', ticketId)
+    .is('deleted_at', null)
+    .maybeSingle();
+
+  if (error || !data) {
+    return null;
+  }
+
+  return data as TicketAccessRow;
+}
+
+/** Stable, access-checked link that redirects to a freshly signed Storage URL on every open. */
+export function getTicketAttachmentViewUrl(ticketId: string, attachmentId: string): string {
+  return `/api/tickets/${ticketId}/attachments/${attachmentId}`;
+}
+
 /** Name and contact for a ticket participant; names are null for accounts without an employee record. */
 interface EmployeeProfileRow {
   user_id: string;
