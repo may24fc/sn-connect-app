@@ -222,7 +222,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          # @supabase/supabase-js 2.108 needs Node 22+ (native WebSocket) to create clients.
+          node-version: '22'
           cache: 'pnpm'
 
       - name: Install dependencies
