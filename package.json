@@ -27,9 +27,15 @@
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
     "test:e2e": "playwright test",
+    "test:e2e:smoke": "playwright test --grep @smoke",
     "test:e2e:local": "playwright test --config playwright.local.config.ts",
     "test:e2e:local:ui": "playwright test --config playwright.local.config.ts --ui",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:integration": "playwright test --config playwright.integration.config.ts",
+    "test:rls": "vitest run --config vitest.rls.config.ts",
+    "e2e:seed": "node scripts/accounts/setup-sample-accounts.mjs",
+    "e2e:affected": "node scripts/e2e/affected-specs.mjs",
+    "e2e:hygiene": "node scripts/e2e/check-spec-hygiene.mjs",
     "typecheck": "pnpm -r typecheck",
     "clean": "pnpm -r clean && rimraf node_modules",
     "drive:watch": "node scripts/drive/register-drive-watch.mjs",
@@ -65,6 +71,7 @@
     "db:generate": "pnpm --filter @hr-portal/database generate"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@biomejs/biome": "^1.9.4",
     "@playwright/test": "^1.58.2",
     "@testing-library/jest-dom": "^6.6.3",

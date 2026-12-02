@@ -8,14 +8,14 @@
  * - admin@example.com → admin role (covers admin + hr functions)
  * - super-admin@example.com → super_admin role (covers cos + ceo + super_admin functions)
  *
- * All accounts use password: password
+ * All accounts use password: password. Local Supabase only: the script refuses any
+ * non-loopback Supabase URL (see scripts/e2e/local-supabase-env.mjs).
  *
  * Usage:
- *   node scripts/accounts/setup-sample-accounts.mjs
+ *   pnpm e2e:seed
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
+import { loadLocalSupabaseEnv } from '../e2e/local-supabase-env.mjs';
 
 const SAMPLE_ACCOUNTS = [
   {
@@ -64,40 +64,6 @@ const SAMPLE_ACCOUNTS = [
   },
 ];
 
-function parseEnvLine(line) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#')) return null;
-  const eqIndex = trimmed.indexOf('=');
-  if (eqIndex === -1) return null;
-  const key = trimmed.slice(0, eqIndex).trim();
-  let value = trimmed.slice(eqIndex + 1).trim();
-  if (
-    (value.startsWith('"') && value.endsWith('"')) ||
-    (value.startsWith("'") && value.endsWith("'"))
-  ) {
-    value = value.slice(1, -1);
-  }
-  return { key, value };
-}
-
-function loadEnvFile(filePath) {
-  if (!fs.existsSync(filePath)) return {};
-  const content = fs.readFileSync(filePath, 'utf8');
-  const env = {};
-  for (const line of content.split(/\r?\n/)) {
-    const parsed = parseEnvLine(line);
-    if (parsed) env[parsed.key] = parsed.value;
-  }
-  return env;
-}
-
-function getEnv() {
-  const cwd = process.cwd();
-  const envLocal = loadEnvFile(path.join(cwd, '.env.local'));
-  const envBase = loadEnvFile(path.join(cwd, '.env'));
-  return { ...process.env, ...envBase, ...envLocal };
-}
-
 async function fetchJson(url, options) {
   const response = await fetch(url, options);
   const text = await response.text();
@@ -121,13 +87,7 @@ async function main() {
   console.log('  • admin → admin + HR management access');
   console.log('  • super_admin → executive/COS/CEO access\n');
 
-  const env = getEnv();
-  const supabaseUrl = (env.NEXT_PUBLIC_SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/$/, '');
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env.local');
-  }
+  const { url: supabaseUrl, serviceRoleKey } = loadLocalSupabaseEnv();
 
   const adminHeaders = {
     apikey: serviceRoleKey,
@@ -162,7 +122,7 @@ async function main() {
             },
           }),
         });
-        console.log(`  ✅ Updated JWT metadata`);
+        console.log('  ✅ Updated JWT metadata');
       }
     } else {
       console.log('  ⚠️  auth.users: NOT FOUND - Creating...');
@@ -198,7 +158,7 @@ async function main() {
       console.log(`  ✅ public.users: EXISTS (current role: ${existingUser.role})`);
       if (existingUser.role !== account.role) {
         console.log(`  ⚠️  Role mismatch - updating to '${account.role}'...`);
-        const updateUrl = new URL(`/rest/v1/users`, supabaseUrl);
+        const updateUrl = new URL('/rest/v1/users', supabaseUrl);
         updateUrl.searchParams.set('id', `eq.${authUserId}`);
         await fetchJson(updateUrl.toString(), {
           method: 'PATCH',
@@ -267,7 +227,7 @@ async function main() {
           },
           body: JSON.stringify(employeeUpdates),
         });
-        console.log(`  ✅ Updated employee profile`);
+        console.log('  ✅ Updated employee profile');
       }
     } else {
       console.log('  ⚠️  public.employees: NOT FOUND - Creating...');
@@ -368,7 +328,7 @@ async function main() {
     console.log(`  ✅ ${account.email} is ready!`);
   }
 
-  console.log('\n' + '═'.repeat(70));
+  console.log(`\n${'═'.repeat(70)}`);
   console.log('✅ All sample accounts configured successfully!');
   console.log('═'.repeat(70));
   console.log('\n📝 Account Summary:\n');

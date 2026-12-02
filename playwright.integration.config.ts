@@ -1,0 +1,50 @@
+import { defineConfig, devices } from '@playwright/test';
+import type { E2EOptions } from './e2e/fixtures';
+
+/**
+ * Real-stack suite: Control Hub with real Supabase Auth against the LOCAL Supabase stack.
+ * No `page.route` stubs are allowed in `e2e/integration/`; requests reach API handlers,
+ * Zod validation, and RLS. Global setup aborts unless Supabase points at localhost and
+ * the sample accounts (`pnpm e2e:seed`) can sign in.
+ */
+const webPort = Number(process.env.PLAYWRIGHT_INTEGRATION_PORT ?? '3003');
+const baseURL = `http://localhost:${webPort}`;
+const isCI = !!process.env.CI;
+
+export default defineConfig<E2EOptions>({
+  testDir: './e2e/integration',
+  globalSetup: './e2e/integration/global-setup.ts',
+  fullyParallel: false,
+  workers: 1,
+  timeout: 120_000,
+  expect: { timeout: 15_000 },
+  forbidOnly: isCI,
+  retries: isCI ? 1 : 0,
+  reporter: isCI
+    ? [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-integration' }]]
+    : [['html', { open: 'never', outputFolder: 'playwright-report-integration' }]],
+  outputDir: 'test-results/integration',
+  use: {
+    baseURL,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    validationLayer: 'real-stack',
+  },
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+    },
+  ],
+  webServer: {
+    command: 'node scripts/playwright/start-playwright-web.js',
+    url: `${baseURL}/login`,
+    reuseExistingServer: !isCI,
+    timeout: 180_000,
+    env: {
+      PLAYWRIGHT_WEB_PORT: String(webPort),
+      PLAYWRIGHT_MOCK_AUTH: 'false',
+      NEXT_DIST_DIR: '.next-playwright-integration',
+    },
+  },
+});

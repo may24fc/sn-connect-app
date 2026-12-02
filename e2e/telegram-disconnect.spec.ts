@@ -61,7 +61,7 @@ async function mockTelegramPreferences(page: Parameters<typeof test>[0]['page'])
   return { isDisconnected: () => disconnected };
 }
 
-test('employee confirms Telegram disconnect and can connect another identity', async ({
+test('employee confirms Telegram disconnect and can connect another identity @smoke', async ({
   page,
 }, testInfo) => {
   const consoleErrors: Array<string> = [];

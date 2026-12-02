@@ -76,7 +76,7 @@ async function loginAsSuperAdmin(page: Page) {
   await page.waitForFunction(() => window.location.pathname !== '/login', { timeout: 15000 });
 }
 
-test('Ad Spend manual entry has LinkedIn and TikTok tabs matching Meta and Google', async ({
+test('Ad Spend manual entry has LinkedIn and TikTok tabs matching Meta and Google @smoke', async ({
   page,
 }, testInfo) => {
   const year = new Date().getFullYear();

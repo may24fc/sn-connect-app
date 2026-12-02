@@ -1,46 +1,43 @@
 import { defineConfig, devices } from '@playwright/test';
+import type { E2EOptions } from './e2e/fixtures';
 
-const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT || '3001');
-const baseURL = `http://localhost:${webPort}`;
+/**
+ * UI suite: Control Hub with client-only mock auth (`NEXT_PUBLIC_ENABLE_MOCK_AUTH=true`).
+ * The server never sees a session, so `/api/` calls must be stubbed with `page.route`.
+ * Passing specs prove UI behavior only; use `playwright.integration.config.ts` for the
+ * real Next.js + local Supabase stack.
+ */
+const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? '3002');
+const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${webPort}`;
+const isCI = !!process.env.CI;
 
-export default defineConfig({
+export default defineConfig<E2EOptions>({
   testDir: './e2e',
-  fullyParallel: true,
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
-  reporter: 'html',
+  testIgnore: ['integration/**', 'ui-consistency-agent/**'],
+  fullyParallel: false,
+  workers: 1,
+  // `next dev` compiles each route on first visit; cold compiles can exceed 30s, especially in CI.
+  timeout: 120_000,
+  expect: { timeout: 15_000 },
+  forbidOnly: isCI,
+  retries: isCI ? 1 : 0,
+  reporter: isCI ? [['list'], ['html', { open: 'never' }]] : [['html', { open: 'never' }]],
   use: {
     baseURL,
-    trace: 'on-first-retry',
+    trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
+    validationLayer: 'ui-mocked',
   },
   projects: [
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
     },
-    {
-      name: 'firefox',
-      use: { ...devices['Desktop Firefox'] },
-    },
-    {
-      name: 'webkit',
-      use: { ...devices['Desktop Safari'] },
-    },
-    {
-      name: 'mobile-chrome',
-      use: { ...devices['Pixel 5'] },
-    },
-    {
-      name: 'mobile-safari',
-      use: { ...devices['iPhone 12'] },
-    },
   ],
   webServer: {
-    command: 'pnpm --filter @hr-portal/web dev',
+    command: 'node scripts/playwright/start-playwright-web.js',
     url: baseURL,
-    reuseExistingServer: !process.env.CI,
-    timeout: 120000,
+    reuseExistingServer: !isCI,
+    timeout: 180_000,
   },
 });

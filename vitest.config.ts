@@ -8,7 +8,7 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     include: ['**/*.{test,spec}.{ts,tsx}'],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/playwright/**'],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/playwright/**', 'tests/rls/**'],
     setupFiles: ['./tests/setup.ts'],
     coverage: {
       provider: 'v8',
