@@ -46,6 +46,7 @@
     "accounts:temp:list": "node scripts/accounts/delete-temp-access-account.mjs --list",
     "check:leadership-accounts": "node scripts/accounts/check-leadership-accounts.mjs",
     "check:production-cleanliness": "node scripts/production/check-production-cleanliness.mjs",
+    "verify:prod": "node scripts/production/verify-prod-readonly.mjs",
     "reports:backfill-total-spend": "node scripts/backfill/backfill-marketing-total-spend.mjs",
     "reports:backfill-total-spend:apply": "node scripts/backfill/backfill-marketing-total-spend.mjs --apply",
     "invoices:backfill-php-amounts": "node scripts/backfill/backfill-invoice-php-amounts.mjs",

@@ -102,6 +102,10 @@ Measured numbers are required when the task's goal is to improve latency, load t
 - Do not describe a change as faster without numbers. If measurement is impossible, record why and the exact command to run later; the task stays `Deferred` or `Blocked`, not `Done`.
 - Measure against local services only, unless the user explicitly requests production measurement.
 
+## Production Verification
+
+When asked whether a change is live or works in production, use the `verify-production` skill (`.github/skills/verify-production/SKILL.md`) and `pnpm verify:prod`. Checks must be harmless and read-only. `deploy`, `live <sha>`, and unauthenticated `probe` checks are always allowed. Database reads (`count`/`select`) require explicit user approval in the session. Never write to production to verify a change. Report each claim as verified in production, deployed but verified locally, or unverified.
+
 ## Existing UI Components
 
 Before any UI change, read the installed `reuse-existing-ui` skill (`$CODEX_HOME/skills/reuse-existing-ui/SKILL.md`, or `~/.codex/skills/reuse-existing-ui/SKILL.md` when `CODEX_HOME` is unset). Inspect `packages/ui/src/index.ts`, relevant shared components, and comparable screens. Reuse existing controls and patterns where they fit instead of rebuilding them with raw HTML and ad hoc classes. Apply this to new screens and edits of existing screens.
