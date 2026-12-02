@@ -205,7 +205,8 @@ jobs:
   #   - real-stack specs (e2e/integration) with real auth, API routes, and RLS
   e2e:
     name: E2E and RLS
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest (26.04) is not supported by the repo's Playwright version.
+    runs-on: ubuntu-24.04
     needs: [quality]
     timeout-minutes: 45
 
