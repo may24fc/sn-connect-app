@@ -18,11 +18,31 @@
 
 ## Testing
 
-- [ ] Unit tests pass (`pnpm test`)
-- [ ] E2E tests pass (`pnpm test:e2e`)
+- [ ] Unit tests pass (`pnpm exec vitest run`)
 - [ ] Type checking passes (`pnpm typecheck`)
-- [ ] Linting passes (`pnpm lint`)
+- [ ] Linting passes on changed files (`pnpm exec biome ci --changed --since=origin/main`)
+- [ ] Affected validation identified (`pnpm e2e:affected`)
+- [ ] UI specs pass with mock auth (`pnpm test:e2e:smoke` and affected specs) — UI-only evidence
+- [ ] Real-stack specs pass (`pnpm test:e2e:integration`) — required for API, auth, or database changes
+- [ ] RLS tests pass (`pnpm test:rls`) — required for migrations or policy changes
 - [ ] Manual testing completed
+
+## Validation
+
+<!--
+Required. One row per command actually run, with its exact result (for example "3 passed",
+"1 failed", "2 skipped"). A skipped test is not a pass. Mark each browser check as
+`ui-mocked` (mock auth + page.route stubs) or `real-stack` (real auth + local Supabase).
+State what was NOT run and why.
+-->
+
+| Command | Layer | Result |
+| --- | --- | --- |
+|  |  |  |
+
+Not run (and why):
+
+Playwright report / trace: <!-- link the CI artifact or attach screenshots from test-results/ -->
 
 ## Related Issues
 
@@ -39,5 +59,5 @@
 - [ ] Comments added for complex logic
 - [ ] Documentation updated (if needed)
 - [ ] No breaking changes (or documented)
-- [ ] RLS policies reviewed (if database changes)
+- [ ] RLS policies reviewed and covered by `tests/rls` (if database changes)
 - [ ] Audit logging added (if sensitive operations)
