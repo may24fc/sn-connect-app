@@ -17,6 +17,7 @@ import { useDirectory, useDirectoryExport } from '@/hooks/useDirectory';
 import type { DirectoryEntry, DirectoryFilters, DirectoryResponse } from '@/hooks/useDirectory';
 import { useCreateDivision, useDivisions } from '@/hooks/useDivisions';
 import { useEmployee } from '@/hooks/useEmployees';
+import { getErrorMessage } from '@/lib/api-error';
 import { PREFERRED_NAME_MAX_LENGTH, buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Avatar,
@@ -742,8 +743,12 @@ export default function AdminDirectoryPage(): ReactNode {
     try {
       await exportCsv();
       addToast({ title: 'Export complete', variant: 'success' });
-    } catch {
-      addToast({ title: 'Failed to export CSV', variant: 'error' });
+    } catch (error) {
+      addToast({
+        title: 'Failed to export CSV',
+        description: getErrorMessage(error, 'Please try again.'),
+        variant: 'error',
+      });
     } finally {
       setExporting(false);
     }
@@ -754,8 +759,12 @@ export default function AdminDirectoryPage(): ReactNode {
     try {
       await exportExcel();
       addToast({ title: 'Export complete', variant: 'success' });
-    } catch {
-      addToast({ title: 'Failed to export Excel', variant: 'error' });
+    } catch (error) {
+      addToast({
+        title: 'Failed to export Excel',
+        description: getErrorMessage(error, 'Please try again.'),
+        variant: 'error',
+      });
     } finally {
       setExporting(false);
     }

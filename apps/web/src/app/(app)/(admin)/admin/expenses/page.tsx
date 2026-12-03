@@ -14,6 +14,8 @@ import { useDepartments } from '@/hooks/useDepartments';
 import { useDeleteExpense, useExpenses, useLeadershipDecision } from '@/hooks/useExpenses';
 import { useAuth } from '@/contexts/AuthContext';
 import { useExpensesAccess } from '@/hooks/useExpensesAccess';
+import { getErrorMessage } from '@/lib/api-error';
+import { downloadFromApi } from '@/lib/download';
 import { formatFinanceDate } from '@/lib/format';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -209,8 +211,16 @@ export default function AdminExpensesDashboard() {
     return `/api/expenses/export?${params.toString()}`;
   };
 
-  const handleExport = (format: 'csv' | 'xlsx') => {
-    window.open(buildExportUrl(format), '_blank');
+  const handleExport = async (format: 'csv' | 'xlsx') => {
+    try {
+      await downloadFromApi(buildExportUrl(format), `expense-ledger.${format}`);
+    } catch (error) {
+      addToast({
+        title: 'Export failed',
+        description: getErrorMessage(error, 'Could not export the expense ledger.'),
+        variant: 'error',
+      });
+    }
   };
 
   const handleDecision = (id: string, action: 'approve' | 'reject') => {
@@ -363,7 +373,17 @@ export default function AdminExpensesDashboard() {
                     Filtered records (XLSX)
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => downloadMonthlyExpenseReport('pdf')}>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      void downloadMonthlyExpenseReport('pdf').catch((error: unknown) =>
+                        addToast({
+                          title: 'Report download failed',
+                          description: getErrorMessage(error, 'Please try again.'),
+                          variant: 'error',
+                        })
+                      )
+                    }
+                  >
                     <FileSpreadsheet className="mr-2 h-4 w-4" />
                     Monthly report (PDF)
                   </DropdownMenuItem>

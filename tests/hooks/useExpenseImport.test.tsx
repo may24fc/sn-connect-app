@@ -9,6 +9,9 @@ import { renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { downloadFromApi } = vi.hoisted(() => ({ downloadFromApi: vi.fn() }));
+vi.mock('@/lib/download', () => ({ downloadFromApi }));
+
 global.fetch = vi.fn();
 
 function createWrapper(queryClient: QueryClient) {
@@ -142,41 +145,39 @@ describe('useImportExpenses', () => {
 describe('download helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    downloadFromApi.mockResolvedValue(undefined);
   });
 
-  it('opens the template endpoint for the requested format', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  it('downloads the template for the requested format', async () => {
+    await downloadExpenseImportTemplate('csv');
 
-    downloadExpenseImportTemplate('csv');
-
-    expect(open).toHaveBeenCalledWith(
+    expect(downloadFromApi).toHaveBeenCalledWith(
       '/api/expenses/template?format=csv',
-      '_blank',
-      'noopener,noreferrer'
+      'expense-import-template.csv'
     );
   });
 
-  it('opens the monthly report without a month for the current period', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  it('downloads the monthly report without a month for the current period', async () => {
+    await downloadMonthlyExpenseReport('pdf');
 
-    downloadMonthlyExpenseReport('pdf');
-
-    expect(open).toHaveBeenCalledWith(
+    expect(downloadFromApi).toHaveBeenCalledWith(
       '/api/expenses/reports/monthly?format=pdf',
-      '_blank',
-      'noopener,noreferrer'
+      'expense-monthly-report.pdf'
     );
   });
 
-  it('includes the month when one is requested', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  it('includes the month when one is requested', async () => {
+    await downloadMonthlyExpenseReport('pdf', '2026-08');
 
-    downloadMonthlyExpenseReport('pdf', '2026-08');
-
-    expect(open).toHaveBeenCalledWith(
+    expect(downloadFromApi).toHaveBeenCalledWith(
       '/api/expenses/reports/monthly?format=pdf&month=2026-08',
-      '_blank',
-      'noopener,noreferrer'
+      'expense-monthly-report.pdf'
     );
+  });
+
+  it('rejects so callers can show the API error', async () => {
+    downloadFromApi.mockRejectedValue(new Error('Rate limit exceeded'));
+
+    await expect(downloadMonthlyExpenseReport('pdf')).rejects.toThrow('Rate limit exceeded');
   });
 });
