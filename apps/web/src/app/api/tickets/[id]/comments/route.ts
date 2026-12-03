@@ -1,9 +1,8 @@
+import { internalErrorResponse } from '@/lib/api/responses';
+import { HttpError, withRoute } from '@/lib/api/route';
 import { logActivity } from '@/lib/audit';
-import {
-  createNotification,
-  getUserDisplayName,
-} from '@/lib/notifications/create-notification';
-import { type NextRequest, NextResponse } from 'next/server';
+import { createNotification, getUserDisplayName } from '@/lib/notifications/create-notification';
+import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   canAccessTicket,
@@ -11,13 +10,13 @@ import {
   getEmployeeProfilesByUserId,
   getUserAvatarsByUserId,
   getTicketAuthedContext,
+  TICKET_COMMENT_COLUMNS,
   type TicketAuthedContext,
   type TicketAccessRow,
 } from '../../_lib';
 
-interface RouteContext {
-  params: Promise<{ id: string }>;
-}
+const ticketParams = z.object({ id: z.string().uuid() });
+const ticketNotFound = { status: 404, error: 'Ticket not found' };
 
 interface TicketCommentRow {
   id: string;
@@ -54,34 +53,37 @@ async function loadTicket(
   return data as TicketParticipantRow;
 }
 
-export async function GET(_: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { user, role, isItHandler, supabaseAdmin } = auth.context;
-    const ticket = await loadTicket(id, auth.context);
+export const GET = withRoute(
+  {
+    name: 'GET /api/tickets/[id]/comments',
+    auth: getTicketAuthedContext,
+    params: ticketParams,
+    invalidParams: ticketNotFound,
+  },
+  async ({ auth, params: { id } }) => {
+    const { user, role, isItHandler, supabaseAdmin } = auth;
+    const ticket = await loadTicket(id, auth);
 
     if (!ticket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
 
     if (!canAccessTicket(ticket, user.id, role, isItHandler)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     const { data, error } = await supabaseAdmin
       .from('ticket_comments')
-      .select('*')
+      .select(TICKET_COMMENT_COLUMNS)
       .eq('ticket_id', id)
       .order('created_at', { ascending: true });
 
     if (error) {
-      return NextResponse.json({ error: 'Failed to fetch ticket replies' }, { status: 500 });
+      return internalErrorResponse(
+        'GET /api/tickets/[id]/comments',
+        error,
+        'Failed to fetch ticket replies'
+      );
     }
 
     const comments = (data || []) as Array<TicketCommentRow>;
@@ -98,40 +100,27 @@ export async function GET(_: NextRequest, context: RouteContext) {
         user_avatar_url: avatarsByUserId.get(comment.user_id) ?? null,
       })),
     });
-  } catch (error) {
-    console.error('Unexpected error in GET /api/tickets/[id]/comments:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);
 
-export async function POST(request: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { user, role, isItHandler, supabaseAdmin } = auth.context;
-    const ticket = await loadTicket(id, auth.context);
+export const POST = withRoute(
+  {
+    name: 'POST /api/tickets/[id]/comments',
+    auth: getTicketAuthedContext,
+    params: ticketParams,
+    invalidParams: ticketNotFound,
+    body: createCommentSchema,
+  },
+  async ({ auth, params: { id }, body }) => {
+    const { user, role, isItHandler, supabaseAdmin } = auth;
+    const ticket = await loadTicket(id, auth);
 
     if (!ticket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
 
     if (!canAccessTicket(ticket, user.id, role, isItHandler)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-    }
-
-    const body = await request.json();
-    const parsed = createCommentSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: 'Invalid request body', details: parsed.error.flatten() },
-        { status: 400 }
-      );
+      throw new HttpError(403, 'Forbidden');
     }
 
     const { data, error } = await supabaseAdmin
@@ -139,18 +128,24 @@ export async function POST(request: NextRequest, context: RouteContext) {
       .insert({
         ticket_id: id,
         user_id: user.id,
-        content: parsed.data.content,
+        content: body.content,
       })
-      .select('*')
+      .select(TICKET_COMMENT_COLUMNS)
       .single();
 
     if (error || !data) {
-      return NextResponse.json({ error: 'Failed to create ticket reply' }, { status: 500 });
+      return internalErrorResponse(
+        'POST /api/tickets/[id]/comments',
+        error,
+        'Failed to create ticket reply'
+      );
     }
 
     const actorName = await getUserDisplayName(user.id);
     const recipients = Array.from(
-      new Set([ticket.submitted_by, ticket.assigned_to].filter((value): value is string => Boolean(value)))
+      new Set(
+        [ticket.submitted_by, ticket.assigned_to].filter((value): value is string => Boolean(value))
+      )
     ).filter((recipientId) => recipientId !== user.id);
 
     for (const recipientId of recipients) {
@@ -159,7 +154,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
         type: 'system',
         title: 'New ticket reply',
         message: `${actorName} replied on "${ticket.title}"`,
-        link: recipientId === ticket.submitted_by ? '/tickets' : ticket.team === 'hr' ? '/admin/tickets' : '/tickets',
+        link:
+          recipientId === ticket.submitted_by
+            ? '/tickets'
+            : ticket.team === 'hr'
+              ? '/admin/tickets'
+              : '/tickets',
         metadata: { ticketId: ticket.id, commentId: data.id },
       });
     }
@@ -188,8 +188,5 @@ export async function POST(request: NextRequest, context: RouteContext) {
       },
       { status: 201 }
     );
-  } catch (error) {
-    console.error('Unexpected error in POST /api/tickets/[id]/comments:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);

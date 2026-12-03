@@ -1,10 +1,7 @@
-import { type NextRequest, NextResponse } from 'next/server';
+import { HttpError, withRoute } from '@/lib/api/route';
+import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { canAccessTicket, getTicketAuthedContext, loadTicketAccess } from '../../../_lib';
-
-interface RouteContext {
-  params: Promise<{ id: string; attachmentId: string }>;
-}
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -18,26 +15,21 @@ const SIGNED_URL_TTL_SECONDS = 60;
  * URL, so links in an open dialog or a reopened tab never point at an expired
  * Storage token.
  */
-export async function GET(_: NextRequest, context: RouteContext) {
-  try {
-    const parsed = paramsSchema.safeParse(await context.params);
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Attachment not found' }, { status: 404 });
-    }
-    const { id, attachmentId } = parsed.data;
-
-    const auth = await getTicketAuthedContext();
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { user, role, isItHandler, supabaseAdmin } = auth.context;
-    const ticket = await loadTicketAccess(id, auth.context);
+export const GET = withRoute(
+  {
+    name: 'GET /api/tickets/[id]/attachments/[attachmentId]',
+    auth: getTicketAuthedContext,
+    params: paramsSchema,
+    invalidParams: { status: 404, error: 'Attachment not found' },
+  },
+  async ({ auth, params: { id, attachmentId } }) => {
+    const { user, role, isItHandler, supabaseAdmin } = auth;
+    const ticket = await loadTicketAccess(id, auth);
     if (!ticket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
     if (!canAccessTicket(ticket, user.id, role, isItHandler)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     const { data: attachment, error } = await supabaseAdmin
@@ -48,7 +40,7 @@ export async function GET(_: NextRequest, context: RouteContext) {
       .maybeSingle();
 
     if (error || !attachment) {
-      return NextResponse.json({ error: 'Attachment not found' }, { status: 404 });
+      throw new HttpError(404, 'Attachment not found');
     }
 
     const { data: signedData, error: signedError } = await supabaseAdmin.storage
@@ -56,14 +48,11 @@ export async function GET(_: NextRequest, context: RouteContext) {
       .createSignedUrl(attachment.file_path, SIGNED_URL_TTL_SECONDS);
 
     if (signedError || !signedData?.signedUrl) {
-      return NextResponse.json({ error: 'Attachment is unavailable' }, { status: 502 });
+      throw new HttpError(502, 'Attachment is unavailable');
     }
 
     const response = NextResponse.redirect(signedData.signedUrl, 302);
     response.headers.set('Cache-Control', 'private, no-store');
     return response;
-  } catch (error) {
-    console.error('Unexpected error in GET /api/tickets/[id]/attachments/[attachmentId]:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);
