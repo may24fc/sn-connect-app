@@ -31,7 +31,6 @@ export default defineConfig({
       '@': path.resolve(__dirname, './apps/web/src'),
       '@hr-portal/ui': path.resolve(__dirname, './packages/ui/src'),
       '@hr-portal/database': path.resolve(__dirname, './packages/database/src'),
-      '@hr-portal/auth': path.resolve(__dirname, './packages/auth/src'),
       '@hr-portal/ai': path.resolve(__dirname, './packages/ai/src'),
     },
   },

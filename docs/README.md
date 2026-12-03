@@ -78,7 +78,8 @@ This hub maps each application and audience to its documentation entry point.
 | `@hr-portal/ui` | [packages/ui/README.md](../packages/ui/README.md) |
 | `@hr-portal/ai` | [packages/ai/README.md](../packages/ai/README.md) |
 | `@hr-portal/config` | [packages/config/README.md](../packages/config/README.md) |
-| `@hr-portal/auth` | [packages/auth/README.md](../packages/auth/README.md) |
+
+Authentication uses Supabase Auth directly (`apps/web/src/lib/supabase`, `apps/web/src/lib/auth`); the empty `@hr-portal/auth` package was removed on 2026-12-02.
 
 ---
 

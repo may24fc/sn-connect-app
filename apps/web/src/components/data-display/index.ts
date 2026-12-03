@@ -1,17 +1,3 @@
-// DataTable exports
-export {
-  DataTable,
-  DataTableSkeleton,
-  DataTableColumnHeader,
-  DataTablePagination,
-} from './DataTable';
-export type {
-  DataTableProps,
-  DataTableColumnHeaderProps,
-  DataTablePaginationProps,
-  DataTableSkeletonProps,
-} from './DataTable';
-
 // BentoGrid exports
 export {
   BentoGrid,

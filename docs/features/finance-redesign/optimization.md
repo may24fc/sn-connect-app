@@ -7,7 +7,7 @@ The 2026-10-07 and 2026-10-12 Finance migrations are applied to local and produc
 ## Relevant Code Map
 
 - [Expense pages](../../../apps/web/src/app/(app)/(admin)/admin/expenses/page.tsx), [expense API](../../../apps/web/src/app/api/expenses/route.ts), [expense schema](../../../apps/web/src/lib/schemas/expense.schema.ts)
-- [AI spending](../../../apps/web/src/app/(app)/(employee)/ai-spending/page.tsx), [invoice approval](../../../apps/web/src/app/api/invoices/[id]/approve/route.ts), [Wise execution](../../../apps/web/src/app/actions/execute-payroll.ts)
+- [AI spending](../../../apps/web/src/app/(app)/(employee)/ai-spending/page.tsx), [invoice approval](../../../apps/web/src/app/api/invoices/[id]/approve/route.ts), [Wise client](../../../apps/web/src/lib/wise/client.ts)
 - [Expense report](../../../apps/web/src/lib/expenses/monthly-report.ts), [ad spend](../../../apps/web/src/app/(app)/(admin)/admin/marketing/ad-spend/page.tsx), [forecast](../../../apps/web/src/lib/revenue-forecast.ts)
 - [Expense report tests](../../../tests/lib/expenses-monthly-report.test.ts), [expense verification tests](../../../tests/api/expenses-verify-route.test.ts)
 - [Finance routes](../../../apps/web/src/app/(app)/finance/page.tsx), [Wise result import](../../../apps/web/src/app/api/finance/wise-batches/[id]/results/route.ts), [Finance migration](../../../supabase/migrations/20261007000003_finance_redesign_foundation.sql), [local SQL checks](../../../tests/sql/finance-redesign-local.sql), [populated AI reconciliation fixture](../../../tests/sql/finance-ai-reconciliation-local.sql)

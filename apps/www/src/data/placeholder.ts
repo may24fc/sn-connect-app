@@ -139,25 +139,6 @@ export const BUSINESS_UNITS: BusinessUnit[] = [
   },
 ];
 
-export const CEO_MESSAGE = {
-  name: 'Antonio S. Navarro',
-  title: 'Chief Executive Officer',
-  initials: 'ASN',
-  message: `At SN International Group Pty. Ltd., we believe outsourcing works best when it feels intentional, accountable, and deeply integrated with the way a client already operates.
-
-We do not treat support as a commodity. We build service roles around real workflows, communication rhythms, and performance expectations so founders and teams get support that is dependable from day one.
-
-Our commitment is simple: thoughtful matching, disciplined operations, and a standard of service that protects both trust and momentum as your business grows.
-
-Thank you for considering SN as part of your next growth phase.`,
-};
-
-export const MISSION =
-  'To help growing businesses scale with dependable remote support built on clear process, careful matching, and consistent service quality.';
-
-export const VISION =
-  'To be the trusted operating partner behind high-performing remote support teams for founders, operators, and modern service businesses.';
-
 export interface NewsItem {
   text: string;
   category: string;
@@ -284,9 +265,6 @@ export const NAV_LINKS = [
   { href: '/team', label: 'Meet the Team' },
   { href: '/contact', label: 'Contact' },
 ] as const;
-
-export const GOOGLE_MAPS_EMBED_URL =
-  'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3861.5!2d121.0508!3d14.5547!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x0%3A0x0!2sBonifacio+Global+City!5e0!3m2!1sen!2sph!4v1709000000000';
 
 export interface JobPosting {
   id: string;

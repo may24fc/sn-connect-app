@@ -32,12 +32,6 @@
       "@hr-portal/database/*": [
         "../../packages/database/src/*"
       ],
-      "@hr-portal/auth": [
-        "../../packages/auth/src"
-      ],
-      "@hr-portal/auth/*": [
-        "../../packages/auth/src/*"
-      ],
       "@hr-portal/ai": [
         "../../packages/ai/src"
       ],

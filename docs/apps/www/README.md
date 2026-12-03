@@ -87,7 +87,7 @@ See [hidden-sections-2026-03-30.md](hidden-sections-2026-03-30.md) for the full 
 | `apps/www/src/app/layout.tsx` | Root layout with metadata |
 | `apps/www/src/data/placeholder.ts` | Placeholder data (to be replaced) |
 | `apps/www/src/components/layout/` | Header, Footer, AnnouncementBanner |
-| `apps/www/src/components/home/` | Hero, BusinessCards, Testimonials, SocialProofStrip |
+| `apps/www/src/components/home/rebrand/` | Home page (`RebrandHome`): navbar, intro, what we do, integrated platform, company, footer |
 | `apps/www/src/app/api/businesses/` | Business unit API |
 | `apps/www/src/app/api/jobs/` | Jobs listing API |
 | `apps/www/src/app/sitemap.ts` | Dynamic sitemap |

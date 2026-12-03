@@ -9,6 +9,8 @@ dist/
 .next-perf/
 .next-playwright-*/
 .next-milestone-*/
+# Any other custom NEXT_DIST_DIR build directory (e.g. per-session dev servers)
+.next-*/
 scratch/
 out/
 build/
@@ -84,3 +86,6 @@ lpt1
 /playwright/.cache/
 /playwright/.auth/
 .env.example
+
+# Stray Graphify output when run from apps/ (the canonical graph is the root graphify-out/)
+apps/graphify-out/

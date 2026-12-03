@@ -284,8 +284,8 @@ Radix-based building blocks. All support `className` override via `cn()` utility
 | Component | Description |
 |-----------|-------------|
 | `BentoGrid` | Bento-box grid layout for dashboard cards |
-| `DataTable` | TanStack Table wrapper with sorting, filtering, pagination |
 | `EmptyState` | Empty state with icon, title, description, action |
+| `ServerPagination` | Pagination bar for server-paginated lists |
 | `StatCard` | Metric stat card with icon, value, trend |
 
 ### Feedback (4)
@@ -294,10 +294,10 @@ Radix-based building blocks. All support `className` override via `cn()` utility
 |-----------|-------------|
 | `ComingSoonDialog` | "Coming soon" placeholder dialog for unimplemented features |
 | `EmptyState` | Page-level empty state display |
-| `SkeletonCard` | Card-shaped loading skeleton |
-| `SkeletonTable` | Table-shaped loading skeleton |
+| `ErrorBoundary` | React error boundary with fallback UI |
+| `QueryStateScreen` | Loading, error, and empty states for TanStack Query results |
 
-### Tickets (6)
+### Tickets (5)
 
 > Location: `apps/web/src/components/tickets/`
 
@@ -306,7 +306,6 @@ Radix-based building blocks. All support `className` override via `cn()` utility
 | `TicketListTable` | TanStack Table for listing tickets with sorting and filters |
 | `TicketWorkDialog` | Dialog for working on / resolving a ticket |
 | `TicketAssignmentDialog` | Dialog for assigning tickets to handlers |
-| `ManageTicketHandlersDialog` | Admin dialog for managing ticket handler roster |
 | `SuperAdminTicketsPanel` | Super Admin ticket triage and management panel |
 | `ticket-badges` | Priority and status badge components for tickets |
 

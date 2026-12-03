@@ -217,10 +217,10 @@ const { data, unreadCount } = await fetch(
 Notifications are typically created by other API routes or Edge Functions, not directly by users:
 
 ```typescript
-import { createNotification } from '@/lib/notifications/create';
+import { createNotification } from '@/lib/notifications/create-notification';
 
-await createNotification(supabase, {
-  user_id: targetUserId,
+await createNotification({
+  userId: targetUserId,
   type: 'task_assigned',
   title: 'New task assigned',
   message: `You have been assigned to "${taskTitle}"`,
