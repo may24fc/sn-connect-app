@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -78,7 +79,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return authorized.response;
     }
 
-    const body = (await request.json()) as { featured_department?: unknown };
+    const body = (await request.json().catch(() => null)) as { featured_department?: unknown } | null;
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const featuredDepartmentRaw = body.featured_department;
 
     if (featuredDepartmentRaw !== null && featuredDepartmentRaw !== undefined && typeof featuredDepartmentRaw !== 'string') {

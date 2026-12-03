@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
     const { supabase, user, error } = await getAuthedSupabase();
     if (error || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
     const description = typeof body?.description === 'string' ? body.description : null;
     const color = typeof body?.color === 'string' ? body.color : null;

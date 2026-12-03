@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter, quotePostgrestValue } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import { uhpClientCreateSchema } from '@/lib/schemas/uhp.schema';
 import {
@@ -88,8 +89,7 @@ export async function GET(request: NextRequest) {
     .order('updated_at', { ascending: false })
     .limit(500);
   if (search) {
-    const safe = search.replaceAll(',', ' ');
-    query = query.or(`name.ilike.%${safe}%,email.ilike.%${safe}%,phone.ilike.%${safe}%`);
+    query = query.or(buildIlikeAnyFilter(['name', 'email', 'phone'], search));
   }
   if (UHP_CLIENT_STATUS_VALUES.includes(status as (typeof UHP_CLIENT_STATUS_VALUES)[number])) {
     query = query.eq('status', status);
@@ -113,10 +113,12 @@ export async function GET(request: NextRequest) {
     if (range) query = query.gte('we_form_at', range.from).lte('we_form_at', range.to);
   }
   if (range && !isOutreachResult(outreachResult)) {
+    const from = quotePostgrestValue(range.from);
+    const to = quotePostgrestValue(range.to);
     query = query.or(
-      `and(replied.eq.true,replied_at.gte.${range.from},replied_at.lte.${range.to}),` +
-        `and(interest_state.eq.declined,interest_state_at.gte.${range.from},interest_state_at.lte.${range.to}),` +
-        `and(we_form.eq.true,we_form_at.gte.${range.from},we_form_at.lte.${range.to})`
+      `and(replied.eq.true,replied_at.gte.${from},replied_at.lte.${to}),` +
+        `and(interest_state.eq.declined,interest_state_at.gte.${from},interest_state_at.lte.${to}),` +
+        `and(we_form.eq.true,we_form_at.gte.${from},we_form_at.lte.${to})`
     );
   }
 

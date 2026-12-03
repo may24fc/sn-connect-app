@@ -18,7 +18,9 @@ export async function POST(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasOrnamentPlacementSchema.safeParse(await request.json());
+    const parsed = christmasOrnamentPlacementSchema.safeParse(
+      await request.json().catch(() => null)
+    );
     if (!parsed.success)
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },
@@ -76,7 +78,7 @@ export async function PATCH(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasOrnamentMoveSchema.safeParse(await request.json());
+    const parsed = christmasOrnamentMoveSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success)
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },

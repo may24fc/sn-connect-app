@@ -3,6 +3,7 @@ import {
   notifySuperAdminsAboutSubmittedReport,
 } from '@/app/api/reports/_notifications';
 import { parseReportsPagination } from '@/app/api/reports/_pagination';
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import {
@@ -90,7 +91,7 @@ export async function GET(request: NextRequest) {
     query = applyArchivedScope(query, archivedScope);
 
     if (search) {
-      query = query.or(`report_type.ilike.%${search}%,notes.ilike.%${search}%,review_notes.ilike.%${search}%`);
+      query = query.or(buildIlikeAnyFilter(['report_type', 'notes', 'review_notes'], search));
     }
 
     if (status) {
@@ -248,7 +249,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = reportCreateSchema.safeParse(body);
 
     if (!parsed.success) {

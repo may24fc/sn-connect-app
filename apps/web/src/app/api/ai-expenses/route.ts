@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
 
     const { supabase, userId } = auth;
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = aiExpenseCreateSchema.safeParse(body);
 
     if (!parsed.success) {

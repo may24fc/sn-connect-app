@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { loadDirectoryPeople } from '@/lib/people/directory-people';
@@ -32,7 +33,8 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
     .is('deleted_at', null)
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse('GET /api/projects/[id]', error, 'Failed to load project');
   if (!project) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   const { data: contributorRows } = await supabaseAdmin
@@ -59,7 +61,7 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
     .eq('source_project_id', id);
 
   if (pointsError) {
-    return NextResponse.json({ error: pointsError.message }, { status: 500 });
+    return internalErrorResponse('GET /api/projects/[id]', pointsError, 'Failed to load project');
   }
 
   const earnedPoints = (pointEvents ?? []).reduce(
@@ -199,7 +201,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     .select('*')
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse('PATCH /api/projects/[id]', error, 'Failed to update project');
 
   logActivity(supabase, {
     userId: user.id,
@@ -228,7 +231,8 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .update({ deleted_at: new Date().toISOString() })
     .eq('id', id);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse('DELETE /api/projects/[id]', error, 'Failed to delete project');
 
   logActivity(supabase, {
     userId: user.id,

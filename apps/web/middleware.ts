@@ -198,7 +198,9 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
 
   // When mock auth is enabled, skip all server-side session checks.
   // The client-side AuthContext handles auth via localStorage in this mode.
-  const enableMockAuth = process.env.NEXT_PUBLIC_ENABLE_MOCK_AUTH === 'true';
+  // Never honoured in production builds, matching the AuthContext and (app) layout gates.
+  const enableMockAuth =
+    process.env.NEXT_PUBLIC_ENABLE_MOCK_AUTH === 'true' && process.env.NODE_ENV !== 'production';
   if (enableMockAuth) {
     return NextResponse.next();
   }

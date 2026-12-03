@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase, isResourceAdmin } from '../../_lib';
 
@@ -45,7 +46,10 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     const isAdmin = isResourceAdmin(role);
     if (!isAdmin && existing.created_by !== user.id) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const updatePayload: Record<string, any> = { updated_at: new Date().toISOString() };
     if (typeof body?.name === 'string') updatePayload.name = body.name;
     if (typeof body?.description === 'string') updatePayload.description = body.description;

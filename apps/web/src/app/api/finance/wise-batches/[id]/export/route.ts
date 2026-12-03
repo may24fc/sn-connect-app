@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { getFinanceContext } from '@/lib/finance/auth';
 import { parseCsv, writeCsv } from '@/lib/finance/csv';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -7,6 +8,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!context.ok) return NextResponse.json({ error: context.error }, { status: context.status });
   if (!context.capabilities.isLeadership)
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const limited = await enforceRateLimit(RATE_LIMITS.exports, context.user.id);
+  if (limited) return limited;
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id))
     return NextResponse.json({ error: 'Invalid batch ID' }, { status: 400 });

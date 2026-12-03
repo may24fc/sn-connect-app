@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { logActivity } from '@/lib/audit';
 import { parsePagination } from '@/lib/api/pagination';
@@ -68,7 +69,10 @@ export async function GET(request: NextRequest) {
     // Apply filters
     if (search) {
       query = query.or(
-        `first_name.ilike.%${search}%,last_name.ilike.%${search}%,preferred_name.ilike.%${search}%,employee_number.ilike.%${search}%`
+        buildIlikeAnyFilter(
+          ['first_name', 'last_name', 'preferred_name', 'employee_number'],
+          search
+        )
       );
     }
 

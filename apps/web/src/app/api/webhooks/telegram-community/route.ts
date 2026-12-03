@@ -28,7 +28,10 @@ export async function POST(request: Request) {
   }
 
   try {
-    const update = (await request.json()) as TelegramCommunityUpdate;
+    const update = (await request.json().catch(() => null)) as TelegramCommunityUpdate | null;
+    if (!update) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     await handleTelegramCommunityUpdate(update);
     return NextResponse.json({ ok: true });
   } catch (error) {

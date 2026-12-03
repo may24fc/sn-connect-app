@@ -17,7 +17,9 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const parsed = bingoWeeklyRecordingUpdateSchema.safeParse(await request.json());
+    const parsed = bingoWeeklyRecordingUpdateSchema.safeParse(
+      await request.json().catch(() => null)
+    );
 
     if (!parsed.success) {
       return NextResponse.json(

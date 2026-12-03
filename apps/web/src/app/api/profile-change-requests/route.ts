@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { sendPortalNotificationEmail } from '@/lib/email';
 import {
   createNotificationsForUsers,
@@ -110,7 +111,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const { employee_id, changes } = body as {
       employee_id: string;
       changes: Record<string, { old: string | null; new: string | null }>;

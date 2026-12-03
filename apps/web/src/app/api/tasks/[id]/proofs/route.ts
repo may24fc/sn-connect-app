@@ -105,7 +105,7 @@ export async function POST(
 
     const { supabase, user } = auth.context;
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = proofCreateSchema.safeParse(body);
 
     if (!parsed.success) {

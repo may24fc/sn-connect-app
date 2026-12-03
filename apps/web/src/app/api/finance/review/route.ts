@@ -1,3 +1,4 @@
+import { rpcErrorResponse } from '@/lib/api/responses';
 import { canReviewFinance, getFinanceContext } from '@/lib/finance/auth';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -35,7 +36,12 @@ export async function POST(request: NextRequest) {
   const { data, error } = await (context.admin as any).rpc('decide_finance_expense', {
     entry_id: parsed.data.expenseId, actor_id: context.user.id, outcome: parsed.data.outcome,
   });
-  if (error) return NextResponse.json({ error: error.message }, { status: 409 });
-  if (!data) return NextResponse.json({ error: 'This entry is no longer pending, or its submitter cannot approve it' }, { status: 409 });
+  if (error)
+    return rpcErrorResponse('POST /api/finance/review', error, 'Failed to record the decision');
+  if (!data)
+    return NextResponse.json(
+      { error: 'This entry is no longer pending, or its submitter cannot approve it' },
+      { status: 409 }
+    );
   return NextResponse.json({ data: { approved: parsed.data.outcome === 'approved' } });
 }

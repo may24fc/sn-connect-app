@@ -114,7 +114,7 @@ export async function GET(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireRecognitionUser(true);
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const parsed = updateSchema.safeParse(await request.json());
+  const parsed = updateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success)
     return NextResponse.json(
       { error: 'Invalid recognition update', details: parsed.error.flatten() },

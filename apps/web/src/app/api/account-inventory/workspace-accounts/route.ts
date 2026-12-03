@@ -116,7 +116,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: authorization.error }, { status: authorization.status });
   }
 
-  const parsed = inviteSchema.safeParse(await request.json());
+  const parsed = inviteSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: 'Invalid workspace invitation', details: parsed.error.flatten() },
@@ -220,7 +220,7 @@ export async function PUT(request: NextRequest) {
   if ('error' in authorization) {
     return NextResponse.json({ error: authorization.error }, { status: authorization.status });
   }
-  const parsed = updateSchema.safeParse(await request.json());
+  const parsed = updateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid workspace access update' }, { status: 400 });
   }
@@ -271,7 +271,9 @@ export async function DELETE(request: NextRequest) {
   if ('error' in authorization) {
     return NextResponse.json({ error: authorization.error }, { status: authorization.status });
   }
-  const parsed = z.object({ userId: z.string().uuid() }).safeParse(await request.json());
+  const parsed = z
+    .object({ userId: z.string().uuid() })
+    .safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid account' }, { status: 400 });
   const admin = createSupabaseAdminClient();
   const revokedAt = new Date().toISOString();

@@ -26,7 +26,7 @@ export async function PATCH(
 
     const { id } = await params;
     const { supabaseAdmin, user } = auth.context;
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = techInquiryUpdateSchema.safeParse(body);
 
     if (!parsed.success) {

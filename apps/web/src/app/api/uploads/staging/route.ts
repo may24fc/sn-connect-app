@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import {
   UPLOAD_STAGING_BUCKET,
   UPLOAD_STAGING_MAX_FILES,
@@ -41,7 +42,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const parsed = stagingRequestSchema.safeParse(await request.json());
+    const limited = await enforceRateLimit(RATE_LIMITS.uploads, user.id);
+    if (limited) return limited;
+
+    const parsed = stagingRequestSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       const tooLarge = parsed.error.issues.some(
         (issue) => issue.code === 'too_big' && issue.path.includes('size')

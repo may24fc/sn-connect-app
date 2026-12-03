@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { announcementFiltersSchema } from '@/lib/schemas/announcement.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase } from '../_lib';
@@ -37,7 +38,7 @@ export async function GET(request: NextRequest) {
       .order('published_at', { ascending: false });
 
     if (filters.search) {
-      query = query.or(`title.ilike.%${filters.search}%,content.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'content'], filters.search));
     }
 
     if (filters.category) {

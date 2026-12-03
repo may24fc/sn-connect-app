@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { NextResponse } from 'next/server';
 import { getProjectAuthedContext, isProjectAdmin } from '@/app/api/projects/_lib';
 import { normalizePersonName } from '@/lib/people/directory-people';
@@ -47,7 +48,11 @@ export async function GET() {
     .neq('status', 'terminated')
     .not('user_id', 'is', null);
   if (internsErr) {
-    return NextResponse.json({ error: internsErr.message }, { status: 500 });
+    return internalErrorResponse(
+      'GET /api/admin/projects/overview',
+      internsErr,
+      'Failed to load projects overview'
+    );
   }
 
   const internIds = (interns ?? [])
@@ -79,14 +84,26 @@ export async function GET() {
   ]);
 
   if (projectsErr) {
-    return NextResponse.json({ error: projectsErr.message }, { status: 500 });
+    return internalErrorResponse(
+      'GET /api/admin/projects/overview',
+      projectsErr,
+      'Failed to load projects overview'
+    );
   }
 
   if (gamificationErr) {
-    return NextResponse.json({ error: gamificationErr.message }, { status: 500 });
+    return internalErrorResponse(
+      'GET /api/admin/projects/overview',
+      gamificationErr,
+      'Failed to load projects overview'
+    );
   }
   if (membershipsErr) {
-    return NextResponse.json({ error: membershipsErr.message }, { status: 500 });
+    return internalErrorResponse(
+      'GET /api/admin/projects/overview',
+      membershipsErr,
+      'Failed to load projects overview'
+    );
   }
 
   const coLedProjectIds = [...new Set((leadMemberships ?? []).map((row) => row.project_id))];
@@ -100,7 +117,11 @@ export async function GET() {
       .in('id', coLedProjectIds)
       .is('deleted_at', null);
     if (coLedProjectsErr) {
-      return NextResponse.json({ error: coLedProjectsErr.message }, { status: 500 });
+      return internalErrorResponse(
+        'GET /api/admin/projects/overview',
+        coLedProjectsErr,
+        'Failed to load projects overview'
+      );
     }
     for (const project of coLedProjects ?? []) projectsById.set(project.id, project);
   }

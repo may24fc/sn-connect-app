@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { type NextRequest, NextResponse } from 'next/server';
 import { applicationFiltersSchema } from '@/lib/schemas/job.schema';
 import { getAuthedSupabase, hasAtsAccess, resolveReviewerIdentities } from '../jobs/_lib';
@@ -78,7 +79,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (filters.search) {
-      query = query.or(`full_name.ilike.%${filters.search}%,email.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['full_name', 'email'], filters.search));
     }
     if (filters.status) query = query.eq('status', filters.status);
     if (filters.jobPostingId) query = query.eq('job_posting_id', filters.jobPostingId);
@@ -108,9 +109,7 @@ export async function GET(request: NextRequest) {
         .is('deleted_at', null);
 
       if (filters.search) {
-        countQuery = countQuery.or(
-          `full_name.ilike.%${filters.search}%,email.ilike.%${filters.search}%`
-        );
+        countQuery = countQuery.or(buildIlikeAnyFilter(['full_name', 'email'], filters.search));
       }
       if (filters.jobPostingId) countQuery = countQuery.eq('job_posting_id', filters.jobPostingId);
       if (filters.minScore != null) countQuery = countQuery.gte('ai_match_score', filters.minScore);

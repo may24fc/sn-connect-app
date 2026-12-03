@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
 import { getAuthCallbackUrl } from '@/lib/auth/redirect-config';
 import { getReviewSponsorContext } from '@/lib/review-access';
@@ -14,8 +15,10 @@ const inviteSchema = z.object({
 export async function POST(request: NextRequest) {
   const sponsor = await getReviewSponsorContext();
   if (!sponsor.userId) return NextResponse.json({ error: sponsor.error }, { status: 403 });
+  const limited = await enforceRateLimit(RATE_LIMITS.invitations, sponsor.userId);
+  if (limited) return limited;
 
-  const parsed = inviteSchema.safeParse(await request.json());
+  const parsed = inviteSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid invitation' }, { status: 400 });
 
   const admin = createSupabaseAdminClient();

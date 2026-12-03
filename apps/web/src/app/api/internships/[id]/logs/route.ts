@@ -94,17 +94,24 @@ async function parseDailyLogRequest(
     const payload = formData.get('payload');
 
     if (typeof payload !== 'string') {
-      throw new Error('Missing payload');
+      return { body: null, files: [] };
+    }
+
+    let body: unknown = null;
+    try {
+      body = JSON.parse(payload);
+    } catch {
+      // Malformed payload: the route's schema check answers 400.
     }
 
     return {
-      body: JSON.parse(payload),
+      body,
       files: formData.getAll('files').filter((file): file is File => file instanceof File),
     };
   }
 
   return {
-    body: await request.json(),
+    body: await request.json().catch(() => null),
     files: [],
   };
 }

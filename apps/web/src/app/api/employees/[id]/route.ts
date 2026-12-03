@@ -113,7 +113,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     // Parse request body
-    const rawBody = await request.json();
+    const rawBody = await request.json().catch(() => null);
     const parsedBody = employeePatchSchema.safeParse(rawBody);
 
     if (!parsedBody.success) {

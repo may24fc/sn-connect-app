@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { type NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
@@ -97,6 +98,9 @@ export async function POST(request: NextRequest) {
     if (!hasAtsAccess(role, hasAtsGrant)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.bulkImports, user.id);
+    if (limited) return limited;
 
     const formData = await resolveStagedFormData(await request.formData());
     const jobPostingId = formData.get('job_posting_id') as string | null;

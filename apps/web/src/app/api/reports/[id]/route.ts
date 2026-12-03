@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { logActivity } from '@/lib/audit';
 import {
@@ -127,7 +128,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const hasMarketingContext = body.marketingContext !== undefined;
 
     const hasReportFields =

@@ -100,7 +100,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Cannot modify your own account' }, { status: 400 });
     }
 
-    const parsedBody = patchUserSchema.safeParse(await request.json());
+    const parsedBody = patchUserSchema.safeParse(await request.json().catch(() => null));
     if (!parsedBody.success) {
       return NextResponse.json(
         { error: 'Validation failed', details: parsedBody.error.flatten() },

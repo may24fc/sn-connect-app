@@ -133,7 +133,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { supabaseAdmin, user } = auth.context;
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = sfoLeadCreateSchema.safeParse(body);
 
     if (!parsed.success) {

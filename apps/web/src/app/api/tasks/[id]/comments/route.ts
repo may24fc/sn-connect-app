@@ -92,7 +92,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const { supabase, supabaseAdmin, user } = auth.context;
     const task = access.task;
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = taskCommentSchema.safeParse(body);
 
     if (!parsed.success) {

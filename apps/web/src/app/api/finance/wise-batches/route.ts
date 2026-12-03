@@ -1,3 +1,4 @@
+import { rpcErrorResponse } from '@/lib/api/responses';
 import { canReviewFinance, getFinanceContext } from '@/lib/finance/auth';
 import { completeFinanceRows } from '@/lib/finance/report-pack';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -139,6 +140,11 @@ export async function POST(request: NextRequest) {
     invoice_ids: parsed.data.invoiceIds,
     actor_id: context.user.id,
   });
-  if (error) return NextResponse.json({ error: error.message }, { status: 409 });
+  if (error)
+    return rpcErrorResponse(
+      'POST /api/finance/wise-batches',
+      error,
+      'Failed to create the Wise batch'
+    );
   return NextResponse.json({ data: { id: data } }, { status: 201 });
 }

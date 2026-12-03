@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { escapeCsvValue } from '@/lib/csv';
@@ -99,6 +100,9 @@ export async function GET(request: NextRequest) {
     if (!hasAccess) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.exports, user.id);
+    if (limited) return limited;
 
     const searchParams = request.nextUrl.searchParams;
     const format = searchParams.get('format') || 'csv';

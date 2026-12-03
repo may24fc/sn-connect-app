@@ -182,7 +182,7 @@ export async function PUT(request: NextRequest) {
       return target.error;
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsedBody = updateTemplateSchema.safeParse(body);
 
     if (!parsedBody.success) {

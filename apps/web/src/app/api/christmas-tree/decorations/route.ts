@@ -19,7 +19,9 @@ export async function POST(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasDecorationEnableSchema.safeParse(await request.json());
+    const parsed = christmasDecorationEnableSchema.safeParse(
+      await request.json().catch(() => null)
+    );
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },
@@ -50,7 +52,9 @@ export async function DELETE(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasDecorationRemoveSchema.safeParse(await request.json());
+    const parsed = christmasDecorationRemoveSchema.safeParse(
+      await request.json().catch(() => null)
+    );
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid decoration', details: parsed.error.flatten() },
@@ -80,7 +84,7 @@ export async function PATCH(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasStrandSaveSchema.safeParse(await request.json());
+    const parsed = christmasStrandSaveSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid strand position', details: parsed.error.flatten() },

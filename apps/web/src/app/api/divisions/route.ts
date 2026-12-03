@@ -1,6 +1,13 @@
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import type { DivisionInsert } from '@hr-portal/database';
 import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const createDivisionSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Division name is required').max(150),
+    description: z.string().trim().max(2000).nullable().optional(),
+  })
+  .strict();
 
 export async function GET(request: NextRequest) {
   try {
@@ -84,16 +91,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body: DivisionInsert = await request.json();
-
-    if (!body.name) {
-      return NextResponse.json({ error: 'Division name is required' }, { status: 400 });
+    const parsed = createDivisionSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: parsed.error.issues[0]?.message ?? 'Invalid division',
+          details: parsed.error.flatten(),
+        },
+        { status: 400 }
+      );
     }
 
     const { data, error } = await supabase
       .from('divisions')
       .insert({
-        ...body,
+        ...parsed.data,
         created_by: user.id,
       })
       .select()

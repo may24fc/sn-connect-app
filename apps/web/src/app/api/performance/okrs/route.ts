@@ -266,7 +266,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createOKRSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -330,7 +330,7 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = updateOKRSchema.safeParse(body);
 
     if (!parsed.success) {

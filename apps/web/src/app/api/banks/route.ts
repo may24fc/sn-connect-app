@@ -1,3 +1,4 @@
+import { quotePostgrestValue } from '@/lib/api/postgrest-filter';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -23,7 +24,9 @@ export async function GET(request: NextRequest) {
 
     if (countryCode) {
       // Include banks matching the country code AND global banks
-      query = query.or(`country_code.eq.${countryCode},country_code.eq.GLOBAL`);
+      query = query.or(
+        `country_code.eq.${quotePostgrestValue(countryCode)},country_code.eq.GLOBAL`
+      );
     }
 
     const { data, error } = await query;

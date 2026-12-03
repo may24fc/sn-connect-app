@@ -1,3 +1,4 @@
+import { RATE_LIMITS, consumeRateLimit } from '@/lib/api/rate-limit';
 import OpenAI from 'openai';
 import { NextResponse } from 'next/server';
 import {
@@ -333,8 +334,12 @@ export async function GET() {
     return NextResponse.json({ data: [], liveSync });
   }
 
-  const aiSuggestions = await generateSuggestionsWithAI(candidates);
   const fallbackSuggestions = buildFallbackSuggestions(candidates);
+  // Over budget: serve the non-AI suggestions rather than an error, since this loads with the chat panel.
+  const aiAllowed = candidateResult.user
+    ? (await consumeRateLimit(RATE_LIMITS.aiSuggestions, candidateResult.user.id)).allowed
+    : false;
+  const aiSuggestions = aiAllowed ? await generateSuggestionsWithAI(candidates) : null;
   const data = dedupeSuggestions(aiSuggestions ?? [], fallbackSuggestions);
 
   return NextResponse.json({ data, liveSync });

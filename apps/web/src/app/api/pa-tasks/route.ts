@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import {
   paTaskCreateSchema,
@@ -133,7 +134,7 @@ export async function GET(request: NextRequest) {
     query = query.order('id', { ascending: true });
 
     if (filters.search) {
-      query = query.or(`title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
     }
     if (filters.statusId) {
       query = query.eq('status_id', filters.statusId);
@@ -310,7 +311,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const parsed = paTaskCreateSchema.safeParse(await request.json());
+    const parsed = paTaskCreateSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },

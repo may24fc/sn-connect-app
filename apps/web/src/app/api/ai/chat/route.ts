@@ -1,4 +1,5 @@
 import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { chatMessageSchema } from '@/lib/schemas/ai.schema';
 import type { LangWatchSpanRAGContext } from 'langwatch/observability';
 import { getLangWatchTracer } from 'langwatch/observability';
@@ -282,7 +283,7 @@ export async function POST(request: NextRequest) {
     const allowedAccessLevels = getAllowedKnowledgeAccessLevels(role);
     const isAdminRole = allowedAccessLevels.includes('admin');
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = chatMessageSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -295,6 +296,9 @@ export async function POST(request: NextRequest) {
     if (!OPENAI_API_KEY) {
       return NextResponse.json({ error: 'AI service is not configured' }, { status: 503 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.aiChat, user.id);
+    if (limited) return limited;
 
     // Extract the latest user message
     const { message, messages: historyMessages, conversationId, includeSourceCitations } = parsed.data;

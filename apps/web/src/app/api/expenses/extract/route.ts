@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { logActivity } from '@/lib/audit';
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
@@ -319,6 +320,9 @@ export async function POST(request: NextRequest) {
     if (!capabilities.canLogPayment) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.aiDocumentExtraction, user.id);
+    if (limited) return limited;
 
     const formData = await resolveStagedFormData(await request.formData());
     const { file, businessJustification } = parseExpenseUploadFormData(formData);

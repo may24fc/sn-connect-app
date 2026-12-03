@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import {
   createNotificationsForUsers,
   getUserDisplayName,
@@ -75,6 +76,9 @@ export async function POST(_: NextRequest, context: RouteContext): Promise<NextR
     if (!isAnnouncementAdmin(role)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.outboundMessages, user.id);
+    if (limited) return limited;
 
     // Fetch the announcement
     const { data: announcement, error: announcementError } = await supabase

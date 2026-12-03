@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { resourceSearchSchema } from '@/lib/schemas/resource.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase } from '../_lib';
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
       .is('deleted_at', null)
       .or(`published_at.is.null,published_at.lte.${new Date().toISOString()}`)
       .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
-      .or(`title.ilike.%${query}%,description.ilike.%${query}%`)
+      .or(buildIlikeAnyFilter(['title', 'description'], query))
       .order('view_count', { ascending: false })
       .limit(limit);
 

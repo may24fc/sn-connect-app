@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { calendarPeriodBounds } from '@/lib/metrics-period';
 import { normalizePersonName } from '@/lib/people/directory-people';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
@@ -52,7 +53,7 @@ export async function GET(request: Request) {
 
     const { data: users, error: usersErr } = await usersQuery;
     if (usersErr) {
-      return NextResponse.json({ error: usersErr.message }, { status: 500 });
+      return internalErrorResponse('GET /api/leaderboard', usersErr, 'Failed to load leaderboard');
     }
 
     const userIds = (users ?? [])
@@ -71,7 +72,7 @@ export async function GET(request: Request) {
       .in('user_id', userIds);
 
     if (gamErr) {
-      return NextResponse.json({ error: gamErr.message }, { status: 500 });
+      return internalErrorResponse('GET /api/leaderboard', gamErr, 'Failed to load leaderboard');
     }
 
     const gamMap = new Map<
@@ -106,7 +107,11 @@ export async function GET(request: Request) {
         .gte('created_at', since);
 
       if (eventsErr) {
-        return NextResponse.json({ error: eventsErr.message }, { status: 500 });
+        return internalErrorResponse(
+          'GET /api/leaderboard',
+          eventsErr,
+          'Failed to load leaderboard'
+        );
       }
 
       for (const e of events ?? []) {

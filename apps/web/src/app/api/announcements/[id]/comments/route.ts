@@ -184,7 +184,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createCommentSchema.safeParse(body);
 
     if (!parsed.success) {

@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { expandEmployeeEquivalentRoles } from '@/lib/roles';
 import { escapeCsvValue } from '@/lib/csv';
@@ -38,6 +39,9 @@ export async function GET(request: NextRequest) {
     if (!role || !ADMIN_ROLES.includes(role)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.exports, user.id);
+    if (limited) return limited;
 
     const { searchParams } = new URL(request.url);
     const format = searchParams.get('format') || 'csv';

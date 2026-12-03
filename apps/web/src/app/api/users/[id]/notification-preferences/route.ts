@@ -81,7 +81,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return authorized.response;
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const preferenceUpdate = normalizeNotificationPreferencesUpdate(body);
 
     if (!preferenceUpdate) {

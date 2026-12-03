@@ -6,6 +6,10 @@ vi.mock('@/lib/finance/auth', () => ({
   canReviewFinance: (capabilities: { isLeadership: boolean; isAccounting: boolean }) =>
     capabilities.isLeadership || capabilities.isAccounting,
 }));
+vi.mock('@/lib/api/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/rate-limit')>()),
+  enforceRateLimit: vi.fn(async () => null),
+}));
 
 import { GET } from '@/app/api/finance/expenses/export/route';
 import { getFinanceContext } from '@/lib/finance/auth';
@@ -30,6 +34,7 @@ describe('Finance expense CSV export', () => {
     }
     vi.mocked(getFinanceContext).mockResolvedValue({
       ok: true,
+      user: { id: 'finance-user' },
       capabilities: { isLeadership: true, isAccounting: false },
       admin: { from: vi.fn(() => query) },
     } as never);

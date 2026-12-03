@@ -167,6 +167,7 @@ describe('Finance Wise batch eligibility and template export', () => {
     rpc.mockResolvedValue({
       data: null,
       error: {
+        code: 'P0001',
         message:
           'Invoices must be approved, unpaid, unbatched, have verified Wise recipients, and share one source currency',
       },

@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { getProjectAuthedContext, userCanAccessProject } from '../../../_lib';
@@ -26,7 +27,12 @@ export async function POST(_request: NextRequest, { params }: RouteParams) {
     .is('deleted_at', null)
     .maybeSingle();
 
-  if (fetchErr) return NextResponse.json({ error: fetchErr.message }, { status: 500 });
+  if (fetchErr)
+    return internalErrorResponse(
+      'POST /api/projects/milestones/[id]/submit',
+      fetchErr,
+      'Failed to submit milestone'
+    );
   if (!milestone) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   if (!(await userCanAccessProject(supabaseAdmin, milestone.project_id, user.id, role))) {
@@ -42,7 +48,11 @@ export async function POST(_request: NextRequest, { params }: RouteParams) {
     .select('status')
     .eq('milestone_id', id);
   if (checklistError) {
-    return NextResponse.json({ error: checklistError.message }, { status: 500 });
+    return internalErrorResponse(
+      'POST /api/projects/milestones/[id]/submit',
+      checklistError,
+      'Failed to submit milestone'
+    );
   }
 
   // The milestone card measures its checklist directly. Task rollups are a separate
@@ -73,7 +83,12 @@ export async function POST(_request: NextRequest, { params }: RouteParams) {
     .select('*')
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'POST /api/projects/milestones/[id]/submit',
+      error,
+      'Failed to submit milestone'
+    );
   if (!data) return NextResponse.json({ error: 'Already completed' }, { status: 409 });
 
   logActivity(supabase, {

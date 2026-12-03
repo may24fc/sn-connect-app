@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -60,7 +61,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     .order('earned_at', { ascending: false });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return internalErrorResponse('GET /api/users/[id]/badges', error, 'Failed to load badges');
   }
 
   return NextResponse.json({ data: data ?? [] });

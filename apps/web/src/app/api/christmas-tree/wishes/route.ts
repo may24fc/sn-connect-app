@@ -16,7 +16,7 @@ export async function PUT(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasWishUpsertSchema.safeParse(await request.json());
+    const parsed = christmasWishUpsertSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success)
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },
@@ -48,7 +48,7 @@ export async function DELETE(request: NextRequest) {
   try {
     const { user, role } = await getChristmasTreeAuth();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const parsed = christmasWishDeleteSchema.safeParse(await request.json());
+    const parsed = christmasWishDeleteSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success)
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },

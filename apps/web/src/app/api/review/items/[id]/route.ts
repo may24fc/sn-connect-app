@@ -16,7 +16,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   const review = await getActiveReviewContext();
   if (!review.context) return NextResponse.json({ error: review.error }, { status: 403 });
 
-  const parsed = updateItemSchema.safeParse(await request.json());
+  const parsed = updateItemSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid update' }, { status: 400 });
 
   const { id } = await params;

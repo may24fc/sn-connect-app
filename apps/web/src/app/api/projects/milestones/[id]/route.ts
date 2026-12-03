@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { milestoneUpdateSchema } from '@/lib/schemas/project.schema';
@@ -123,7 +124,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     .select('*')
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'PATCH /api/projects/milestones/[id]',
+      error,
+      'Failed to update milestone'
+    );
 
   logActivity(supabase, {
     userId: user.id,
@@ -155,7 +161,11 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .is('deleted_at', null);
 
   if (descendantsError) {
-    return NextResponse.json({ error: descendantsError.message }, { status: 500 });
+    return internalErrorResponse(
+      'DELETE /api/projects/milestones/[id]',
+      descendantsError,
+      'Failed to delete milestone'
+    );
   }
 
   const milestoneIds = (descendants ?? []).map((row) => row.id).filter(Boolean);
@@ -169,7 +179,11 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .in('milestone_id', milestoneIds);
 
   if (checklistError) {
-    return NextResponse.json({ error: checklistError.message }, { status: 500 });
+    return internalErrorResponse(
+      'DELETE /api/projects/milestones/[id]',
+      checklistError,
+      'Failed to delete milestone'
+    );
   }
 
   const { error } = await supabaseAdmin
@@ -177,7 +191,12 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .update({ deleted_at: new Date().toISOString() })
     .in('id', milestoneIds);
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'DELETE /api/projects/milestones/[id]',
+      error,
+      'Failed to delete milestone'
+    );
 
   logActivity(supabase, {
     userId: user.id,
@@ -194,11 +213,19 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     ]);
 
   if (progressError) {
-    return NextResponse.json({ error: progressError.message }, { status: 500 });
+    return internalErrorResponse(
+      'DELETE /api/projects/milestones/[id]',
+      progressError,
+      'Failed to delete milestone'
+    );
   }
 
   if (healthError) {
-    return NextResponse.json({ error: healthError.message }, { status: 500 });
+    return internalErrorResponse(
+      'DELETE /api/projects/milestones/[id]',
+      healthError,
+      'Failed to delete milestone'
+    );
   }
 
   const { error: projectRefreshError } = await supabaseAdmin
@@ -210,7 +237,11 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .eq('id', milestone.projectId);
 
   if (projectRefreshError) {
-    return NextResponse.json({ error: projectRefreshError.message }, { status: 500 });
+    return internalErrorResponse(
+      'DELETE /api/projects/milestones/[id]',
+      projectRefreshError,
+      'Failed to delete milestone'
+    );
   }
 
   return NextResponse.json({ ok: true });

@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { ensureDefaultCampaignForPlatform, ensureDefaultMarketingPlatforms, getMarketingAuthedContext } from '@/app/api/marketing/_lib';
 import { csvObjects } from '@/lib/finance/csv';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -18,6 +19,8 @@ const rowSchema = z.object({
 export async function POST(request: NextRequest) {
   const auth = await getMarketingAuthedContext();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const limited = await enforceRateLimit(RATE_LIMITS.bulkImports, auth.user.id);
+  if (limited) return limited;
   const csv = await request.text();
   if (csv.length > 2_000_000) return NextResponse.json({ error: 'CSV is too large' }, { status: 413 });
   let rows: Array<Record<string, string>>;

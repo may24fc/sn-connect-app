@@ -53,7 +53,7 @@ export async function GET() {
 export async function POST(request: Request) {
   const auth = await requireRecognitionUser();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const parsed = nominationSchema.safeParse(await request.json());
+  const parsed = nominationSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success || parsed.data.workPeriodEnd < parsed.data.workPeriodStart)
     return NextResponse.json(
       { error: 'Invalid nomination', details: parsed.success ? undefined : parsed.error.flatten() },

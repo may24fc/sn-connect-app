@@ -7,7 +7,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const parsed = z
     .object({ status: z.enum(['approved', 'rejected']) })
-    .safeParse(await request.json());
+    .safeParse(await request.json().catch(() => null));
   if (!parsed.success)
     return NextResponse.json({ error: 'Invalid nomination decision' }, { status: 400 });
   const { id } = await params;

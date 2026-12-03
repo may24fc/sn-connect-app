@@ -1,8 +1,39 @@
 import { parsePagination } from '@/lib/api/pagination';
 import { logActivity } from '@/lib/audit';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import type { DocumentInsert } from '@hr-portal/database';
 import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const DOCUMENT_TYPES = [
+  'contract',
+  'id',
+  'certificate',
+  'performance_review',
+  'resume',
+  'medical_record',
+  'tax_document',
+  'nda',
+  'handbook_acknowledgment',
+  'other',
+] as const;
+
+/** Metadata for a file already uploaded under `employee-documents/<employee_id>/...`. */
+const createDocumentSchema = z
+  .object({
+    employee_id: z.string().uuid(),
+    document_type: z.enum(DOCUMENT_TYPES),
+    file_name: z.string().trim().min(1).max(255),
+    file_path: z.string().trim().min(1).max(1024),
+    file_size: z.number().int().nonnegative().nullable().optional(),
+    mime_type: z.string().trim().max(255).nullable().optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      input.file_path.startsWith(`${input.employee_id}/`) && !input.file_path.includes('..'),
+    { message: "file_path must be inside the employee's folder", path: ['file_path'] }
+  );
 
 /**
  * GET /api/documents
@@ -101,14 +132,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Parse request body
-    const body: DocumentInsert = await request.json();
+    const parsed = createDocumentSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Invalid request body', details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
 
-    // Insert document
+    // Insert document (RLS limits employee_id to the caller's own record unless admin)
     const { data, error } = await supabase
       .from('documents')
       .insert({
-        ...body,
+        ...parsed.data,
         uploaded_by: user.id,
         created_by: user.id,
       })
@@ -125,7 +161,7 @@ export async function POST(request: NextRequest) {
       action: 'create_document',
       tableName: 'documents',
       recordId: data.id,
-      metadata: { employeeId: body.employee_id, documentType: body.document_type },
+      metadata: { employeeId: parsed.data.employee_id, documentType: parsed.data.document_type },
     });
 
     return NextResponse.json({ data }, { status: 201 });

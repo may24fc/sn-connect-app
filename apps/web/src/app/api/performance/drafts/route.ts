@@ -66,7 +66,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = upsertPerformanceEvaluationDraftSchema.safeParse(body);
 
     if (!parsed.success) {

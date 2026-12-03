@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import type { FivePercentReflectionRecord } from '@/components/performance/fivePercentReflectionDetailConfig';
@@ -64,6 +65,8 @@ export async function GET(request: NextRequest) {
   try {
     const { submission, response } = await loadOwnSubmission(request, 'GET');
     if (response) return response;
+    const limited = await enforceRateLimit(RATE_LIMITS.exports, submission.user_id);
+    if (limited) return limited;
 
     const pdfBuffer = await renderFivePercentReflectionPdf(submission);
 

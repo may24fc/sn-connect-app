@@ -96,7 +96,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: 'Internship not found' }, { status: 404 });
     }
 
-    const parsedBody = internshipActionSchema.safeParse(await request.json());
+    const parsedBody = internshipActionSchema.safeParse(await request.json().catch(() => null));
     if (!parsedBody.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsedBody.error.flatten() },
