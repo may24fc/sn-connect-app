@@ -10,6 +10,24 @@ Apply anything here manually, and only against the environment it targets.
 | --- | --- |
 | `01_sample_data.sql` | Demo HR records for local development |
 | `02_corporate_website.sql` | Corporate site sample content |
+| `03_sfo_xero_pricing_fixture.sql` | Synthetic SFO historical-price trial data; local Supabase only |
+| `03_sfo_xero_pricing_fixture_verify.sql` | Read-only reconciliation of the local SFO fixture cases |
+| `03_sfo_xero_pricing_simulate_failure.sql` | Local-only simulated fixture failure; reload the fixture seed to clear |
+
+For the SFO pricing fixture, apply and verify against the explicit local port
+after starting local Supabase. `psql` will request the local database password.
+These files are not in `db.seed.sql_paths` and do not run during `db reset`.
+
+```bash
+psql -h 127.0.0.1 -p 55322 -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/seed/03_sfo_xero_pricing_fixture.sql
+psql -h 127.0.0.1 -p 55322 -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/seed/03_sfo_xero_pricing_fixture_verify.sql
+```
+
+The fixture seed replaces rows only for `fixture-sfo-pricing-trial`, restoring
+changed invoices and removing stale fixture lines on reload. It refuses to
+replace a source marked as live Xero. To test the failure warning, run the
+`03_sfo_xero_pricing_simulate_failure.sql` file with the same explicit local
+connection, then rerun the fixture seed and verification files to clear it.
 
 ## Environment-specific data imports
 

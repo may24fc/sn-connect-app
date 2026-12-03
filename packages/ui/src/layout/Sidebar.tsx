@@ -246,6 +246,7 @@ const superAdminNavItems: Array<NavItem> = [
   { label: 'Ad Spend', href: '/admin/marketing/ad-spend', icon: Megaphone },
   { label: 'SFO Performance', href: '/sfo/performance', icon: TrendingUp },
   { label: 'Revenue Forecast', href: '/super-admin/revenue-forecast', icon: TrendingUp },
+  { label: 'Pricing Lookup', href: '/sfo/pricing-lookup', icon: Receipt },
   { label: 'CRM Tracker', href: '/admin/crm', icon: Store },
   {
     label: 'Resources',
@@ -382,6 +383,7 @@ const sfoSectionConfig: ReadonlyArray<{ title: string; hrefs: ReadonlyArray<stri
       '/admin/crm',
     ],
   },
+  { title: 'Xero Connection', hrefs: ['/sfo/pricing-lookup'] },
 ];
 
 const paSectionConfig: ReadonlyArray<{ title: string; hrefs: ReadonlyArray<string> }> = [
@@ -448,6 +450,7 @@ function getWorkspaceForPath(path: string): WorkspaceId {
     '/marketing/ad-spend',
     '/admin/marketing/ad-spend',
     '/sfo/performance',
+    '/sfo/pricing-lookup',
     '/crm',
     '/admin/crm',
     '/revenue-forecast',
