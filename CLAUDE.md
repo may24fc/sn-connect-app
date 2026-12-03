@@ -89,7 +89,7 @@ pnpm db:migrate        # PRODUCTION push via linked project; explicit approval o
 
 ## Known Risks
 
-- Portal API routes do not yet have global rate limiting.
+- Portal API routes have no global rate limiting; only costly routes (AI, document extraction, invitations, exports, bulk imports, outbound messages, upload staging) and a few route-specific cases are limited (see `docs/apps/web/api/README.md#rate-limiting`).
 - Test coverage is sparse relative to the product surface.
 - The Capacitor mobile app is a skeleton.
 - `JWT_SECRET` remains in the config schema although runtime auth uses Supabase Auth.
