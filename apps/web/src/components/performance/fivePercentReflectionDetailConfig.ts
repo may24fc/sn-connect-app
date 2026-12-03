@@ -23,6 +23,9 @@ export type FivePercentReflectionRecord = {
   exploration_topics: string;
   submitted_at: string;
   updated_at: string;
+  work_action_completed_at?: string | null;
+  family_action_completed_at?: string | null;
+  personal_action_completed_at?: string | null;
 };
 
 export type FivePercentReflectionAdminListEntry = {
@@ -46,6 +49,8 @@ export type FivePercentReflectionDetailField = {
   fullWidth?: boolean;
   preserveWhitespace?: boolean;
   emphasizeValue?: boolean;
+  /** For commitment (action) fields: when the employee ticked it off, or null while open. */
+  completedAt?: (record: FivePercentReflectionRecord) => string | null;
 };
 
 export type FivePercentReflectionDetailSection = {
@@ -88,6 +93,7 @@ export const fivePercentReflectionDetailSections: FivePercentReflectionDetailSec
       {
         label: 'Action (Work)',
         value: (record) => record.work_action,
+        completedAt: (record) => record.work_action_completed_at ?? null,
         fullWidth: true,
         preserveWhitespace: true,
       },
@@ -121,6 +127,7 @@ export const fivePercentReflectionDetailSections: FivePercentReflectionDetailSec
       {
         label: 'Action (Family)',
         value: (record) => record.family_action,
+        completedAt: (record) => record.family_action_completed_at ?? null,
         fullWidth: true,
         preserveWhitespace: true,
       },
@@ -155,6 +162,7 @@ export const fivePercentReflectionDetailSections: FivePercentReflectionDetailSec
       {
         label: 'Action (Personal)',
         value: (record) => record.personal_action,
+        completedAt: (record) => record.personal_action_completed_at ?? null,
         fullWidth: true,
         preserveWhitespace: true,
       },

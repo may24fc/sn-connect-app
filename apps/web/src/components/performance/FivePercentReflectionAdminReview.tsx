@@ -1,6 +1,9 @@
 'use client';
 
 import { FilterDateInput, FilterSearchInput, FilterSelect } from '@/components/data-display/FilterControls';
+import { getErrorMessage } from '@/lib/api-error';
+import { downloadFromApi } from '@/lib/download';
+import { countCompletedCommitments } from '@/lib/performance/five-percent-commitments';
 import { monthlySelfEvaluationDepartmentRoleOptions } from '@/lib/schemas/performance.schema';
 import { EvaluationSummaryView } from './EvaluationSummaryView';
 import { FivePercentSummaryEmailButton } from './FivePercentSummaryEmailButton';
@@ -26,7 +29,7 @@ import {
 } from '@hr-portal/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useEvaluationSummary } from './useEvaluationSummary';
-import { MessagesSquare, Sparkles } from 'lucide-react';
+import { Download, MessagesSquare, Sparkles } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import {
   type FivePercentReflectionAdminListEntry,
@@ -96,9 +99,32 @@ function renderDetailField(
 
   return (
     <div key={field.label} className={field.fullWidth ? 'md:col-span-2' : undefined}>
-      <p className="text-sm font-medium text-foreground">{field.label}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-medium text-foreground">{field.label}</p>
+        {field.completedAt ? <CommitmentStatusBadge completedAt={field.completedAt(record)} /> : null}
+      </div>
       <p className={valueClassName}>{value}</p>
     </div>
+  );
+}
+
+function CommitmentStatusBadge({ completedAt }: { completedAt: string | null }) {
+  return completedAt ? (
+    <Badge variant="success">
+      Done{' '}
+      {new Date(completedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+    </Badge>
+  ) : (
+    <Badge variant="secondary">Open</Badge>
+  );
+}
+
+function CommitmentProgressBadge({ record }: { record: FivePercentReflectionRecord }) {
+  const { done, total } = countCompletedCommitments(record);
+  return (
+    <Badge variant={done === total ? 'success' : done === 0 ? 'secondary' : 'warning'}>
+      {done} / {total} done
+    </Badge>
   );
 }
 
@@ -179,6 +205,37 @@ export function FivePercentReflectionAdminReview() {
     () => records.filter((record) => record.submission_status === 'submitted').length,
     [records]
   );
+  const commitmentTotals = useMemo(
+    () =>
+      records.reduce(
+        (totals, record) => {
+          if (!record.submission) return totals;
+          const { done, total } = countCompletedCommitments(record.submission);
+          return { done: totals.done + done, total: totals.total + total };
+        },
+        { done: 0, total: 0 }
+      ),
+    [records]
+  );
+  const [isDownloadingReport, setIsDownloadingReport] = useState(false);
+
+  const downloadCommitmentReport = async () => {
+    setIsDownloadingReport(true);
+    try {
+      await downloadFromApi(
+        `/api/performance/five-percent-reflections/commitments/report?${new URLSearchParams({ monthKey })}`,
+        `5-percent-commitments-${monthKey}.pdf`
+      );
+    } catch (error) {
+      addToast({
+        title: 'Could not download the commitment report',
+        description: getErrorMessage(error, 'Please try again.'),
+        variant: 'error',
+      });
+    } finally {
+      setIsDownloadingReport(false);
+    }
+  };
   const summaryState = useEvaluationSummary({
     evaluationKind: 'five_percent',
     periodKey: monthKey,
@@ -260,17 +317,28 @@ export function FivePercentReflectionAdminReview() {
               monthKey={monthKey}
               monthLabel={formatMonthKey(monthKey)}
             />
+            <Button
+              variant="outline"
+              onClick={() => void downloadCommitmentReport()}
+              disabled={isDownloadingReport}
+            >
+              <Download className="h-4 w-4" />
+              {isDownloadingReport ? 'Preparing report...' : 'Commitment report'}
+            </Button>
           </div>
         </CardContent>
       </Card>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Card>
           <CardHeader>
             <CardTitle>Submissions</CardTitle>
             <CardDescription>
               {records.length} teammate{records.length === 1 ? '' : 's'} listed, {submittedCount}{' '}
               submitted for {formatMonthKey(monthKey)}.
+              {commitmentTotals.total > 0
+                ? ` ${commitmentTotals.done} of ${commitmentTotals.total} commitments done.`
+                : ''}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -280,6 +348,7 @@ export function FivePercentReflectionAdminReview() {
                   <TableHead>Teammate</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Avg Rank</TableHead>
+                  <TableHead>Commitments</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Last edit</TableHead>
                 </TableRow>
@@ -317,6 +386,13 @@ export function FivePercentReflectionAdminReview() {
                     <TableCell>{record.department_role}</TableCell>
                     <TableCell>
                       {record.average_rank ? `${record.average_rank} / 10` : '-'}
+                    </TableCell>
+                    <TableCell>
+                      {record.submission ? (
+                        <CommitmentProgressBadge record={record.submission} />
+                      ) : (
+                        '-'
+                      )}
                     </TableCell>
                     <TableCell>
                       <Badge

@@ -422,6 +422,7 @@ export const queryKeys = {
     individual: (employeeId: string) =>
       [...queryKeys.performance.all, 'individual', employeeId] as const,
     team: () => [...queryKeys.performance.all, 'team'] as const,
+    fivePercentCommitments: () => [...queryKeys.performance.all, 'five-percent-commitments'] as const,
     insights: {
       all: () => [...queryKeys.performance.all, 'insights'] as const,
       conversations: (evaluationKind: string) =>

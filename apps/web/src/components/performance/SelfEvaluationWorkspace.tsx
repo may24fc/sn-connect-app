@@ -1,5 +1,6 @@
 'use client';
 
+import { FivePercentCommitmentsCard } from '@/components/performance/FivePercentCommitmentsCard';
 import { FivePercentReflectionForm } from '@/components/performance/FivePercentReflectionForm';
 import { MonthlyCallFeedbackForm } from '@/components/performance/MonthlyCallFeedbackForm';
 import { MonthlySelfEvaluationForm } from '@/components/performance/MonthlySelfEvaluationForm';
@@ -24,6 +25,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 type SelfEvaluationWorkspaceProps = {
   defaultTab?: 'monthly' | 'monthly-call-feedback' | 'five-percent' | 'quarterly';
+  /** Opened from a commitment reminder: scroll to the commitments and skip the auto-playing guide video. */
+  focusCommitments?: boolean;
   backHref?: string;
   backLabel?: string;
 };
@@ -41,13 +44,14 @@ const FIVE_PERCENT_REFLECTION_VIDEO_EMBED_URL = 'https://www.youtube.com/embed/N
 
 export function SelfEvaluationWorkspace({
   defaultTab = 'monthly',
+  focusCommitments = false,
   backHref,
   backLabel = 'Back',
 }: SelfEvaluationWorkspaceProps): ReactNode {
   const [activeTab, setActiveTab] = useState<SelfEvaluationTab>(defaultTab);
   const [isReflectionVideoOpen, setIsReflectionVideoOpen] = useState(false);
   const [shouldAutoOpenReflectionVideo, setShouldAutoOpenReflectionVideo] = useState(
-    defaultTab === 'five-percent'
+    defaultTab === 'five-percent' && !focusCommitments
   );
 
   const handleTabChange = (value: string): void => {
@@ -158,7 +162,14 @@ export function SelfEvaluationWorkspace({
 
       {activeTab === 'monthly' ? <MonthlySelfEvaluationForm /> : null}
       {activeTab === 'monthly-call-feedback' ? <MonthlyCallFeedbackForm /> : null}
-      {activeTab === 'five-percent' ? <FivePercentReflectionForm /> : null}
+      {activeTab === 'five-percent' ? (
+        <>
+          <div className="mx-auto max-w-3xl">
+            <FivePercentCommitmentsCard focus={focusCommitments} />
+          </div>
+          <FivePercentReflectionForm />
+        </>
+      ) : null}
       {activeTab === 'quarterly' ? <QuarterlyTemperatureCheckForm /> : null}
     </div>
   );

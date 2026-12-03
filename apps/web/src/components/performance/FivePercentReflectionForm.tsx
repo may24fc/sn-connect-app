@@ -3,11 +3,13 @@
 import {
   getSubmissionEditStatus,
 } from '@/lib/performance/submission-edit-status';
+import { queryKeys } from '@/lib/query-keys';
 import {
   type SubmitFivePercentReflectionInput,
   submitFivePercentReflectionSchema,
 } from '@/lib/schemas/performance.schema';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Badge,
   Button,
@@ -214,6 +216,7 @@ function renderRequiredLabel(label: string, htmlFor?: string) {
 
 export function FivePercentReflectionForm() {
   const { addToast } = useToast();
+  const queryClient = useQueryClient();
   const [monthKey, setMonthKey] = useState<string>(getCurrentMonthKey());
   const [loading, setLoading] = useState(true);
   const [submittedRecord, setSubmittedRecord] = useState<FivePercentReflectionRecord | null>(null);
@@ -418,6 +421,9 @@ export function FivePercentReflectionForm() {
 
       setSubmittedRecord(payload.data as FivePercentReflectionRecord);
       reset(toFormValues(payload.data as FivePercentReflectionRecord));
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.performance.fivePercentCommitments(),
+      });
     await clearDraft();
     setRestoredDraftAt(null);
 

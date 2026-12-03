@@ -18,6 +18,16 @@
       "layers": ["rls", "integration"]
     },
     {
+      "paths": [
+        "apps/web/src/app/api/performance/five-percent-reflections/commitments/**",
+        "apps/web/src/lib/performance/five-percent-commitment*",
+        "apps/web/src/components/performance/FivePercentCommitmentsCard.tsx",
+        "apps/web/src/hooks/useFivePercentCommitments.ts"
+      ],
+      "specs": ["e2e/integration/five-percent-commitments.spec.ts"],
+      "layers": ["integration"]
+    },
+    {
       "paths": ["apps/web/src/app/api/**", "apps/web/src/lib/supabase/**"],
       "specs": [],
       "layers": ["integration"]

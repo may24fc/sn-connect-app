@@ -1,3 +1,4 @@
+import type { RouteAuthResult } from '@/lib/api/route';
 import { normalizeDbRoleClaim } from '@/lib/auth/role';
 import { type DirectoryPerson, normalizeDepartmentName } from '@/lib/people/directory-people';
 import { EMPLOYEE_EQUIVALENT_ROLES } from '@/lib/roles';
@@ -221,4 +222,45 @@ export async function getAuthedPerformanceContext() {
   }
 
   return { supabase, supabaseAdmin, user, role, error: null };
+}
+
+type AuthedPerformanceContext = Awaited<ReturnType<typeof getAuthedPerformanceContext>>;
+
+export type PerformanceRouteContext = {
+  supabase: AuthedPerformanceContext['supabase'];
+  supabaseAdmin: AuthedPerformanceContext['supabaseAdmin'];
+  user: NonNullable<AuthedPerformanceContext['user']>;
+  role: string;
+};
+
+/** `withRoute` auth adapter: any signed-in user with a role. */
+export async function requirePerformanceUser(): Promise<RouteAuthResult<PerformanceRouteContext>> {
+  const context = await getAuthedPerformanceContext();
+  if (context.error === 'Failed to resolve user role') {
+    return { ok: false, status: 500, error: 'Failed to resolve user role' };
+  }
+  if (context.error || !context.user || !context.role) {
+    return { ok: false, status: 401, error: 'Unauthorized' };
+  }
+
+  return {
+    ok: true,
+    context: {
+      supabase: context.supabase,
+      supabaseAdmin: context.supabaseAdmin,
+      user: context.user,
+      role: context.role,
+    },
+  };
+}
+
+/** `withRoute` auth adapter: performance admins only (403 for everyone else). */
+export async function requirePerformanceManager(): Promise<
+  RouteAuthResult<PerformanceRouteContext>
+> {
+  const result = await requirePerformanceUser();
+  if (result.ok && !canManagePerformance(result.context.role)) {
+    return { ok: false, status: 403, error: 'Forbidden' };
+  }
+  return result;
 }
