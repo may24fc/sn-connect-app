@@ -1,16 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getAuthedSupabase } from '../../../_lib';
+import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 
 // GET /api/ai/conversations/[id]/messages — load messages for a conversation
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { supabase, user, error: authError } = await getAuthedSupabase();
+  const { supabase, user, role, error: authError } = await getAuthedSupabase();
 
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (!isAiChatRoleAllowed(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const { id } = await params;
 

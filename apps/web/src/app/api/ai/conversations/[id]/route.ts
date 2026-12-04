@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminClient, getAuthedSupabase } from '../../_lib';
+import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 
 const renameSchema = z.object({
   title: z.string().min(1, 'Title is required').max(255),
@@ -11,11 +12,12 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { supabase, user, error: authError } = await getAuthedSupabase();
+  const { supabase, user, role, error: authError } = await getAuthedSupabase();
 
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (!isAiChatRoleAllowed(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const { id } = await params;
 
@@ -54,11 +56,12 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { user, error: authError } = await getAuthedSupabase();
+  const { user, role, error: authError } = await getAuthedSupabase();
 
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (!isAiChatRoleAllowed(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const { id } = await params;
 

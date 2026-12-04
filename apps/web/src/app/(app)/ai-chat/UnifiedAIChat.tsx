@@ -1,0 +1,755 @@
+'use client';
+
+import { FilterDateInput } from '@/components/data-display/FilterControls';
+import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
+import { useAuth } from '@/contexts/AuthContext';
+import {
+  Badge,
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Input,
+  MarkdownContent,
+  PageTitle,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Skeleton,
+  Textarea,
+} from '@hr-portal/ui';
+import {
+  History,
+  Loader2,
+  MessageSquarePlus,
+  MoreHorizontal,
+  SendHorizontal,
+  Sparkles,
+  Square,
+} from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+
+type ChatContext = 'auto' | 'knowledge' | 'bsb' | 'performance';
+type SavedContext = 'unified' | 'knowledge' | 'performance';
+type Conversation = {
+  id: string;
+  context: SavedContext;
+  title: string;
+  updatedAt: string;
+  periodKey?: string;
+  monthsBack?: number;
+};
+type Citation = { id: number; sourceName: string; exactQuote: string; context?: string };
+type Message = {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  citations?: Citation[];
+  status?: string;
+  context?: ChatContext | 'combined';
+  redacted?: boolean;
+};
+type StreamEvent = {
+  type: string;
+  text?: string;
+  message?: string;
+  context?: SavedContext | 'bsb' | 'combined';
+  id?: string;
+  conversationId?: string;
+  sources?: Citation[];
+  ephemeralContexts?: string[];
+};
+
+const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
+  auto: 'All available knowledge',
+  knowledge: 'Knowledge base',
+  bsb: 'Business Second Brain',
+  performance: '5% Reflections',
+  combined: 'Multiple sources',
+  unified: 'Mixed sources',
+};
+
+function currentMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function isChatContext(value: string | null): value is ChatContext {
+  return value === 'auto' || value === 'knowledge' || value === 'bsb' || value === 'performance';
+}
+
+function parseMessage(value: unknown, fallbackContext: SavedContext): Message | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  if (row.role !== 'user' && row.role !== 'assistant') return null;
+  return {
+    id: String(row.id ?? crypto.randomUUID()),
+    role: row.role,
+    content: String(row.content ?? ''),
+    ...(Array.isArray(row.citations) ? { citations: row.citations as Citation[] } : {}),
+    ...(typeof row.status === 'string' ? { status: row.status } : {}),
+    ...(typeof row.context === 'string'
+      ? { context: row.context as ChatContext | 'combined' }
+      : fallbackContext !== 'unified'
+        ? { context: fallbackContext }
+        : {}),
+    ...(row.redacted === true ? { redacted: true } : {}),
+  };
+}
+
+export function UnifiedAIChat() {
+  const params = useSearchParams();
+  const { user } = useAuth();
+  const chatSuperAdminOnly = useAIChatSuperAdminOnly();
+  const canUseChat = Boolean(user && (!chatSuperAdminOnly || user.role === 'super_admin'));
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const requestedContext = params.get('context');
+  const [context, setContext] = useState<ChatContext>(
+    isChatContext(requestedContext) ? requestedContext : 'auto'
+  );
+  const [resolvedContext, setResolvedContext] = useState<SavedContext | 'bsb' | 'combined' | null>(
+    null
+  );
+  const [hasEphemeralBsb, setHasEphemeralBsb] = useState(false);
+  const [periodKey, setPeriodKey] = useState(params.get('periodKey') ?? currentMonth());
+  const [monthsBack, setMonthsBack] = useState(0);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [active, setActive] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [question, setQuestion] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(true);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [busyHistoryId, setBusyHistoryId] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const response = await fetch('/api/ai/unified-chat/conversations');
+      if (!response.ok) throw new Error('Could not load conversation history.');
+      const payload = (await response.json()) as { data?: Conversation[] };
+      setConversations(payload.data ?? []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load conversation history.');
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (canUseChat) void loadHistory();
+  }, [canUseChat, loadHistory]);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' });
+  }, [messages]);
+  useEffect(() => {
+    if (user && !isAdmin && (context === 'bsb' || context === 'performance')) setContext('auto');
+  }, [user, isAdmin, context]);
+
+  const startNew = (nextContext: ChatContext = 'auto') => {
+    if (isStreaming) return;
+    setActive(null);
+    setMessages([]);
+    setResolvedContext(null);
+    setHasEphemeralBsb(false);
+    setContext(nextContext);
+    setError(null);
+    setHistoryOpen(false);
+  };
+
+  const selectConversation = async (conversation: Conversation) => {
+    if (isStreaming) return;
+    setActive(conversation);
+    setContext(conversation.context === 'unified' ? 'auto' : conversation.context);
+    setResolvedContext(conversation.context === 'unified' ? null : conversation.context);
+    setHasEphemeralBsb(false);
+    if (conversation.periodKey) setPeriodKey(conversation.periodKey);
+    if (conversation.monthsBack !== undefined) setMonthsBack(conversation.monthsBack);
+    setHistoryOpen(false);
+    setError(null);
+    setIsLoadingMessages(true);
+    try {
+      const response = await fetch(
+        `/api/ai/unified-chat/conversations/${conversation.context}/${encodeURIComponent(conversation.id)}`
+      );
+      if (!response.ok) throw new Error('Could not load this conversation.');
+      const payload = (await response.json()) as { data?: { messages?: unknown[] } };
+      const loaded = (payload.data?.messages ?? [])
+        .map((item) => parseMessage(item, conversation.context))
+        .filter((value): value is Message => value !== null);
+      setMessages(loaded);
+      setHasEphemeralBsb(
+        loaded.some(
+          (item) =>
+            item.context === 'bsb' || item.citations?.some((citation) => citation.context === 'bsb')
+        )
+      );
+    } catch (cause) {
+      setMessages([]);
+      setError(cause instanceof Error ? cause.message : 'Could not load this conversation.');
+    } finally {
+      setIsLoadingMessages(false);
+    }
+  };
+
+  const conversationPath = (conversation: Conversation) =>
+    conversation.context === 'performance'
+      ? `/api/performance/insights/conversations/${encodeURIComponent(conversation.id)}`
+      : conversation.context === 'unified'
+        ? `/api/ai/unified-chat/conversations/unified/${encodeURIComponent(conversation.id)}`
+        : `/api/ai/conversations/${encodeURIComponent(conversation.id)}`;
+
+  const renameConversation = async (conversation: Conversation) => {
+    const title = editingTitle.trim();
+    if (!title || title === conversation.title) {
+      setEditingId(null);
+      return;
+    }
+    const previous = conversations;
+    setBusyHistoryId(conversation.id);
+    setConversations((items) =>
+      items.map((item) =>
+        item.id === conversation.id && item.context === conversation.context
+          ? { ...item, title }
+          : item
+      )
+    );
+    if (active?.id === conversation.id && active.context === conversation.context)
+      setActive({ ...active, title });
+    setEditingId(null);
+    try {
+      const response = await fetch(conversationPath(conversation), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+      if (!response.ok) throw new Error('Could not rename the conversation.');
+      void loadHistory();
+    } catch (cause) {
+      setConversations(previous);
+      if (active?.id === conversation.id && active.context === conversation.context)
+        setActive(active);
+      setError(cause instanceof Error ? cause.message : 'Could not rename the conversation.');
+    } finally {
+      setBusyHistoryId(null);
+    }
+  };
+
+  const deleteConversation = async (conversation: Conversation) => {
+    const warning =
+      conversation.context === 'performance'
+        ? `Delete "${conversation.title}"? It disappears now and its saved answers are permanently erased after 30 days.`
+        : conversation.context === 'unified'
+          ? `Delete "${conversation.title}"? It disappears now. Any 5% Reflection answers in it are permanently erased after 30 days.`
+          : `Delete "${conversation.title}"?`;
+    if (!window.confirm(warning)) return;
+    const previous = conversations;
+    setBusyHistoryId(conversation.id);
+    setConversations((items) =>
+      items.filter(
+        (item) => !(item.id === conversation.id && item.context === conversation.context)
+      )
+    );
+    try {
+      const response = await fetch(conversationPath(conversation), { method: 'DELETE' });
+      if (!response.ok) throw new Error('Could not delete the conversation.');
+      if (active?.id === conversation.id && active.context === conversation.context) startNew();
+      void loadHistory();
+    } catch (cause) {
+      setConversations(previous);
+      setError(cause instanceof Error ? cause.message : 'Could not delete the conversation.');
+    } finally {
+      setBusyHistoryId(null);
+    }
+  };
+
+  const send = async () => {
+    const message = question.trim();
+    if (!message || isStreaming) return;
+    setQuestion('');
+    setError(null);
+    setIsStreaming(true);
+    const userId = crypto.randomUUID();
+    const assistantId = crypto.randomUUID();
+    setMessages((existing) => [
+      ...existing,
+      { id: userId, role: 'user', content: message },
+      { id: assistantId, role: 'assistant', content: '' },
+    ]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let nextContext: SavedContext | 'bsb' | 'combined' | null = null;
+    let savedContext: SavedContext | null = null;
+    let nextConversationId: string | null = null;
+    let streamError: string | null = null;
+    try {
+      const response = await fetch('/api/ai/unified-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          context,
+          ...(active?.context === 'unified'
+            ? { threadId: active.id }
+            : active
+              ? { conversationId: active.id }
+              : {}),
+          ...(context === 'performance' ? { periodKey, monthsBack } : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error ?? `AI request failed (${response.status}).`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const applyEvent = (event: StreamEvent) => {
+        if (event.ephemeralContexts?.includes('bsb')) setHasEphemeralBsb(true);
+        if (event.type === 'unified_context' && event.context) {
+          nextContext = event.context;
+          setResolvedContext(event.context);
+          if (event.context !== 'unified') {
+            const answerContext = event.context;
+            setMessages((existing) =>
+              existing.map((item) =>
+                item.id === assistantId ? { ...item, context: answerContext } : item
+              )
+            );
+          }
+        } else if (
+          event.type === 'unified_conversation' &&
+          event.id &&
+          (event.context === 'unified' ||
+            event.context === 'knowledge' ||
+            event.context === 'performance')
+        ) {
+          nextConversationId = event.id;
+          savedContext = event.context;
+        } else if (event.type === 'conversation' || event.type === 'done') {
+          if (event.conversationId) nextConversationId = event.conversationId;
+          if (
+            event.context === 'unified' ||
+            event.context === 'knowledge' ||
+            event.context === 'performance'
+          )
+            savedContext = event.context;
+        } else if (event.type === 'content' && event.text) {
+          setMessages((existing) =>
+            existing.map((item) =>
+              item.id === assistantId ? { ...item, content: item.content + event.text } : item
+            )
+          );
+        } else if (event.type === 'sources' && event.sources) {
+          const citations = event.sources;
+          setMessages((existing) =>
+            existing.map((item) => (item.id === assistantId ? { ...item, citations } : item))
+          );
+        } else if (event.type === 'error') {
+          streamError = event.message ?? 'The AI could not answer.';
+        }
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n');
+        buffer = frames.pop() ?? '';
+        for (const frame of frames) {
+          if (!frame.startsWith('data:')) continue;
+          try {
+            applyEvent(JSON.parse(frame.slice(5).trim()) as StreamEvent);
+          } catch {
+            /* Keep reading valid frames. */
+          }
+        }
+      }
+      if (streamError) throw new Error(streamError);
+      const persistentContext =
+        savedContext ??
+        (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
+          ? nextContext
+          : null);
+      if (nextConversationId && persistentContext) {
+        setActive({
+          id: nextConversationId,
+          context: persistentContext,
+          title: message.slice(0, 60),
+          updatedAt: new Date().toISOString(),
+          ...(persistentContext === 'performance' ? { periodKey, monthsBack } : {}),
+        });
+      }
+      void loadHistory();
+    } catch (cause) {
+      setQuestion(message);
+      if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : 'The AI could not answer.');
+        setMessages((existing) =>
+          existing.map((item) => (item.id === assistantId ? { ...item, status: 'error' } : item))
+        );
+      } else {
+        setMessages((existing) =>
+          existing.map((item) => (item.id === assistantId ? { ...item, status: 'aborted' } : item))
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      setIsStreaming(false);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void send();
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void send();
+    }
+  };
+  const visibleContext = resolvedContext ?? context;
+
+  if (!canUseChat) {
+    return (
+      <div role="alert" className="rounded-lg border p-6 text-sm">
+        AI chat is available to super-admins only.
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-4" data-testid="unified-ai-chat">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <PageTitle>AI assistant</PageTitle>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Ask one assistant across your available sources.
+          </p>
+        </div>
+        <Button variant="outline" onClick={() => startNew()} disabled={isStreaming}>
+          <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> New conversation
+        </Button>
+      </div>
+      <div className="flex min-h-[28rem] flex-1 overflow-hidden rounded-xl border bg-card lg:min-h-0">
+        <aside
+          className={`${historyOpen ? 'flex' : 'hidden'} w-full shrink-0 flex-col border-r bg-background sm:w-64 lg:flex`}
+          aria-label="Conversation history"
+        >
+          <div className="flex items-center justify-between border-b px-4 py-3 text-sm font-semibold">
+            Conversations{' '}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="lg:hidden"
+              onClick={() => setHistoryOpen(false)}
+            >
+              Back to chat
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+            {isLoadingHistory ? <Skeleton className="h-10 w-full" /> : null}
+            {!isLoadingHistory && conversations.length === 0 ? (
+              <p className="p-2 text-sm text-muted-foreground">No saved conversations yet.</p>
+            ) : null}
+            {conversations.map((conversation) => (
+              <div
+                key={`${conversation.context}:${conversation.id}`}
+                className="flex min-w-0 items-center gap-1"
+              >
+                {editingId === conversation.id ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1">
+                    <Input
+                      aria-label="Conversation title"
+                      value={editingTitle}
+                      onChange={(event) => setEditingTitle(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') void renameConversation(conversation);
+                        if (event.key === 'Escape') setEditingId(null);
+                      }}
+                      maxLength={100}
+                      autoFocus
+                    />
+                    <Button size="sm" onClick={() => void renameConversation(conversation)}>
+                      Save
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <Button
+                      variant={
+                        active?.id === conversation.id && active.context === conversation.context
+                          ? 'secondary'
+                          : 'ghost'
+                      }
+                      className="h-auto min-w-0 flex-1 justify-start px-3 py-2 text-left"
+                      onClick={() => void selectConversation(conversation)}
+                      disabled={isStreaming || busyHistoryId === conversation.id}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{conversation.title}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {contextNames[conversation.context]}
+                        </span>
+                      </span>
+                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Actions for ${conversation.title}`}
+                          disabled={isStreaming || busyHistoryId === conversation.id}
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            setEditingId(conversation.id);
+                            setEditingTitle(conversation.title);
+                          }}
+                        >
+                          Rename
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => void deleteConversation(conversation)}
+                          className="text-destructive"
+                        >
+                          Delete
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </aside>
+        <section
+          className={`${historyOpen ? 'hidden lg:flex' : 'flex'} min-w-0 flex-1 flex-col`}
+          aria-label="AI conversation"
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b px-3 py-3 sm:px-5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="lg:hidden"
+              onClick={() => setHistoryOpen((open) => !open)}
+              aria-expanded={historyOpen}
+              aria-label="Show conversation history"
+            >
+              <History className="h-4 w-4" />
+            </Button>
+            <Badge variant="outline">{contextNames[visibleContext]}</Badge>
+            {isAdmin && (!active || active.context === 'unified') ? (
+              <Select
+                value={context}
+                onValueChange={(value) => {
+                  setContext(value as ChatContext);
+                  setResolvedContext(null);
+                }}
+                disabled={isStreaming}
+              >
+                <SelectTrigger className="ml-auto w-auto min-w-36" aria-label="Choose AI sources">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">All available knowledge</SelectItem>
+                  <SelectItem value="knowledge">Knowledge base</SelectItem>
+                  <SelectItem value="bsb">Business Second Brain</SelectItem>
+                  <SelectItem value="performance">5% Reflections</SelectItem>
+                </SelectContent>
+              </Select>
+            ) : null}
+          </div>
+          {(!active || active.context === 'unified') && context === 'performance' && isAdmin ? (
+            <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2 text-sm sm:px-5">
+              <FilterDateInput
+                type="month"
+                label="Reflection month"
+                value={periodKey}
+                onChange={setPeriodKey}
+                isScope
+              />
+              <Select
+                value={String(monthsBack)}
+                onValueChange={(value) => setMonthsBack(Number(value))}
+                disabled={isStreaming}
+              >
+                <SelectTrigger className="w-48" aria-label="Earlier months to include">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[0, 1, 2, 3, 4, 5, 6].map((count) => (
+                    <SelectItem key={count} value={String(count)}>
+                      {count === 0
+                        ? 'Selected month only'
+                        : `+${count} earlier month${count === 1 ? '' : 's'}`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+          {hasEphemeralBsb ? (
+            <p className="border-b px-4 py-2 text-xs text-muted-foreground">
+              Approved note excerpts are checked live. They are shown again only while access and
+              source version remain valid.
+            </p>
+          ) : null}
+          {active && active.context !== 'unified' ? (
+            <p className="border-b px-4 py-2 text-xs text-muted-foreground">
+              Continue this saved conversation to bring it into the unified history. You can then
+              switch sources within the same thread.
+            </p>
+          ) : null}
+          <div
+            className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-8"
+            aria-live="polite"
+            aria-busy={isStreaming}
+          >
+            {isLoadingMessages ? (
+              <>
+                <Skeleton className="ml-auto h-12 w-2/3" />
+                <Skeleton className="h-24 w-full" />
+              </>
+            ) : null}
+            {!isLoadingMessages && messages.length === 0 ? (
+              <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center gap-3 text-center">
+                <Sparkles className="h-8 w-8 text-primary" aria-hidden="true" />
+                <h2 className="text-xl font-semibold">What can I help with?</h2>
+                <p className="text-sm text-muted-foreground">
+                  Choose a source or ask across your available knowledge. Your saved conversations
+                  appear on the left.
+                </p>
+              </div>
+            ) : null}
+            {messages.map((item) => (
+              <div
+                key={item.id}
+                className={`mx-auto max-w-3xl ${item.role === 'user' ? 'flex justify-end' : ''}`}
+              >
+                {item.role === 'user' ? (
+                  <p className="max-w-[90%] whitespace-pre-wrap rounded-2xl bg-primary px-4 py-2.5 text-sm text-primary-foreground">
+                    {item.content}
+                  </p>
+                ) : (
+                  <div className="space-y-2 text-sm">
+                    {item.context && item.context !== 'auto' ? (
+                      <Badge variant="outline">{contextNames[item.context]}</Badge>
+                    ) : null}
+                    {item.content ? (
+                      <MarkdownContent content={item.content} className="space-y-3" />
+                    ) : isStreaming ? (
+                      <p className="flex items-center gap-2 text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Thinking…
+                      </p>
+                    ) : null}
+                    {item.redacted ? <Badge variant="outline">Source access changed</Badge> : null}
+                    {item.status === 'error' ? (
+                      <Badge variant="destructive">Answer failed</Badge>
+                    ) : null}
+                    {item.status === 'aborted' ? <Badge variant="outline">Stopped</Badge> : null}
+                    {item.citations?.length ? (
+                      <details className="rounded-lg border p-3 text-xs">
+                        <summary className="cursor-pointer font-medium">
+                          Sources ({item.citations.length})
+                        </summary>
+                        <ul className="mt-2 space-y-2">
+                          {item.citations.map((citation) => (
+                            <li key={`${item.id}:${citation.id}`}>
+                              <strong>{citation.sourceName}</strong>
+                              {citation.context ? (
+                                <span className="ml-2 text-muted-foreground">
+                                  {contextNames[citation.context as ChatContext] ??
+                                    citation.context}
+                                </span>
+                              ) : null}
+                              <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                                {citation.exactQuote}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ))}
+            <div ref={endRef} />
+          </div>
+          {error ? (
+            <p role="alert" className="border-t px-4 py-2 text-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
+          <form onSubmit={handleSubmit} className="border-t bg-background p-3 sm:p-4">
+            <div className="mx-auto flex max-w-3xl items-end gap-2">
+              <label className="sr-only" htmlFor="unified-ai-question">
+                Ask the AI assistant
+              </label>
+              <div className="min-w-0 flex-1">
+                <Textarea
+                  id="unified-ai-question"
+                  value={question}
+                  onChange={(event) => setQuestion(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Ask a question…"
+                  rows={2}
+                  maxLength={2000}
+                  showCounter={false}
+                  className="max-h-40 min-h-12 w-full resize-none"
+                  disabled={isStreaming || isLoadingMessages}
+                />
+              </div>
+              {isStreaming ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => abortRef.current?.abort()}
+                  aria-label="Stop answering"
+                >
+                  <Square className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  disabled={!question.trim() || isLoadingMessages}
+                  aria-label="Send question"
+                >
+                  <SendHorizontal className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+            <p className="mx-auto mt-2 max-w-3xl text-xs text-muted-foreground">
+              AI can make mistakes. Check important answers against their source.
+            </p>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}

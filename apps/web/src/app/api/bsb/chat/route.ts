@@ -1,6 +1,7 @@
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
 import { hasCurrentDirectAccess, readDocVersion } from '@/lib/bsb/drive';
 import { isOkfV02, isPublishable, isSameInstant, normalizePrincipal, type OkfFact } from '@/lib/bsb/okf';
+import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import OpenAI from 'openai';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -10,11 +11,11 @@ const requestSchema = z.object({ messages: z.array(z.object({
 })).min(1).max(20) });
 const ABSTAIN = 'I cannot find an approved source passage that answers this question.';
 
-function streamAnswer(answer: string, source?: { id: string; title: string; quote: string }) {
+function streamAnswer(answer: string, source?: { id: string; title: string; quote: string; factId: string }) {
   const encoder = new TextEncoder();
   const chunks = [{ type: 'content', text: answer },
     ...(source ? [{ type: 'sources', sources: [{ id: 1, sourceId: source.id,
-      sourceName: source.title, exactQuote: source.quote, relevanceScore: 1 }] }] : []),
+      sourceName: source.title, exactQuote: source.quote, factId: source.factId, relevanceScore: 1 }] }] : []),
     { type: 'done' }];
   return new Response(new ReadableStream({ start(controller) {
     for (const chunk of chunks) controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
@@ -22,7 +23,7 @@ function streamAnswer(answer: string, source?: { id: string; title: string; quot
   } }), { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
 }
 
-interface Candidate { id: string; exactQuote: string; source: { id: string; title: string; fileId: string; modifiedAt: string } }
+interface Candidate { id: string; factId: string; exactQuote: string; source: { id: string; title: string; fileId: string; modifiedAt: string } }
 
 // Rank passages from every approved source locally first, so Google is only asked about sources that can answer.
 function candidateFacts(rows: ReadonlyArray<{ id: string; title: string; drive_file_id: string;
@@ -30,7 +31,7 @@ function candidateFacts(rows: ReadonlyArray<{ id: string; title: string; drive_f
   const words = new Set((question.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])
     .filter((word) => !['what', 'when', 'where', 'which', 'about', 'from', 'that', 'this'].includes(word)));
   return rows.flatMap((row, index) => row.okf.facts.map((fact) => ({
-    id: `S${index + 1}-${fact.id}`, exactQuote: fact.exactQuote,
+    id: `S${index + 1}-${fact.id}`, factId: fact.id, exactQuote: fact.exactQuote,
     source: { id: row.id, title: row.title, fileId: row.drive_file_id, modifiedAt: row.source_modified_at },
   }))).map((candidate) => ({ candidate,
     score: [...words].filter((word) => candidate.exactQuote.toLowerCase().includes(word)).length }))
@@ -49,7 +50,7 @@ async function isLive(source: Candidate['source'], principal: string): Promise<b
 export async function POST(request: NextRequest) {
   const auth = await getAuthedSupabase();
   const { user } = auth;
-  if (auth.error || !isAiAdmin(auth.role) || !user || !user.email || !user.email_confirmed_at)
+  if (auth.error || !isAiChatRoleAllowed(auth.role) || !isAiAdmin(auth.role) || !user || !user.email || !user.email_confirmed_at)
     return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
   const { data: account } = await auth.supabase.from('users').select('status').eq('id', user.id).maybeSingle();
   if (account?.status !== 'active') return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
     if (!selected) return streamAnswer(ABSTAIN);
     // Return only a verbatim, server-selected quote. Model prose cannot introduce unsupported claims.
     return streamAnswer(`The approved note states: “${selected.exactQuote}” [1]`,
-      { id: selected.source.id, title: selected.source.title, quote: selected.exactQuote });
+      { id: selected.source.id, title: selected.source.title, quote: selected.exactQuote, factId: selected.factId });
   } catch {
     return NextResponse.json({ error: 'Unable to answer' }, { status: 503 });
   }

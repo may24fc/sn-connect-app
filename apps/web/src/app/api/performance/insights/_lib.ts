@@ -1,6 +1,7 @@
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import { getAuthedPerformanceContext, isPerformanceAdmin } from '../_lib';
+import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 
 export type InsightRequestContext = {
   supabase: SupabaseClient;
@@ -22,7 +23,7 @@ export async function requireInsightAdmin(): Promise<
     return { ok: false, response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) };
   }
 
-  if (!isPerformanceAdmin(role)) {
+  if (!isPerformanceAdmin(role) || !isAiChatRoleAllowed(role)) {
     return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) };
   }
 

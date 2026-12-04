@@ -1,6 +1,7 @@
 import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { chatMessageSchema } from '@/lib/schemas/ai.schema';
+import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import type { LangWatchSpanRAGContext } from 'langwatch/observability';
 import { getLangWatchTracer } from 'langwatch/observability';
 import OpenAI from 'openai';
@@ -275,6 +276,9 @@ export async function POST(request: NextRequest) {
 
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (!isAiChatRoleAllowed(role)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     // Determine which knowledge source access levels this user may see.
