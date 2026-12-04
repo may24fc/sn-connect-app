@@ -67,6 +67,5 @@ export function isPublishable(row: Record<string, unknown>, now = new Date()): b
         && new Date(row.retention_until).getTime() > now.getTime()))
     && (row.expires_at == null || (typeof row.expires_at === 'string'
       && new Date(row.expires_at).getTime() > now.getTime()))
-    && Array.isArray(row.allowed_principals) && row.allowed_principals.length > 0
     && isOkfV02(row.okf);
 }

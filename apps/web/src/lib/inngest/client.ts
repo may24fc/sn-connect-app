@@ -1,6 +1,13 @@
 import { EventSchemas, Inngest } from 'inngest';
 
 type Events = {
+  'bsb/document.discovered': {
+    data: {
+      fileId: string;
+      folderPath: string[];
+      modifiedTime: string;
+    };
+  };
   'drive/document.updated': {
     data: {
       /** Google Drive file ID extracted from the resource URI. */

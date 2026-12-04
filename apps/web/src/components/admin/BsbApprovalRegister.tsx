@@ -9,17 +9,25 @@ import { useEffect, useRef, useState } from 'react';
 
 interface SourceRow {
   id: string; title: string; drive_file_id: string; decision: 'draft' | 'approved' | 'revoked';
+  import_source: 'manual' | 'auto';
   classification: string | null; source_owner_email: string | null; retention_rule: string; retention_until: string | null;
   acl_checked_at: string | null;
   reviewer_id: string | null; expires_at: string | null; revoked_at: string | null;
 }
 
 interface SourceDetail { id: string; facts: Array<{ id: string; exactQuote: string }> }
+interface IntakeFailure { drive_file_id: string; error_code: string; last_seen_at: string }
+
+const intakeErrorLabels: Record<string, string> = {
+  unsupported_content: 'Unsupported Doc length or structure',
+  google_access: 'Google access or source unavailable',
+  source_changed: 'Doc changed during import',
+  intake_error: 'Import failed; retry on the next scan',
+};
 
 const fields = [
   ['classification', 'Classification'], ['retentionUntil', 'Retention until (ISO date/time, if applicable)'],
   ['expiresAt', 'Optional access expiry (ISO date/time)'],
-  ['allowedPrincipals', 'Approved reader emails (one per line)'],
 ] as const;
 
 const columnLabels = ['Source reference', 'Classification', 'Retention', 'ACL check',
@@ -27,6 +35,7 @@ const columnLabels = ['Source reference', 'Classification', 'Retention', 'ACL ch
 
 export function BsbApprovalRegister() {
   const [rows, setRows] = useState<SourceRow[]>([]);
+  const [failures, setFailures] = useState<IntakeFailure[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
@@ -41,7 +50,10 @@ export function BsbApprovalRegister() {
 
   async function refresh() {
     const response = await fetch('/api/bsb/sources', { cache: 'no-store' });
-    if (response.ok) setRows((await response.json() as { data: SourceRow[] }).data);
+    if (response.ok) {
+      const result = await response.json() as { data: SourceRow[]; failures?: IntakeFailure[] };
+      setRows(result.data); setFailures(result.failures ?? []);
+    }
     else setMessage('Approval Register is unavailable.');
   }
   useEffect(() => { void refresh(); }, []);
@@ -65,9 +77,7 @@ export function BsbApprovalRegister() {
 
   function approve(id: string) {
     void act('PATCH', { id, action: 'approve', processor: 'openai',
-      ...Object.fromEntries(Object.entries(form).filter(([key, value]) =>
-        key !== 'allowedPrincipals' && value.trim() !== '')),
-      allowedPrincipals: (form.allowedPrincipals ?? '').split(/\r?\n/).map((email) => email.trim()).filter(Boolean),
+      ...Object.fromEntries(Object.entries(form).filter(([, value]) => value.trim() !== '')),
     });
   }
 
@@ -89,7 +99,7 @@ export function BsbApprovalRegister() {
   return <Card role="region" aria-label="BSB Approval Register" className="mt-5 p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-base font-semibold">BSB Approval Register</h2>
-        <p className="text-sm text-muted-foreground">Each Google Doc is approved separately. Share the Doc with the BSB service account as Editor (needed to verify readers), import it, then review its passages, readers, and retention.</p></div>
+        <p className="text-sm text-muted-foreground">Docs from the configured intake folders arrive as private drafts. Give the BSB service account Editor access to each folder and its Docs, then review passages and retention before approval. Approved Docs are available to active admins and super-admins.</p></div>
     </div>
     <p className="mt-2 text-xs text-muted-foreground">If a Doc is edited, re-import it. A re-imported Doc returns to draft and stops answering until it is approved again.</p>
     <form className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end"
@@ -106,7 +116,8 @@ export function BsbApprovalRegister() {
         <TableHeader><TableRow>{columnLabels.map((label) =>
           <TableHead key={label} className="p-2">{label}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{rows.map((row) => <TableRow key={row.id}>
-          <TableCell className="p-2 align-top"><span className="font-medium">{row.title}</span><br />
+          <TableCell className="p-2 align-top"><span className="font-medium">{row.title}</span>
+            {row.import_source === 'auto' && <span className="ml-1 text-muted-foreground">(automatic import)</span>}<br />
             <span className="break-all text-muted-foreground">{row.drive_file_id}</span><br />
             Owner: {row.source_owner_email ?? 'Pending'}</TableCell>
           <TableCell className="p-2 align-top">{row.classification ?? 'Pending'}</TableCell>
@@ -130,9 +141,21 @@ export function BsbApprovalRegister() {
       {rows.length === 0 && <p className="p-3 text-sm text-muted-foreground">No source imported.</p>}
     </div>
 
+    {failures.length > 0 && <Card className="mt-4 p-3">
+      <h3 className="font-medium">Docs needing intake attention ({failures.length})</h3>
+      <p className="text-xs text-muted-foreground">Intake did not publish these Docs. The next daily scan retries them after the issue is fixed.</p>
+      <Table className="mt-2 text-xs"><TableHeader><TableRow>
+        <TableHead>Google Doc ID</TableHead><TableHead>Issue</TableHead><TableHead>Last attempt</TableHead>
+      </TableRow></TableHeader><TableBody>{failures.map((failure) => <TableRow key={failure.drive_file_id}>
+        <TableCell className="break-all">{failure.drive_file_id}</TableCell>
+        <TableCell>{intakeErrorLabels[failure.error_code] ?? 'Import failed'}</TableCell>
+        <TableCell>{failure.last_seen_at}</TableCell>
+      </TableRow>)}</TableBody></Table>
+    </Card>}
+
     {rows.filter((row) => row.id === selected).map((row) => <Card key={row.id} className="mt-4 p-3">
       <h3 className="font-medium">Review source passages and access</h3>
-      <p className="text-xs text-muted-foreground">Source owner: {row.source_owner_email ?? 'Not available'}. The current Google ACL is checked again at approval and every chat request.</p>
+      <p className="text-xs text-muted-foreground">Source owner: {row.source_owner_email ?? 'Not available'}. Your Google access is checked again at approval; chat checks the approved source version.</p>
       {detailPending && !detail && <p role="status" className="mt-3 text-sm">Checking Google Doc access...</p>}
       {detailError && <p role="alert" className="mt-3 text-sm">{detailError}</p>}
       {detail?.id === row.id && <>
@@ -150,11 +173,8 @@ export function BsbApprovalRegister() {
         {fields.filter(([key]) => key !== 'retentionUntil' || form.retentionRule === 'until')
           .map(([key, label]) => <div key={key} className="space-y-1">
             <Label htmlFor={`bsb-${key}`}>{label}</Label>
-            {key === 'allowedPrincipals'
-              ? <Textarea id={`bsb-${key}`} value={form[key] ?? ''} showCounter={false} rows={3}
-                  onChange={(event) => setForm({ ...form, [key]: event.target.value })} />
-              : <Input id={`bsb-${key}`} value={form[key] ?? ''}
-                  onChange={(event) => setForm({ ...form, [key]: event.target.value })} />}
+            <Input id={`bsb-${key}`} value={form[key] ?? ''}
+              onChange={(event) => setForm({ ...form, [key]: event.target.value })} />
           </div>)}
       </div>
       <Button type="button" size="sm" className="mt-3" disabled={pending} onClick={() => approve(row.id)}>

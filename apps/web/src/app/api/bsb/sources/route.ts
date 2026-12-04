@@ -18,7 +18,6 @@ const reviewSchema = z.object({
   retentionUntil: z.string().datetime().optional(),
   processor: z.literal('openai').optional(),
   expiresAt: z.string().datetime().optional(),
-  allowedPrincipals: z.array(z.string().email()).min(1).max(30).optional(),
   reason: z.string().trim().min(1).max(500).optional(),
 });
 
@@ -51,11 +50,15 @@ export async function GET(request: NextRequest) {
       { headers: { 'Cache-Control': 'no-store' } });
   }
   // The register can show metadata to admins; raw note text is fetched only after a live ACL check.
-  const { data, error } = await getAdminClient().from('bsb_okf_sources')
-    .select('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at')
-    .order('created_at', { ascending: false }).limit(100);
+  const admin = getAdminClient();
+  const { data, error } = await admin.from('bsb_okf_sources')
+    .select('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at,import_source')
+    .order('created_at', { ascending: false }).limit(1000);
   if (error) return NextResponse.json({ error: 'Unable to load register' }, { status: 500 });
-  return NextResponse.json({ data }, { headers: { 'Cache-Control': 'no-store' } });
+  const { data: failures, error: failureError } = await admin.from('bsb_intake_failures')
+    .select('drive_file_id,error_code,last_seen_at').order('last_seen_at', { ascending: false }).limit(1000);
+  if (failureError) return NextResponse.json({ error: 'Unable to load intake status' }, { status: 500 });
+  return NextResponse.json({ data, failures }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function POST(request: NextRequest) {
@@ -77,7 +80,7 @@ export async function POST(request: NextRequest) {
     const okf = parseOkfV02(source.text);
     const payload = {
       drive_file_id: fileId, title: source.title, source_modified_at: source.modifiedAt,
-      source_owner_email: source.ownerEmail, okf, imported_by: user.id,
+      source_owner_email: source.ownerEmail, okf, imported_by: user.id, import_source: 'manual',
     };
     // Re-importing an approved or revoked Doc (e.g. after it was edited) takes a fresh snapshot and
     // returns it to an unpublished draft. It stops answering until an admin approves it again.
@@ -124,12 +127,11 @@ export async function PATCH(request: NextRequest) {
 
   if (row.decision !== 'draft')
     return NextResponse.json({ error: 'Only a draft can be approved' }, { status: 409 });
-  const principals = [...new Set((input.allowedPrincipals ?? []).map(normalizePrincipal))];
   const candidate: Record<string, unknown> = {
     ...row, classification: input.classification, retention_rule: input.retentionRule,
     retention_until: input.retentionRule === 'never' ? null : input.retentionUntil,
     processor: input.processor,
-    expires_at: input.expiresAt, allowed_principals: principals,
+    expires_at: input.expiresAt, allowed_principals: [],
     acl_checked_at: new Date().toISOString(),
   };
   if (!isPublishable(candidate)) return NextResponse.json({ error: 'Complete the approval evidence and valid dates' }, { status: 400 });
@@ -145,13 +147,12 @@ export async function PATCH(request: NextRequest) {
   catch { return conflict('The BSB service account cannot read this Doc\'s sharing list. Share the Doc with the service account as Editor, then approve again.'); }
   if (!readers.has(normalizePrincipal(user.email!)))
     return conflict('Your admin email needs direct access to this Google Doc before approval.');
-  const missing = principals.filter((email) => !readers.has(email));
-  if (missing.length > 0)
-    return conflict(`These readers need their own direct access to the Google Doc (link, domain or group sharing does not count): ${missing.join(', ')}`);
-  const { error: updateError } = await admin.from('bsb_okf_sources').update({
+  const { data: approved, error: updateError } = await admin.from('bsb_okf_sources').update({
     ...candidate, reviewer_id: user.id, decision: 'approved', decided_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-  }).eq('id', input.id).eq('decision', 'draft');
-  return updateError ? NextResponse.json({ error: 'Approval failed' }, { status: 500 })
-    : NextResponse.json({ data: { decision: 'approved' } });
+  }).eq('id', input.id).eq('decision', 'draft').eq('updated_at', row.updated_at)
+    .select('id').maybeSingle();
+  if (updateError) return NextResponse.json({ error: 'Approval failed' }, { status: 500 });
+  if (!approved) return conflict('The draft changed during approval. Review the current draft and try again.');
+  return NextResponse.json({ data: { decision: 'approved' } });
 }

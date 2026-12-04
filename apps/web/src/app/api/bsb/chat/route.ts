@@ -1,6 +1,6 @@
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
-import { hasCurrentDirectAccess, readDocVersion } from '@/lib/bsb/drive';
-import { isOkfV02, isPublishable, isSameInstant, normalizePrincipal, type OkfFact } from '@/lib/bsb/okf';
+import { readDocVersion } from '@/lib/bsb/drive';
+import { isOkfV02, isPublishable, isSameInstant, type OkfFact } from '@/lib/bsb/okf';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import OpenAI from 'openai';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -38,10 +38,9 @@ function candidateFacts(rows: ReadonlyArray<{ id: string; title: string; drive_f
     .filter((item) => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 12).map((item) => item.candidate);
 }
 
-async function isLive(source: Candidate['source'], principal: string): Promise<boolean> {
+async function isLive(source: Candidate['source']): Promise<boolean> {
   try {
-    return isSameInstant(await readDocVersion(source.fileId), source.modifiedAt)
-      && await hasCurrentDirectAccess(source.fileId, principal);
+    return isSameInstant(await readDocVersion(source.fileId), source.modifiedAt);
   } catch {
     return false;
   }
@@ -58,13 +57,17 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: 'Invalid question' }, { status: 400 });
   const question = [...parsed.data.messages].reverse().find((message) => message.role === 'user')?.content.trim();
   if (!question) return NextResponse.json({ error: 'Invalid question' }, { status: 400 });
-  const principal = normalizePrincipal(user.email);
   const admin = getAdminClient();
-  const { data } = await admin.from('bsb_okf_sources').select('*')
-    .eq('tenant_key', 'sn-group').eq('decision', 'approved').is('revoked_at', null)
-    .contains('allowed_principals', [principal]).limit(50);
-  const rows = (Array.isArray(data) ? data : []).filter((row) => Array.isArray(row.allowed_principals)
-    && row.allowed_principals.includes(principal) && isPublishable(row) && isOkfV02(row.okf));
+  const approved = [];
+  for (let start = 0; ; start += 100) {
+    const { data, error } = await admin.from('bsb_okf_sources').select('*')
+      .eq('tenant_key', 'sn-group').eq('decision', 'approved').is('revoked_at', null)
+      .order('id', { ascending: true }).range(start, start + 99);
+    if (error) return NextResponse.json({ error: 'Unavailable' }, { status: 503 });
+    approved.push(...(data ?? []));
+    if (!data || data.length < 100) break;
+  }
+  const rows = approved.filter((row) => isPublishable(row) && isOkfV02(row.okf));
   if (rows.length === 0 || !process.env.OPENAI_API_KEY) return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
   const { data: permitted, error: limitError } = await admin.rpc('consume_bsb_chat_limit', { p_user_id: user.id });
   if (limitError) return NextResponse.json({ error: 'Unavailable' }, { status: 503 });
@@ -72,10 +75,10 @@ export async function POST(request: NextRequest) {
 
   const ranked = candidateFacts(rows, question);
   if (ranked.length === 0) return streamAnswer(ABSTAIN);
-  // Recheck each contributing Doc's live version and the reader's direct ACL; drop any that fail.
+  // Recheck each contributing Doc's live version through the service account; drop any that fail.
   const sources = [...new Map(ranked.map((candidate) => [candidate.source.id, candidate.source])).values()];
   const live = new Set((await Promise.all(sources.map(async (source) =>
-    (await isLive(source, principal)) ? source.id : null))).filter((id): id is string => id !== null));
+    (await isLive(source)) ? source.id : null))).filter((id): id is string => id !== null));
   const candidates = ranked.filter((candidate) => live.has(candidate.source.id));
   if (candidates.length === 0) return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
   try {

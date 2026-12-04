@@ -22,26 +22,27 @@ const ROW_ID = '11111111-1111-4111-8111-111111111111';
 const draft = {
   id: ROW_ID, drive_file_id: 'doc-id', decision: 'draft', title: 'Meeting note',
   source_modified_at: '2026-11-24T02:01:16.986+00:00', source_owner_email: 'owner@example.com',
+  updated_at: '2026-11-24T02:02:00.000+00:00',
   okf: parseOkfV02('The approved meeting note contains a factual decision.\n\nThe second passage records an action.'),
 };
 const update = vi.fn();
 const insert = vi.fn();
 
-function builder(result: unknown) {
+function builder(result: unknown, updated: unknown = result) {
   const chain: Record<string, unknown> = {};
   for (const method of ['select', 'eq', 'neq']) chain[method] = vi.fn(() => chain);
   chain.single = vi.fn().mockResolvedValue(result);
-  chain.maybeSingle = vi.fn().mockResolvedValue(result);
+  chain.maybeSingle = vi.fn().mockResolvedValue(updated);
   chain.update = vi.fn((values: unknown) => { update(values); return chain; });
   chain.insert = vi.fn((values: unknown) => { insert(values); return chain; });
   chain.then = (resolve: (value: unknown) => void) => resolve({ error: null });
   return chain;
 }
 
-function approve(readers = ['reader@example.com']) {
+function approve() {
   return PATCH(new Request('http://localhost/api/bsb/sources', { method: 'PATCH', body: JSON.stringify({
     id: ROW_ID, action: 'approve', classification: 'Recording', retentionRule: 'never',
-    processor: 'openai', allowedPrincipals: readers,
+    processor: 'openai',
   }) }) as unknown as NextRequest);
 }
 
@@ -64,11 +65,17 @@ describe('/api/bsb/sources approval live checks', () => {
     const select = vi.fn(() => ({ order: vi.fn(() => ({ limit: vi.fn().mockResolvedValue({
       data: [{ id: ROW_ID, title: 'Meeting note', decision: 'draft' }], error: null,
     }) })) }));
-    vi.mocked(getAdminClient).mockReturnValue({ from: vi.fn(() => ({ select })) } as unknown as ReturnType<typeof getAdminClient>);
+    const failureSelect = vi.fn(() => ({ order: vi.fn(() => ({ limit: vi.fn().mockResolvedValue({
+      data: [{ drive_file_id: 'invalid-doc', error_code: 'unsupported_content' }], error: null,
+    }) })) }));
+    vi.mocked(getAdminClient).mockReturnValue({ from: vi.fn((table: string) =>
+      ({ select: table === 'bsb_intake_failures' ? failureSelect : select })) } as unknown as ReturnType<typeof getAdminClient>);
     const response = await GET(new Request('http://localhost/api/bsb/sources') as unknown as NextRequest);
     expect(response.status).toBe(200);
-    expect(select).toHaveBeenCalledWith('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at');
-    expect(await response.text()).not.toContain(draft.okf.sourceText);
+    expect(select).toHaveBeenCalledWith('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at,import_source');
+    const body = await response.json();
+    expect(JSON.stringify(body)).not.toContain(draft.okf.sourceText);
+    expect(body.failures).toEqual([{ drive_file_id: 'invalid-doc', error_code: 'unsupported_content' }]);
   });
 
   it('does not return draft passages when the admin lacks direct Doc access', async () => {
@@ -96,17 +103,19 @@ describe('/api/bsb/sources approval live checks', () => {
     expect(readExactDoc).not.toHaveBeenCalled();
   });
 
-  it('approves when the Doc is unchanged and every reader has direct access', async () => {
+  it('approves without a per-Doc reader list when the reviewing admin has direct access', async () => {
     const response = await approve();
     expect(response.status).toBe(200);
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved', allowed_principals: ['reader@example.com'] }));
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved', allowed_principals: [] }));
   });
 
-  it('names the readers who lack direct access', async () => {
-    const response = await approve(['reader@example.com', 'Link.Only@Example.com']);
+  it('rejects approval if automatic intake refreshed the draft during Google checks', async () => {
+    vi.mocked(getAdminClient).mockReturnValue({
+      from: vi.fn(() => builder({ data: draft, error: null }, { data: null, error: null })),
+    } as unknown as ReturnType<typeof getAdminClient>);
+    const response = await approve();
     expect(response.status).toBe(409);
-    expect((await response.json()).error).toContain('link.only@example.com');
-    expect(update).not.toHaveBeenCalled();
+    expect((await response.json()).error).toContain('draft changed during approval');
   });
 
   it('blocks approval when the approving admin lacks direct Doc access', async () => {
