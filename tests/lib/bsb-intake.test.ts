@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseAdminClient: vi.fn() }));
-vi.mock('@/lib/bsb/drive', () => ({ readExactDoc: vi.fn(), readDocVersion: vi.fn(), hasCurrentDirectAccess: vi.fn() }));
+vi.mock('@/lib/bsb/drive', () => ({
+  readExactDoc: vi.fn(),
+  readDocVersion: vi.fn(),
+  hasCurrentDirectAccess: vi.fn(),
+}));
 
-import { syncIntakeDoc } from '@/lib/bsb/intake';
 import { hasCurrentDirectAccess, readDocVersion, readExactDoc } from '@/lib/bsb/drive';
+import { syncIntakeDoc } from '@/lib/bsb/intake';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 const FOLDER = '1tzyeKvD-OCVlYdoTFaGI6SWvT9z8I454';
@@ -18,13 +22,17 @@ function mockDatabase(existing: Record<string, unknown> | null = null) {
   const audited = vi.fn().mockResolvedValue({ error: null });
   const lookup: Record<string, ReturnType<typeof vi.fn>> = {};
   for (const method of ['select', 'eq', 'neq']) lookup[method] = vi.fn(() => lookup);
-  lookup.maybeSingle = vi.fn()
+  lookup.maybeSingle = vi
+    .fn()
     .mockResolvedValueOnce({ data: existing, error: null })
     .mockResolvedValueOnce({ data: { id: existing?.id }, error: null });
   lookup.insert = vi.fn((value) => inserted(value));
-  lookup.update = vi.fn((value) => { updated(value); return lookup; });
+  lookup.update = vi.fn((value) => {
+    updated(value);
+    return lookup;
+  });
   vi.mocked(createSupabaseAdminClient).mockReturnValue({
-    from: vi.fn((table: string) => table === 'audit_logs' ? { insert: audited } : lookup),
+    from: vi.fn((table: string) => (table === 'audit_logs' ? { insert: audited } : lookup)),
   } as unknown as ReturnType<typeof createSupabaseAdminClient>);
   return { inserted, updated, audited };
 }
@@ -35,7 +43,10 @@ describe('BSB private automatic intake', () => {
     process.env.BSB_INTAKE_FOLDER_IDS = FOLDER;
     process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'drive-sync-bot@example.com';
     vi.mocked(readExactDoc).mockResolvedValue({
-      title: 'Meeting note', text: TEXT, modifiedAt: VERSION, ownerEmail: 'owner@example.com',
+      title: 'Meeting note',
+      text: TEXT,
+      modifiedAt: VERSION,
+      ownerEmail: 'owner@example.com',
     });
     vi.mocked(readDocVersion).mockResolvedValue(VERSION);
     vi.mocked(hasCurrentDirectAccess).mockResolvedValue(true);
@@ -44,30 +55,53 @@ describe('BSB private automatic intake', () => {
   it('creates an approved source using only the service account grant', async () => {
     const db = mockDatabase();
     expect(await syncIntakeDoc(DOC, [FOLDER])).toBe('created');
-    expect(db.inserted).toHaveBeenCalledWith(expect.objectContaining({
-      drive_file_id: DOC, imported_by: null, import_source: 'auto',
-      approval_origin: 'auto', decision: 'approved', processor: 'openai',
-      classification: 'Imported Google Doc', retention_rule: 'never', reviewer_id: null,
-      okf: expect.objectContaining({ version: '0.2', sourceText: TEXT }),
-    }));
+    expect(db.inserted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        drive_file_id: DOC,
+        imported_by: null,
+        import_source: 'auto',
+        approval_origin: 'auto',
+        decision: 'approved',
+        processor: 'openai',
+        classification: 'Imported Google Doc',
+        retention_rule: 'never',
+        reviewer_id: null,
+        okf: expect.objectContaining({ version: '0.2', sourceText: TEXT }),
+      })
+    );
     expect(hasCurrentDirectAccess).toHaveBeenCalledWith(DOC, 'drive-sync-bot@example.com');
     expect(db.audited).not.toHaveBeenCalled();
   });
 
   it('refreshes a changed approved Doc into a new approved version', async () => {
-    const db = mockDatabase({ id: 'row-1', decision: 'approved',
-      source_modified_at: '2026-11-30T00:00:00Z', updated_at: '2026-11-30T00:00:00Z' });
+    const db = mockDatabase({
+      id: 'row-1',
+      decision: 'approved',
+      source_modified_at: '2026-11-30T00:00:00Z',
+      updated_at: '2026-11-30T00:00:00Z',
+    });
     expect(await syncIntakeDoc(DOC, [FOLDER])).toBe('refreshed');
-    expect(db.updated).toHaveBeenCalledWith(expect.objectContaining({
-      decision: 'approved', approval_origin: 'auto', allowed_principals: [], reviewer_id: null,
-      imported_by: null, import_source: 'auto', source_modified_at: VERSION,
-    }));
+    expect(db.updated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        decision: 'approved',
+        approval_origin: 'auto',
+        allowed_principals: [],
+        reviewer_id: null,
+        imported_by: null,
+        import_source: 'auto',
+        source_modified_at: VERSION,
+      })
+    );
     expect(db.audited).not.toHaveBeenCalled(); // Database trigger audits the committed transition.
   });
 
   it('publishes a previously imported draft even when its source version is unchanged', async () => {
-    const db = mockDatabase({ id: 'row-1', decision: 'draft',
-      source_modified_at: VERSION, updated_at: '2026-11-30T00:00:00Z' });
+    const db = mockDatabase({
+      id: 'row-1',
+      decision: 'draft',
+      source_modified_at: VERSION,
+      updated_at: '2026-11-30T00:00:00Z',
+    });
     expect(await syncIntakeDoc(DOC, [FOLDER])).toBe('refreshed');
     expect(db.updated).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved' }));
   });

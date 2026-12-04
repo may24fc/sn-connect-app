@@ -13,5 +13,5 @@ export const processBsbIntake = inngest.createFunction(
       await recordIntakeFailure(event.data.fileId, event.data.folderPath[0] ?? '', error);
       throw error;
     }
-  },
+  }
 );

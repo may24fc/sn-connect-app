@@ -40,7 +40,7 @@ flowchart LR
 
 ## Automatic Intake Review — 2026-12-01
 
-The 2026-12-04 owner decision changes folder intake from private drafts to automatic approval. The folder roots are the publication boundary, and service-account direct access is required. Approved snapshots retain the existing `Never` retention setting and use the truthful classification `Imported Google Doc`; a system approval is distinguished from a human reviewer in the private schema and metadata-only audit. Revoked sources remain revoked. This policy is implemented locally and awaits production release.
+The 2026-12-04 owner decision changes folder intake from private drafts to automatic approval. The folder roots are the publication boundary, and service-account direct access is required. Approved snapshots retain the existing `Never` retention setting and use the truthful classification `Imported Google Doc`; a system approval is distinguished from a human reviewer in the private schema and metadata-only audit. Revoked sources remain revoked. The policy is deployed; the first scan queued 590 of 591 discovered Docs, and completion counts remain unverified.
 
 | Status | Problem and evidence | Solution and code paths | Validation or resume condition |
 | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ This was a read-only code and configuration review. The local BSB parser and rou
 
 ## Change Log
 
-- 2026-12-04: Owner requested automatic approval and service-account-only Google sharing. Implemented local worker publication, metadata-only database audit, source-management and unified-history access changes, and register copy. Focused unit/API tests (36/36), local RLS tests (4/4), real-stack (2/2), UI mocked browser checks (5/5 plus one focused rerun), local migration, web type check, and build passed. Production variables are present, though Vercel hides the folder IDs' values; production migration and deployment remain.
+- 2026-12-04: Owner requested automatic approval and service-account-only Google sharing. Implemented worker publication, metadata-only database audit, source-management and unified-history access changes, and register copy. Focused unit/API tests (36/36), local RLS tests (4/4), real-stack (2/2), UI mocked browser checks (5/5 plus one focused rerun), local migration, web type check, and build passed. Production variables are present, though Vercel hides the folder IDs' values. Four production migrations applied; commit `8948c58b` is live, and the first scan queued 590 of 591 Docs. Inngest invocations were observed, but completed publication counts remain unverified.
 
 - 2026-12-01: Implemented local automatic folder intake, schema attribution, code-only failure visibility, approval version guard, and active-admin chat access. The real folder scan found 577 Docs; two local private drafts and two failure codes were verified without printing note text. Sampled ACLs in both trees exposed Cef's direct access to the service account. Five focused test files passed (32 tests), web type check and production build passed, and the admin review route passed Playwright at 1440px and 390px with screenshots inspected. The first preview exposed a forbidden helper export in the cron route; moving it into the BSB library fixed the build. All PR checks and both previews passed. No production target was changed.
 

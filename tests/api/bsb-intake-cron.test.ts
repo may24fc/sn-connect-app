@@ -5,8 +5,8 @@ vi.mock('@/lib/inngest/client', () => ({ inngest: { send: vi.fn() } }));
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseAdminClient: vi.fn() }));
 
 import { GET } from '@/app/api/cron/bsb-intake/route';
-import { configuredIntakeFolders } from '@/lib/bsb/intake';
 import { listIntakeDocs } from '@/lib/bsb/drive';
+import { configuredIntakeFolders } from '@/lib/bsb/intake';
 import { inngest } from '@/lib/inngest/client';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import type { NextRequest } from 'next/server';
@@ -26,20 +26,46 @@ describe('BSB automatic intake cron', () => {
     vi.clearAllMocks();
     process.env.CRON_SECRET = 'local-test-secret';
     process.env.BSB_INTAKE_FOLDER_IDS = `${FIRST},${SECOND}`;
-    vi.mocked(listIntakeDocs).mockImplementation(async (folderId) => folderId === FIRST
-      ? [{ id: 'new-doc-00000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
-        { id: 'same-doc-0000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
-        { id: 'revoked-doc-000000001', modifiedTime: VERSION, folderPath: [FIRST] },
-        { id: 'draft-doc-000000000001', modifiedTime: VERSION, folderPath: [FIRST] }]
-      : [{ id: 'second-doc-00000000001', modifiedTime: VERSION, folderPath: [SECOND] }]);
+    vi.mocked(listIntakeDocs).mockImplementation(async (folderId) =>
+      folderId === FIRST
+        ? [
+            { id: 'new-doc-00000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
+            { id: 'same-doc-0000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
+            { id: 'revoked-doc-000000001', modifiedTime: VERSION, folderPath: [FIRST] },
+            { id: 'draft-doc-000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
+          ]
+        : [{ id: 'second-doc-00000000001', modifiedTime: VERSION, folderPath: [SECOND] }]
+    );
     vi.mocked(createSupabaseAdminClient).mockReturnValue({
-      from: vi.fn((table: string) => ({ select: vi.fn(() => ({ in: vi.fn(async (_key: string, ids: string[]) => ({
-        data: table === 'bsb_intake_failures' ? [] : ids.includes('same-doc-0000000000001') ? [
-          { drive_file_id: 'same-doc-0000000000001', decision: 'approved', source_modified_at: VERSION },
-          { drive_file_id: 'revoked-doc-000000001', decision: 'revoked', source_modified_at: VERSION },
-          { drive_file_id: 'draft-doc-000000000001', decision: 'draft', source_modified_at: VERSION },
-        ] : [], error: null,
-      })) })) })),
+      from: vi.fn((table: string) => ({
+        select: vi.fn(() => ({
+          in: vi.fn(async (_key: string, ids: string[]) => ({
+            data:
+              table === 'bsb_intake_failures'
+                ? []
+                : ids.includes('same-doc-0000000000001')
+                  ? [
+                      {
+                        drive_file_id: 'same-doc-0000000000001',
+                        decision: 'approved',
+                        source_modified_at: VERSION,
+                      },
+                      {
+                        drive_file_id: 'revoked-doc-000000001',
+                        decision: 'revoked',
+                        source_modified_at: VERSION,
+                      },
+                      {
+                        drive_file_id: 'draft-doc-000000000001',
+                        decision: 'draft',
+                        source_modified_at: VERSION,
+                      },
+                    ]
+                  : [],
+            error: null,
+          })),
+        })),
+      })),
     } as unknown as ReturnType<typeof createSupabaseAdminClient>);
     vi.mocked(inngest.send).mockResolvedValue({ ids: [] });
   });
@@ -64,10 +90,14 @@ describe('BSB automatic intake cron', () => {
     expect(listIntakeDocs).toHaveBeenCalledWith(SECOND);
     expect(inngest.send).toHaveBeenCalledTimes(2);
     expect(inngest.send).toHaveBeenCalledWith([
-      { name: 'bsb/document.discovered',
-        data: { fileId: 'new-doc-00000000000001', folderPath: [FIRST], modifiedTime: VERSION } },
-      { name: 'bsb/document.discovered',
-        data: { fileId: 'draft-doc-000000000001', folderPath: [FIRST], modifiedTime: VERSION } },
+      {
+        name: 'bsb/document.discovered',
+        data: { fileId: 'new-doc-00000000000001', folderPath: [FIRST], modifiedTime: VERSION },
+      },
+      {
+        name: 'bsb/document.discovered',
+        data: { fileId: 'draft-doc-000000000001', folderPath: [FIRST], modifiedTime: VERSION },
+      },
     ]);
   });
 });

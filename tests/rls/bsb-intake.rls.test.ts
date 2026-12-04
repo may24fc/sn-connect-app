@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { anonClient, serviceClient, signInAs } from './local-supabase';
 import { parseOkfV02 } from '../../apps/web/src/lib/bsb/okf';
+import { anonClient, serviceClient, signInAs } from './local-supabase';
 
 const service = serviceClient();
 const fileId = `rls-bsb-${randomUUID()}`;
@@ -32,8 +32,10 @@ afterAll(async () => {
 describe('BSB intake failure privacy', () => {
   it('denies direct reads to anonymous users, employees, and admins', async () => {
     for (const client of [anonClient(), employee.client, admin.client]) {
-      const { data, error } = await client.from('bsb_intake_failures')
-        .select('drive_file_id,error_code').eq('drive_file_id', fileId);
+      const { data, error } = await client
+        .from('bsb_intake_failures')
+        .select('drive_file_id,error_code')
+        .eq('drive_file_id', fileId);
       expect(data ?? []).toEqual([]);
       expect(error).not.toBeNull();
     }
@@ -52,19 +54,38 @@ describe('BSB intake failure privacy', () => {
 describe('BSB automatic approval publication', () => {
   it('accepts a service-approved source without inventing a human reviewer and audits metadata only', async () => {
     const at = new Date().toISOString();
-    const { data, error } = await service.from('bsb_okf_sources').insert({
-      drive_file_id: approvedFileId, title: 'Local automatic approval fixture',
-      source_modified_at: at, source_owner_email: 'owner@example.com',
-      classification: 'Imported Google Doc', retention_rule: 'never', processor: 'openai',
-      acl_checked_at: at, decided_at: at, decision: 'approved', approval_origin: 'auto',
-      import_source: 'auto', imported_by: null, reviewer_id: null,
-      okf: parseOkfV02('This local fixture confirms automatic approval without a human reviewer.'),
-    }).select('id').single();
+    const { data, error } = await service
+      .from('bsb_okf_sources')
+      .insert({
+        drive_file_id: approvedFileId,
+        title: 'Local automatic approval fixture',
+        source_modified_at: at,
+        source_owner_email: 'owner@example.com',
+        classification: 'Imported Google Doc',
+        retention_rule: 'never',
+        processor: 'openai',
+        acl_checked_at: at,
+        decided_at: at,
+        decision: 'approved',
+        approval_origin: 'auto',
+        import_source: 'auto',
+        imported_by: null,
+        reviewer_id: null,
+        okf: parseOkfV02(
+          'This local fixture confirms automatic approval without a human reviewer.'
+        ),
+      })
+      .select('id')
+      .single();
     expect(error).toBeNull();
     approvedSourceId = data!.id as string;
 
-    const audit = await service.from('audit_logs').select('action,metadata,new_values')
-      .eq('record_id', approvedSourceId).eq('action', 'bsb_source_auto_approved').single();
+    const audit = await service
+      .from('audit_logs')
+      .select('action,metadata,new_values')
+      .eq('record_id', approvedSourceId)
+      .eq('action', 'bsb_source_auto_approved')
+      .single();
     expect(audit.error).toBeNull();
     expect(audit.data?.metadata).toEqual({ import_source: 'auto' });
     expect(audit.data?.new_values).toBeNull();
@@ -78,11 +99,20 @@ describe('BSB automatic approval publication', () => {
   it('still rejects an approval with no reviewer under the manual policy', async () => {
     const at = new Date().toISOString();
     const { error } = await service.from('bsb_okf_sources').insert({
-      drive_file_id: `rls-bsb-manual-${randomUUID()}`, title: 'Invalid manual approval fixture',
-      source_modified_at: at, source_owner_email: 'owner@example.com',
-      classification: 'Imported Google Doc', retention_rule: 'never', processor: 'openai',
-      acl_checked_at: at, decided_at: at, decision: 'approved', approval_origin: 'manual',
-      import_source: 'auto', imported_by: null, reviewer_id: null,
+      drive_file_id: `rls-bsb-manual-${randomUUID()}`,
+      title: 'Invalid manual approval fixture',
+      source_modified_at: at,
+      source_owner_email: 'owner@example.com',
+      classification: 'Imported Google Doc',
+      retention_rule: 'never',
+      processor: 'openai',
+      acl_checked_at: at,
+      decided_at: at,
+      decision: 'approved',
+      approval_origin: 'manual',
+      import_source: 'auto',
+      imported_by: null,
+      reviewer_id: null,
       okf: parseOkfV02('This local fixture must fail the manual reviewer requirement.'),
     });
     expect(error).not.toBeNull();

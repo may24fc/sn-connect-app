@@ -13,8 +13,11 @@ export async function GET(request: NextRequest) {
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`)
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   let folderIds: string[];
-  try { folderIds = configuredIntakeFolders(process.env.BSB_INTAKE_FOLDER_IDS); }
-  catch { return NextResponse.json({ error: 'Invalid intake folder configuration' }, { status: 503 }); }
+  try {
+    folderIds = configuredIntakeFolders(process.env.BSB_INTAKE_FOLDER_IDS);
+  } catch {
+    return NextResponse.json({ error: 'Invalid intake folder configuration' }, { status: 503 });
+  }
   if (folderIds.length === 0)
     return NextResponse.json({ error: 'BSB intake folders are not configured' }, { status: 503 });
 
@@ -28,27 +31,42 @@ export async function GET(request: NextRequest) {
       scanned += docs.length;
       for (let offset = 0; offset < docs.length; offset += 100) {
         const batch = docs.slice(offset, offset + 100);
-        const { data: rows, error } = await admin.from('bsb_okf_sources')
+        const { data: rows, error } = await admin
+          .from('bsb_okf_sources')
           .select('drive_file_id,source_modified_at,decision')
-          .in('drive_file_id', batch.map((doc) => doc.id));
+          .in(
+            'drive_file_id',
+            batch.map((doc) => doc.id)
+          );
         if (error) throw error;
-        const { data: failures, error: failureError } = await admin.from('bsb_intake_failures')
-          .select('drive_file_id').in('drive_file_id', batch.map((doc) => doc.id));
+        const { data: failures, error: failureError } = await admin
+          .from('bsb_intake_failures')
+          .select('drive_file_id')
+          .in(
+            'drive_file_id',
+            batch.map((doc) => doc.id)
+          );
         if (failureError) throw failureError;
         const failedIds = new Set((failures ?? []).map((failure) => failure.drive_file_id));
         const stored = new Map((rows ?? []).map((row) => [row.drive_file_id, row]));
         const pending = batch.filter((doc) => {
           const row = stored.get(doc.id);
-          return row?.decision !== 'revoked'
-            && (failedIds.has(doc.id) || !row || row.decision === 'draft'
-              || !isSameInstant(row.source_modified_at, doc.modifiedTime));
+          return (
+            row?.decision !== 'revoked' &&
+            (failedIds.has(doc.id) ||
+              !row ||
+              row.decision === 'draft' ||
+              !isSameInstant(row.source_modified_at, doc.modifiedTime))
+          );
         });
         skipped += batch.length - pending.length;
         if (pending.length > 0) {
-          await inngest.send(pending.map((doc) => ({
-            name: 'bsb/document.discovered' as const,
-            data: { fileId: doc.id, folderPath: doc.folderPath, modifiedTime: doc.modifiedTime },
-          })));
+          await inngest.send(
+            pending.map((doc) => ({
+              name: 'bsb/document.discovered' as const,
+              data: { fileId: doc.id, folderPath: doc.folderPath, modifiedTime: doc.modifiedTime },
+            }))
+          );
           queued += pending.length;
         }
       }

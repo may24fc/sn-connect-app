@@ -18,13 +18,7 @@ export async function rehydrateBsbReference(
     .eq('decision', 'approved')
     .is('revoked_at', null)
     .maybeSingle();
-  if (
-    error ||
-    !row ||
-    !isPublishable(row) ||
-    !isOkfV02(row.okf)
-  )
-    return null;
+  if (error || !row || !isPublishable(row) || !isOkfV02(row.okf)) return null;
   const fact = row.okf.facts.find((item: { id: string }) => item.id === factId);
   if (!fact) return null;
   try {

@@ -10,11 +10,18 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 const version = '2026-12-04T00:00:00.000Z';
 const okf = parseOkfV02('The project meeting approved automatic intake of Google Docs.');
 const row = {
-  id: '11111111-1111-4111-8111-111111111111', title: 'Meeting note',
-  drive_file_id: 'doc-123', source_modified_at: version, decision: 'approved',
-  source_owner_email: 'owner@example.com', classification: 'Imported Google Doc',
-  retention_rule: 'never', processor: 'openai', acl_checked_at: version,
-  expires_at: null, okf,
+  id: '11111111-1111-4111-8111-111111111111',
+  title: 'Meeting note',
+  drive_file_id: 'doc-123',
+  source_modified_at: version,
+  decision: 'approved',
+  source_owner_email: 'owner@example.com',
+  classification: 'Imported Google Doc',
+  retention_rule: 'never',
+  processor: 'openai',
+  acl_checked_at: version,
+  expires_at: null,
+  okf,
 };
 
 function adminClient(source: Record<string, unknown> | null) {

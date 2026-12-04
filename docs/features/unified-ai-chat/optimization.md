@@ -59,7 +59,7 @@ flowchart TD
 
 ## Change Log
 
-- 2026-12-04: Replaced the unified-history reader's per-user Google ACL requirement with service-account version/access checks for approved notes. The app's super-admin role gate remains in place. Focused service-access tests and unified route tests passed locally; production release is pending.
+- 2026-12-04: Replaced the unified-history reader's per-user Google ACL requirement with service-account version/access checks for approved notes. The app's super-admin role gate remains in place. Focused service-access tests and unified route tests passed locally. Commit `8948c58b` is live in production; signed-out access is denied with 401, while signed-in use remains unverified.
 
 - 2026-12-04: Audited three chat engines and four entry points; recorded the intended one-page flow and security constraints. Implementation and verification remain in progress.
 - 2026-12-04: Implemented thread list, reload, rename, and delete, with a shared answer composer and a live approved-note recheck. Validated with unit, RLS, real-stack, and mocked UI tests. Production release is pending.

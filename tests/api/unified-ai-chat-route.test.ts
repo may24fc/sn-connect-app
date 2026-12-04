@@ -304,11 +304,7 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     });
     const { response, body } = await load();
     expect(response.status).toBe(200);
-    expect(mocks.rehydrate).toHaveBeenCalledWith(
-      expect.anything(),
-      SOURCE_ID,
-      'f1'
-    );
+    expect(mocks.rehydrate).toHaveBeenCalledWith(expect.anything(), SOURCE_ID, 'f1');
     const answer = body.data.messages[1];
     expect(answer.content).toContain('Policy answer [1]');
     expect(answer.content).toContain('â€œExact quoteâ€ [2]');

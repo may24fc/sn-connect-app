@@ -60,7 +60,7 @@ describe('signed-in app layout authentication', () => {
 
     const { default: AppLayout } = await import('@/app/(app)/layout');
     const result = (await AppLayout({ children: <div>Dashboard</div> })) as ReactElement<{
-      initialUser: { id: string };
+      children: ReactElement<{ initialUser: { id: string } }>;
     }>;
 
     expect(mocks.getUser).not.toHaveBeenCalled();
@@ -68,7 +68,7 @@ describe('signed-in app layout authentication', () => {
       expect.anything(),
       expect.objectContaining({ id: 'user-1' })
     );
-    expect(result.props.initialUser.id).toBe('user-1');
+    expect(result.props.children.props.initialUser.id).toBe('user-1');
   });
 
   it('falls back to direct verification when the snapshot is unavailable', async () => {

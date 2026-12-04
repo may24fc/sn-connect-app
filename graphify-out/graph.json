@@ -16042,7 +16042,7 @@
       "file_type": "code",
       "norm_label": "intakeresult",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L12"
+      "source_location": "L22"
     },
     {
       "id": "apps_web_src_lib_bsb_okf_okffact",
@@ -58398,7 +58398,7 @@
       "file_type": "code",
       "norm_label": "clearintakefailure()",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L38"
+      "source_location": "L65"
     },
     {
       "id": "apps_web_src_lib_bsb_intake_configuredintakefolders",
@@ -58410,7 +58410,7 @@
       "file_type": "code",
       "norm_label": "configuredintakefolders()",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L14"
+      "source_location": "L24"
     },
     {
       "id": "apps_web_src_lib_bsb_intake_intakeerrorcode",
@@ -58422,7 +58422,7 @@
       "file_type": "code",
       "norm_label": "intakeerrorcode()",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L21"
+      "source_location": "L38"
     },
     {
       "id": "apps_web_src_lib_bsb_intake_recordintakefailure",
@@ -58434,7 +58434,7 @@
       "file_type": "code",
       "norm_label": "recordintakefailure()",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L30"
+      "source_location": "L50"
     },
     {
       "id": "apps_web_src_lib_bsb_intake_syncintakedoc",
@@ -58446,7 +58446,7 @@
       "file_type": "code",
       "norm_label": "syncintakedoc()",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L44"
+      "source_location": "L73"
     },
     {
       "id": "apps_web_src_lib_bsb_okf_isokfv02",
@@ -60978,7 +60978,7 @@
       "file_type": "code",
       "norm_label": "adminclient()",
       "source_file": "tests/lib/unified-bsb-service-access.test.ts",
-      "source_location": "L20"
+      "source_location": "L27"
     },
     {
       "id": "scripts_accounts_create_sample_accounts_redact",
@@ -64434,7 +64434,7 @@
       "file_type": "code",
       "norm_label": "delete()",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L299"
+      "source_location": "L296"
     },
     {
       "id": "apps_web_src_app_api_ai_unified_chat_conversations_context_id_route_get",
@@ -64446,7 +64446,7 @@
       "file_type": "code",
       "norm_label": "get()",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L207"
+      "source_location": "L204"
     },
     {
       "id": "apps_web_src_app_api_ai_unified_chat_conversations_context_id_route_loadthread",
@@ -64494,7 +64494,7 @@
       "file_type": "code",
       "norm_label": "patch()",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L278"
+      "source_location": "L275"
     },
     {
       "id": "apps_web_src_app_api_ai_unified_chat_conversations_context_id_route_resolveparams",
@@ -75006,7 +75006,7 @@
       "file_type": "code",
       "norm_label": "mockdatabase()",
       "source_file": "tests/lib/bsb-intake.test.ts",
-      "source_location": "L15"
+      "source_location": "L19"
     },
     {
       "id": "apps_web_src_app_api_auth_forgot_password_route_buildresetemailhtml",
@@ -102154,7 +102154,7 @@
       "node_kind": "heading",
       "norm_label": "blocked",
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L30"
+      "source_location": "L32"
     },
     {
       "id": "docs_features_unified_ai_chat_task_tracker_current_status",
@@ -102178,7 +102178,7 @@
       "node_kind": "heading",
       "norm_label": "deferred",
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L23"
+      "source_location": "L25"
     },
     {
       "id": "docs_features_unified_ai_chat_task_tracker_done",
@@ -102202,7 +102202,7 @@
       "node_kind": "heading",
       "norm_label": "in progress",
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L19"
+      "source_location": "L21"
     },
     {
       "id": "docs_features_unified_ai_chat_task_tracker_session_history",
@@ -102214,7 +102214,7 @@
       "node_kind": "heading",
       "norm_label": "session history",
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L32"
+      "source_location": "L34"
     },
     {
       "id": "docs_features_unified_ai_chat_task_tracker_skipped",
@@ -102226,7 +102226,7 @@
       "node_kind": "heading",
       "norm_label": "skipped",
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L28"
+      "source_location": "L30"
     },
     {
       "id": "docs_features_unified_ai_chat_task_tracker_tasks",
@@ -103124,7 +103124,7 @@
       "node_kind": "heading",
       "norm_label": "blocked",
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L57"
+      "source_location": "L58"
     },
     {
       "id": "docs_features_bsb_okf_integration_task_tracker_business_second_brain_okf_integration_task_tracker",
@@ -103160,7 +103160,7 @@
       "node_kind": "heading",
       "norm_label": "deferred",
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L45"
+      "source_location": "L46"
     },
     {
       "id": "docs_features_bsb_okf_integration_task_tracker_in_progress",
@@ -103172,7 +103172,7 @@
       "node_kind": "heading",
       "norm_label": "in progress",
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L40"
+      "source_location": "L42"
     },
     {
       "id": "docs_features_bsb_okf_integration_task_tracker_session_history",
@@ -103184,7 +103184,7 @@
       "node_kind": "heading",
       "norm_label": "session history",
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L61"
+      "source_location": "L62"
     },
     {
       "id": "docs_features_bsb_okf_integration_task_tracker_skipped",
@@ -103196,7 +103196,7 @@
       "node_kind": "heading",
       "norm_label": "skipped",
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L53"
+      "source_location": "L54"
     },
     {
       "id": "docs_features_bsb_okf_integration_task_tracker_tasks",
@@ -182670,6 +182670,18 @@
       "type": "external"
     },
     {
+      "id": "ref_lib_ai_chat_access",
+      "label": "ref_lib_ai_chat_access",
+      "_origin": "semantic",
+      "community": 166,
+      "community_name": "ref_vitest",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_lib_ai_chat_access",
+      "source_file": "",
+      "type": "external"
+    },
+    {
       "id": "ref_lib_api_error",
       "label": "ref_lib_api_error",
       "_origin": "semantic",
@@ -184362,6 +184374,30 @@
       "type": "external"
     },
     {
+      "id": "ref_app_api_ai_unified_chat_conversations_context_id_route",
+      "label": "ref_app_api_ai_unified_chat_conversations_context_id_route",
+      "_origin": "semantic",
+      "community": 676,
+      "community_name": "unified-ai-chat-route.test.ts",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_app_api_ai_unified_chat_conversations_context_id_route",
+      "source_file": "",
+      "type": "external"
+    },
+    {
+      "id": "ref_app_api_ai_unified_chat_route",
+      "label": "ref_app_api_ai_unified_chat_route",
+      "_origin": "semantic",
+      "community": 676,
+      "community_name": "unified-ai-chat-route.test.ts",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_app_api_ai_unified_chat_route",
+      "source_file": "",
+      "type": "external"
+    },
+    {
       "id": "packages_ui_src_index_tooltip",
       "label": "packages_ui_src_index_tooltip",
       "_origin": "semantic",
@@ -185130,6 +185166,30 @@
       "type": "external"
     },
     {
+      "id": "ref_app_api_cron_bsb_intake_route",
+      "label": "ref_app_api_cron_bsb_intake_route",
+      "_origin": "semantic",
+      "community": 798,
+      "community_name": "bsb-chat-route.test.ts",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_app_api_cron_bsb_intake_route",
+      "source_file": "",
+      "type": "external"
+    },
+    {
+      "id": "ref_lib_ai_unified_bsb",
+      "label": "ref_lib_ai_unified_bsb",
+      "_origin": "semantic",
+      "community": 798,
+      "community_name": "bsb-chat-route.test.ts",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_lib_ai_unified_bsb",
+      "source_file": "",
+      "type": "external"
+    },
+    {
       "id": "ref_lib_bsb_drive",
       "label": "ref_lib_bsb_drive",
       "_origin": "semantic",
@@ -185142,6 +185202,18 @@
       "type": "external"
     },
     {
+      "id": "ref_lib_bsb_intake",
+      "label": "ref_lib_bsb_intake",
+      "_origin": "semantic",
+      "community": 798,
+      "community_name": "bsb-chat-route.test.ts",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_lib_bsb_intake",
+      "source_file": "",
+      "type": "external"
+    },
+    {
       "id": "ref_lib_bsb_okf",
       "label": "ref_lib_bsb_okf",
       "_origin": "semantic",
@@ -185150,6 +185222,18 @@
       "external": true,
       "file_type": "concept",
       "norm_label": "ref_lib_bsb_okf",
+      "source_file": "",
+      "type": "external"
+    },
+    {
+      "id": "ref_lib_inngest_client",
+      "label": "ref_lib_inngest_client",
+      "_origin": "semantic",
+      "community": 798,
+      "community_name": "bsb-chat-route.test.ts",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "ref_lib_inngest_client",
       "source_file": "",
       "type": "external"
     },
@@ -186158,83 +186242,6 @@
       "external": true,
       "file_type": "concept",
       "norm_label": "ref_app_app_finance_properties_page",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_lib_ai_chat_access",
-      "label": "ref_lib_ai_chat_access",
-      "community": 166,
-      "community_name": "ref_vitest",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_lib_ai_chat_access",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_app_api_ai_unified_chat_conversations_context_id_route",
-      "label": "ref_app_api_ai_unified_chat_conversations_context_id_route",
-      "community": 676,
-      "community_name": "unified-ai-chat-route.test.ts",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_app_api_ai_unified_chat_conversations_context_id_route",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_app_api_ai_unified_chat_route",
-      "label": "ref_app_api_ai_unified_chat_route",
-      "community": 676,
-      "community_name": "unified-ai-chat-route.test.ts",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_app_api_ai_unified_chat_route",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_app_api_cron_bsb_intake_route",
-      "label": "ref_app_api_cron_bsb_intake_route",
-      "community": 798,
-      "community_name": "bsb-chat-route.test.ts",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_app_api_cron_bsb_intake_route",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_lib_ai_unified_bsb",
-      "label": "ref_lib_ai_unified_bsb",
-      "community": 798,
-      "community_name": "bsb-chat-route.test.ts",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_lib_ai_unified_bsb",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_lib_bsb_intake",
-      "label": "ref_lib_bsb_intake",
-      "community": 798,
-      "community_name": "bsb-chat-route.test.ts",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_lib_bsb_intake",
-      "source_file": "",
-      "type": "external"
-    },
-    {
-      "id": "ref_lib_inngest_client",
-      "label": "ref_lib_inngest_client",
-      "community": 798,
-      "community_name": "bsb-chat-route.test.ts",
-      "external": true,
-      "file_type": "concept",
-      "norm_label": "ref_lib_inngest_client",
       "source_file": "",
       "type": "external"
     }
@@ -188481,7 +188488,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L300",
+      "source_location": "L297",
       "weight": 1.0
     },
     {
@@ -188493,7 +188500,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L302",
+      "source_location": "L299",
       "weight": 1.0
     },
     {
@@ -188505,7 +188512,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L303",
+      "source_location": "L300",
       "weight": 1.0
     },
     {
@@ -188517,7 +188524,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L307",
+      "source_location": "L304",
       "weight": 1.0
     },
     {
@@ -188529,7 +188536,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L317",
+      "source_location": "L314",
       "weight": 1.0
     },
     {
@@ -188541,7 +188548,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L326",
+      "source_location": "L323",
       "weight": 1.0
     },
     {
@@ -188553,7 +188560,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L329",
+      "source_location": "L326",
       "weight": 1.0
     },
     {
@@ -188565,7 +188572,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L342",
+      "source_location": "L339",
       "weight": 1.0
     },
     {
@@ -188577,7 +188584,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L208",
+      "source_location": "L205",
       "weight": 1.0
     },
     {
@@ -188589,7 +188596,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L210",
+      "source_location": "L207",
       "weight": 1.0
     },
     {
@@ -188601,7 +188608,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L211",
+      "source_location": "L208",
       "weight": 1.0
     },
     {
@@ -188613,7 +188620,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L216",
+      "source_location": "L213",
       "weight": 1.0
     },
     {
@@ -188625,7 +188632,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L218",
+      "source_location": "L215",
       "weight": 1.0
     },
     {
@@ -188637,7 +188644,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L231",
+      "source_location": "L228",
       "weight": 1.0
     },
     {
@@ -188649,7 +188656,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L232",
+      "source_location": "L229",
       "weight": 1.0
     },
     {
@@ -188661,7 +188668,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L234",
+      "source_location": "L231",
       "weight": 1.0
     },
     {
@@ -188721,7 +188728,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L182",
+      "source_location": "L180",
       "weight": 1.0
     },
     {
@@ -188733,7 +188740,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L188",
+      "source_location": "L185",
       "weight": 1.0
     },
     {
@@ -188745,7 +188752,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L191",
+      "source_location": "L188",
       "weight": 1.0
     },
     {
@@ -188757,7 +188764,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L279",
+      "source_location": "L276",
       "weight": 1.0
     },
     {
@@ -188769,7 +188776,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L281",
+      "source_location": "L278",
       "weight": 1.0
     },
     {
@@ -188781,7 +188788,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L282",
+      "source_location": "L279",
       "weight": 1.0
     },
     {
@@ -193473,7 +193480,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/cron/bsb-intake/route.ts",
-      "source_location": "L16",
+      "source_location": "L17",
       "weight": 1.0
     },
     {
@@ -193485,7 +193492,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/cron/bsb-intake/route.ts",
-      "source_location": "L21",
+      "source_location": "L24",
       "weight": 1.0
     },
     {
@@ -193497,7 +193504,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/cron/bsb-intake/route.ts",
-      "source_location": "L27",
+      "source_location": "L30",
       "weight": 1.0
     },
     {
@@ -193509,7 +193516,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/app/api/cron/bsb-intake/route.ts",
-      "source_location": "L44",
+      "source_location": "L59",
       "weight": 1.0
     },
     {
@@ -244610,18 +244617,6 @@
     },
     {
       "source": "apps_web_src_lib_ai_unified_bsb_rehydratebsbreference",
-      "target": "apps_web_src_lib_bsb_okf_ispublishable",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "apps/web/src/lib/ai/unified-bsb.ts",
-      "source_location": "L24",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_ai_unified_bsb_rehydratebsbreference",
       "target": "apps_web_src_lib_bsb_okf_isokfv02",
       "relation": "calls",
       "_origin": "ast",
@@ -244629,7 +244624,19 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/ai/unified-bsb.ts",
-      "source_location": "L25",
+      "source_location": "L21",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_ai_unified_bsb_rehydratebsbreference",
+      "target": "apps_web_src_lib_bsb_okf_ispublishable",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "apps/web/src/lib/ai/unified-bsb.ts",
+      "source_location": "L21",
       "weight": 1.0
     },
     {
@@ -244641,7 +244648,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/ai/unified-bsb.ts",
-      "source_location": "L31",
+      "source_location": "L25",
       "weight": 1.0
     },
     {
@@ -244653,7 +244660,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/ai/unified-bsb.ts",
-      "source_location": "L32",
+      "source_location": "L26",
       "weight": 1.0
     },
     {
@@ -245445,7 +245452,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L39",
+      "source_location": "L66",
       "weight": 1.0
     },
     {
@@ -245457,48 +245464,12 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L31",
+      "source_location": "L51",
       "weight": 1.0
     },
     {
       "source": "apps_web_src_lib_bsb_intake_recordintakefailure",
       "target": "apps_web_src_lib_bsb_intake_intakeerrorcode",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L33",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_bsb_intake_syncintakedoc",
-      "target": "apps_web_src_lib_bsb_intake_configuredintakefolders",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L45",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_bsb_intake_syncintakedoc",
-      "target": "apps_web_src_lib_supabase_server_createsupabaseadminclient",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L50",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_bsb_intake_syncintakedoc",
-      "target": "apps_web_src_lib_bsb_drive_readexactdoc",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -245517,7 +245488,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L65",
+      "source_location": "L103",
       "weight": 1.0
     },
     {
@@ -245529,7 +245500,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L67",
+      "source_location": "L106",
       "weight": 1.0
     },
     {
@@ -245541,7 +245512,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L68",
+      "source_location": "L107",
       "weight": 1.0
     },
     {
@@ -245553,7 +245524,43 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L71",
+      "source_location": "L110",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_bsb_intake_syncintakedoc",
+      "target": "apps_web_src_lib_bsb_intake_configuredintakefolders",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "apps/web/src/lib/bsb/intake.ts",
+      "source_location": "L74",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_bsb_intake_syncintakedoc",
+      "target": "apps_web_src_lib_supabase_server_createsupabaseadminclient",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "apps/web/src/lib/bsb/intake.ts",
+      "source_location": "L82",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_bsb_intake_syncintakedoc",
+      "target": "apps_web_src_lib_bsb_drive_readexactdoc",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "apps/web/src/lib/bsb/intake.ts",
+      "source_location": "L93",
       "weight": 1.0
     },
     {
@@ -269889,7 +269896,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/lib/bsb-intake.test.ts",
-      "source_location": "L15",
+      "source_location": "L19",
       "weight": 1.0
     },
     {
@@ -270081,7 +270088,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/lib/unified-bsb-service-access.test.ts",
-      "source_location": "L20",
+      "source_location": "L27",
       "weight": 1.0
     },
     {
@@ -385386,7 +385393,7 @@
     },
     {
       "source": "tests_rls_bsb_intake_rls_test",
-      "target": "tests_rls_local_supabase_anonclient",
+      "target": "apps_web_src_lib_bsb_okf_parseokfv02",
       "relation": "imports",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -385394,6 +385401,18 @@
       "context": "import",
       "source_file": "tests/rls/bsb-intake.rls.test.ts",
       "source_location": "L3",
+      "weight": 1.0
+    },
+    {
+      "source": "tests_rls_bsb_intake_rls_test",
+      "target": "tests_rls_local_supabase_anonclient",
+      "relation": "imports",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "tests/rls/bsb-intake.rls.test.ts",
+      "source_location": "L4",
       "weight": 1.0
     },
     {
@@ -385405,24 +385424,12 @@
       "confidence_score": 1.0,
       "context": "import",
       "source_file": "tests/rls/bsb-intake.rls.test.ts",
-      "source_location": "L3",
+      "source_location": "L4",
       "weight": 1.0
     },
     {
       "source": "tests_rls_bsb_intake_rls_test",
       "target": "tests_rls_local_supabase_signinas",
-      "relation": "imports",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "import",
-      "source_file": "tests/rls/bsb-intake.rls.test.ts",
-      "source_location": "L3",
-      "weight": 1.0
-    },
-    {
-      "source": "tests_rls_bsb_intake_rls_test",
-      "target": "apps_web_src_lib_bsb_okf_parseokfv02",
       "relation": "imports",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -457278,7 +457285,7 @@
     },
     {
       "source": "tests_api_bsb_intake_cron_test",
-      "target": "ref_lib_bsb_intake",
+      "target": "ref_lib_bsb_drive",
       "relation": "imports_from",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -457290,7 +457297,7 @@
     },
     {
       "source": "tests_api_bsb_intake_cron_test",
-      "target": "ref_lib_bsb_drive",
+      "target": "ref_lib_bsb_intake",
       "relation": "imports_from",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -463419,18 +463426,6 @@
     },
     {
       "source": "tests_lib_bsb_intake_test",
-      "target": "ref_lib_bsb_intake",
-      "relation": "imports_from",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "import",
-      "source_file": "tests/lib/bsb-intake.test.ts",
-      "source_location": "L6",
-      "weight": 1.0
-    },
-    {
-      "source": "tests_lib_bsb_intake_test",
       "target": "ref_lib_bsb_drive",
       "relation": "imports_from",
       "_origin": "ast",
@@ -463438,7 +463433,19 @@
       "confidence_score": 1.0,
       "context": "import",
       "source_file": "tests/lib/bsb-intake.test.ts",
-      "source_location": "L7",
+      "source_location": "L10",
+      "weight": 1.0
+    },
+    {
+      "source": "tests_lib_bsb_intake_test",
+      "target": "ref_lib_bsb_intake",
+      "relation": "imports_from",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "tests/lib/bsb-intake.test.ts",
+      "source_location": "L11",
       "weight": 1.0
     },
     {
@@ -463450,7 +463457,7 @@
       "confidence_score": 1.0,
       "context": "import",
       "source_file": "tests/lib/bsb-intake.test.ts",
-      "source_location": "L8",
+      "source_location": "L12",
       "weight": 1.0
     },
     {
@@ -465220,7 +465227,7 @@
     },
     {
       "source": "tests_rls_bsb_intake_rls_test",
-      "target": "tests_rls_local_supabase",
+      "target": "apps_web_src_lib_bsb_okf",
       "relation": "imports_from",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -465232,7 +465239,7 @@
     },
     {
       "source": "tests_rls_bsb_intake_rls_test",
-      "target": "apps_web_src_lib_bsb_okf",
+      "target": "tests_rls_local_supabase",
       "relation": "imports_from",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -478934,7 +478941,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L207",
+      "source_location": "L204",
       "weight": 1.0
     },
     {
@@ -478945,7 +478952,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L278",
+      "source_location": "L275",
       "weight": 1.0
     },
     {
@@ -478956,7 +478963,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts",
-      "source_location": "L299",
+      "source_location": "L296",
       "weight": 1.0
     },
     {
@@ -524859,7 +524866,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L12",
+      "source_location": "L22",
       "weight": 1.0
     },
     {
@@ -524870,7 +524877,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L14",
+      "source_location": "L24",
       "weight": 1.0
     },
     {
@@ -524881,40 +524888,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L21",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_bsb_intake",
-      "target": "apps_web_src_lib_bsb_intake_recordintakefailure",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L30",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_bsb_intake",
-      "target": "apps_web_src_lib_bsb_intake_clearintakefailure",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "apps/web/src/lib/bsb/intake.ts",
       "source_location": "L38",
-      "weight": 1.0
-    },
-    {
-      "source": "apps_web_src_lib_bsb_intake",
-      "target": "apps_web_src_lib_bsb_intake_syncintakedoc",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "apps/web/src/lib/bsb/intake.ts",
-      "source_location": "L44",
       "weight": 1.0
     },
     {
@@ -524926,6 +524900,39 @@
       "confidence_score": 1.0,
       "source_file": "apps/web/src/lib/bsb/intake.ts",
       "source_location": "L5",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_bsb_intake",
+      "target": "apps_web_src_lib_bsb_intake_recordintakefailure",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "apps/web/src/lib/bsb/intake.ts",
+      "source_location": "L50",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_bsb_intake",
+      "target": "apps_web_src_lib_bsb_intake_clearintakefailure",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "apps/web/src/lib/bsb/intake.ts",
+      "source_location": "L65",
+      "weight": 1.0
+    },
+    {
+      "source": "apps_web_src_lib_bsb_intake",
+      "target": "apps_web_src_lib_bsb_intake_syncintakedoc",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "apps/web/src/lib/bsb/intake.ts",
+      "source_location": "L73",
       "weight": 1.0
     },
     {
@@ -557001,7 +557008,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L61",
+      "source_location": "L62",
       "weight": 1.0
     },
     {
@@ -557034,7 +557041,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L40",
+      "source_location": "L42",
       "weight": 1.0
     },
     {
@@ -557045,7 +557052,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L45",
+      "source_location": "L46",
       "weight": 1.0
     },
     {
@@ -557056,7 +557063,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L53",
+      "source_location": "L54",
       "weight": 1.0
     },
     {
@@ -557067,7 +557074,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L57",
+      "source_location": "L58",
       "weight": 1.0
     },
     {
@@ -563843,7 +563850,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L19",
+      "source_location": "L21",
       "weight": 1.0
     },
     {
@@ -563854,7 +563861,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L23",
+      "source_location": "L25",
       "weight": 1.0
     },
     {
@@ -563865,7 +563872,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L28",
+      "source_location": "L30",
       "weight": 1.0
     },
     {
@@ -563876,7 +563883,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L30",
+      "source_location": "L32",
       "weight": 1.0
     },
     {
@@ -563898,7 +563905,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/features/unified-ai-chat/task-tracker.md",
-      "source_location": "L32",
+      "source_location": "L34",
       "weight": 1.0
     },
     {
@@ -620796,7 +620803,7 @@
       "confidence_score": 0.85,
       "context": "argument",
       "source_file": "e2e/integration/bsb-intake.spec.ts",
-      "source_location": "L67",
+      "source_location": "L87",
       "weight": 1.0
     },
     {
@@ -626928,7 +626935,7 @@
       "confidence_score": 0.95,
       "context": "isSameInstant",
       "source_file": "docs/features/bsb-okf-integration/task-tracker.md",
-      "source_location": "L74",
+      "source_location": "L77",
       "weight": 1.0
     },
     {
@@ -633461,5 +633468,5 @@
       "source_file": "docs/payments/wise-credentials-collection-form.md"
     }
   ],
-  "built_at_commit": "46de6e1f6408554b36326295dc9cae4266bcc416"
+  "built_at_commit": "8948c58bf6f2907c0c5dbc7c1fdb6222f4c2b4ce"
 }

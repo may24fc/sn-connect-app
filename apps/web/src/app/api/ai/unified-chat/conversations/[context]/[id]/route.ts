@@ -177,10 +177,7 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
       // Google checks run once per note per request, never from stored text.
       const key = `${turn.bsb_source_id}:${turn.bsb_fact_id}`;
       if (!noteChecks.has(key)) {
-        noteChecks.set(
-          key,
-          rehydrateBsbReference(admin, turn.bsb_source_id, turn.bsb_fact_id)
-        );
+        noteChecks.set(key, rehydrateBsbReference(admin, turn.bsb_source_id, turn.bsb_fact_id));
       }
       note = await noteChecks.get(key)!;
     }

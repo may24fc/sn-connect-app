@@ -1,7 +1,7 @@
 # Graph Report - sn-connect-app  (2026-12-04)
 
 ## Corpus Check
-- 2374 files · ~4,093,856 words
+- 2374 files · ~4,094,282 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 80 file(s) not represented in the graph (top: .csv 26, .otf 20, .toml 17)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `46de6e1f`
+- Built from commit: `8948c58b`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 

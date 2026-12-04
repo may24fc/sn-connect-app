@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "apps/web/next-env.d.ts": {
-    "mtime": 1796378974.8529892,
-    "seen": 1796379075.3978014,
-    "ast_hash": "90426577ad8f38459f3e566411c85589",
+    "mtime": 1796379154.5192468,
+    "seen": 1796380270.352648,
+    "ast_hash": "8cfe5fb1ae094748ba35fb80863e47b1",
     "semantic_hash": ""
   },
   "apps/web/next.config.ts": {
@@ -11190,9 +11190,9 @@
     "semantic_hash": ""
   },
   "tests/app/app-layout-auth.test.tsx": {
-    "mtime": 1792053235.341614,
-    "seen": 1792065710.9629202,
-    "ast_hash": "2bb58bd413969e84596be55010d6b4f5",
+    "mtime": 1796379748.713861,
+    "seen": 1796380270.3562148,
+    "ast_hash": "857e25be1625a1d60972ea23b3d7a74e",
     "semantic_hash": ""
   },
   "tests/lib/auth/request-snapshot.test.ts": {
@@ -14070,9 +14070,9 @@
     "semantic_hash": ""
   },
   "tests/integration/sfo-pricing-lookup-local.test.ts": {
-    "mtime": 1796036520.2211347,
-    "seen": 1796036779.592444,
-    "ast_hash": "1bfaf527c052d8aa6074171568cdcdce",
+    "mtime": 1796380207.9243512,
+    "seen": 1796380270.3563015,
+    "ast_hash": "acd359a6d80343ccdf4ef15b93eecc26",
     "semantic_hash": ""
   },
   "tests/lib/bsb-okf.test.ts": {
@@ -14100,15 +14100,15 @@
     "semantic_hash": ""
   },
   "docs/features/bsb-okf-integration/optimization.md": {
-    "mtime": 1796378324.5808415,
-    "seen": 1796379075.4020233,
-    "ast_hash": "7f2ab14514f7d912215731797e22c9cb",
+    "mtime": 1796380118.1481724,
+    "seen": 1796380270.356897,
+    "ast_hash": "7cff338fb8077eb19f618be95d86d836",
     "semantic_hash": ""
   },
   "docs/features/bsb-okf-integration/task-tracker.md": {
-    "mtime": 1796378267.7331486,
-    "seen": 1796379075.4020288,
-    "ast_hash": "6c6ae12686336c6bb2a81bf2af9afc5e",
+    "mtime": 1796380156.3419871,
+    "seen": 1796380270.3568988,
+    "ast_hash": "8922d43985f8ad2b660475e145bba6c4",
     "semantic_hash": ""
   },
   "docs/features/sfo-xero-pricing-lookup/discovery-and-design.md": {
@@ -14574,39 +14574,39 @@
     "semantic_hash": ""
   },
   "apps/web/src/app/(app)/ai-chat/UnifiedAIChat.tsx": {
-    "mtime": 1796352164.2882216,
-    "seen": 1796379075.3981855,
-    "ast_hash": "9bcd68a53c43acdd24e51b19fee7b407",
+    "mtime": 1796379691.823439,
+    "seen": 1796380270.3530498,
+    "ast_hash": "2bcb5ffdff4e8f9b5be3363239121ee0",
     "semantic_hash": ""
   },
   "apps/web/src/app/(app)/ai-chat/page.tsx": {
-    "mtime": 1796352164.2892346,
-    "seen": 1796379075.3981876,
-    "ast_hash": "fbcd8e523b838bceaa799c21c33aed4d",
+    "mtime": 1796379691.7590053,
+    "seen": 1796380270.3530524,
+    "ast_hash": "597f02013a31ef46467604f444370943",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts": {
-    "mtime": 1796377861.1564572,
-    "seen": 1796379075.3982825,
-    "ast_hash": "3010169e9da8d9c46a78af2b15267029",
+    "mtime": 1796379691.7820654,
+    "seen": 1796380270.3531725,
+    "ast_hash": "54a404244a45c2c28e4283c31e71aa67",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/ai/unified-chat/conversations/route.ts": {
-    "mtime": 1796352164.299661,
-    "seen": 1796379075.3982837,
-    "ast_hash": "f3c59e8616fa56e8cfa016ce302d2d40",
+    "mtime": 1796379691.7620025,
+    "seen": 1796380270.3531742,
+    "ast_hash": "8dcc3291253e57ea0b8a421fe77adf7e",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/ai/unified-chat/route.ts": {
-    "mtime": 1796352164.3006637,
-    "seen": 1796379075.3982856,
-    "ast_hash": "ffb1f83183b2956006f2178891a7f5e1",
+    "mtime": 1796379691.7820654,
+    "seen": 1796380270.353176,
+    "ast_hash": "ac15556eabe6510b35296fef85a27557",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/cron/bsb-intake/route.ts": {
-    "mtime": 1796377861.1533523,
-    "seen": 1796379075.3983676,
-    "ast_hash": "9e867e0df72de265eb34b776457cae41",
+    "mtime": 1796379691.7767644,
+    "seen": 1796380270.3532636,
+    "ast_hash": "5cb92f23b48fdfca1daa3e54c6ba451e",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/performance/five-percent-reflections/commitments/report/route.ts": {
@@ -14628,9 +14628,9 @@
     "semantic_hash": ""
   },
   "apps/web/src/contexts/AIChatAccessContext.tsx": {
-    "mtime": 1796352164.3066602,
-    "seen": 1796379075.399159,
-    "ast_hash": "69263231f24cdbf5e858438582f6ab44",
+    "mtime": 1796379691.8351738,
+    "seen": 1796380270.3540547,
+    "ast_hash": "8c152b6986ed3f4ae2d4dd0053486e6a",
     "semantic_hash": ""
   },
   "apps/web/src/hooks/useFivePercentCommitments.ts": {
@@ -14640,39 +14640,39 @@
     "semantic_hash": ""
   },
   "apps/web/src/lib/ai/chat-access.ts": {
-    "mtime": 1796352164.307667,
-    "seen": 1796379075.3993952,
-    "ast_hash": "a3ae41f27b17b6c1f7f06e7af36bfafa",
+    "mtime": 1796379691.7550032,
+    "seen": 1796380270.3542643,
+    "ast_hash": "b458c9a01b7fee88ad899ec38bf8102d",
     "semantic_hash": ""
   },
   "apps/web/src/lib/ai/unified-answer.ts": {
-    "mtime": 1796352164.307667,
-    "seen": 1796379075.3993974,
-    "ast_hash": "6cc2f6342ce4708716c6a3223455713c",
+    "mtime": 1796379691.760005,
+    "seen": 1796380270.3542664,
+    "ast_hash": "ea1b3c85dd079c6dddbc9c35d5a4a0fd",
     "semantic_hash": ""
   },
   "apps/web/src/lib/ai/unified-bsb.ts": {
-    "mtime": 1796377861.1554465,
-    "seen": 1796379075.3993993,
-    "ast_hash": "c737c77d9dabc6384bf67fa97cb3398b",
+    "mtime": 1796379691.7550032,
+    "seen": 1796380270.3542688,
+    "ast_hash": "3cc35d1abd8e8853519c14b0e4ef71db",
     "semantic_hash": ""
   },
   "apps/web/src/lib/ai/unified-routing.ts": {
-    "mtime": 1796352164.3096676,
-    "seen": 1796379075.3994007,
-    "ast_hash": "e7a02f7ea6c161b98d8452e54b54a07e",
+    "mtime": 1796379691.7550032,
+    "seen": 1796380270.3542707,
+    "ast_hash": "662a4c14415065c9f0ce53492cba1984",
     "semantic_hash": ""
   },
   "apps/web/src/lib/bsb/intake.ts": {
-    "mtime": 1796377861.1519895,
-    "seen": 1796379075.3994498,
-    "ast_hash": "0016643c5b13fdca7e1ad2dd2ed9df0f",
+    "mtime": 1796379691.7710612,
+    "seen": 1796380270.354317,
+    "ast_hash": "cfc929d9beae41684e87b68f7c23723e",
     "semantic_hash": ""
   },
   "apps/web/src/lib/inngest/functions/process-bsb-intake.ts": {
-    "mtime": 1796352616.1210227,
-    "seen": 1796379075.3995185,
-    "ast_hash": "b95a82588581d13d7a7c5bef94f16717",
+    "mtime": 1796379691.7590053,
+    "seen": 1796380270.354377,
+    "ast_hash": "004b7917fbd43a59714fa7c49cc97466",
     "semantic_hash": ""
   },
   "apps/web/src/lib/inngest/functions/remind-five-percent-commitments.ts": {
@@ -14700,9 +14700,9 @@
     "semantic_hash": ""
   },
   "e2e/integration/bsb-intake.spec.ts": {
-    "mtime": 1796378141.632065,
-    "seen": 1796379075.400001,
-    "ast_hash": "1447ecb5602f0ab07bec359a00c11f31",
+    "mtime": 1796379691.7787628,
+    "seen": 1796380270.3548267,
+    "ast_hash": "12bc183ed25a8bc71df7dbd0988d3b39",
     "semantic_hash": ""
   },
   "e2e/integration/five-percent-commitments.spec.ts": {
@@ -14712,9 +14712,9 @@
     "semantic_hash": ""
   },
   "e2e/integration/unified-ai-chat.spec.ts": {
-    "mtime": 1796352164.3156614,
-    "seen": 1796379075.4000127,
-    "ast_hash": "8257d05228ded1cd699bdd7ee60081dc",
+    "mtime": 1796379691.7767644,
+    "seen": 1796380270.354839,
+    "ast_hash": "180418b8f3c518402843ce6ca758bfb8",
     "semantic_hash": ""
   },
   "supabase/migrations/20261201000001_bsb_auto_intake.sql": {
@@ -14754,9 +14754,9 @@
     "semantic_hash": ""
   },
   "tests/api/bsb-intake-cron.test.ts": {
-    "mtime": 1796378045.2577424,
-    "seen": 1796379075.401257,
-    "ast_hash": "4dbf00fafacb6866417554cbb39f518c",
+    "mtime": 1796379691.7730598,
+    "seen": 1796380270.3560786,
+    "ast_hash": "9c646601bef1561e948d121be03f0d64",
     "semantic_hash": ""
   },
   "tests/api/five-percent-commitments-route.test.ts": {
@@ -14766,21 +14766,21 @@
     "semantic_hash": ""
   },
   "tests/api/unified-ai-chat-route.test.ts": {
-    "mtime": 1796378002.4308062,
-    "seen": 1796379075.4013824,
-    "ast_hash": "524f16bf3ba3ab24536e4f84f6c945fb",
+    "mtime": 1796379691.7820654,
+    "seen": 1796380270.3562021,
+    "ast_hash": "7889721ad418c478f0746b053f8b7f9a",
     "semantic_hash": ""
   },
   "tests/lib/ai-chat-access.test.ts": {
-    "mtime": 1796352164.3243158,
-    "seen": 1796379075.4014745,
-    "ast_hash": "621931431f6a44a5fd1175001d274830",
+    "mtime": 1796379691.7680042,
+    "seen": 1796380270.3563035,
+    "ast_hash": "fa3f3600f5f9e4c558fcd4a74d4410c3",
     "semantic_hash": ""
   },
   "tests/lib/bsb-intake.test.ts": {
-    "mtime": 1796378002.4258,
-    "seen": 1796379075.4014907,
-    "ast_hash": "3fda26fbadeba0ffd9a7b6309170b22a",
+    "mtime": 1796379691.7810585,
+    "seen": 1796380270.3563228,
+    "ast_hash": "418afc70c568ba45ce57f07b18e74584",
     "semantic_hash": ""
   },
   "tests/lib/five-percent-commitments.test.ts": {
@@ -14790,21 +14790,21 @@
     "semantic_hash": ""
   },
   "tests/lib/unified-bsb-service-access.test.ts": {
-    "mtime": 1796378021.2845254,
-    "seen": 1796379075.4015625,
-    "ast_hash": "cff5e24f184d267aad484f8e68f45a1e",
+    "mtime": 1796379691.7777655,
+    "seen": 1796380270.3563912,
+    "ast_hash": "03ba8db24a8cc73817fe6316d6c73885",
     "semantic_hash": ""
   },
   "tests/rls/bsb-intake.rls.test.ts": {
-    "mtime": 1796378108.3047287,
-    "seen": 1796379075.4017193,
-    "ast_hash": "72e6be3da0d8ea326d9cc0ff055d76d9",
+    "mtime": 1796379691.819504,
+    "seen": 1796380270.3565621,
+    "ast_hash": "f4743b156c686b0694b311e616b48c9b",
     "semantic_hash": ""
   },
   "tests/rls/unified-ai-threads.rls.test.ts": {
-    "mtime": 1796352164.3253121,
-    "seen": 1796379075.4017239,
-    "ast_hash": "00860c6545333a48a487816294b37f62",
+    "mtime": 1796379691.7680042,
+    "seen": 1796380270.3565679,
+    "ast_hash": "e753e4644cb32157408bad82f98fb513",
     "semantic_hash": ""
   },
   "docs/features/five-percent-commitments/task-tracker.md": {
@@ -14814,15 +14814,15 @@
     "semantic_hash": ""
   },
   "docs/features/unified-ai-chat/optimization.md": {
-    "mtime": 1796378781.8106093,
-    "seen": 1796379075.402121,
-    "ast_hash": "e675f0287362c2a3f21ba77d9da5a4fa",
+    "mtime": 1796380161.5431905,
+    "seen": 1796380270.3569987,
+    "ast_hash": "a3b06c060dc6587c31b3bde845423e35",
     "semantic_hash": ""
   },
   "docs/features/unified-ai-chat/task-tracker.md": {
-    "mtime": 1796352164.313666,
-    "seen": 1796379075.402123,
-    "ast_hash": "17e752ed5d7f761fc89ad86be9851e09",
+    "mtime": 1796380148.039243,
+    "seen": 1796380270.357,
+    "ast_hash": "79e5d9a995fde74de1fcf620a218018f",
     "semantic_hash": ""
   }
 }
