@@ -23,6 +23,7 @@ import {
   type MarketingObjectiveFilterValue,
   type MarketingReportTypeFilterValue,
 } from '@/lib/report-utils';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Badge,
   Button,
@@ -151,7 +152,14 @@ export function ReportsSubmissionsTab({
   const { sortColumn, sortDirection, handleSort, sortItems } = useTableSort({ initialColumn: 'period', initialDirection: 'desc' });
 
   const sortedReports = sortItems(reports, {
-    employee: (r) => r.employees ? `${r.employees.first_name} ${r.employees.last_name}`.toLowerCase() : '',
+    employee: (r) =>
+      r.employees
+        ? buildPreferredDisplayName(
+            r.employees.preferred_name,
+            r.employees.first_name,
+            r.employees.last_name
+          ).toLowerCase()
+        : '',
     campaign: (r) => getMarketingReportDisplayName(r.marketing_context).toLowerCase(),
     campaignType: (r) =>
       r.marketing_context?.campaignType
@@ -376,7 +384,11 @@ export function ReportsSubmissionsTab({
                         <dt className="text-muted-foreground">Employee</dt>
                         <dd className="font-medium text-foreground">
                           {selectedLatestReport.employees
-                            ? `${selectedLatestReport.employees.first_name} ${selectedLatestReport.employees.last_name}`
+                            ? buildPreferredDisplayName(
+                                selectedLatestReport.employees.preferred_name,
+                                selectedLatestReport.employees.first_name,
+                                selectedLatestReport.employees.last_name
+                              )
                             : '-'}
                         </dd>
                       </div>
@@ -584,7 +596,11 @@ export function ReportsSubmissionsTab({
                     >
                       <TableCell>
                         {report.employees
-                          ? `${report.employees.first_name} ${report.employees.last_name}`
+                          ? buildPreferredDisplayName(
+                              report.employees.preferred_name,
+                              report.employees.first_name,
+                              report.employees.last_name
+                            )
                           : '-'}
                       </TableCell>
                       <TableCell>

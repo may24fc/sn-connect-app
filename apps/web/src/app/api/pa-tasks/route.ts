@@ -1,8 +1,10 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import {
   paTaskCreateSchema,
   paTaskFiltersSchema,
 } from '@/lib/schemas/pa-task.schema';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   getPaTaskAuthedContext,
@@ -14,6 +16,7 @@ interface EmployeeNameRow {
   user_id: string;
   first_name: string;
   last_name: string;
+  preferred_name: string | null;
 }
 
 interface TaskAttachmentRow {
@@ -131,7 +134,7 @@ export async function GET(request: NextRequest) {
     query = query.order('id', { ascending: true });
 
     if (filters.search) {
-      query = query.or(`title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
     }
     if (filters.statusId) {
       query = query.eq('status_id', filters.statusId);
@@ -249,7 +252,7 @@ export async function GET(request: NextRequest) {
       const [{ data: employees }, { data: assigneeUsers }] = await Promise.all([
         supabaseAdmin
           .from('employees')
-          .select('user_id, first_name, last_name')
+          .select('user_id, first_name, last_name, preferred_name')
           .in('user_id', userIds)
           .is('deleted_at', null),
         assigneeIds.length > 0
@@ -258,7 +261,10 @@ export async function GET(request: NextRequest) {
       ]);
 
       for (const employee of (employees ?? []) as Array<EmployeeNameRow>) {
-        namesByUserId.set(employee.user_id, `${employee.first_name} ${employee.last_name}`);
+        namesByUserId.set(
+          employee.user_id,
+          buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name)
+        );
       }
 
       for (const user of (assigneeUsers ?? []) as Array<{ id: string; avatar_url: string | null }>) {
@@ -305,7 +311,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const parsed = paTaskCreateSchema.safeParse(await request.json());
+    const parsed = paTaskCreateSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },

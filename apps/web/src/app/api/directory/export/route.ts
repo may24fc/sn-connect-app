@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { expandEmployeeEquivalentRoles } from '@/lib/roles';
 import { escapeCsvValue } from '@/lib/csv';
@@ -39,6 +40,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
+    const limited = await enforceRateLimit(RATE_LIMITS.exports, user.id);
+    if (limited) return limited;
+
     const { searchParams } = new URL(request.url);
     const format = searchParams.get('format') || 'csv';
     const roleFilter = searchParams.get('role') || '';
@@ -59,12 +63,13 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status') || '';
 
     // Fetch all directory data for export (exclude terminated unless explicitly filtered)
+    // HR exports are records, so they keep the legal name rather than the preferred one.
     let query = supabase
       .from('employee_directory')
       .select(
-        'full_name, role, department_name, division_name, position, status, employment_type, start_date, email, contact_number'
+        'full_name:legal_full_name, role, department_name, division_name, position, status, employment_type, start_date, email, contact_number'
       )
-      .order('full_name', { ascending: true });
+      .order('legal_full_name', { ascending: true });
 
     if (!status) query = query.neq('status', 'terminated');
 

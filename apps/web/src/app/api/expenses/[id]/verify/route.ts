@@ -1,3 +1,4 @@
+import { rpcErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
 import { expenseMatchSchema } from '@/lib/schemas/expense.schema';
@@ -23,11 +24,33 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (loadError || entries?.length !== 2) return NextResponse.json({ error: 'Expense entries not found' }, { status: 404 });
     const requestEntry = entries.find((entry) => entry.source_type === 'staff_request');
     const paymentEntry = entries.find((entry) => entry.source_type === 'direct_payment');
-    if (!requestEntry || !paymentEntry) return NextResponse.json({ error: 'A request must be paired with a direct payment' }, { status: 400 });
-    const { data, error } = await (admin as any).rpc('reconcile_finance_expense', { request_id: requestEntry.id, payment_id: paymentEntry.id, actor_id: user.id, reason: parsed.data.matchedNotes ?? '' });
-    if (error) return NextResponse.json({ error: error.message }, { status: 409 });
-    logActivity(supabase, { userId: user.id, action: 'match_expense_entries', tableName: 'expense_entries', recordId: requestEntry.id, metadata: { counterpartEntryId: paymentEntry.id, ...data } });
-    return NextResponse.json({ data: { ...data, entryId: requestEntry.id, counterpartEntryId: paymentEntry.id } });
+    if (!requestEntry || !paymentEntry)
+      return NextResponse.json(
+        { error: 'A request must be paired with a direct payment' },
+        { status: 400 }
+      );
+    const { data, error } = await (admin as any).rpc('reconcile_finance_expense', {
+      request_id: requestEntry.id,
+      payment_id: paymentEntry.id,
+      actor_id: user.id,
+      reason: parsed.data.matchedNotes ?? '',
+    });
+    if (error)
+      return rpcErrorResponse(
+        'POST /api/expenses/[id]/verify',
+        error,
+        'Failed to match the expense'
+      );
+    logActivity(supabase, {
+      userId: user.id,
+      action: 'match_expense_entries',
+      tableName: 'expense_entries',
+      recordId: requestEntry.id,
+      metadata: { counterpartEntryId: paymentEntry.id, ...data },
+    });
+    return NextResponse.json({
+      data: { ...data, entryId: requestEntry.id, counterpartEntryId: paymentEntry.id },
+    });
   } catch (error) {
     console.error('Failed to reconcile expense:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { checklistItemCreateSchema } from '@/lib/schemas/project.schema';
@@ -37,7 +38,12 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
     .order('position', { ascending: true })
     .order('created_at', { ascending: true });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'GET /api/projects/milestones/[id]/checklist',
+      error,
+      'Failed to load checklist'
+    );
   return NextResponse.json({ data: data ?? [] });
 }
 
@@ -86,7 +92,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     .select('*')
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'POST /api/projects/milestones/[id]/checklist',
+      error,
+      'Failed to save checklist'
+    );
 
   logActivity(supabase, {
     userId: user.id,

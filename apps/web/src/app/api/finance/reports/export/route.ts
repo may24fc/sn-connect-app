@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { canReviewFinance, getFinanceContext } from '@/lib/finance/auth';
 import { writeCsv } from '@/lib/finance/csv';
 import { financeCategoryName } from '@/lib/finance/categories';
@@ -20,6 +21,8 @@ export async function GET(request: NextRequest) {
   if (!context.ok) return NextResponse.json({ error: context.error }, { status: context.status });
   if (!canReviewFinance(context.capabilities))
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const limited = await enforceRateLimit(RATE_LIMITS.exports, context.user.id);
+  if (limited) return limited;
   const parsed = paramsSchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
   if (!parsed.success)
     return NextResponse.json({ error: 'Invalid report export' }, { status: 400 });

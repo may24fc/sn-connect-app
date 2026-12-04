@@ -683,10 +683,7 @@ Validation errors include Zod flattened details:
 
 ## Rate Limiting
 
-Per CLAUDE.md project standards (to be implemented):
-- Auth endpoints: 5 requests/minute
-- API endpoints: 100 requests/minute
-- File uploads: 10 requests/minute
+Resource routes are not rate-limited. See [Rate Limiting](README.md#rate-limiting) for the routes that are.
 
 ---
 

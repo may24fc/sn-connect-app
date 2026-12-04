@@ -2,7 +2,6 @@
 
 import { motion } from 'framer-motion';
 import SplitCTA from '../../ui/SplitCTA';
-// import OfferingsCarousel from './OfferingsCarousel';
 
 const ease = [0.19, 1, 0.22, 1] as const;
 
@@ -176,10 +175,6 @@ export default function IntegratedPlatform() {
               viewport={{ once: true, margin: '-80px' }}
               className="flex flex-col gap-8 md:gap-10"
             >
-              {/* <motion.div variants={fade}>
-                <OfferingsCarousel />
-              </motion.div> */}
-
               {/* Process steps — stepper rail, cards reveal in sequence */}
               <div id="platform-process-steps">
                 <div className="relative grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[#0c1d2e]/10 rounded-2xl overflow-hidden border border-[#0c1d2e]/10">

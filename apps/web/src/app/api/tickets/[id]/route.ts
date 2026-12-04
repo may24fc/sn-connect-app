@@ -1,11 +1,11 @@
+import { internalErrorResponse } from '@/lib/api/responses';
+import { HttpError, withRoute } from '@/lib/api/route';
 import { logActivity } from '@/lib/audit';
 import { createNotification, getUserDisplayName } from '@/lib/notifications/create-notification';
-import {
-  type TicketCategory,
-  type TicketFeatureArea,
-  ticketUpdateSchema,
-} from '@/lib/schemas/ticket.schema';
-import { type NextRequest, NextResponse } from 'next/server';
+import { ticketUpdateSchema } from '@/lib/schemas/ticket.schema';
+import { queuePendingTicketDeliveries } from '@/lib/telegram-community';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   canAccessTicket,
   canWorkAssignedTicket,
@@ -14,64 +14,41 @@ import {
   getTicketAuthedContext,
   getTicketWriteErrorMessage,
   isSuperAdminRole,
-  validateTicketAssignee,
-  type TicketPriority,
+  TICKET_COLUMNS,
+  type TicketRow,
   type TicketStatus,
   type TicketTeam,
+  validateTicketAssignee,
 } from '../_lib';
-import { queuePendingTicketDeliveries } from '@/lib/telegram-community';
 
-interface TicketRow {
-  id: string;
-  title: string;
-  description: string;
-  team: TicketTeam;
-  category: TicketCategory;
-  feature_area: TicketFeatureArea | null;
-  priority: TicketPriority;
-  status: TicketStatus;
-  steps_to_reproduce: string | null;
-  expected_behavior: string | null;
-  has_attachments: boolean;
-  submitted_by: string;
-  assigned_to: string | null;
-  assigned_by: string | null;
-  triaged_by: string | null;
-  triaged_at: string | null;
-  resolution_summary: string | null;
-  resolved_at: string | null;
-  created_at: string;
-  updated_at: string;
-  created_by: string | null;
-  deleted_at: string | null;
-}
+const ticketParams = z.object({ id: z.string().uuid() });
+const ticketNotFound = { status: 404, error: 'Ticket not found' };
 
-export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const { id } = await params;
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { supabaseAdmin, user, role, isItHandler } = auth.context;
+export const GET = withRoute(
+  {
+    name: 'GET /api/tickets/[id]',
+    auth: getTicketAuthedContext,
+    params: ticketParams,
+    invalidParams: ticketNotFound,
+  },
+  async ({ auth, params: { id } }) => {
+    const { supabaseAdmin, user, role, isItHandler } = auth;
 
     const { data, error } = await supabaseAdmin
       .from('tickets')
-      .select('*')
+      .select(TICKET_COLUMNS)
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle();
 
-    const ticket = data as TicketRow | null;
+    const ticket = data as unknown as TicketRow | null;
 
     if (error || !ticket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
 
     if (!canAccessTicket(ticket, user.id, role, isItHandler)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     const profilesByUserId = await getEmployeeProfilesByUserId(
@@ -93,57 +70,41 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
           : null,
       },
     });
-  } catch (error) {
-    console.error('Unexpected error in GET /api/tickets/[id]:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);
 
-export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  try {
-    const { id } = await params;
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { supabaseAdmin, user, role, isItHandler } = auth.context;
-    const body = await request.json();
-    const parsed = ticketUpdateSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: 'Invalid request body', details: parsed.error.flatten() },
-        { status: 400 }
-      );
-    }
+export const PATCH = withRoute(
+  {
+    name: 'PATCH /api/tickets/[id]',
+    auth: getTicketAuthedContext,
+    params: ticketParams,
+    invalidParams: ticketNotFound,
+    body: ticketUpdateSchema,
+  },
+  async ({ auth, params: { id }, body }) => {
+    const { supabaseAdmin, user, role, isItHandler } = auth;
 
     const { data: existingData, error: existingError } = await supabaseAdmin
       .from('tickets')
-      .select('*')
+      .select(TICKET_COLUMNS)
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle();
 
-    const existingTicket = existingData as TicketRow | null;
+    const existingTicket = existingData as unknown as TicketRow | null;
 
     if (existingError || !existingTicket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
 
     const canWorkTicket = canWorkAssignedTicket(existingTicket, user.id, role, isItHandler);
 
     if (!(isSuperAdminRole(role) || canWorkTicket)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     if (!isSuperAdminRole(role)) {
-      if (
-        parsed.data.assignedTo !== undefined ||
-        parsed.data.team !== undefined ||
-        parsed.data.priority !== undefined
-      ) {
+      if (body.assignedTo !== undefined || body.team !== undefined || body.priority !== undefined) {
         return NextResponse.json(
           { error: 'Only super-admin can reassign or reclassify tickets' },
           { status: 403 }
@@ -151,24 +112,24 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }
     }
 
-    const updates: Record<string, string | null> = {};
-    const nextTeam = parsed.data.team ?? existingTicket.team;
+    const updates: Record<string, string | boolean | null> = {};
+    const nextTeam = body.team ?? existingTicket.team;
 
     if (isSuperAdminRole(role)) {
-      if (parsed.data.team !== undefined && parsed.data.team !== existingTicket.team) {
-        updates.team = parsed.data.team;
+      if (body.team !== undefined && body.team !== existingTicket.team) {
+        updates.team = body.team;
         updates.assigned_to = null;
         updates.assigned_by = null;
-        updates.status = parsed.data.status ?? 'triaged';
+        updates.status = body.status ?? 'triaged';
         updates.triaged_by = user.id;
         updates.triaged_at = new Date().toISOString();
       }
 
-      if (parsed.data.assignedTo !== undefined) {
-        if (parsed.data.assignedTo) {
+      if (body.assignedTo !== undefined) {
+        if (body.assignedTo) {
           const assigneeValidation = await validateTicketAssignee(
             supabaseAdmin,
-            parsed.data.assignedTo,
+            body.assignedTo,
             nextTeam
           );
 
@@ -180,31 +141,63 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           }
         }
 
-        updates.assigned_to = parsed.data.assignedTo || null;
-        updates.assigned_by = parsed.data.assignedTo ? user.id : null;
-        updates.status = parsed.data.assignedTo ? parsed.data.status ?? 'assigned' : parsed.data.status ?? 'triaged';
+        updates.assigned_to = body.assignedTo || null;
+        updates.assigned_by = body.assignedTo ? user.id : null;
+        updates.status = body.assignedTo ? (body.status ?? 'assigned') : (body.status ?? 'triaged');
         updates.triaged_by = user.id;
         updates.triaged_at = new Date().toISOString();
       }
 
-      if (parsed.data.priority !== undefined) {
-        updates.priority = parsed.data.priority;
+      if (body.priority !== undefined) {
+        updates.priority = body.priority;
       }
     }
 
-    if (parsed.data.status !== undefined && updates.status === undefined) {
-      updates.status = parsed.data.status;
+    if (body.status !== undefined && updates.status === undefined) {
+      updates.status = body.status;
     }
 
-    if (parsed.data.resolutionSummary !== undefined) {
-      updates.resolution_summary = parsed.data.resolutionSummary || null;
+    if (body.resolutionSummary !== undefined) {
+      updates.resolution_summary = body.resolutionSummary || null;
     }
 
     const effectiveStatus = (updates.status as TicketStatus | undefined) ?? existingTicket.status;
     if (effectiveStatus === 'resolved' || effectiveStatus === 'closed') {
       updates.resolved_at = new Date().toISOString();
-    } else if (parsed.data.status !== undefined) {
+    } else if (body.status !== undefined) {
       updates.resolved_at = null;
+    }
+
+    // Sharing is consented per resolution: the Telegram outbox trigger reads this flag only on the
+    // transition into `resolved`, so it is reset on every new resolution.
+    const isResolvingNow = effectiveStatus === 'resolved' && existingTicket.status !== 'resolved';
+    const effectiveTeam = (updates.team as TicketTeam | undefined) ?? existingTicket.team;
+    const effectiveSummary =
+      body.resolutionSummary !== undefined
+        ? body.resolutionSummary
+        : existingTicket.resolution_summary;
+
+    if (body.shareResolutionInTelegram) {
+      if (!isResolvingNow || effectiveTeam !== 'it') {
+        return NextResponse.json(
+          {
+            error:
+              'A resolution summary can only be shared to Telegram when resolving an IT ticket',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (!effectiveSummary?.trim()) {
+        return NextResponse.json(
+          { error: 'Add a resolution summary before sharing it to Telegram' },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (isResolvingNow) {
+      updates.share_resolution_in_telegram = body.shareResolutionInTelegram === true;
     }
 
     const { data, error } = await supabaseAdmin
@@ -212,15 +205,18 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       .update(updates)
       .eq('id', id)
       .is('deleted_at', null)
-      .select('*')
+      .select(TICKET_COLUMNS)
       .single();
 
     if (error || !data) {
-      console.error('Error updating ticket:', error);
-      return NextResponse.json({ error: getTicketWriteErrorMessage(error) }, { status: 500 });
+      return internalErrorResponse(
+        'PATCH /api/tickets/[id]',
+        error,
+        getTicketWriteErrorMessage(error)
+      );
     }
 
-    const ticket = data as TicketRow;
+    const ticket = data as unknown as TicketRow;
     const actorName = await getUserDisplayName(user.id);
 
     if (ticket.assigned_to && ticket.assigned_to !== existingTicket.assigned_to) {
@@ -234,7 +230,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       });
     }
 
-    if (ticket.submitted_by !== user.id && parsed.data.status !== undefined) {
+    if (ticket.submitted_by !== user.id && body.status !== undefined) {
       createNotification({
         userId: ticket.submitted_by,
         type: 'system',
@@ -254,6 +250,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         team: ticket.team,
         status: ticket.status,
         assignedTo: ticket.assigned_to,
+        ...(isResolvingNow
+          ? { sharedResolutionInTelegram: updates.share_resolution_in_telegram === true }
+          : {}),
       },
     });
 
@@ -280,8 +279,5 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           : null,
       },
     });
-  } catch (error) {
-    console.error('Unexpected error in PATCH /api/tickets/[id]:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);

@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { logActivity } from '@/lib/audit';
 import { parsePagination } from '@/lib/api/pagination';
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
     let query = supabase
       .from('employees')
       .select(
-        `id, user_id, employee_number, immediate_head, first_name, middle_name, last_name, birthday, date_hired, employment_type, work_arrangement, position, department, division, probation_end_date, phone, company_email, created_at, updated_at, deleted_at, users!employees_user_id_fkey!inner(id, role, status, department_id, division_id, avatar_url, ${LINKED_DEPARTMENT_EMBED}), manager:users!employees_immediate_head_fkey(id, role, status)`,
+        `id, user_id, employee_number, immediate_head, first_name, middle_name, last_name, preferred_name, birthday, date_hired, employment_type, work_arrangement, position, department, division, probation_end_date, phone, company_email, created_at, updated_at, deleted_at, users!employees_user_id_fkey!inner(id, role, status, department_id, division_id, avatar_url, ${LINKED_DEPARTMENT_EMBED}), manager:users!employees_immediate_head_fkey(id, role, status)`,
         { count: 'exact' }
       )
       .is('deleted_at', null);
@@ -68,7 +69,10 @@ export async function GET(request: NextRequest) {
     // Apply filters
     if (search) {
       query = query.or(
-        `first_name.ilike.%${search}%,last_name.ilike.%${search}%,employee_number.ilike.%${search}%`
+        buildIlikeAnyFilter(
+          ['first_name', 'last_name', 'preferred_name', 'employee_number'],
+          search
+        )
       );
     }
 

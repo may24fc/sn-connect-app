@@ -8,7 +8,15 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     include: ['**/*.{test,spec}.{ts,tsx}'],
-    exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/playwright/**'],
+    // apps/www has its own `@` alias; run its tests with `pnpm test:www`.
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/e2e/**',
+      '**/playwright/**',
+      'tests/rls/**',
+      'apps/www/**',
+    ],
     setupFiles: ['./tests/setup.ts'],
     coverage: {
       provider: 'v8',
@@ -23,7 +31,6 @@ export default defineConfig({
       '@': path.resolve(__dirname, './apps/web/src'),
       '@hr-portal/ui': path.resolve(__dirname, './packages/ui/src'),
       '@hr-portal/database': path.resolve(__dirname, './packages/database/src'),
-      '@hr-portal/auth': path.resolve(__dirname, './packages/auth/src'),
       '@hr-portal/ai': path.resolve(__dirname, './packages/ai/src'),
     },
   },

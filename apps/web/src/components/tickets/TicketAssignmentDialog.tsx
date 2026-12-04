@@ -22,6 +22,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { TicketCommentsPanel } from './TicketCommentsPanel';
 import { TicketDetailsPanel } from './TicketDetailsPanel';
+import { TicketTelegramShareField } from './TicketTelegramShareField';
 import { TICKET_PRIORITY_OPTIONS, TICKET_STATUS_OPTIONS, TICKET_TEAM_OPTIONS } from './ticket-badges';
 
 type TicketStatus = 'new' | 'triaged' | 'assigned' | 'in_progress' | 'waiting_on_user' | 'resolved' | 'closed';
@@ -39,6 +40,7 @@ interface TicketAssignmentDialogProps {
     priority: TicketPriority;
     status: TicketStatus;
     resolutionSummary: string;
+    shareResolutionInTelegram?: boolean;
   }) => Promise<void>;
   isPending: boolean;
 }
@@ -56,6 +58,10 @@ export function TicketAssignmentDialog({
   const [priority, setPriority] = useState<TicketPriority>('medium');
   const [status, setStatus] = useState<TicketStatus>('triaged');
   const [resolutionSummary, setResolutionSummary] = useState('');
+  const [shareInTelegram, setShareInTelegram] = useState(false);
+  const canShareInTelegram =
+    team === 'it' && status === 'resolved' && Boolean(ticket) && ticket?.status !== 'resolved';
+  const hasSummary = resolutionSummary.trim().length > 0;
 
   useEffect(() => {
     if (!ticket) {
@@ -67,7 +73,14 @@ export function TicketAssignmentDialog({
     setPriority(ticket.priority);
     setStatus(ticket.status);
     setResolutionSummary(ticket.resolution_summary ?? '');
+    setShareInTelegram(false);
   }, [ticket]);
+
+  useEffect(() => {
+    if (!canShareInTelegram) {
+      setShareInTelegram(false);
+    }
+  }, [canShareInTelegram]);
 
   const filteredAssignees = useMemo(
     () => assignees.filter((assignee) => assignee.team === team),
@@ -93,6 +106,9 @@ export function TicketAssignmentDialog({
       priority,
       status,
       resolutionSummary,
+      ...(canShareInTelegram && hasSummary && shareInTelegram
+        ? { shareResolutionInTelegram: true }
+        : {}),
     });
     onOpenChange(false);
   };
@@ -189,6 +205,17 @@ export function TicketAssignmentDialog({
               rows={4}
             />
           </div>
+          {canShareInTelegram ? (
+            <div className="sm:col-span-2">
+              <TicketTelegramShareField
+                id="ticket-triage-share-telegram"
+                checked={shareInTelegram && hasSummary}
+                onCheckedChange={setShareInTelegram}
+                hasSummary={hasSummary}
+                disabled={isPending}
+              />
+            </div>
+          ) : null}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

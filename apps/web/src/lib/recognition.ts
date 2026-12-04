@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { sendCommunityTelegramMessage } from '@/lib/telegram';
 import { getTelegramCommunityConfig } from '@/lib/telegram-community';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 
 export type RecognitionCategory =
   | 'impact_delivery'
@@ -351,13 +352,13 @@ export async function publishRecognitionPeriod(periodId: string, publisherId?: s
   const ids = selections.map((item) => item.recipient_user_id);
   const { data: employees } = await admin
     .from('employees')
-    .select('user_id,first_name,last_name')
+    .select('user_id,first_name,last_name,preferred_name')
     .in('user_id', ids)
     .is('deleted_at', null);
   const names = new Map(
     (employees ?? []).map((employee) => [
       employee.user_id,
-      `${employee.first_name} ${employee.last_name}`.trim(),
+      buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name),
     ])
   );
   const body = [

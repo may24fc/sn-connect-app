@@ -17,6 +17,8 @@ import { useDirectory, useDirectoryExport } from '@/hooks/useDirectory';
 import type { DirectoryEntry, DirectoryFilters, DirectoryResponse } from '@/hooks/useDirectory';
 import { useCreateDivision, useDivisions } from '@/hooks/useDivisions';
 import { useEmployee } from '@/hooks/useEmployees';
+import { getErrorMessage } from '@/lib/api-error';
+import { PREFERRED_NAME_MAX_LENGTH, buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Avatar,
   AvatarFallback,
@@ -197,6 +199,7 @@ export default function AdminDirectoryPage(): ReactNode {
   const [employeeToEdit, setEmployeeToEdit] = useState<DirectoryEntry | null>(null);
   const [editFirstName, setEditFirstName] = useState('');
   const [editLastName, setEditLastName] = useState('');
+  const [editPreferredName, setEditPreferredName] = useState('');
   const [editDepartment, setEditDepartment] = useState('');
   const [editDivision, setEditDivision] = useState('');
   const [editPosition, setEditPosition] = useState('');
@@ -445,6 +448,7 @@ export default function AdminDirectoryPage(): ReactNode {
       data: {
         first_name?: string | null;
         last_name?: string | null;
+        preferred_name?: string | null;
         departmentId?: string | null;
         divisionId?: string | null;
         position?: string;
@@ -475,6 +479,16 @@ export default function AdminDirectoryPage(): ReactNode {
               ...current,
               ...(data.first_name !== undefined ? { first_name: data.first_name } : {}),
               ...(data.last_name !== undefined ? { last_name: data.last_name } : {}),
+              ...(data.preferred_name !== undefined
+                ? {
+                    preferred_name: data.preferred_name,
+                    full_name: buildPreferredDisplayName(
+                      data.preferred_name,
+                      data.first_name ?? current.first_name,
+                      data.last_name ?? current.last_name
+                    ),
+                  }
+                : {}),
               ...(data.position !== undefined ? { position: data.position } : {}),
               ...(data.date_hired !== undefined ? { start_date: data.date_hired } : {}),
             }
@@ -567,6 +581,7 @@ export default function AdminDirectoryPage(): ReactNode {
     setEmployeeToEdit(entry);
     setEditFirstName(entry.first_name || '');
     setEditLastName(entry.last_name || '');
+    setEditPreferredName(entry.preferred_name || '');
     // department_id/division_id are null for people placed only through the legacy text columns;
     // match the directory's names so the dialog opens on their current placement.
     const matchByName = (
@@ -600,6 +615,7 @@ export default function AdminDirectoryPage(): ReactNode {
     setEmployeeToEdit(null);
     setEditFirstName('');
     setEditLastName('');
+    setEditPreferredName('');
     setEditDepartment('');
     setEditDivision('');
     setEditPosition('');
@@ -640,6 +656,7 @@ export default function AdminDirectoryPage(): ReactNode {
       data: {
         first_name: editFirstName.trim(),
         last_name: editLastName.trim(),
+        preferred_name: editPreferredName.trim() || null,
         departmentId: editDepartment,
         divisionId: editDivision,
         position: editPosition,
@@ -726,8 +743,12 @@ export default function AdminDirectoryPage(): ReactNode {
     try {
       await exportCsv();
       addToast({ title: 'Export complete', variant: 'success' });
-    } catch {
-      addToast({ title: 'Failed to export CSV', variant: 'error' });
+    } catch (error) {
+      addToast({
+        title: 'Failed to export CSV',
+        description: getErrorMessage(error, 'Please try again.'),
+        variant: 'error',
+      });
     } finally {
       setExporting(false);
     }
@@ -738,8 +759,12 @@ export default function AdminDirectoryPage(): ReactNode {
     try {
       await exportExcel();
       addToast({ title: 'Export complete', variant: 'success' });
-    } catch {
-      addToast({ title: 'Failed to export Excel', variant: 'error' });
+    } catch (error) {
+      addToast({
+        title: 'Failed to export Excel',
+        description: getErrorMessage(error, 'Please try again.'),
+        variant: 'error',
+      });
     } finally {
       setExporting(false);
     }
@@ -1555,6 +1580,20 @@ export default function AdminDirectoryPage(): ReactNode {
                 onChange={(event) => setEditLastName(event.target.value)}
                 placeholder="Enter surname"
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="edit-preferred-name">Preferred Name (optional)</Label>
+              <Input
+                id="edit-preferred-name"
+                maxLength={PREFERRED_NAME_MAX_LENGTH}
+                value={editPreferredName}
+                onChange={(event) => setEditPreferredName(event.target.value)}
+                placeholder="e.g. LJ"
+              />
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Used instead of the first name in casual references across Control Hub. Payroll,
+                invoices, and contracts keep the legal name.
+              </p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="edit-department">Department</Label>

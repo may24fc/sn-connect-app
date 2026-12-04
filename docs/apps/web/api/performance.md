@@ -32,6 +32,9 @@ Performance management system covering review cycles, performance reviews, OKRs 
 | `PATCH` | `/api/performance/kpis` | Any | Update KPI |
 | `GET` | `/api/performance/five-percent-reflections` | Any (scoped) | List 5% reflections or admin review feed |
 | `POST` | `/api/performance/five-percent-reflections` | Employee | Submit 5% reflection and trigger delivery webhook |
+| `GET` | `/api/performance/five-percent-reflections/commitments` | Any (own) | Commitments from the caller's latest 5% reflection |
+| `PATCH` | `/api/performance/five-percent-reflections/commitments` | Any (own) | Mark one of the caller's commitments done or open |
+| `GET` | `/api/performance/five-percent-reflections/commitments/report` | Admin | PDF of everyone's commitment progress for a month |
 | `POST` | `/api/performance/insights/chat` | Admin | Ask a question about 5% reflections (SSE stream) |
 | `GET` | `/api/performance/insights/conversations` | Admin (own) | List saved insight conversations |
 | `GET` | `/api/performance/insights/conversations/[id]` | Admin (own) | Conversation messages and staleness |
@@ -322,6 +325,40 @@ Creates a new 5% reflection for the current month. On successful insert, the API
 - Telegram should use `sendDocument`; n8n MCP validation confirms the node requires a binary file.
 - Gmail should use `send`; n8n MCP validation confirms the node requires `To`, `Subject`, `Email Type`, and `Message`.
 - Keep the separate hard-coded admin Telegram node outside the user preference branches.
+
+### 5% reflection commitments
+
+Each reflection's `work_action`, `family_action`, and `personal_action` are the person's commitments (SMART goals) for the coming month. Completion is stored in `<area>_action_completed_at` (migration `20261203000001`; `NULL` = open). These columns do not change `updated_at`, so ticking a box is not reported as an edit. Feature record: `docs/features/five-percent-commitments/`.
+
+#### GET /api/performance/five-percent-reflections/commitments
+
+Returns the caller's latest reflection (highest `month_key`), or `{ "data": null }` when they have none.
+
+```json
+{
+  "data": {
+    "reflectionId": "uuid",
+    "monthKey": "2026-11",
+    "commitments": [
+      { "area": "work", "label": "Work", "action": "Ship the checklist", "completedAt": "2026-12-03T01:00:00.000Z" },
+      { "area": "family", "label": "Family", "action": "Sunday dinner", "completedAt": null },
+      { "area": "personal", "label": "Personal", "action": "Run 3x a week", "completedAt": null }
+    ]
+  }
+}
+```
+
+#### PATCH /api/performance/five-percent-reflections/commitments
+
+Body: `{ "reflectionId": "uuid", "area": "work" | "family" | "personal", "completed": boolean }`. Uses the RLS-scoped client and filters by `user_id = caller`, so only the owner can change their commitments: any other reflection, including for admins, returns `404 Reflection not found`. Repeating the current state is a no-op that keeps the original completion time. Responds with the same shape as `GET`. Audited as `complete_five_percent_commitment` / `reopen_five_percent_commitment` (area and month only).
+
+#### GET /api/performance/five-percent-reflections/commitments/report?monthKey=YYYY-MM
+
+Admin and super_admin only (`403` otherwise). Uses the shared `exports` rate limit. Returns `application/pdf` (`5-percent-commitments-YYYY-MM.pdf`) with totals, a per-department completion table, each person's three commitments marked `DONE <date>` or `OPEN`, and who in the current audience has not submitted. Audited as `export_five_percent_commitment_report` on the exporting admin's user row.
+
+#### Reminders
+
+The Inngest function `performance-five-percent-commitment-reminders` (`apps/web/src/lib/inngest/functions/remind-five-percent-commitments.ts`) runs Monday and Thursday at 09:00 Asia/Manila. It reminds each active audience member whose latest reflection is from this month or last month and still has an open commitment. The reminder is a `reminder` notification linking to `/performance/self-evaluation?tab=five-percent&focus=commitments`, and it also goes by email or Telegram when the person enabled those channels. A per-day dedupe key prevents retries from sending duplicates.
 
 ---
 

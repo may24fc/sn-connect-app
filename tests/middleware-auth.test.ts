@@ -95,6 +95,15 @@ describe('authentication middleware optimization', () => {
     expect(mocks.getUser).toHaveBeenCalledOnce();
   });
 
+  it('ignores the mock-auth flag in production builds', async () => {
+    vi.stubEnv('NEXT_PUBLIC_ENABLE_MOCK_AUTH', 'true');
+    vi.stubEnv('NODE_ENV', 'production');
+
+    await middleware(new NextRequest('https://app.example.com/api/tasks'));
+
+    expect(mocks.getUser).toHaveBeenCalledOnce();
+  });
+
   it('replaces a spoofed snapshot and preserves refreshed cookies', async () => {
     const request = new NextRequest('https://app.example.com/dashboard', {
       headers: { [VERIFIED_AUTH_SNAPSHOT_HEADER]: 'spoofed' },

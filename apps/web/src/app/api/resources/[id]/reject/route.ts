@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { logActivity } from '@/lib/audit';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase, isResourceAdmin } from '../../_lib';
@@ -19,7 +20,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const notes = typeof body?.notes === 'string' ? body.notes : null;
 
     const { data: resource, error: fetchError } = await supabase

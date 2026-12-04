@@ -5,6 +5,7 @@ import {
   downloadExpenseImportTemplate,
   useImportExpenses,
 } from '@/hooks/useExpenseImport';
+import { getErrorMessage } from '@/lib/api-error';
 import {
   Button,
   Dialog,
@@ -74,6 +75,18 @@ export function ImportExpensesDialog({ open, onOpenChange }: ImportExpensesDialo
     }
   };
 
+  const handleTemplateDownload = async (format: 'xlsx' | 'csv'): Promise<void> => {
+    try {
+      await downloadExpenseImportTemplate(format);
+    } catch (downloadError) {
+      addToast({
+        title: 'Template download failed',
+        description: getErrorMessage(downloadError, 'Please try again.'),
+        variant: 'error',
+      });
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-lg">
@@ -87,19 +100,11 @@ export function ImportExpensesDialog({ open, onOpenChange }: ImportExpensesDialo
 
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => downloadExpenseImportTemplate('xlsx')}
-            >
+            <Button variant="outline" size="sm" onClick={() => void handleTemplateDownload('xlsx')}>
               <Download className="mr-1.5 h-3.5 w-3.5" />
               Template (XLSX)
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => downloadExpenseImportTemplate('csv')}
-            >
+            <Button variant="outline" size="sm" onClick={() => void handleTemplateDownload('csv')}>
               <Download className="mr-1.5 h-3.5 w-3.5" />
               Template (CSV)
             </Button>

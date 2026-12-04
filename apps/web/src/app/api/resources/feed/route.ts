@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { resourceFeedFiltersSchema } from '@/lib/schemas/resource.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase } from '../_lib';
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
 
     // Apply search
     if (filters.search) {
-      query = query.or(`title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
     }
 
     // Note: `category`, `resourceType`, and `tags` were removed from feed filters

@@ -1,3 +1,5 @@
+import { internalErrorResponse } from '@/lib/api/responses';
+import { HttpError, withRoute } from '@/lib/api/route';
 import { NextResponse } from 'next/server';
 import {
   getDisplayName,
@@ -14,18 +16,13 @@ interface TicketAssigneeOption {
   email: string | null;
 }
 
-export async function GET() {
-  try {
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { supabaseAdmin, role } = auth.context;
+export const GET = withRoute(
+  { name: 'GET /api/tickets/assignees', auth: getTicketAuthedContext },
+  async ({ auth }) => {
+    const { supabaseAdmin, role } = auth;
 
     if (!isSuperAdminRole(role)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     const { data: adminUsers, error: adminUsersError } = await supabaseAdmin
@@ -35,8 +32,11 @@ export async function GET() {
       .is('deleted_at', null);
 
     if (adminUsersError) {
-      console.error('Failed to fetch HR ticket assignees:', adminUsersError);
-      return NextResponse.json({ error: 'Failed to fetch assignees' }, { status: 500 });
+      return internalErrorResponse(
+        'GET /api/tickets/assignees',
+        adminUsersError,
+        'Failed to fetch assignees'
+      );
     }
 
     const { data: itHandlers, error: itHandlersError } = await supabaseAdmin
@@ -46,14 +46,17 @@ export async function GET() {
       .eq('is_active', true);
 
     if (itHandlersError) {
-      console.error('Failed to fetch IT ticket handlers:', itHandlersError);
-      return NextResponse.json({ error: 'Failed to fetch assignees' }, { status: 500 });
+      return internalErrorResponse(
+        'GET /api/tickets/assignees',
+        itHandlersError,
+        'Failed to fetch assignees'
+      );
     }
 
     const userIds = Array.from(
       new Set([
         ...(adminUsers || []).map((entry) => entry.id),
-        ...((itHandlers || []).map((entry) => entry.user_id)),
+        ...(itHandlers || []).map((entry) => entry.user_id),
       ])
     );
 
@@ -86,8 +89,5 @@ export async function GET() {
     return NextResponse.json({
       data: [...hrOptions, ...itOptions].sort((left, right) => left.name.localeCompare(right.name)),
     });
-  } catch (error) {
-    console.error('Unexpected error in GET /api/tickets/assignees:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);

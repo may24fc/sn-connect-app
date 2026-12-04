@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { checklistItemUpdateSchema } from '@/lib/schemas/project.schema';
@@ -88,7 +89,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     .select('*')
     .single();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'PATCH /api/projects/checklist/[id]',
+      error,
+      'Failed to update checklist item'
+    );
 
   logActivity(supabase, {
     userId: user.id,
@@ -115,7 +121,12 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
   }
 
   const { error } = await supabaseAdmin.from('project_checklist_items').delete().eq('id', id);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'DELETE /api/projects/checklist/[id]',
+      error,
+      'Failed to delete checklist item'
+    );
 
   logActivity(supabase, {
     userId: user.id,

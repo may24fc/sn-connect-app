@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { milestoneCreateSchema } from '@/lib/schemas/project.schema';
@@ -43,7 +44,12 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
     .order('period_start', { ascending: true })
     .order('position', { ascending: true });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'GET /api/projects/[id]/milestones',
+      error,
+      'Failed to load milestones'
+    );
 
   return NextResponse.json({ data: data ?? [] });
 }

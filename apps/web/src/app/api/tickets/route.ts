@@ -1,12 +1,21 @@
 import { parsePagination } from '@/lib/api/pagination';
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
+import { internalErrorResponse } from '@/lib/api/responses';
+import { HttpError, withRoute } from '@/lib/api/route';
 import { logActivity } from '@/lib/audit';
-import { createNotification, getUserDisplayName, getUserIdsByRoles } from '@/lib/notifications/create-notification';
 import {
-  type TicketCategory,
+  createNotification,
+  getUserDisplayName,
+  getUserIdsByRoles,
+} from '@/lib/notifications/create-notification';
+import {
   ticketCreateSchema,
-  type TicketFeatureArea,
+  ticketPrioritySchema,
+  ticketStatusSchema,
+  ticketTeamSchema,
 } from '@/lib/schemas/ticket.schema';
-import { type NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   getDisplayName,
   getEmployeeProfilesByUserId,
@@ -15,64 +24,44 @@ import {
   getTicketWriteErrorMessage,
   isAdminRole,
   isSuperAdminRole,
-  type TicketPriority,
-  type TicketStatus,
-  type TicketTeam,
+  TICKET_COLUMNS,
+  type TicketRow,
 } from './_lib';
 import { queuePendingTicketDeliveries } from '@/lib/telegram-community';
 
-interface TicketRow {
-  id: string;
-  title: string;
-  description: string;
-  team: TicketTeam;
-  category: TicketCategory;
-  feature_area: TicketFeatureArea | null;
-  priority: TicketPriority;
-  status: TicketStatus;
-  steps_to_reproduce: string | null;
-  expected_behavior: string | null;
-  has_attachments: boolean;
-  submitted_by: string;
-  assigned_to: string | null;
-  assigned_by: string | null;
-  triaged_by: string | null;
-  triaged_at: string | null;
-  resolution_summary: string | null;
-  resolved_at: string | null;
-  created_at: string;
-  updated_at: string;
-  created_by: string | null;
-  deleted_at: string | null;
-}
+/** Treats `?team=` (empty) as "no filter", as the route always has. */
+const optionalFilter = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
 
-export async function GET(request: NextRequest) {
-  try {
-    const auth = await getTicketAuthedContext();
+const listQuerySchema = z.object({
+  search: z.string().trim().max(200).optional(),
+  team: optionalFilter(ticketTeamSchema),
+  status: optionalFilter(ticketStatusSchema),
+  priority: optionalFilter(ticketPrioritySchema),
+  scope: optionalFilter(z.enum(['submitter', 'assigned', 'triage'])),
+});
 
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { supabaseAdmin, user, role, isItHandler } = auth.context;
-    const searchParams = request.nextUrl.searchParams;
-    const search = searchParams.get('search') || '';
-    const team = searchParams.get('team') || '';
-    const status = searchParams.get('status') || '';
-    const priority = searchParams.get('priority') || '';
-    const scope = searchParams.get('scope') || (isSuperAdminRole(role) ? 'triage' : 'submitter');
-    const pagination = parsePagination(searchParams, 20);
-    if (!pagination) return NextResponse.json({ error: 'Invalid pagination' }, { status: 400 });
+export const GET = withRoute(
+  { name: 'GET /api/tickets', auth: getTicketAuthedContext, query: listQuerySchema },
+  async ({ request, auth, query: filters }) => {
+    const { supabaseAdmin, user, role, isItHandler } = auth;
+    const search = filters.search ?? '';
+    const team = filters.team ?? '';
+    const status = filters.status ?? '';
+    const priority = filters.priority ?? '';
+    const scope = filters.scope ?? (isSuperAdminRole(role) ? 'triage' : 'submitter');
+    const pagination = parsePagination(request.nextUrl.searchParams, 20);
+    if (!pagination) throw new HttpError(400, 'Invalid pagination');
     const { page, pageSize } = pagination;
 
     let query = supabaseAdmin
       .from('tickets')
-      .select('*', { count: 'exact' })
+      .select(TICKET_COLUMNS, { count: 'exact' })
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
 
     if (search) {
-      query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], search));
     }
 
     if (team) {
@@ -89,7 +78,7 @@ export async function GET(request: NextRequest) {
 
     if (scope === 'triage') {
       if (!isSuperAdminRole(role)) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        throw new HttpError(403, 'Forbidden');
       }
     } else if (scope === 'assigned') {
       query = query.eq('assigned_to', user.id);
@@ -99,7 +88,7 @@ export async function GET(request: NextRequest) {
       } else if (isItHandler) {
         query = query.eq('team', 'it');
       } else if (!isSuperAdminRole(role)) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        throw new HttpError(403, 'Forbidden');
       }
     } else {
       query = query.eq('submitted_by', user.id);
@@ -124,7 +113,7 @@ export async function GET(request: NextRequest) {
         .is('deleted_at', null);
 
       if (search) {
-        countQuery = countQuery.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+        countQuery = countQuery.or(buildIlikeAnyFilter(['title', 'description'], search));
       }
       if (team) countQuery = countQuery.eq('team', team);
       if (priority) countQuery = countQuery.eq('priority', priority);
@@ -166,11 +155,10 @@ export async function GET(request: NextRequest) {
     ]);
 
     if (error) {
-      console.error('Error fetching tickets:', error);
-      return NextResponse.json({ error: 'Failed to fetch tickets' }, { status: 500 });
+      return internalErrorResponse('GET /api/tickets', error, 'Failed to fetch tickets');
     }
 
-    const tickets = (data || []) as Array<TicketRow>;
+    const tickets = (data || []) as unknown as Array<TicketRow>;
     const userIds = Array.from(
       new Set(
         tickets
@@ -216,52 +204,34 @@ export async function GET(request: NextRequest) {
         closed: closedCount,
       },
     });
-  } catch (error) {
-    console.error('Unexpected error in GET /api/tickets:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);
 
-export async function POST(request: NextRequest) {
-  try {
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { supabaseAdmin, user } = auth.context;
-    const body = await request.json();
-    const parsed = ticketCreateSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: 'Invalid request body', details: parsed.error.flatten() },
-        { status: 400 }
-      );
-    }
+export const POST = withRoute(
+  { name: 'POST /api/tickets', auth: getTicketAuthedContext, body: ticketCreateSchema },
+  async ({ auth, body }) => {
+    const { supabaseAdmin, user } = auth;
 
     const { data, error } = await supabaseAdmin
       .from('tickets')
       .insert({
-        title: parsed.data.title,
-        description: parsed.data.description,
-        team: parsed.data.team,
-        category: parsed.data.category,
-        feature_area: parsed.data.featureArea ?? null,
-        priority: parsed.data.priority,
+        title: body.title,
+        description: body.description,
+        team: body.team,
+        category: body.category,
+        feature_area: body.featureArea ?? null,
+        priority: body.priority,
         status: 'new',
-        steps_to_reproduce: parsed.data.stepsToReproduce ?? null,
-        expected_behavior: parsed.data.expectedBehavior ?? null,
+        steps_to_reproduce: body.stepsToReproduce ?? null,
+        expected_behavior: body.expectedBehavior ?? null,
         submitted_by: user.id,
         created_by: user.id,
       })
-      .select('*')
+      .select(TICKET_COLUMNS)
       .single();
 
     if (error || !data) {
-      console.error('Error creating ticket:', error);
-      return NextResponse.json({ error: getTicketWriteErrorMessage(error) }, { status: 500 });
+      return internalErrorResponse('POST /api/tickets', error, getTicketWriteErrorMessage(error));
     }
 
     const submitterName = await getUserDisplayName(user.id);
@@ -272,9 +242,9 @@ export async function POST(request: NextRequest) {
         userId: superAdminId,
         type: 'system',
         title: 'New support ticket submitted',
-        message: `${submitterName} submitted a ${parsed.data.team.toUpperCase()} ticket: "${parsed.data.title}"`,
+        message: `${submitterName} submitted a ${body.team.toUpperCase()} ticket: "${body.title}"`,
         link: '/super-admin/tickets',
-        metadata: { ticketId: data.id, team: parsed.data.team },
+        metadata: { ticketId: data.id, team: body.team },
       });
     }
 
@@ -298,8 +268,5 @@ export async function POST(request: NextRequest) {
     );
 
     return NextResponse.json({ data }, { status: 201 });
-  } catch (error) {
-    console.error('Unexpected error in POST /api/tickets:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);

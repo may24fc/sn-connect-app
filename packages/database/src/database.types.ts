@@ -2212,6 +2212,7 @@ export type Database = {
           phone_country_code: string | null
           position: string | null
           postal_code: string | null
+          preferred_name: string | null
           probation_end_date: string | null
           province: string | null
           termination_reason: string | null
@@ -2262,6 +2263,7 @@ export type Database = {
           phone_country_code?: string | null
           position?: string | null
           postal_code?: string | null
+          preferred_name?: string | null
           probation_end_date?: string | null
           province?: string | null
           termination_reason?: string | null
@@ -2312,6 +2314,7 @@ export type Database = {
           phone_country_code?: string | null
           position?: string | null
           postal_code?: string | null
+          preferred_name?: string | null
           probation_end_date?: string | null
           province?: string | null
           termination_reason?: string | null
@@ -3403,6 +3406,7 @@ export type Database = {
           employee_id: string | null
           exploration_topics: string
           family_action: string
+          family_action_completed_at: string | null
           family_feelings: string
           family_headline: string
           family_rank: number
@@ -3411,6 +3415,7 @@ export type Database = {
           id: string
           month_key: string
           personal_action: string
+          personal_action_completed_at: string | null
           personal_feelings: string
           personal_headline: string
           personal_rank: number
@@ -3419,6 +3424,7 @@ export type Database = {
           updated_at: string
           user_id: string
           work_action: string
+          work_action_completed_at: string | null
           work_feelings: string
           work_headline: string
           work_rank: number
@@ -3433,6 +3439,7 @@ export type Database = {
           employee_id?: string | null
           exploration_topics: string
           family_action: string
+          family_action_completed_at?: string | null
           family_feelings: string
           family_headline: string
           family_rank: number
@@ -3441,6 +3448,7 @@ export type Database = {
           id?: string
           month_key: string
           personal_action: string
+          personal_action_completed_at?: string | null
           personal_feelings: string
           personal_headline: string
           personal_rank: number
@@ -3449,6 +3457,7 @@ export type Database = {
           updated_at?: string
           user_id: string
           work_action: string
+          work_action_completed_at?: string | null
           work_feelings: string
           work_headline: string
           work_rank: number
@@ -3463,6 +3472,7 @@ export type Database = {
           employee_id?: string | null
           exploration_topics?: string
           family_action?: string
+          family_action_completed_at?: string | null
           family_feelings?: string
           family_headline?: string
           family_rank?: number
@@ -3471,6 +3481,7 @@ export type Database = {
           id?: string
           month_key?: string
           personal_action?: string
+          personal_action_completed_at?: string | null
           personal_feelings?: string
           personal_headline?: string
           personal_rank?: number
@@ -3479,6 +3490,7 @@ export type Database = {
           updated_at?: string
           user_id?: string
           work_action?: string
+          work_action_completed_at?: string | null
           work_feelings?: string
           work_headline?: string
           work_rank?: number
@@ -10098,6 +10110,7 @@ export type Database = {
           priority: Database["public"]["Enums"]["ticket_priority"]
           resolution_summary: string | null
           resolved_at: string | null
+          share_resolution_in_telegram: boolean
           status: Database["public"]["Enums"]["ticket_status"]
           steps_to_reproduce: string | null
           submitted_by: string
@@ -10124,6 +10137,7 @@ export type Database = {
           priority?: Database["public"]["Enums"]["ticket_priority"]
           resolution_summary?: string | null
           resolved_at?: string | null
+          share_resolution_in_telegram?: boolean
           status?: Database["public"]["Enums"]["ticket_status"]
           steps_to_reproduce?: string | null
           submitted_by: string
@@ -10150,6 +10164,7 @@ export type Database = {
           priority?: Database["public"]["Enums"]["ticket_priority"]
           resolution_summary?: string | null
           resolved_at?: string | null
+          share_resolution_in_telegram?: boolean
           status?: Database["public"]["Enums"]["ticket_status"]
           steps_to_reproduce?: string | null
           submitted_by?: string
@@ -12249,6 +12264,7 @@ export type Database = {
             | Database["public"]["Enums"]["internship_status"]
             | null
           last_name: string | null
+          legal_full_name: string | null
           linkedin_profile_url: string | null
           middle_name: string | null
           nationality: string | null
@@ -12264,6 +12280,7 @@ export type Database = {
           personal_email: string | null
           position: string | null
           postal_code: string | null
+          preferred_name: string | null
           program: string | null
           province: string | null
           required_hours: number | null

@@ -11,6 +11,21 @@ export const MARKETING_REPORT_TYPE_BEHAVIOR = {
     objective: 'enabled',
     presetMetrics: true,
   },
+  'TikTok Ads': {
+    campaignType: 'enabled',
+    objective: 'enabled',
+    presetMetrics: true,
+  },
+  'LinkedIn Ads': {
+    campaignType: 'enabled',
+    objective: 'enabled',
+    presetMetrics: true,
+  },
+  SEO: {
+    campaignType: 'enabled',
+    objective: 'enabled',
+    presetMetrics: true,
+  },
   'Email Marketing': {
     campaignType: 'hidden',
     objective: 'hidden',

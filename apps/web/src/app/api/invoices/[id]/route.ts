@@ -126,7 +126,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
 
     const parsed = invoiceUpdateSchema.safeParse(body);
     if (!parsed.success) {

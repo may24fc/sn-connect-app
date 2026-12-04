@@ -2,13 +2,15 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [master, dev]
+    branches: [main, dev]
   pull_request:
-    branches: [master]
+    branches: [main, dev]
 
 env:
   NODE_VERSION: '20'
   PNPM_VERSION: '9.15.0'
+  # Include unit tests in CI Success (reporting only; CI Success is not a required check).
+  UNIT_TESTS_REQUIRED: 'true'
 
 # Automatically cancel in-progress actions on the same branch
 concurrency:
@@ -16,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Job 1: Quality checks (lint, format, typecheck)
+  # Job 1: Quality checks on changed files (the repository has a large pre-existing lint backlog)
   quality:
     name: Code Quality
     runs-on: ubuntu-latest
@@ -42,16 +44,32 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Biome linter
-        run: pnpm lint
+      - name: Biome lint and format (new files block; modified files report)
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          else
+            BASE="${{ github.event.before }}"
+            if ! git cat-file -e "$BASE" 2>/dev/null; then BASE="HEAD~1"; fi
+          fi
+          # New files must be clean. Modified files inherit a large pre-existing backlog,
+          # so their diagnostics are reported as a warning until that backlog is cleared.
+          mapfile -t ADDED < <(git diff --name-only --diff-filter=A "$BASE" HEAD -- '*.ts' '*.tsx' '*.js' '*.mjs' '*.cjs' '*.json' '*.css')
+          if [ "${#ADDED[@]}" -gt 0 ]; then
+            pnpm exec biome ci --no-errors-on-unmatched "${ADDED[@]}"
+          fi
+          if ! pnpm exec biome ci --changed --since="$BASE" --no-errors-on-unmatched --diagnostic-level=error > /tmp/biome-changed.txt 2>&1; then
+            echo "::warning::Biome reports errors in modified files (pre-existing backlog). See this step's log."
+            tail -n 40 /tmp/biome-changed.txt
+          fi
 
-      - name: Run Biome formatter check
-        run: pnpm exec biome format .
+      - name: E2E spec hygiene
+        run: pnpm e2e:hygiene
 
       - name: Type checking
         run: pnpm typecheck
 
-  # Job 2: Unit tests
+  # Job 2: Unit tests (reported; gating controlled by UNIT_TESTS_REQUIRED)
   test:
     name: Unit Tests
     runs-on: ubuntu-latest
@@ -76,7 +94,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run unit tests with coverage
-        run: pnpm test:coverage
+        run: pnpm exec vitest run --coverage
+
+      - name: Run public site (www) unit tests
+        run: pnpm test:www
 
       - name: Upload coverage reports
         uses: codecov/codecov-action@v4
@@ -159,6 +180,10 @@ jobs:
         run: pnpm build:web
         env:
           NODE_ENV: production
+          # Non-secret placeholders so modules that read Supabase config at import time build.
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-build-placeholder
+          SUPABASE_SERVICE_ROLE_KEY: ci-build-placeholder
 
       - name: Check build output
         run: |
@@ -170,19 +195,22 @@ jobs:
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: web-build
           path: apps/web/.next
           retention-days: 7
 
-  # Job 5: E2E tests (only on PR and master)
+  # Job 5: Browser and database validation against a fresh local Supabase stack.
+  #   - RLS tests (tests/rls) with real user sessions
+  #   - @smoke UI specs with mock auth (UI-only evidence)
+  #   - real-stack specs (e2e/integration) with real auth, API routes, and RLS
   e2e:
-    name: E2E Tests
-    runs-on: ubuntu-latest
-    needs: [build-web]
-    timeout-minutes: 20
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    name: E2E and RLS
+    # Pinned: ubuntu-latest (26.04) is not supported by the repo's Playwright version.
+    runs-on: ubuntu-24.04
+    needs: [quality]
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -196,28 +224,55 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          # @supabase/supabase-js 2.108 needs Node 22+ (native WebSocket) to create clients.
+          node-version: '22'
           cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install Playwright browsers
+      - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run E2E tests
-        run: pnpm test:e2e
+      - name: Start local Supabase (applies every migration to a fresh database)
+        run: pnpm exec supabase start -x vector,studio,imgproxy,edge-runtime,logflare,inbucket
+
+      - name: Write local web env
+        run: |
+          pnpm exec supabase status -o env > /tmp/supabase.env
+          set -a; . /tmp/supabase.env; set +a
+          {
+            echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL"
+            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON_KEY"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY"
+          } > apps/web/.env.local
+
+      - name: Seed sample accounts (local only)
+        run: pnpm e2e:seed
+
+      - name: RLS tests
+        run: pnpm test:rls
+
+      - name: UI smoke specs (mock auth)
+        run: pnpm test:e2e:smoke
         env:
           CI: true
 
-      - name: Upload Playwright report
+      - name: Real-stack specs
+        run: pnpm test:e2e:integration
+        env:
+          CI: true
+
+      - name: Upload Playwright reports
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playwright-report
-          path: playwright-report/
+          name: playwright-reports
+          path: |
+            playwright-report/
+            playwright-report-integration/
+            test-results/
           retention-days: 7
-
   # Job 6: Security audit
   security:
     name: Security Audit
@@ -234,10 +289,10 @@ jobs:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
+        # No pnpm cache: this job never installs, so the cache post-step has no store to save.
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
 
       - name: Run pnpm audit
         run: pnpm audit --prod --audit-level=moderate
@@ -247,19 +302,20 @@ jobs:
         uses: actions/dependency-review-action@v4
         if: github.event_name == 'pull_request'
 
-  # Job 7: Summary and status check
+  # Job 7: Summary and status check (reports only; not a required check by team decision)
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [quality, test, build-web, security]
+    needs: [quality, test, build-web, e2e, security]
     if: always()
 
     steps:
       - name: Check job results
         run: |
           if [[ "${{ needs.quality.result }}" != "success" ]] || \
-             [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.build-web.result }}" != "success" ]] || \
+             [[ "${{ needs.e2e.result }}" != "success" ]] || \
+             [[ "${{ env.UNIT_TESTS_REQUIRED }}" == "true" && "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.security.result }}" != "success" && "${{ needs.security.result }}" != "skipped" ]]; then
             echo "One or more required jobs failed"
             exit 1
@@ -267,12 +323,14 @@ jobs:
           echo "All required jobs passed successfully!"
 
       - name: Post summary
+        if: always()
         run: |
-          echo "### CI Pipeline Results ✅" >> $GITHUB_STEP_SUMMARY
+          echo "### CI Pipeline Results" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Quality | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Tests | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Unit tests (required: ${{ env.UNIT_TESTS_REQUIRED }}) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Build | ${{ needs.build-web.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| E2E and RLS | ${{ needs.e2e.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Security | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY

@@ -83,6 +83,27 @@ describe('/api/jobs route', () => {
     expect(json.error).toBe('Invalid request body');
   });
 
+  it('returns 400 rather than 500 for a malformed JSON body', async () => {
+    vi.mocked(getAuthedSupabase).mockResolvedValue({
+      supabase: {},
+      user: { id: 'user-1' },
+      role: 'admin',
+      hasAtsGrant: false,
+      error: null,
+    });
+    vi.mocked(hasAtsAccess).mockReturnValue(true);
+
+    const response = await POST(
+      new Request('http://localhost/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"title": "QA',
+      }) as never
+    );
+
+    expect(response.status).toBe(400);
+  });
+
   it('creates job and requisition through the transactional RPC', async () => {
     const rpc = vi.fn(async () => ({
       data: {

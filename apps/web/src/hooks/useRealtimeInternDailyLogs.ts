@@ -33,6 +33,7 @@ export interface InternDailyLog {
       id: string;
       first_name: string;
       last_name: string;
+      preferred_name?: string | null;
       user_id: string;
       avatar_url: string | null;
     };
@@ -161,6 +162,7 @@ export function useRealtimeInternDailyLogs() {
               id,
               first_name,
               last_name,
+              preferred_name,
               user_id,
               users!employees_user_id_fkey(avatar_url)
             )
@@ -234,6 +236,7 @@ export function useRealtimeInternDailyLogs() {
                   id,
                   first_name,
                   last_name,
+                  preferred_name,
                   user_id,
                   users!employees_user_id_fkey(avatar_url)
                 )
@@ -301,6 +304,7 @@ export function useRealtimeInternDailyLogs() {
                   id,
                   first_name,
                   last_name,
+                  preferred_name,
                   user_id,
                   users!employees_user_id_fkey(avatar_url)
                 )

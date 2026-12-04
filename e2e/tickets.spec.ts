@@ -470,10 +470,37 @@ test.describe('Ticket flows', () => {
 
     await loginAs(page, 'super-admin@example.com', 'password');
 
+    await page.route(/\/api\/tickets\/ticket-it-1\/attachments$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            {
+              id: 'attachment-1',
+              ticket_id: 'ticket-it-1',
+              uploaded_by: 'employee-user',
+              file_name: 'vpn-error.png',
+              file_path: 'ticket-it-1/vpn-error.png',
+              file_size: 1024,
+              mime_type: 'image/png',
+              created_at: '2026-03-29T08:00:00.000Z',
+              view_url: '/api/tickets/ticket-it-1/attachments/attachment-1',
+            },
+          ],
+        }),
+      });
+    });
+
     await page.goto('/super-admin/tasks?tab=tickets');
     await expect(page.getByText('Ticket Intake')).toBeVisible();
     await page.getByRole('button', { name: 'Triage' }).click();
     const triageDialog = page.getByRole('dialog');
+    // Links target the stable, access-checked route rather than an expiring signed Storage URL.
+    await expect(triageDialog.getByRole('link', { name: 'View attachment' })).toHaveAttribute(
+      'href',
+      '/api/tickets/ticket-it-1/attachments/attachment-1'
+    );
     await triageDialog.locator('button[role="combobox"]').nth(2).click();
     await page.getByRole('option', { name: 'Isaac Handler' }).click();
     await triageDialog.locator('button[role="combobox"]').nth(3).click();

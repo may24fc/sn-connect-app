@@ -17,7 +17,6 @@
     "@capacitor/core": "^6.2.0",
     "@capacitor/ios": "^6.2.0",
     "@hr-portal/ai": "workspace:*",
-    "@hr-portal/auth": "workspace:*",
     "@hr-portal/database": "workspace:*",
     "@hr-portal/ui": "workspace:*",
     "next": "15.5.11",

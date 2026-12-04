@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { supabase } = auth;
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const payload = aiProviderCreateSchema.safeParse(body);
 
     if (!payload.success) {
@@ -80,7 +80,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     const { supabase } = auth;
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const payload = aiProviderUpdateSchema.safeParse(body);
 
     if (!payload.success) {

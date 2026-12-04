@@ -1,4 +1,4 @@
-import { resolveUserDisplayName } from '@/lib/user-display';
+import { resolvePreferredFirstName, resolveUserDisplayName } from '@/lib/user-display';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 export interface NotificationUserIdentity {
@@ -22,6 +22,7 @@ interface NotificationEmployeeRow {
   first_name: string | null;
   middle_name: string | null;
   last_name: string | null;
+  preferred_name: string | null;
   company_email: string | null;
   personal_email: string | null;
 }
@@ -62,7 +63,7 @@ function getPreferredFirstName(
   onboarding: NotificationOnboardingRow | undefined
 ): string | null {
   return (
-    normalizeValue(employee?.first_name) ??
+    resolvePreferredFirstName(employee?.preferred_name, employee?.first_name) ??
     normalizeValue(onboarding?.first_name) ??
     null
   );
@@ -92,6 +93,7 @@ function buildNotificationUserIdentity(
     role: user?.role ?? null,
     employeeId: employee?.id ?? null,
     displayName: resolveUserDisplayName({
+      employeePreferredName: employee?.preferred_name ?? null,
       employeeFirstName: employee?.first_name ?? null,
       employeeMiddleName: employee?.middle_name ?? null,
       employeeLastName: employee?.last_name ?? null,
@@ -125,7 +127,7 @@ export async function getNotificationUserIdentities(
         .is('deleted_at', null),
       admin
         .from('employees')
-        .select('id, user_id, first_name, middle_name, last_name, company_email, personal_email')
+        .select('id, user_id, first_name, middle_name, last_name, preferred_name, company_email, personal_email')
         .in('user_id', uniqueUserIds)
         .is('deleted_at', null),
       admin

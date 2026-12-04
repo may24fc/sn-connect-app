@@ -1,6 +1,7 @@
 'use client';
 
 import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
+import { PreferredNameCard } from '@/components/settings/PreferredNameCard';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   useCreateTelegramLink,
@@ -368,7 +369,7 @@ export default function SettingsPage(): ReactNode {
         <div>
           <PageTitle>Settings</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
-            Manage how Control Hub sends account notifications to you.
+            Manage your preferred name and how Control Hub sends account notifications to you.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -552,6 +553,8 @@ export default function SettingsPage(): ReactNode {
           </Card>
         </div>
       </div>
+
+      <PreferredNameCard />
 
       <Dialog
         open={telegramLinkDialog.open}

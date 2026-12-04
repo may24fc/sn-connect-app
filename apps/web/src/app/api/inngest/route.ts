@@ -7,6 +7,7 @@ import { evaluateResume } from '@/lib/inngest/functions/evaluate-resume';
 import { processProjectIntake } from '@/lib/inngest/functions/process-project-intake';
 import { processExpenseReceipt } from '@/lib/inngest/functions/process-expense-receipt';
 import { deliverFivePercentSummary } from '@/lib/inngest/functions/deliver-five-percent-summary';
+import { remindFivePercentCommitments } from '@/lib/inngest/functions/remind-five-percent-commitments';
 import { deliverTelegramTicket, sweepTelegramTicketDeliveries } from '@/lib/inngest/functions/deliver-telegram-ticket';
 
 export const runtime = 'nodejs';
@@ -21,6 +22,7 @@ export const { GET, POST, PUT } = serve({
     processProjectIntake,
     processExpenseReceipt,
     deliverFivePercentSummary,
+    remindFivePercentCommitments,
     deliverTelegramTicket,
     sweepTelegramTicketDeliveries,
   ],

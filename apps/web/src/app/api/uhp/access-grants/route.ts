@@ -1,6 +1,7 @@
 import { logActivity } from '@/lib/audit';
 import { uhpAccessGrantSchema } from '@/lib/schemas/uhp.schema';
 import { UHP_MODULE_VALUES, type UhpModule } from '@/lib/uhp';
+import { resolveUserDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getUhpAuthedContext, isUhpAdmin } from '../_lib';
 
@@ -20,7 +21,7 @@ async function listGrants(module?: UhpModule) {
   const { data: employees } = userIds.length
     ? await auth.context.admin
         .from('employees')
-        .select('user_id, first_name, middle_name, last_name, department, position')
+        .select('user_id, first_name, middle_name, last_name, preferred_name, department, position')
         .in('user_id', userIds)
         .is('deleted_at', null)
     : { data: [] };
@@ -47,9 +48,13 @@ async function listGrants(module?: UhpModule) {
         grantedBy: grant.granted_by,
         grantedAt: grant.created_at,
         fullName: employee
-          ? [employee.first_name, employee.middle_name, employee.last_name]
-              .filter(Boolean)
-              .join(' ')
+          ? resolveUserDisplayName({
+              employeePreferredName: employee.preferred_name,
+              employeeFirstName: employee.first_name,
+              employeeMiddleName: employee.middle_name,
+              employeeLastName: employee.last_name,
+              fallbackLabel: 'UHP member',
+            })
           : 'UHP member',
         role: roleById.get(grant.user_id) ?? null,
         department: employee?.department ?? null,

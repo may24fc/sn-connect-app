@@ -67,7 +67,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const parsed = sendFivePercentSummaryEmailSchema.safeParse(await request.json());
+    const parsed = sendFivePercentSummaryEmailSchema.safeParse(
+      await request.json().catch(() => null)
+    );
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },

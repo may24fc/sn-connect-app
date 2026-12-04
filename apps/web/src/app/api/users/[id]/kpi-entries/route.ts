@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -91,7 +92,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const { role_type, entry_date, kpi_name, kpi_value, kpi_unit, notes } = body;
 
     // Validation

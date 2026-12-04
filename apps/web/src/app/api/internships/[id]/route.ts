@@ -10,6 +10,7 @@ import {
 } from '@/lib/people/directory-people';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { signDailyLogAttachments } from './logs/_lib';
 import { updateInternshipSchema } from '@/lib/schemas/internship.schema';
 import { validatePersonAssignment } from '@/lib/people/assignment-validation';
@@ -111,7 +112,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
         supabase
           .from('employees')
           .select(
-            'id, user_id, first_name, last_name, company_email, personal_email, phone, department, position, users!employees_user_id_fkey(avatar_url)'
+            'id, user_id, first_name, last_name, preferred_name, company_email, personal_email, phone, department, position, users!employees_user_id_fkey(avatar_url)'
           )
           .eq('id', internship.employee_id)
           .is('deleted_at', null)
@@ -177,7 +178,11 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
         internshipId: internship.id,
         employeeId: internship.employee_id,
         userId: internEmployee.user_id,
-        name: `${internEmployee.first_name} ${internEmployee.last_name}`,
+        name: buildPreferredDisplayName(
+          internEmployee.preferred_name,
+          internEmployee.first_name,
+          internEmployee.last_name
+        ),
         email: internEmployee.company_email || internEmployee.personal_email || null,
         avatarUrl: internAvatarUrl,
         position: textOrNull(internEmployee.position),
@@ -224,7 +229,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = updateInternshipSchema.safeParse(body);
 
     if (!parsed.success) {

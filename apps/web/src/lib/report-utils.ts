@@ -20,6 +20,7 @@ import {
   type MarketingReportType,
   type MarketingSubmissionKind,
 } from '@/lib/schemas/report.schema';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 
 export type MarketingCampaignFilterValue = 'all' | MarketingCampaignType;
 export type MarketingObjectiveFilterValue = 'all' | MarketingObjective;
@@ -138,11 +139,19 @@ export const MARKETING_CAMPAIGN_TYPE_OPTIONS: Array<{
     label: 'Call-Only Campaign',
     description: 'Call-driven campaigns designed to generate direct phone inquiries from ad clicks.',
   },
+  {
+    value: 'organic_search',
+    label: 'Organic Search',
+    description: 'General SEO performance across unpaid search results.',
+  },
 ];
 
 const MARKETING_REPORT_TYPE_DESCRIPTIONS: Record<MarketingReportType, string> = {
   'Facebook Ads': 'Paid campaigns running across Facebook and Instagram placements.',
   'Google Ads': 'Search, Display, YouTube, and Performance Max campaign reporting.',
+  'TikTok Ads': 'Paid TikTok campaigns across awareness, consideration, and conversion objectives.',
+  'LinkedIn Ads': 'Paid LinkedIn campaigns for brand, engagement, lead generation, and conversions.',
+  SEO: 'Organic search visibility, traffic, and conversion performance.',
   'Email Marketing': 'Lifecycle, nurture, newsletter, and promotional email performance.',
   'Organic Creation': 'Creative production and organic content output performance reporting.',
 };
@@ -285,15 +294,55 @@ export const MARKETING_OBJECTIVE_INFO: Record<
     label: 'Direct Calls',
     description: 'Generate phone inquiries directly from ad placements and call-forwarding assets.',
   },
+  reach_and_brand_awareness: {
+    label: 'Reach & Brand Awareness',
+    description: 'Maximize reach, attention, and recall with broad video delivery.',
+  },
+  community_interaction: {
+    label: 'Community Interaction',
+    description: 'Grow follows, profile visits, and post engagement.',
+  },
+  website_conversions_sales: {
+    label: 'Website Conversions / Sales',
+    description: 'Drive on-site purchase funnel actions and attributed sales.',
+  },
+  website_visits: {
+    label: 'Website Visits',
+    description: 'Drive qualified clicks and landing page visits from LinkedIn.',
+  },
+  website_conversions: {
+    label: 'Website Conversions',
+    description: 'Track post-click and view-through conversions and their value.',
+  },
+  overall_organic_performance: {
+    label: 'Overall Organic Performance',
+    description: 'Track search visibility, organic traffic, rankings, and organic conversions.',
+  },
 };
 
-const FACEBOOK_OBJECTIVES_BY_CAMPAIGN_TYPE: Record<
-  Extract<MarketingCampaignType, 'awareness' | 'consideration' | 'conversion'>,
-  Array<MarketingObjective>
-> = {
+type FunnelCampaignType = Extract<MarketingCampaignType, 'awareness' | 'consideration' | 'conversion'>;
+
+const FACEBOOK_OBJECTIVES_BY_CAMPAIGN_TYPE: Record<FunnelCampaignType, Array<MarketingObjective>> = {
   awareness: ['brand_awareness', 'reach'],
   consideration: ['traffic', 'engagement', 'app_installs', 'video_views', 'lead_generation', 'messages'],
   conversion: ['conversions', 'catalog_sales', 'store_traffic'],
+};
+
+// Objective hierarchies from the "TikTok, SEO, and LinkedIn Ads Monitoring Framework" (2026-11-27).
+const TIKTOK_OBJECTIVES_BY_CAMPAIGN_TYPE: Record<FunnelCampaignType, Array<MarketingObjective>> = {
+  awareness: ['reach_and_brand_awareness'],
+  consideration: ['traffic', 'video_views', 'community_interaction'],
+  conversion: ['lead_generation', 'website_conversions_sales'],
+};
+
+const LINKEDIN_OBJECTIVES_BY_CAMPAIGN_TYPE: Record<FunnelCampaignType, Array<MarketingObjective>> = {
+  awareness: ['brand_awareness'],
+  consideration: ['website_visits', 'engagement', 'video_views'],
+  conversion: ['lead_generation', 'website_conversions'],
+};
+
+const SEO_OBJECTIVES_BY_CAMPAIGN_TYPE: Partial<Record<MarketingCampaignType, Array<MarketingObjective>>> = {
+  organic_search: ['overall_organic_performance'],
 };
 
 const GOOGLE_SHARED_OBJECTIVES: Array<MarketingObjective> = [
@@ -305,7 +354,7 @@ const GOOGLE_SHARED_OBJECTIVES: Array<MarketingObjective> = [
 const GOOGLE_OBJECTIVES_BY_CAMPAIGN_TYPE: Record<
   Exclude<
     MarketingCampaignType,
-    'awareness' | 'consideration' | 'conversion'
+    'awareness' | 'consideration' | 'conversion' | 'organic_search'
   >,
   Array<MarketingObjective>
 > = {
@@ -343,6 +392,9 @@ const MARKETING_CAMPAIGN_TYPES_BY_REPORT_TYPE: Record<MarketingReportType, Array
     'dynamic_search_ads',
     'call_only_campaign',
   ],
+  'TikTok Ads': ['awareness', 'consideration', 'conversion'],
+  'LinkedIn Ads': ['awareness', 'consideration', 'conversion'],
+  SEO: ['organic_search'],
   'Email Marketing': [],
   'Organic Creation': [],
 };
@@ -453,6 +505,10 @@ export function formatMetricValueWithUnit(value: number, unit?: string | null): 
 
   if (normalizedUnit === 'x') {
     return `${formattedValue}x`;
+  }
+
+  if (normalizedUnit === 'position') {
+    return formattedValue;
   }
 
   return `${formattedValue} ${unit}`;
@@ -610,6 +666,181 @@ function normalizeMetricName(metricName: string): string {
   return metricName.trim().toLowerCase();
 }
 
+const VOLUME_GROUP = { groupLabel: 'Volume / Delivery' } as const;
+const RATE_GROUP = { groupLabel: 'Efficiency / Rates' } as const;
+const AUD = REPORT_CURRENCY_CODE;
+
+function volumeMetric(
+  name: string,
+  analyticsCategory: MarketingMetricAnalyticsCategory = 'supporting',
+  unit = 'count'
+): MarketingMetricTemplate {
+  return createLockedMetric(name, unit, analyticsCategory, VOLUME_GROUP);
+}
+
+function rateMetric(
+  name: string,
+  unit: string,
+  analyticsCategory: MarketingMetricAnalyticsCategory = 'supporting'
+): MarketingMetricTemplate {
+  return createLockedMetric(name, unit, analyticsCategory, RATE_GROUP);
+}
+
+/**
+ * Metric categories stay consistent with the Facebook/Google presets for shared names because
+ * analytics looks categories up by metric name; only primary results are `outcome`.
+ */
+const TIKTOK_MARKETING_METRIC_PRESETS: Partial<Record<MarketingObjective, Array<MarketingMetricTemplate>>> = {
+  reach_and_brand_awareness: [
+    volumeMetric('Impressions'),
+    volumeMetric('Reach', 'outcome'),
+    volumeMetric('2s Video Views'),
+    volumeMetric('6s Video Views'),
+    volumeMetric('ThruPlay / 100% Views'),
+    rateMetric('Frequency', 'x'),
+    rateMetric('CPM', AUD, 'spend'),
+    rateMetric('2s Thumbstop Rate', '%'),
+    rateMetric('6s View Rate', '%'),
+  ],
+  traffic: [
+    volumeMetric('Impressions'),
+    volumeMetric('Link Clicks', 'outcome'),
+    volumeMetric('Landing Page Views', 'outcome'),
+    rateMetric('CTR (Link)', '%'),
+    rateMetric('CPC (Link)', AUD, 'spend'),
+    rateMetric('Cost per LPV', AUD, 'spend'),
+    rateMetric('Click-to-LPV Rate', '%'),
+    rateMetric('Bounce Rate', '%'),
+  ],
+  video_views: [
+    volumeMetric('Impressions'),
+    volumeMetric('2s Video Views'),
+    volumeMetric('6s Focused Views', 'outcome'),
+    volumeMetric('100% Completions'),
+    volumeMetric('Likes'),
+    volumeMetric('Comments', 'outcome'),
+    volumeMetric('Shares', 'outcome'),
+    rateMetric('CPV (6s)', AUD, 'spend'),
+    rateMetric('Avg. Watch Time', 'seconds'),
+    rateMetric('Video Completion Rate', '%'),
+    rateMetric('Engagement Rate', '%'),
+  ],
+  community_interaction: [
+    volumeMetric('Impressions'),
+    volumeMetric('Profile Visits'),
+    volumeMetric('Follows', 'outcome'),
+    volumeMetric('Post Engagements', 'outcome'),
+    rateMetric('Cost per Follow', AUD, 'spend'),
+    rateMetric('Follow Rate', '%'),
+    rateMetric('Engagement Rate', '%'),
+  ],
+  lead_generation: [
+    volumeMetric('Impressions'),
+    volumeMetric('Link Clicks', 'outcome'),
+    volumeMetric('Lead Form Opens'),
+    volumeMetric('Total Leads', 'outcome'),
+    volumeMetric('Qualified Leads (MQLs)'),
+    rateMetric('CPL', AUD, 'spend'),
+    rateMetric('Form Completion Rate', '%'),
+    rateMetric('Lead-to-MQL Rate', '%'),
+  ],
+  website_conversions_sales: [
+    volumeMetric('Impressions'),
+    volumeMetric('Link Clicks', 'outcome'),
+    volumeMetric('View Content'),
+    volumeMetric('Add to Cart (ATC)'),
+    volumeMetric('Initiate Checkout (IC)'),
+    volumeMetric('Purchases', 'outcome'),
+    volumeMetric('Conversion Value', 'supporting', AUD),
+    rateMetric('CPA', AUD, 'spend'),
+    rateMetric('ROAS', 'x'),
+    rateMetric('CVR', '%'),
+    rateMetric('Cost per ATC', AUD, 'spend'),
+    rateMetric('Cost per IC', AUD, 'spend'),
+    rateMetric('Cart-to-Purchase Rate', '%'),
+  ],
+};
+
+const LINKEDIN_MARKETING_METRIC_PRESETS: Partial<Record<MarketingObjective, Array<MarketingMetricTemplate>>> = {
+  brand_awareness: [
+    volumeMetric('Impressions'),
+    volumeMetric('Reach', 'outcome'),
+    volumeMetric('Company Page Followers'),
+    volumeMetric('Earned Impressions'),
+    rateMetric('Frequency', 'x'),
+    rateMetric('CPM', AUD, 'spend'),
+  ],
+  website_visits: [
+    volumeMetric('Impressions'),
+    volumeMetric('Clicks', 'outcome'),
+    volumeMetric('Landing Page Clicks', 'outcome'),
+    volumeMetric('Post-Click Conversions', 'outcome'),
+    rateMetric('CTR', '%'),
+    rateMetric('CPC', AUD, 'spend'),
+    rateMetric('Landing Page Click Rate', '%'),
+    rateMetric('Dwell Time', 'seconds'),
+    rateMetric('Bounce Rate', '%'),
+  ],
+  engagement: [
+    volumeMetric('Impressions'),
+    volumeMetric('Total Engagements'),
+    volumeMetric('Reactions', 'outcome'),
+    volumeMetric('Comments', 'outcome'),
+    volumeMetric('Shares', 'outcome'),
+    volumeMetric('Company Page Follows'),
+    rateMetric('CPE', AUD, 'spend'),
+    rateMetric('Engagement Rate', '%'),
+    rateMetric('Social Action Rate', '%'),
+  ],
+  video_views: [
+    volumeMetric('Impressions'),
+    volumeMetric('Video Views (2s+ at 50% in-view)', 'outcome'),
+    volumeMetric('Video Completions 25%'),
+    volumeMetric('Video Completions 50%'),
+    volumeMetric('Video Completions 75%'),
+    volumeMetric('Video Completions 100%'),
+    volumeMetric('Full-Screen Views'),
+    rateMetric('CPV', AUD, 'spend'),
+    rateMetric('View Rate', '%'),
+    rateMetric('Completion Rate', '%'),
+  ],
+  lead_generation: [
+    volumeMetric('Impressions'),
+    volumeMetric('Clicks', 'outcome'),
+    volumeMetric('Lead Form Opens'),
+    volumeMetric('Leads', 'outcome'),
+    volumeMetric('MQLs / SQLs'),
+    rateMetric('CPL', AUD, 'spend'),
+    rateMetric('Form Completion Rate', '%'),
+    rateMetric('Cost per MQL', AUD, 'spend'),
+  ],
+  website_conversions: [
+    volumeMetric('Impressions'),
+    volumeMetric('Landing Page Clicks', 'outcome'),
+    volumeMetric('Post-Click Conversions', 'outcome'),
+    volumeMetric('View-Through Conversions'),
+    volumeMetric('Conversion Value', 'supporting', AUD),
+    rateMetric('CPA', AUD, 'spend'),
+    rateMetric('CVR', '%'),
+    rateMetric('ROAS', 'x'),
+  ],
+};
+
+const SEO_MARKETING_METRIC_PRESET: Array<MarketingMetricTemplate> = [
+  volumeMetric('Search Impressions (GSC)'),
+  volumeMetric('Organic Clicks (GSC)', 'outcome'),
+  volumeMetric('Organic Sessions (GA4)'),
+  volumeMetric('Keywords in Top 10'),
+  volumeMetric('Referring Domains'),
+  volumeMetric('Organic Conversions', 'outcome'),
+  volumeMetric('Organic Revenue', 'supporting', AUD),
+  rateMetric('Organic CTR', '%'),
+  // A dedicated unit keeps decimals (for example 4.3) that the integer-only `count` unit would round.
+  rateMetric('Average Position', 'position'),
+  rateMetric('Engagement Rate', '%'),
+  rateMetric('Organic CVR', '%'),
+];
+
 function inferMarketingReportType(
   marketingReportType: unknown,
   campaignName: unknown,
@@ -670,6 +901,9 @@ const MARKETING_METRIC_ANALYTICS_LOOKUP = new Map<string, MarketingMetricAnalyti
     ...Object.values(FACEBOOK_MARKETING_METRIC_PRESETS),
     GOOGLE_MARKETING_METRIC_PRESET,
     EMAIL_MARKETING_METRIC_PRESET,
+    ...Object.values(TIKTOK_MARKETING_METRIC_PRESETS),
+    ...Object.values(LINKEDIN_MARKETING_METRIC_PRESETS),
+    SEO_MARKETING_METRIC_PRESET,
   ]
     .flat()
     .map((metric) => [normalizeMetricName(metric.name), metric.analyticsCategory])
@@ -973,6 +1207,18 @@ export function getMarketingObjectivesForReportType(
     ] ?? [];
   }
 
+  if (reportType === 'TikTok Ads') {
+    return TIKTOK_OBJECTIVES_BY_CAMPAIGN_TYPE[campaignType as FunnelCampaignType] ?? [];
+  }
+
+  if (reportType === 'LinkedIn Ads') {
+    return LINKEDIN_OBJECTIVES_BY_CAMPAIGN_TYPE[campaignType as FunnelCampaignType] ?? [];
+  }
+
+  if (reportType === 'SEO') {
+    return SEO_OBJECTIVES_BY_CAMPAIGN_TYPE[campaignType] ?? [];
+  }
+
   if (reportType === 'Google Ads') {
     return dedupeMarketingObjectives([
       ...(GOOGLE_OBJECTIVES_BY_CAMPAIGN_TYPE[
@@ -1034,6 +1280,16 @@ export function createMarketingMetricPreset(
     }
 
     return GOOGLE_MARKETING_METRIC_PRESET.map((metric) => ({ ...metric }));
+  }
+
+  if (reportType === 'TikTok Ads' || reportType === 'LinkedIn Ads') {
+    const presets =
+      reportType === 'TikTok Ads' ? TIKTOK_MARKETING_METRIC_PRESETS : LINKEDIN_MARKETING_METRIC_PRESETS;
+    return resolvedObjective ? (presets[resolvedObjective] ?? []).map((metric) => ({ ...metric })) : [];
+  }
+
+  if (reportType === 'SEO') {
+    return resolvedObjective ? SEO_MARKETING_METRIC_PRESET.map((metric) => ({ ...metric })) : [];
   }
 
   return [];
@@ -1325,6 +1581,7 @@ export function matchesMarketingReportFilters(
     employees?: {
       first_name: string;
       last_name: string;
+      preferred_name?: string | null;
       department: string;
     };
   },
@@ -1363,6 +1620,13 @@ export function matchesMarketingReportFilters(
 
   const haystack = [
     report.employees ? `${report.employees.first_name} ${report.employees.last_name}` : '',
+    report.employees?.preferred_name
+      ? buildPreferredDisplayName(
+          report.employees.preferred_name,
+          report.employees.first_name,
+          report.employees.last_name
+        )
+      : '',
     report.employees?.department || '',
     report.notes || '',
     getMarketingReportDisplayName(marketingContext),

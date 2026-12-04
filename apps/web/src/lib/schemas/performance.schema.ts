@@ -428,6 +428,18 @@ export const fivePercentReflectionFiltersSchema = z.object({
 export const submitFivePercentReflectionDraftSchema =
   submitFivePercentReflectionSchema.partial();
 
+export const fivePercentCommitmentAreaSchema = z.enum(['work', 'family', 'personal']);
+
+export const updateFivePercentCommitmentSchema = z.object({
+  reflectionId: z.string().uuid(),
+  area: fivePercentCommitmentAreaSchema,
+  completed: z.boolean(),
+});
+
+export const fivePercentCommitmentReportQuerySchema = z.object({
+  monthKey: monthKeySchema,
+});
+
 export const performanceEvaluationDraftQuerySchema = z
   .object({
     evaluationKind: performanceEvaluationDraftKindSchema,
@@ -592,6 +604,7 @@ export type SubmitQuarterlyTemperatureCheckDraftInput = z.infer<
 >;
 export type SubmitFivePercentReflectionInput = z.infer<typeof submitFivePercentReflectionSchema>;
 export type FivePercentReflectionFiltersInput = z.infer<typeof fivePercentReflectionFiltersSchema>;
+export type UpdateFivePercentCommitmentInput = z.infer<typeof updateFivePercentCommitmentSchema>;
 export type SubmitFivePercentReflectionDraftInput = z.infer<
   typeof submitFivePercentReflectionDraftSchema
 >;

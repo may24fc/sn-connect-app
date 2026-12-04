@@ -3,13 +3,41 @@ export function normalizeDisplayText(value: string | null | undefined): string {
 }
 
 export function buildDisplayName(...parts: Array<string | null | undefined>): string {
-  return parts.map((part) => normalizeDisplayText(part)).filter(Boolean).join(' ');
+  return parts
+    .map((part) => normalizeDisplayText(part))
+    .filter(Boolean)
+    .join(' ');
+}
+
+export const PREFERRED_NAME_MAX_LENGTH = 60;
+
+/**
+ * Name for casual references: the preferred first name (e.g. "LJ") replaces the legal first
+ * name and the middle name is omitted. Legal documents must keep using first/last name directly.
+ */
+export function buildPreferredDisplayName(
+  preferredName: string | null | undefined,
+  firstName: string | null | undefined,
+  lastName: string | null | undefined
+): string {
+  return buildDisplayName(normalizeDisplayText(preferredName) || firstName, lastName);
+}
+
+/** Preferred first name when set, else the legal first name. */
+export function resolvePreferredFirstName(
+  preferredName: string | null | undefined,
+  firstName: string | null | undefined
+): string | null {
+  return normalizeDisplayText(preferredName) || normalizeDisplayText(firstName) || null;
 }
 
 interface ResolveUserDisplayNameOptions {
+  employeePreferredName?: string | null;
   employeeFirstName?: string | null;
   employeeMiddleName?: string | null;
   employeeLastName?: string | null;
+  /** `user_metadata.preferred_full_name`, kept in sync when a preferred name is saved. */
+  metadataPreferredFullName?: string | null;
   metadataFullName?: string | null;
   metadataName?: string | null;
   metadataFirstName?: string | null;
@@ -24,8 +52,16 @@ interface ResolveUserDisplayNameOptions {
 
 export function resolveUserDisplayName(options: ResolveUserDisplayNameOptions): string {
   const fallbackLabel = normalizeDisplayText(options.fallbackLabel) || 'User';
+  const preferredName = normalizeDisplayText(options.employeePreferredName);
 
   return (
+    (preferredName
+      ? buildDisplayName(
+          preferredName,
+          options.employeeLastName || options.onboardingLastName || options.metadataLastName
+        )
+      : '') ||
+    normalizeDisplayText(options.metadataPreferredFullName) ||
     normalizeDisplayText(options.metadataFullName) ||
     normalizeDisplayText(options.metadataName) ||
     buildDisplayName(

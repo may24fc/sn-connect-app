@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { extractContactFromImage } from '@hr-portal/ai';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -8,6 +9,9 @@ export const runtime = 'nodejs';
 export async function POST(request: NextRequest) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const limited = await enforceRateLimit(RATE_LIMITS.aiDocumentExtraction, auth.context.userId);
+  if (limited) return limited;
 
   let formData: FormData;
   try {

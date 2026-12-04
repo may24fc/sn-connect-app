@@ -76,7 +76,7 @@ export async function GET() {
           .is('deleted_at', null),
         supabaseAdmin
           .from('employees')
-          .select('user_id, first_name, middle_name, last_name')
+          .select('user_id, first_name, middle_name, last_name, preferred_name')
           .in('user_id', userIds)
           .is('deleted_at', null),
       ]);
@@ -100,6 +100,7 @@ export async function GET() {
           const employee = employeesByUserId.get(grant.user_id);
           const fullName = employee
             ? resolveUserDisplayName({
+                employeePreferredName: employee.preferred_name,
                 employeeFirstName: employee.first_name,
                 employeeMiddleName: employee.middle_name,
                 employeeLastName: employee.last_name,

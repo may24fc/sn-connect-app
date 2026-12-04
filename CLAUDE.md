@@ -31,9 +31,10 @@ Every UI change must be audited and verified in a real browser with Playwright b
 - Agents may spawn a local dev server to run Playwright (`pnpm dev:web` :3001, `pnpm dev:web:e2e` :3002 with mock auth, `pnpm dev` :3000). Local Supabase only. Reuse a server already on the port, and stop any server you started.
 - `pnpm dev:web:e2e` deletes `apps/web/.next` on start; do not run it while another web dev server is using that directory.
 - Audit the changed route per affected role: no console errors or failed requests, the changed interaction end to end (including empty, loading, and error states), desktop and mobile viewports, and screenshots you actually look at.
-- Add or update a spec in `e2e/` when a critical user flow changes; run with `pnpm test:e2e:local`.
-- If browser verification is impossible, state why and the command to run later. Do not mark the task `Done`.
-- Record routes, roles, viewports, and the spec or command used in the feature's `task-tracker.md`.
+- Add or update a spec in `e2e/` when a critical user flow changes. Import `test` from `e2e/fixtures`; run focused specs with `pnpm exec playwright test e2e/<spec>.spec.ts`. `pnpm e2e:affected` lists the specs and layers for the current change set.
+- Mock-auth specs (`ui-mocked`) prove UI behavior only; the server has no session and APIs are stubbed. API, auth, migration, or RLS changes also need `pnpm test:e2e:integration` (`real-stack`) or `pnpm test:rls` coverage of the changed path, including the denied role. Run `pnpm e2e:seed` against local Supabase first.
+- If browser verification is impossible, state why and the command to run later. Do not mark the task `Done`. A skipped test is not a pass.
+- Record routes, roles, viewports, the spec or command used, the validation layer, and pass/fail/skip counts in the feature's `task-tracker.md`.
 
 ## Feature Task Tracking
 
@@ -73,7 +74,12 @@ pnpm dev:all          # both apps
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm test:e2e:local
+pnpm test:e2e:local    # mock-auth UI specs (alias of the default config)
+pnpm test:e2e:smoke    # @smoke UI specs, as run in CI
+pnpm test:e2e:integration  # real-stack specs against local Supabase
+pnpm test:rls          # RLS tests against local Supabase
+pnpm e2e:seed          # local-only sample accounts for real-stack and RLS tests
+pnpm e2e:affected      # specs and layers for the current change set
 pnpm supabase:start
 pnpm supabase:status
 pnpm db:migrate:local  # local stack only
@@ -83,7 +89,7 @@ pnpm db:migrate        # PRODUCTION push via linked project; explicit approval o
 
 ## Known Risks
 
-- Portal API routes do not yet have global rate limiting.
+- Portal API routes have no global rate limiting; only costly routes (AI, document extraction, invitations, exports, bulk imports, outbound messages, upload staging) and a few route-specific cases are limited (see `docs/apps/web/api/README.md#rate-limiting`).
 - Test coverage is sparse relative to the product surface.
 - The Capacitor mobile app is a skeleton.
 - `JWT_SECRET` remains in the config schema although runtime auth uses Supabase Auth.

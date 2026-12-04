@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { loadDirectoryPeople } from '@/lib/people/directory-people';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { z } from 'zod';
 import { getAuthedSupabase, isAnnouncementAdmin } from '../../_lib';
 
@@ -19,6 +20,7 @@ interface EmployeeNameRow {
   user_id: string;
   first_name: string;
   last_name: string;
+  preferred_name: string | null;
 }
 
 interface CommenterIdentity {
@@ -44,7 +46,7 @@ async function loadCommenterIdentities(
   const [{ data: employees }, people] = await Promise.all([
     supabase
       .from('employees')
-      .select('user_id, first_name, last_name')
+      .select('user_id, first_name, last_name, preferred_name')
       .in('user_id', userIds)
       .is('deleted_at', null),
     loadDirectoryPeople(supabase, userIds),
@@ -53,7 +55,7 @@ async function loadCommenterIdentities(
   const namesByUserId = new Map(
     ((employees ?? []) as Array<EmployeeNameRow>).map((employee) => [
       employee.user_id,
-      `${employee.first_name} ${employee.last_name}`,
+      buildPreferredDisplayName(employee.preferred_name, employee.first_name, employee.last_name),
     ])
   );
 
@@ -182,7 +184,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createCommentSchema.safeParse(body);
 
     if (!parsed.success) {

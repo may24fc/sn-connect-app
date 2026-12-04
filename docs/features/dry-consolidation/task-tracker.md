@@ -32,6 +32,7 @@ Direct defect remediation is in progress. See [optimization.md](optimization.md)
 None.
 
 ## Session History
+- 2026-12-02: The dead `hooks/queries/useResources.ts` noted in the source report was deleted with 16 other unused `apps/web` files, and API P0 security fixes were made; both are tracked in [API Hardening](../api-hardening/task-tracker.md).
 - 2026-10-12: Delivery check for B4: no pending Supabase migration, full `pnpm build` passed across the monorepo, and the 18 focused authorization assertions passed again. The code and generated Graphify output are being prepared as separate commits.
 - 2026-10-12: Completed B4 inline API migration with a shared active-role resolver; deleted accounts and stale administrative claims are denied in focused route regressions. All 18 focused assertions and the web typecheck passed. Local before/after sampling returned 200 throughout; report-route p50/p95 rose +13.5/+75.0 ms while the unchanged tasks control rose +7.0/+77.3 ms, so the latency effect remains inconclusive. B5, B7, and broader consolidation remain deferred.
 - 2026-10-12 (delivery): Cleared the 193 phantom package status entries by re-adding only files whose working hash equals HEAD; nothing was staged or restored. Ignored the `apps/web/.next-playwright-*/` Next.js build directories. Delivered with the full monorepo build and focused regression suites.

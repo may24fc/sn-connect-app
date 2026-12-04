@@ -81,7 +81,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: authorization.error }, { status: authorization.status });
   }
 
-  const parsed = classificationSchema.safeParse(await request.json());
+  const parsed = classificationSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: 'Invalid account classification', details: parsed.error.flatten() },

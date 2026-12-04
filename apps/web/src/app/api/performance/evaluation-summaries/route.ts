@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
     // Local dev bypass: set ALLOW_LOCAL_SUMMARY_BYPASS=1 and send header 'x-local-bypass: 1'
     if (process.env.ALLOW_LOCAL_SUMMARY_BYPASS === '1' && request.headers.get('x-local-bypass') === '1') {
       const supabaseAdmin = createSupabaseAdminClient();
-      const body = await request.json();
+      const body = await request.json().catch(() => null);
       const parsed = generatePerformanceEvaluationSummarySchema.safeParse(body);
 
       if (!parsed.success) {
@@ -96,7 +96,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = generatePerformanceEvaluationSummarySchema.safeParse(body);
 
     if (!parsed.success) {

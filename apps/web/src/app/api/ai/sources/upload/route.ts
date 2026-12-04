@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, generateBatchEmbeddings } from '@hr-portal/ai';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -53,6 +54,9 @@ export async function POST(request: NextRequest) {
     if (!isAiAdmin(role)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.aiKnowledgeUpload, user.id);
+    if (limited) return limited;
 
     const formData = await resolveStagedFormData(await request.formData());
     const file = formData.get('file') as File | null;

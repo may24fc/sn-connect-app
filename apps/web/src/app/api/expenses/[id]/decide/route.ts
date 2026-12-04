@@ -1,3 +1,4 @@
+import { rpcErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
@@ -19,10 +20,33 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const parsed = decisionSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: 'Invalid decision' }, { status: 400 });
     const outcome = parsed.data.action === 'approve' ? 'approved' : 'rejected';
-    const { data, error } = await (admin as any).rpc('decide_finance_variance', { expense_id: id, actor_id: user.id, outcome, decision_note: parsed.data.notes ?? '' });
-    if (error) return NextResponse.json({ error: error.message }, { status: 409 });
-    if (!data) return NextResponse.json({ error: 'This variance needs its designated approver, or cannot be decided by its submitter' }, { status: 409 });
-    logActivity(supabase, { userId: user.id, action: `${parsed.data.action}_expense_entry` as any, tableName: 'expense_entries', recordId: id, metadata: { notes: parsed.data.notes ?? null } });
+    const { data, error } = await (admin as any).rpc('decide_finance_variance', {
+      expense_id: id,
+      actor_id: user.id,
+      outcome,
+      decision_note: parsed.data.notes ?? '',
+    });
+    if (error)
+      return rpcErrorResponse(
+        'POST /api/expenses/[id]/decide',
+        error,
+        'Failed to record the decision'
+      );
+    if (!data)
+      return NextResponse.json(
+        {
+          error:
+            'This variance needs its designated approver, or cannot be decided by its submitter',
+        },
+        { status: 409 }
+      );
+    logActivity(supabase, {
+      userId: user.id,
+      action: `${parsed.data.action}_expense_entry` as any,
+      tableName: 'expense_entries',
+      recordId: id,
+      metadata: { notes: parsed.data.notes ?? null },
+    });
     const updated = await admin.from('expense_entries').select('*').eq('id', id).single();
     return NextResponse.json({ data: updated.data });
   } catch (error) {

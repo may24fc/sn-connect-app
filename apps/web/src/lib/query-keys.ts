@@ -315,6 +315,7 @@ export const queryKeys = {
     list: (filters: EmployeeFilters) => [...queryKeys.employees.lists(), filters] as const,
     details: () => [...queryKeys.employees.all, 'detail'] as const,
     detail: (id: string) => [...queryKeys.employees.details(), id] as const,
+    preferredName: () => [...queryKeys.employees.all, 'preferred-name', 'me'] as const,
   },
 
   // Departments
@@ -421,6 +422,7 @@ export const queryKeys = {
     individual: (employeeId: string) =>
       [...queryKeys.performance.all, 'individual', employeeId] as const,
     team: () => [...queryKeys.performance.all, 'team'] as const,
+    fivePercentCommitments: () => [...queryKeys.performance.all, 'five-percent-commitments'] as const,
     insights: {
       all: () => [...queryKeys.performance.all, 'insights'] as const,
       conversations: (evaluationKind: string) =>

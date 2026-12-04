@@ -4,6 +4,7 @@ import {
   getRecognitionEvidence,
   requireRecognitionUser,
 } from '@/lib/recognition';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -57,13 +58,20 @@ async function snapshot(periodId?: string) {
         .limit(12),
       admin.admin
         .from('employees')
-        .select('user_id,first_name,last_name,position')
+        .select('user_id,first_name,last_name,preferred_name,position')
         .is('deleted_at', null),
     ]);
   const people = new Map(
     (employees ?? []).map((employee) => [
       employee.user_id,
-      { name: `${employee.first_name} ${employee.last_name}`.trim(), position: employee.position },
+      {
+        name: buildPreferredDisplayName(
+          employee.preferred_name,
+          employee.first_name,
+          employee.last_name
+        ),
+        position: employee.position,
+      },
     ])
   );
   const recentIds = new Set(
@@ -106,7 +114,7 @@ export async function GET(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireRecognitionUser(true);
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const parsed = updateSchema.safeParse(await request.json());
+  const parsed = updateSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success)
     return NextResponse.json(
       { error: 'Invalid recognition update', details: parsed.error.flatten() },

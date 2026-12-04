@@ -218,7 +218,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const toOptionalNumber = (value: unknown): number | null => {
       if (value === null || value === undefined || value === '') return null;
       const parsedNumber = typeof value === 'number' ? value : Number(value);

@@ -19,7 +19,7 @@ export async function PATCH(
 
   const { id } = await params;
 
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
   const parsed = renameSchema.safeParse(body);
 
   if (!parsed.success) {

@@ -3,6 +3,7 @@ import {
   createNotification,
   getUserDisplayName,
 } from '@/lib/notifications/create-notification';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getTaskAuthedContext } from '../../_lib';
@@ -62,12 +63,15 @@ export async function GET(
     if (submitterIds.length > 0) {
       const { data: employees } = await supabase
         .from('employees')
-        .select('user_id, first_name, last_name')
+        .select('user_id, first_name, last_name, preferred_name')
         .in('user_id', submitterIds)
         .is('deleted_at', null);
 
       for (const emp of employees || []) {
-        namesMap.set(emp.user_id, `${emp.first_name} ${emp.last_name}`);
+        namesMap.set(
+          emp.user_id,
+          buildPreferredDisplayName(emp.preferred_name, emp.first_name, emp.last_name)
+        );
       }
     }
 
@@ -101,7 +105,7 @@ export async function POST(
 
     const { supabase, user } = auth.context;
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = proofCreateSchema.safeParse(body);
 
     if (!parsed.success) {

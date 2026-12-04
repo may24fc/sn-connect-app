@@ -1,9 +1,12 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { NextResponse } from 'next/server';
 import { requireUhpModule } from '../../_lib';
 
 export async function POST() {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const limited = await enforceRateLimit(RATE_LIMITS.outboundMessages, auth.context.userId);
+  if (limited) return limited;
 
   const webhookUrl = process.env.N8N_UHP_OUTREACH_WEBHOOK_URL?.trim();
   const secret = process.env.N8N_CALLBACK_SECRET?.trim();

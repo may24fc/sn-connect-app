@@ -4,6 +4,7 @@ import { useInternships } from '@/hooks/useInternships';
 import { useReports } from '@/hooks/useReports';
 import { formatDateRange } from '@/lib/format';
 import { getWeeklyPlanItems, isMarketingWeeklyPlan } from '@/lib/report-utils';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Badge,
   Card,
@@ -168,7 +169,11 @@ export function ReportsPlansTab({ department }: ReportsPlansTabProps) {
 
       const existingRow = periodGroup.rowsByEmployee.get(employeeId);
       const name = report.employees
-        ? `${report.employees.first_name} ${report.employees.last_name}`.trim()
+        ? buildPreferredDisplayName(
+            report.employees.preferred_name,
+            report.employees.first_name,
+            report.employees.last_name
+          )
         : 'Unknown submitter';
       const position = report.employees?.position?.trim() || '—';
 

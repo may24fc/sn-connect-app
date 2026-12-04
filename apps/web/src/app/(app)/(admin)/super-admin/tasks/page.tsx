@@ -15,6 +15,7 @@ import { useUpdateTaskStatus } from '@/hooks/useUpdateTask';
 import { useTableSort } from '@/hooks/useTableSort';
 import type { TaskFilters } from '@/lib/query-keys';
 import { getTaskDetailPath } from '@/lib/task-navigation';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Badge,
   Button,
@@ -306,7 +307,11 @@ export default function TaskManagementPage() {
         {
           id: employee.user_id,
           role,
-          name: `${employee.first_name} ${employee.last_name}`.trim(),
+          name: buildPreferredDisplayName(
+            employee.preferred_name,
+            employee.first_name,
+            employee.last_name
+          ),
           email: employee.company_email || employee.personal_email || null,
           department: employee.department_name,
           position: employee.position || null,

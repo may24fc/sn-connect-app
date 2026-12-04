@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import { createResourceSchema, resourceFiltersSchema } from '@/lib/schemas/resource.schema';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -56,7 +57,7 @@ export async function GET(request: NextRequest) {
     const applyCommonFilters = (q: any) => {
       // order will be applied after filters
       if (filters.search) {
-        q = q.or(`title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        q = q.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
       }
       if (filters.status) q = q.eq('status', filters.status);
       if (filters.authorId) q = q.eq('author_id', filters.authorId);
@@ -200,9 +201,7 @@ export async function GET(request: NextRequest) {
           .is('deleted_at', null);
 
         if (filters.search) {
-          countQuery = countQuery.or(
-            `title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`
-          );
+          countQuery = countQuery.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
         }
         if (filters.authorId) countQuery = countQuery.eq('author_id', filters.authorId);
         if (filters.isFeatured !== undefined) {
@@ -256,7 +255,7 @@ export async function POST(request: NextRequest) {
 
     // allow both admins and non-admins to create resources
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createResourceSchema.safeParse(body);
 
     if (!parsed.success) {

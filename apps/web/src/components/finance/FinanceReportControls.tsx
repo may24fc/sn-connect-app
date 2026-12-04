@@ -5,6 +5,9 @@ import { Button } from '@hr-portal/ui';
 import { Download, Eye } from 'lucide-react';
 import { FinanceRowActions } from '@/components/finance/FinanceRowActions';
 import { FinanceSnapshotDetail, type FinanceSnapshotRecord } from '@/components/finance/FinanceSnapshotDetail';
+import { downloadMonthlyExpenseReport } from '@/hooks/useExpenseImport';
+import { getErrorMessage } from '@/lib/api-error';
+import { downloadFromApi } from '@/lib/download';
 import { formatFinanceDate, formatFinanceDateTime } from '@/lib/format';
 type Snapshot = { id: string; status: string; exception_count: number; created_at: string };
 type ReportData = {
@@ -58,6 +61,25 @@ export function FinanceReportControls({ month }: { month: string }) {
       setError('Could not save report. Try again.');
     } finally {
       setBusy(false);
+    }
+  }
+  async function downloadCurrentPdf() {
+    setError('');
+    try {
+      await downloadMonthlyExpenseReport('pdf', month);
+    } catch (cause) {
+      setError(getErrorMessage(cause, 'Could not download the monthly PDF'));
+    }
+  }
+  async function downloadSnapshot(id: string) {
+    setError('');
+    try {
+      await downloadFromApi(
+        `/api/finance/reports/export?month=${month}&snapshot=${id}`,
+        `finance-report-${month}.csv`
+      );
+    } catch (cause) {
+      setError(getErrorMessage(cause, 'Could not download the snapshot CSV'));
     }
   }
   async function viewSnapshot(id: string) {
@@ -172,12 +194,14 @@ export function FinanceReportControls({ month }: { month: string }) {
         >
           Mark final
         </Button>
-        <a
-          href={`/api/expenses/reports/monthly?month=${month}&format=pdf`}
-          className="rounded-md border px-3 py-2 text-sm"
+        <Button
+          variant="outline"
+          type="button"
+          disabled={busy}
+          onClick={() => void downloadCurrentPdf()}
         >
           Download current PDF
-        </a>
+        </Button>
       </div>
       <div className="text-sm">
         <h3 className="font-semibold">Saved snapshots</h3>
@@ -206,7 +230,7 @@ export function FinanceReportControls({ month }: { month: string }) {
                     {
                       label: 'Download CSV',
                       icon: Download,
-                      href: `/api/finance/reports/export?month=${month}&snapshot=${item.id}`,
+                      onSelect: () => void downloadSnapshot(item.id),
                     },
                   ]}
                   deleteAction={

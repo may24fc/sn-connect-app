@@ -1,7 +1,15 @@
 import { parsePagination } from '@/lib/api/pagination';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import type { DepartmentInsert } from '@hr-portal/database';
 import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const createDepartmentSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Department name is required').max(150),
+    description: z.string().trim().max(2000).nullable().optional(),
+    head_id: z.string().uuid().nullable().optional(),
+  })
+  .strict();
 
 /**
  * GET /api/departments
@@ -107,19 +115,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    // Parse request body
-    const body: DepartmentInsert = await request.json();
-
-    // Validate required fields
-    if (!body.name) {
-      return NextResponse.json({ error: 'Department name is required' }, { status: 400 });
+    const parsed = createDepartmentSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: parsed.error.issues[0]?.message ?? 'Invalid department',
+          details: parsed.error.flatten(),
+        },
+        { status: 400 }
+      );
     }
 
-    // Insert department
     const { data, error } = await supabase
       .from('departments')
       .insert({
-        ...body,
+        ...parsed.data,
         created_by: user.id,
       })
       .select()

@@ -6,7 +6,7 @@ import { EditableProfileSection, type EditableField } from '@/components/profile
 import { useAuth } from '@/contexts/AuthContext';
 import { useEmployees } from '@/hooks/useEmployees';
 import { useOnboardingProfile } from '@/hooks/useOnboardingProfile';
-import { buildDisplayName, getDisplayNameInitials } from '@/lib/user-display';
+import { buildPreferredDisplayName, getDisplayNameInitials } from '@/lib/user-display';
 import { getSupportedCountryLabel, SELECTABLE_SUPPORTED_COUNTRIES } from '@/lib/validation/phone';
 import {
   useRoleMetadata,
@@ -257,7 +257,11 @@ export default function SuperAdminProfilePage() {
     );
   }
 
-  const employeeName = buildDisplayName(employee?.first_name, employee?.last_name);
+  const employeeName = buildPreferredDisplayName(
+    employee?.preferred_name,
+    employee?.first_name,
+    employee?.last_name
+  );
   const displayName = employeeName || user?.name || 'User';
   const initials = getDisplayNameInitials(displayName, 'U');
   const position = employee?.position?.trim() || 'Position not set';

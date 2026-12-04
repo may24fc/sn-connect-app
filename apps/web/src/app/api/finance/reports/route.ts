@@ -1,3 +1,4 @@
+import { rpcErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { buildMonthlyExpenseReport } from '@/lib/expenses/monthly-report';
 import { canReviewFinance, getFinanceContext } from '@/lib/finance/auth';
@@ -70,7 +71,12 @@ export async function POST(request: NextRequest) {
     payload: report,
     make_final: false,
   });
-  if (error) return NextResponse.json({ error: error.message }, { status: 409 });
+  if (error)
+    return rpcErrorResponse(
+      'POST /api/finance/reports',
+      error,
+      'Failed to save the report snapshot'
+    );
   return NextResponse.json({ data: { id: data, status: parsed.data.status } }, { status: 201 });
 }
 

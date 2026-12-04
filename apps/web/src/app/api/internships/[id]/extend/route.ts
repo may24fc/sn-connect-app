@@ -36,7 +36,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const { id } = await params;
 
     // Validate request body
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const validation = extendInternshipSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(

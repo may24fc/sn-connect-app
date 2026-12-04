@@ -2,6 +2,7 @@
 
 import { EODAttachmentGallery } from '@/components/admin/EODAttachmentGallery';
 import type { InternDailyLog } from '@/hooks/useRealtimeInternDailyLogs';
+import { buildPreferredDisplayName } from '@/lib/user-display';
 import {
   Badge,
   Button,
@@ -63,7 +64,11 @@ export function EODReportDetailModal({
   if (!log) return null;
 
   const internName = log.internship?.employee
-    ? `${log.internship.employee.first_name} ${log.internship.employee.last_name}`
+    ? buildPreferredDisplayName(
+        log.internship.employee.preferred_name,
+        log.internship.employee.first_name,
+        log.internship.employee.last_name
+      )
     : 'Unknown Associate';
 
   const projectEntries = log.project_entries ?? [];

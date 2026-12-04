@@ -1,0 +1,69 @@
+{
+  "$comment": "Maps changed paths to validation. `pnpm e2e:affected` also matches app route/component folders to specs that visit the same route automatically; add rules here for shared code that has no route of its own. Layers: smoke (mock-auth @smoke specs), integration (real-stack specs), rls (tests/rls).",
+  "rules": [
+    {
+      "paths": [
+        "apps/web/middleware.ts",
+        "apps/web/src/lib/auth/**",
+        "apps/web/src/contexts/AuthContext.tsx",
+        "apps/web/src/app/(auth)/**",
+        "apps/web/src/app/(app)/layout.tsx"
+      ],
+      "specs": ["e2e/auth.spec.ts", "e2e/auth-email-confirmation.spec.ts"],
+      "layers": ["smoke", "integration"]
+    },
+    {
+      "paths": ["supabase/migrations/**", "supabase/seed.sql"],
+      "specs": [],
+      "layers": ["rls", "integration"]
+    },
+    {
+      "paths": [
+        "apps/web/src/app/api/performance/five-percent-reflections/commitments/**",
+        "apps/web/src/lib/performance/five-percent-commitment*",
+        "apps/web/src/components/performance/FivePercentCommitmentsCard.tsx",
+        "apps/web/src/hooks/useFivePercentCommitments.ts"
+      ],
+      "specs": ["e2e/integration/five-percent-commitments.spec.ts"],
+      "layers": ["integration"]
+    },
+    {
+      "paths": ["apps/web/src/app/api/**", "apps/web/src/lib/supabase/**"],
+      "specs": [],
+      "layers": ["integration"]
+    },
+    {
+      "paths": [
+        "packages/ui/**",
+        "apps/web/src/components/layout/**",
+        "apps/web/src/app/globals.css"
+      ],
+      "specs": ["e2e/ui-consistency.spec.ts", "e2e/table-actions-convention.spec.ts"],
+      "layers": ["smoke"]
+    },
+    {
+      "paths": [
+        "e2e/fixtures/**",
+        "playwright.config.ts",
+        "playwright.integration.config.ts",
+        "scripts/playwright/**",
+        "scripts/e2e/**"
+      ],
+      "specs": [],
+      "layers": ["smoke", "integration", "rls"]
+    },
+    {
+      "paths": ["apps/web/src/components/reports/**", "apps/web/src/lib/marketing-reports/**"],
+      "specs": [
+        "e2e/marketing-report-platform-presets.spec.ts",
+        "e2e/marketing-reports-pagination.spec.ts"
+      ],
+      "layers": ["smoke"]
+    },
+    {
+      "paths": ["apps/web/src/components/tickets/**"],
+      "specs": ["e2e/tickets.spec.ts", "e2e/ticket-resolution-telegram-share.spec.ts"],
+      "layers": ["smoke"]
+    }
+  ]
+}

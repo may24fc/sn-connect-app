@@ -144,7 +144,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid webhook secret' }, { status: 401 });
     }
 
-    const update = (await request.json()) as TelegramUpdate;
+    const update = (await request.json().catch(() => null)) as TelegramUpdate | null;
+    if (!update) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const message = update.message;
     const text = (message?.text ?? message?.caption ?? '').trim();
     const chatId = message?.chat?.id;

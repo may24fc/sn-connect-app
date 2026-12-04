@@ -1,3 +1,4 @@
+import { isJsonObject } from '@/lib/api/request-body';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { logActivity } from '@/lib/audit';
 import {
@@ -46,7 +47,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     const { data, error } = await supabaseAdmin
       .from('reports')
       .select(
-        '*, employees(id, user_id, first_name, last_name, department, position), report_metrics(*)'
+        '*, employees(id, user_id, first_name, last_name, preferred_name, department, position), report_metrics(*)'
       )
       .eq('id', id)
       .is('deleted_at', null)
@@ -127,7 +128,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!isJsonObject(body)) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
     const hasMarketingContext = body.marketingContext !== undefined;
 
     const hasReportFields =
@@ -252,7 +256,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     const { data, error } = await supabaseAdmin
       .from('reports')
-      .select('*, employees(id, user_id, first_name, last_name, department), report_metrics(*)')
+      .select(
+        '*, employees(id, user_id, first_name, last_name, preferred_name, department), report_metrics(*)'
+      )
       .eq('id', id)
       .is('deleted_at', null)
       .single();

@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { type NextRequest, NextResponse } from 'next/server';
 import { jobPostingFiltersSchema, createJobPostingSchema } from '@/lib/schemas/job.schema';
 import { getAuthedSupabase, hasAtsAccess } from './_lib';
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
       .order('created_at', { ascending: false });
 
     if (filters.search) {
-      query = query.or(`title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
     }
     if (filters.employmentType) query = query.eq('employment_type', filters.employmentType);
     if (filters.isActive !== undefined) query = query.eq('is_active', filters.isActive);
@@ -79,9 +80,7 @@ export async function GET(request: NextRequest) {
         .is('deleted_at', null);
 
       if (filters.search) {
-        countQuery = countQuery.or(
-          `title.ilike.%${filters.search}%,description.ilike.%${filters.search}%`
-        );
+        countQuery = countQuery.or(buildIlikeAnyFilter(['title', 'description'], filters.search));
       }
       if (filters.employmentType) {
         countQuery = countQuery.eq('employment_type', filters.employmentType);
@@ -126,7 +125,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createJobPostingSchema.safeParse(body);
 
     if (!parsed.success) {

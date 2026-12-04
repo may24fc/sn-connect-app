@@ -1,6 +1,7 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { expenseKeys } from '@/hooks/useExpenses';
 import { toApiError } from '@/lib/api-error';
+import { downloadFromApi } from '@/lib/download';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 export interface ExpenseImportRowError {
@@ -53,23 +54,28 @@ export function useImportExpenses() {
   });
 }
 
-/** Downloads the expense import template in the given format. */
-export function downloadExpenseImportTemplate(format: 'xlsx' | 'csv'): void {
-  window.open(`/api/expenses/template?format=${format}`, '_blank', 'noopener,noreferrer');
+/** Downloads the expense import template; throws an `ApiError` with the server's message on failure. */
+export function downloadExpenseImportTemplate(format: 'xlsx' | 'csv'): Promise<void> {
+  return downloadFromApi(
+    `/api/expenses/template?format=${format}`,
+    `expense-import-template.${format}`
+  );
 }
 
 /**
  * Downloads the consolidated monthly expense report.
- * `month` is `YYYY-MM`; omit it for the current month.
+ * `month` is `YYYY-MM`; omit it for the current month. Throws an `ApiError` on failure.
  */
-export function downloadMonthlyExpenseReport(format: 'pdf' | 'json', month?: string): void {
+export function downloadMonthlyExpenseReport(
+  format: 'pdf' | 'json',
+  month?: string
+): Promise<void> {
   const params = new URLSearchParams({ format });
   if (month) {
     params.set('month', month);
   }
-  window.open(
+  return downloadFromApi(
     `/api/expenses/reports/monthly?${params.toString()}`,
-    '_blank',
-    'noopener,noreferrer'
+    `expense-monthly-report.${format}`
   );
 }

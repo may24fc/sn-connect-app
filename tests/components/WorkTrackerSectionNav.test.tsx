@@ -1,38 +1,62 @@
 import { WorkTrackerSectionNav } from '@/components/work-tracker/WorkTrackerSectionNav';
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const authMock = vi.hoisted(() => ({ role: 'employee' }));
+const navigationMocks = vi.hoisted(() => ({
+  searchParams: new URLSearchParams(),
+}));
 
-vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { role: authMock.role } }),
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => navigationMocks.searchParams,
 }));
 
 afterEach(cleanup);
 
 describe('WorkTrackerSectionNav', () => {
-  it.each([
-    ['employee', '/projects', '/tasks'],
-    ['admin', '/admin/war-room', '/tasks'],
-    ['super_admin', '/admin/war-room', '/super-admin/tasks'],
-  ] as const)('uses role-aware routes for %s', (role, projectsHref, tasksHref) => {
-    authMock.role = role;
-
-    render(<WorkTrackerSectionNav current="overview" />);
-
-    expect(screen.getByRole('link', { name: 'Projects' })).toHaveAttribute('href', projectsHref);
-    expect(screen.getByRole('link', { name: 'Tasks' })).toHaveAttribute('href', tasksHref);
+  beforeEach(() => {
+    navigationMocks.searchParams = new URLSearchParams();
   });
 
-  it('provides an explicit return from a child section', () => {
-    authMock.role = 'employee';
+  it('links every section to its Work Tracker view', () => {
+    render(<WorkTrackerSectionNav current="overview" />);
+
+    expect(screen.getByRole('link', { name: 'Team Workload' })).toHaveAttribute(
+      'href',
+      '/work-tracker?view=team'
+    );
+    expect(screen.getByRole('link', { name: 'Project Roadmap' })).toHaveAttribute(
+      'href',
+      '/work-tracker?view=roadmap'
+    );
+    expect(screen.getByRole('link', { name: 'Execution Board' })).toHaveAttribute(
+      'href',
+      '/work-tracker?view=execution'
+    );
+    expect(screen.getByRole('link', { name: 'Department Requests' })).toHaveAttribute(
+      'href',
+      '/work-tracker?view=requests'
+    );
+  });
+
+  it('marks the current section and preserves other query filters', () => {
+    navigationMocks.searchParams = new URLSearchParams('view=roadmap&project=p1');
 
     render(<WorkTrackerSectionNav current="projects" />);
 
-    expect(screen.getByRole('link', { name: 'Back to overview' })).toHaveAttribute(
-      'href',
-      '/work-tracker'
+    expect(screen.getByRole('link', { name: 'Project Roadmap' })).toHaveAttribute(
+      'aria-current',
+      'page'
     );
-    expect(screen.getByRole('link', { name: 'Projects' })).toHaveAttribute('aria-current', 'page');
+    const overview = screen.getByRole('link', { name: 'Team Workload' });
+    expect(overview).not.toHaveAttribute('aria-current');
+    expect(overview).toHaveAttribute('href', '/work-tracker?view=team&project=p1');
+  });
+
+  it('shows a capped pending request count on the requests section', () => {
+    render(<WorkTrackerSectionNav current="overview" pendingRequestCount={120} />);
+
+    expect(screen.getByRole('link', { name: /^Department Requests/ })).toHaveTextContent(
+      'Department Requests99+'
+    );
   });
 });

@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
   const review = await getActiveReviewContext();
   if (!review.context) return NextResponse.json({ error: review.error }, { status: 403 });
 
-  const parsed = feedbackSchema.safeParse(await request.json());
+  const parsed = feedbackSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: 'Invalid feedback', details: parsed.error.flatten() },

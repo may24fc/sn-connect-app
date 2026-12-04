@@ -96,6 +96,19 @@ Shared service-account credentials drive both the knowledge-base Drive sync and 
 
 ---
 
+## Xero (SFO Pricing Lookup)
+
+Read-only Xero Web app (OAuth 2.0 authorization code) used by `/sfo/pricing-lookup`. Register the redirect URI exactly in the Xero developer portal. Without all four values, the Xero panel reports that the connection is not configured.
+
+| Variable | Description | Required | Default |
+|----------|-------------|----------|---------|
+| `XERO_CLIENT_ID` | Client ID of the Xero Web app. | For Xero | — |
+| `XERO_CLIENT_SECRET` | Client secret of the Xero Web app. Server-only. | For Xero | — |
+| `XERO_REDIRECT_URI` | Must match the app's registered URI, e.g. `http://localhost:3001/api/sfo/xero/callback` locally. | For Xero | — |
+| `XERO_TOKEN_ENCRYPTION_KEY` | Base64 of 32 random bytes; AES-256-GCM key for stored Xero tokens. Changing it requires reconnecting Xero. | For Xero | — |
+
+---
+
 ## Background Jobs & Webhooks
 
 | Variable | Description | Required |

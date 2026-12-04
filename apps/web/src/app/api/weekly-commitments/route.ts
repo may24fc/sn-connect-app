@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
@@ -162,7 +163,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 });
@@ -186,7 +187,11 @@ export async function POST(request: NextRequest) {
       .in('id', milestoneIds);
 
     if (selectedMilestonesErr) {
-      return NextResponse.json({ error: selectedMilestonesErr.message }, { status: 500 });
+      return internalErrorResponse(
+        'POST /api/weekly-commitments',
+        selectedMilestonesErr,
+        'Failed to save weekly commitment'
+      );
     }
 
     if (!selectedMilestones || selectedMilestones.length !== milestoneIds.length) {
@@ -235,9 +240,21 @@ export async function POST(request: NextRequest) {
       .single();
     if (createErr || !created) return NextResponse.json({ error: createErr?.message ?? 'Failed to create' }, { status: 500 });
 
-    const inserts = items.map((it: any) => ({ commitment_id: created.id, milestone_id: it.milestone_id, slot_order: it.slot_order }));
-    const { data: createdItems, error: itemsErr } = await supabaseAdmin.from('weekly_commitment_items').insert(inserts).select('*');
-    if (itemsErr) return NextResponse.json({ error: itemsErr.message }, { status: 500 });
+    const inserts = items.map((it: any) => ({
+      commitment_id: created.id,
+      milestone_id: it.milestone_id,
+      slot_order: it.slot_order,
+    }));
+    const { data: createdItems, error: itemsErr } = await supabaseAdmin
+      .from('weekly_commitment_items')
+      .insert(inserts)
+      .select('*');
+    if (itemsErr)
+      return internalErrorResponse(
+        'POST /api/weekly-commitments',
+        itemsErr,
+        'Failed to save weekly commitment'
+      );
 
     // enrich items
     const createdMilestoneIds = createdItems.map((ci: any) => ci.milestone_id);

@@ -1,0 +1,1 @@
+{"nodes": [{"id": "$graphify-root$_supabase_migrations_20261202000003_drop_users_self_update_policy_sql", "label": "20261202000003_drop_users_self_update_policy.sql", "file_type": "code", "source_file": "supabase/migrations/20261202000003_drop_users_self_update_policy.sql", "source_location": null}], "edges": []}

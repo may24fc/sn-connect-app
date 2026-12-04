@@ -62,6 +62,8 @@
       ".next-perf",
       "coverage",
       "playwright-report",
+      "playwright-report-integration",
+      "graphify-out",
       "*.min.js",
       "pnpm-lock.yaml"
     ]

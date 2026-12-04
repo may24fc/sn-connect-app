@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import {
   announcementFiltersSchema,
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
       .order('created_at', { ascending: false });
 
     if (filters.search) {
-      query = query.or(`title.ilike.%${filters.search}%,content.ilike.%${filters.search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'content'], filters.search));
     }
     if (filters.status) query = query.eq('status', filters.status);
     if (filters.category) query = query.eq('category', filters.category);
@@ -86,9 +87,7 @@ export async function GET(request: NextRequest) {
         .is('deleted_at', null);
 
       if (filters.search) {
-        countQuery = countQuery.or(
-          `title.ilike.%${filters.search}%,content.ilike.%${filters.search}%`
-        );
+        countQuery = countQuery.or(buildIlikeAnyFilter(['title', 'content'], filters.search));
       }
       if (filters.category) countQuery = countQuery.eq('category', filters.category);
       if (filters.priority) countQuery = countQuery.eq('priority', filters.priority);
@@ -137,7 +136,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createAnnouncementSchema.safeParse(body);
 
     if (!parsed.success) {

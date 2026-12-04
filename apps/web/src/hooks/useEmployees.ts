@@ -158,3 +158,64 @@ export function useDeleteEmployee() {
     },
   });
 }
+
+export interface MyPreferredName {
+  employeeId: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  preferredName: string | null;
+}
+
+/** The signed-in user's legal and preferred first name. */
+export function useMyPreferredName(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.employees.preferredName(),
+    enabled,
+    queryFn: async (): Promise<MyPreferredName> => {
+      const response = await fetch('/api/profile/preferred-name');
+
+      if (!response.ok) {
+        throw new Error('Failed to load preferred name');
+      }
+
+      const body = (await response.json()) as { data: MyPreferredName };
+      return body.data;
+    },
+  });
+}
+
+/**
+ * Sets or clears an employee's preferred first name (self-service, or any employee for admins).
+ * Server-confirmed: the name also syncs auth metadata and intake nicknames, and fans out to
+ * directory, ticket, and notification displays, so caches refresh only after the server confirms.
+ */
+export function useUpdatePreferredName() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({
+      employeeId,
+      preferredName,
+    }: {
+      employeeId: string;
+      preferredName: string | null;
+    }): Promise<{ data: Employee }> => {
+      const response = await fetch(`/api/employees/${employeeId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferred_name: preferredName }),
+      });
+
+      if (!response.ok) {
+        const error = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(error.error || 'Failed to save preferred name');
+      }
+
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
+      queryClient.invalidateQueries({ queryKey: queryKeys.directory.all });
+    },
+  });
+}

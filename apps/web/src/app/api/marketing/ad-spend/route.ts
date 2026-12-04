@@ -87,7 +87,13 @@ function buildMonthlyOverview(entries: Array<{ platformName: string; monthIndex:
     const seo = monthEntries
       .filter((entry) => normalizeMarketingPlatformKey(entry.platformName) === 'seo')
       .reduce((sum, entry) => sum + Number(entry.amount ?? 0), 0);
-    const total = meta + google + email + seo;
+    const linkedin = monthEntries
+      .filter((entry) => normalizeMarketingPlatformKey(entry.platformName) === 'linkedin')
+      .reduce((sum, entry) => sum + Number(entry.amount ?? 0), 0);
+    const tiktok = monthEntries
+      .filter((entry) => normalizeMarketingPlatformKey(entry.platformName) === 'tiktok')
+      .reduce((sum, entry) => sum + Number(entry.amount ?? 0), 0);
+    const total = meta + google + email + seo + linkedin + tiktok;
 
     return {
       month,
@@ -95,6 +101,8 @@ function buildMonthlyOverview(entries: Array<{ platformName: string; monthIndex:
       google: formatMarketingCurrency(google),
       email: formatMarketingCurrency(email),
       seo: formatMarketingCurrency(seo),
+      linkedin: formatMarketingCurrency(linkedin),
+      tiktok: formatMarketingCurrency(tiktok),
       total: formatMarketingCurrency(total),
     };
   });

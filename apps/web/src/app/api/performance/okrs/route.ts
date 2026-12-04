@@ -1,4 +1,5 @@
 import { type UpdateOKRInput, createOKRSchema, updateOKRSchema } from '@/lib/schemas/performance.schema';
+import { resolvePreferredFirstName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedPerformanceContext, isPerformanceAdmin, resolveEmployeeIdForUser } from '../_lib';
 import { applyComputedOkrState, fetchOkrTargetsByOkrIds, syncOkrComputedState } from '../_okr-state';
@@ -11,6 +12,7 @@ interface EvaluatorRoleRow {
 interface EvaluatorEmployeeRow {
   user_id: string;
   first_name: string | null;
+  preferred_name: string | null;
 }
 
 async function resolveRequestedEmployeeId(
@@ -210,7 +212,7 @@ export async function GET(request: NextRequest) {
 
       const { data: evaluatorEmployees, error: evaluatorEmployeesError } = await supabaseAdmin
         .from('employees')
-        .select('user_id, first_name')
+        .select('user_id, first_name, preferred_name')
         .in('user_id', evaluatorIds)
         .is('deleted_at', null);
 
@@ -226,7 +228,10 @@ export async function GET(request: NextRequest) {
       }
 
       for (const evaluator of (evaluatorEmployees || []) as Array<EvaluatorEmployeeRow>) {
-        evaluatorFirstNamesById.set(evaluator.user_id, evaluator.first_name ?? null);
+        evaluatorFirstNamesById.set(
+          evaluator.user_id,
+          resolvePreferredFirstName(evaluator.preferred_name, evaluator.first_name)
+        );
       }
     }
 
@@ -261,7 +266,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createOKRSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -325,7 +330,7 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = updateOKRSchema.safeParse(body);
 
     if (!parsed.success) {

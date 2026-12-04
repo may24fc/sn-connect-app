@@ -66,7 +66,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     const { supabase, supabaseAdmin, user, role } = auth.context;
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = taskUpdateSchema.safeParse(body);
 
     if (!parsed.success) {

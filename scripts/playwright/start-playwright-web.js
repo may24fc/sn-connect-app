@@ -9,6 +9,8 @@ if (path.isAbsolute(webDistDir) || webDistDir.includes('..') || webDistDir.inclu
 }
 const webCacheDir = path.join(rootDir, 'apps', 'web', webDistDir);
 const webPort = process.env.PLAYWRIGHT_WEB_PORT ?? '3002';
+// `false` starts the real-auth server used by playwright.integration.config.ts.
+const mockAuth = process.env.PLAYWRIGHT_MOCK_AUTH !== 'false';
 
 if (webDistDir === '.next' && fs.existsSync(webCacheDir)) {
   fs.rmSync(webCacheDir, { recursive: true, force: true });
@@ -21,7 +23,8 @@ const child = spawn(
     cwd: rootDir,
     env: {
       ...process.env,
-      NEXT_PUBLIC_ENABLE_MOCK_AUTH: 'true',
+      NEXT_DIST_DIR: webDistDir,
+      NEXT_PUBLIC_ENABLE_MOCK_AUTH: mockAuth ? 'true' : 'false',
     },
     stdio: 'inherit',
     shell: process.platform === 'win32',

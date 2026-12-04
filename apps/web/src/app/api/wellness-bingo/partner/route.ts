@@ -122,7 +122,7 @@ async function parsePartnerRequest(
   | { response: NextResponse; data: null }
   | { response: null; data: ReturnType<typeof bingoPartnerUpdateSchema.parse> }
 > {
-  const parsed = bingoPartnerUpdateSchema.safeParse(await request.json());
+  const parsed = bingoPartnerUpdateSchema.safeParse(await request.json().catch(() => null));
 
   if (!parsed.success) {
     return {

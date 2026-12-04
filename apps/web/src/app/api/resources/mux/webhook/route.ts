@@ -36,7 +36,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const payload = (await request.json()) as MuxWebhookPayload;
+    const payload = (await request.json().catch(() => null)) as MuxWebhookPayload | null;
+    if (!payload) {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
 
     if (payload.type !== 'video.asset.ready') {
       return NextResponse.json({ ok: true, ignored: true });

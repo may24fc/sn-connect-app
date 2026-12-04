@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
@@ -24,7 +25,7 @@ const patchSchema = z
 export async function PATCH(request: NextRequest, context: any) {
   const { id } = (context?.params ?? {}) as { id: string };
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
 
     const supabase = await createSupabaseServerClient();
     const supabaseAdmin = createSupabaseAdminClient();
@@ -41,7 +42,12 @@ export async function PATCH(request: NextRequest, context: any) {
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle();
-    if (cErr) return NextResponse.json({ error: cErr.message }, { status: 500 });
+    if (cErr)
+      return internalErrorResponse(
+        'PATCH /api/weekly-commitments/[id]',
+        cErr,
+        'Failed to update weekly commitment'
+      );
     if (!commitment) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
     const isOwner = commitment.user_id === user.id;
@@ -69,7 +75,12 @@ export async function PATCH(request: NextRequest, context: any) {
         .eq('id', id)
         .select('*')
         .single();
-      if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
+      if (upErr)
+        return internalErrorResponse(
+          'PATCH /api/weekly-commitments/[id]',
+          upErr,
+          'Failed to update weekly commitment'
+        );
 
       logActivity(supabase, {
         userId: user.id,
@@ -131,7 +142,11 @@ export async function PATCH(request: NextRequest, context: any) {
         .in('id', items.map((item) => item.milestone_id));
 
       if (selectedMilestonesErr) {
-        return NextResponse.json({ error: selectedMilestonesErr.message }, { status: 500 });
+        return internalErrorResponse(
+          'PATCH /api/weekly-commitments/[id]',
+          selectedMilestonesErr,
+          'Failed to update weekly commitment'
+        );
       }
 
       if (!selectedMilestones || selectedMilestones.length !== items.length) {
@@ -170,16 +185,40 @@ export async function PATCH(request: NextRequest, context: any) {
           .update({ project_id: selectedProjectIds[0] })
           .eq('id', id);
         if (attachProjectErr) {
-          return NextResponse.json({ error: attachProjectErr.message }, { status: 500 });
+          return internalErrorResponse(
+            'PATCH /api/weekly-commitments/[id]',
+            attachProjectErr,
+            'Failed to update weekly commitment'
+          );
         }
       }
 
-      const { error: delErr } = await supabaseAdmin.from('weekly_commitment_items').delete().eq('commitment_id', id);
-      if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 });
+      const { error: delErr } = await supabaseAdmin
+        .from('weekly_commitment_items')
+        .delete()
+        .eq('commitment_id', id);
+      if (delErr)
+        return internalErrorResponse(
+          'PATCH /api/weekly-commitments/[id]',
+          delErr,
+          'Failed to update weekly commitment'
+        );
 
-      const inserts = items.map((it: any) => ({ commitment_id: id, milestone_id: it.milestone_id, slot_order: it.slot_order }));
-      const { data: createdItems, error: insertErr } = await supabaseAdmin.from('weekly_commitment_items').insert(inserts).select('*');
-      if (insertErr) return NextResponse.json({ error: insertErr.message }, { status: 500 });
+      const inserts = items.map((it: any) => ({
+        commitment_id: id,
+        milestone_id: it.milestone_id,
+        slot_order: it.slot_order,
+      }));
+      const { data: createdItems, error: insertErr } = await supabaseAdmin
+        .from('weekly_commitment_items')
+        .insert(inserts)
+        .select('*');
+      if (insertErr)
+        return internalErrorResponse(
+          'PATCH /api/weekly-commitments/[id]',
+          insertErr,
+          'Failed to update weekly commitment'
+        );
 
       const milestoneIds2 = createdItems.map((ci: any) => ci.milestone_id);
       const { data: milestones2 } = await supabaseAdmin
@@ -248,7 +287,12 @@ export async function DELETE(_request: NextRequest, context: any) {
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle();
-    if (cErr) return NextResponse.json({ error: cErr.message }, { status: 500 });
+    if (cErr)
+      return internalErrorResponse(
+        'DELETE /api/weekly-commitments/[id]',
+        cErr,
+        'Failed to delete weekly commitment'
+      );
     if (!commitment) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
     const isOwner = commitment.user_id === user.id;
@@ -260,8 +304,16 @@ export async function DELETE(_request: NextRequest, context: any) {
     if (commitment.locked_at && !isAdmin) return NextResponse.json({ error: 'Locked commitments can only be deleted by admins' }, { status: 403 });
 
     const now = new Date().toISOString();
-    const { error: updErr } = await supabaseAdmin.from('weekly_commitments').update({ deleted_at: now }).eq('id', id);
-    if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
+    const { error: updErr } = await supabaseAdmin
+      .from('weekly_commitments')
+      .update({ deleted_at: now })
+      .eq('id', id);
+    if (updErr)
+      return internalErrorResponse(
+        'DELETE /api/weekly-commitments/[id]',
+        updErr,
+        'Failed to delete weekly commitment'
+      );
 
     logActivity(supabase, {
       userId: user.id,

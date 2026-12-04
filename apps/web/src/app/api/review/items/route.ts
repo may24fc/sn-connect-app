@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
   const review = await getActiveReviewContext();
   if (!review.context) return NextResponse.json({ error: review.error }, { status: 403 });
 
-  const parsed = createItemSchema.safeParse(await request.json());
+  const parsed = createItemSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
       { error: 'Invalid demo item', details: parsed.error.flatten() },

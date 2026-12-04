@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { expandEmployeeEquivalentRoles } from '@/lib/roles';
 import { onboardingProfileFiltersSchema } from '@/lib/schemas/onboarding-view.schema';
 import type { OnboardingReviewState } from '@/lib/onboarding-review-state';
@@ -73,7 +74,7 @@ export async function GET(request: NextRequest) {
 
     if (filters.search) {
       query = query.or(
-        `first_name.ilike.%${filters.search}%,last_name.ilike.%${filters.search}%,email_address.ilike.%${filters.search}%`
+        buildIlikeAnyFilter(['first_name', 'last_name', 'email_address'], filters.search)
       );
     }
 

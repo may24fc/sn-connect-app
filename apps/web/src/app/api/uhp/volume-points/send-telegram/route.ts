@@ -1,3 +1,4 @@
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { requestUhpVolumePointsTelegramUpdate } from '@/lib/uhp-volume-points-manual-send';
 import { NextResponse } from 'next/server';
 import { requireUhpModule } from '../../_lib';
@@ -7,6 +8,8 @@ export async function POST() {
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
+  const limited = await enforceRateLimit(RATE_LIMITS.outboundMessages, auth.context.userId);
+  if (limited) return limited;
   const result = await requestUhpVolumePointsTelegramUpdate({
     requestedBy: auth.context.userId,
     source: 'control_hub_button',

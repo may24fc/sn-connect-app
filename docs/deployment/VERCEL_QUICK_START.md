@@ -228,7 +228,7 @@ Edit `vercel.json`:
 Ensure `next.config.ts` has:
 ```typescript
 {
-  transpilePackages: ['@hr-portal/ui', '@hr-portal/database', '@hr-portal/auth', '@hr-portal/ai'],
+  transpilePackages: ['@hr-portal/ui', '@hr-portal/database', '@hr-portal/ai'],
   outputFileTracingRoot: path.join(__dirname, '../../'),
 }
 ```

@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { createCollectionSchema } from '@/lib/schemas/resource.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase, isResourceAdmin } from '../resources/_lib';
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
       .order('updated_at', { ascending: false });
 
     if (search) {
-      query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], search));
     }
 
     const { data, error: listError, count } = await query.range(from, to);
@@ -59,7 +60,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = createCollectionSchema.safeParse(body);
 
     if (!parsed.success) {

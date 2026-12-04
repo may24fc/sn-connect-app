@@ -1,3 +1,4 @@
+import { toApiError } from '@/lib/api-error';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -34,6 +35,7 @@ export interface DirectoryEntry {
   first_name: string | null;
   middle_name: string | null;
   last_name: string | null;
+  preferred_name?: string | null;
   role: string;
   department_name: string | null;
   department_id: string | null;
@@ -151,7 +153,7 @@ export function useDirectoryExport(filters: DirectoryFilters = {}) {
 
     const response = await fetch(`/api/directory/export?${params.toString()}`);
     if (!response.ok) {
-      throw new Error(`Failed to export directory as ${format.toUpperCase()}`);
+      throw await toApiError(response, `Failed to export directory as ${format.toUpperCase()}`);
     }
 
     const blob = await response.blob();

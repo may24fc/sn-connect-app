@@ -25,6 +25,20 @@ const invoice = {
 const header =
   'recipientId,recipientDetail,recipientType,sourceCurrency,targetCurrency,amount,amountCurrency,paymentReference';
 
+/** Unresolved Wise import exceptions are paged through completeFinanceRows; none are pending. */
+function noUnresolvedImportRowsQuery() {
+  const query = {
+    select: vi.fn(),
+    neq: vi.fn(),
+    is: vi.fn(),
+    order: vi.fn(),
+    range: vi.fn(async () => ({ data: [], count: 0, error: null })),
+  };
+  for (const method of ['select', 'neq', 'is', 'order'] as const)
+    query[method].mockReturnValue(query);
+  return query;
+}
+
 describe('Finance Wise batch eligibility and template export', () => {
   const rpc = vi.fn();
   const from = vi.fn();
@@ -56,6 +70,7 @@ describe('Finance Wise batch eligibility and template export', () => {
         query.limit.mockResolvedValue({ data: table === 'invoices' ? invoices : [], error: null });
         return query;
       }
+      if (table === 'wise_batch_import_rows') return noUnresolvedImportRowsQuery();
       if (
         table === 'wise_payments' ||
         table === 'employee_banking_info' ||
@@ -152,6 +167,7 @@ describe('Finance Wise batch eligibility and template export', () => {
     rpc.mockResolvedValue({
       data: null,
       error: {
+        code: 'P0001',
         message:
           'Invoices must be approved, unpaid, unbatched, have verified Wise recipients, and share one source currency',
       },

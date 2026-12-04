@@ -644,11 +644,51 @@ All endpoints return errors in a consistent shape:
 
 | Status | Meaning |
 |--------|---------|
-| `400` | Bad request — validation failed |
+| `400` | Bad request — validation failed (including a body that is not valid JSON) |
 | `401` | Unauthorized — no valid session |
 | `403` | Forbidden — insufficient role |
 | `404` | Not found |
+| `409` | Conflict — a business rule rejected the change; `error` is the rule's message (for database functions, only rules raised with `RAISE EXCEPTION '<message>'`, SQLSTATE `P0001`) |
+| `429` | Too many requests — see [Rate Limiting](#rate-limiting) |
 | `500` | Internal server error |
+
+Unexpected server failures return a short `"Failed to …"` message; database and exception messages are logged server-side only (`internalErrorResponse` in `apps/web/src/lib/api/responses.ts`).
+
+### Route Handler Wrapper
+
+New and refactored route handlers should use `withRoute` (`apps/web/src/lib/api/route.ts`) instead of hand-written try/catch blocks. It runs the domain auth helper (any `_lib.ts` function returning `{ ok, context } | { ok, status, error }`), validates `params`, `query`, and the JSON `body` with Zod (400 `{ error: "Invalid request body", details }`, including bodies that are not valid JSON), maps a thrown `HttpError(status, message)` to `{ error }`, turns anything unexpected into a logged generic 500, and adds `X-Request-Id` (echoing a valid incoming `x-request-id`) and a `Server-Timing: route` metric. Each request writes one JSON log line (`event: "api_request"`, route template, status, duration, request ID) via `logEvent` in `apps/web/src/lib/observability/logger.ts`; never add PII or record IDs to log fields.
+
+```typescript
+export const POST = withRoute(
+  { name: 'POST /api/tickets', auth: getTicketAuthedContext, body: ticketCreateSchema },
+  async ({ auth, body }) => {
+    // auth = TicketAuthedContext, body = validated input
+    return NextResponse.json({ data }, { status: 201 });
+  }
+);
+```
+
+For dynamic segments, pass a `params` schema such as `z.object({ id: z.string().uuid() })`; the handler's segment type is inferred from it, which is what Next.js type-checks for `[id]` routes. Pass `invalidParams: { status: 404, error: 'Ticket not found' }` when a malformed ID should look like a missing record instead of a 400. Select explicit columns rather than `'*'` in migrated routes. Migrated so far: the tickets domain (`/api/tickets`, `/api/tickets/[id]`, `/api/tickets/[id]/comments`, `/api/tickets/[id]/attachments`, `/api/tickets/[id]/attachments/[attachmentId]`, `/api/tickets/assignees`).
+
+Routes not yet on the wrapper that read a body before Zod validation should reject non-object bodies with `isJsonObject` (`apps/web/src/lib/api/request-body.ts`) and return `400 { error: "Invalid JSON body" }`.
+
+### Rate Limiting
+
+Costly or abuse-prone routes have per-user budgets, enforced by `enforceRateLimit` (`apps/web/src/lib/api/rate-limit.ts`) and the `consume_api_rate_limit` token bucket (`20261202000006_api_rate_limits.sql`). A budget holds the listed number of requests and refills evenly over the window. Routes sharing a budget draw from the same bucket. Over budget, the route returns `429` with a `Retry-After` header (seconds) and `{ "error": "Too many requests. Please try again in N minutes." }`.
+
+| Budget | Requests / window | Routes |
+|--------|-------------------|--------|
+| AI chat | 60 / hour | `POST /api/ai/chat` |
+| AI suggestions | 30 / hour | `GET /api/ai/suggestions` (over budget returns non-AI suggestions instead of `429`) |
+| Document extraction | 100 / hour | `POST /api/expenses/extract`, `POST /api/expenses/ingest`, `POST /api/uhp/clients/extract-contact` |
+| Knowledge upload | 50 / hour | `POST /api/ai/sources/upload` |
+| Invitations | 100 / hour | `POST /api/users/invite`, `POST /api/review/invitations` |
+| Exports | 30 / 10 minutes | `GET /api/directory/export`, `GET /api/expenses/export`, `GET /api/finance/expenses/export`, `GET /api/finance/reports/export`, `POST /api/finance/wise-batches/[id]/export`, `GET /api/performance/five-percent-reflections/export-pdf` |
+| Bulk imports | 20 / hour | `POST /api/applications/bulk-import`, `POST /api/expenses/import`, `POST /api/marketing/ad-spend/import` |
+| Outbound messages | 30 / hour | `POST /api/announcements/[id]/remind`, `POST /api/uhp/clients/send-telegram`, `POST /api/uhp/volume-points/send-telegram` |
+| Uploads | 120 / hour | `POST /api/uploads/staging` |
+
+Earlier route-specific limits remain: password reset (`/api/auth/forgot-password`), performance insights chat, and BSB chat. Other routes are not rate-limited. If the limiter itself fails, the request is allowed and the failure is logged.
 
 ### Pagination
 

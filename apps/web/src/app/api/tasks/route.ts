@@ -1,4 +1,5 @@
 import { parsePagination } from '@/lib/api/pagination';
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { logActivity } from '@/lib/audit';
 import { createNotification, getUserDisplayName } from '@/lib/notifications/create-notification';
 import { taskCreateSchema } from '@/lib/schemas/task.schema';
@@ -96,7 +97,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (search) {
-      query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], search));
     }
 
     if (status) {
@@ -208,7 +209,7 @@ export async function POST(request: NextRequest) {
     const managementScope = await getWorkManagementScope(supabaseAdmin, user.id, role);
     const isAssigner = managementScope.isGlobal || managementScope.ledDepartmentIds.length > 0;
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = taskCreateSchema.safeParse(body);
 
     if (!parsed.success) {

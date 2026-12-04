@@ -10,7 +10,7 @@ process.on('warning', (warning) => {
 
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || '.next',
-  transpilePackages: ['@hr-portal/ui', '@hr-portal/database', '@hr-portal/auth', '@hr-portal/ai'],
+  transpilePackages: ['@hr-portal/ui', '@hr-portal/database', '@hr-portal/ai'],
   serverExternalPackages: ['googleapis', 'pdfkit'],
   outputFileTracingRoot: path.join(__dirname, '../../'),
   async redirects() {

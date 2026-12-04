@@ -21,6 +21,7 @@ import {
 import { type ReactNode, useEffect, useState } from 'react';
 import { TicketCommentsPanel } from './TicketCommentsPanel';
 import { TicketDetailsPanel } from './TicketDetailsPanel';
+import { TicketTelegramShareField } from './TicketTelegramShareField';
 import { TICKET_STATUS_OPTIONS } from './ticket-badges';
 
 type HandlerTicketStatus = 'assigned' | 'in_progress' | 'waiting_on_user' | 'resolved' | 'closed';
@@ -29,7 +30,11 @@ interface TicketWorkDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   ticket: TicketRecord | null;
-  onSubmit: (payload: { status: HandlerTicketStatus; resolutionSummary: string }) => Promise<void>;
+  onSubmit: (payload: {
+    status: HandlerTicketStatus;
+    resolutionSummary: string;
+    shareResolutionInTelegram?: boolean;
+  }) => Promise<void>;
   isPending: boolean;
 }
 
@@ -46,8 +51,12 @@ export function TicketWorkDialog({
 }: TicketWorkDialogProps): ReactNode {
   const [status, setStatus] = useState<HandlerTicketStatus>('assigned');
   const [resolutionSummary, setResolutionSummary] = useState('');
+  const [shareInTelegram, setShareInTelegram] = useState(false);
   const { data: attachmentData, isLoading: attachmentsLoading, error: attachmentsError } =
     useTicketAttachments(ticket?.id, { enabled: open && Boolean(ticket) });
+  const canShareInTelegram =
+    ticket?.team === 'it' && status === 'resolved' && ticket.status !== 'resolved';
+  const hasSummary = resolutionSummary.trim().length > 0;
 
   useEffect(() => {
     if (!ticket) {
@@ -60,14 +69,27 @@ export function TicketWorkDialog({
 
     setStatus(nextStatus);
     setResolutionSummary(ticket.resolution_summary ?? '');
+    setShareInTelegram(false);
   }, [ticket]);
+
+  useEffect(() => {
+    if (!canShareInTelegram) {
+      setShareInTelegram(false);
+    }
+  }, [canShareInTelegram]);
 
   const handleSubmit = async () => {
     if (!ticket) {
       return;
     }
 
-    await onSubmit({ status, resolutionSummary });
+    await onSubmit({
+      status,
+      resolutionSummary,
+      ...(canShareInTelegram && hasSummary && shareInTelegram
+        ? { shareResolutionInTelegram: true }
+        : {}),
+    });
     onOpenChange(false);
   };
 
@@ -115,6 +137,15 @@ export function TicketWorkDialog({
               rows={4}
             />
           </div>
+          {canShareInTelegram ? (
+            <TicketTelegramShareField
+              id="ticket-work-share-telegram"
+              checked={shareInTelegram && hasSummary}
+              onCheckedChange={setShareInTelegram}
+              hasSummary={hasSummary}
+              disabled={isPending}
+            />
+          ) : null}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

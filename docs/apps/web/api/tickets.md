@@ -137,7 +137,7 @@ Admins and super admins can update any field. Owners can update title/descriptio
 - `assigned_to`
 - `triaged_by`, `triaged_at`
 - `resolution_summary`, `resolved_at`
-
+- `shareResolutionInTelegram` (boolean, opt-in) — accepted only when the request moves an IT ticket into `resolved` and a resolution summary is present (otherwise `400`). The Telegram outbox then adds the summary to the Ticket Progress Feed "Resolved" post and, for tickets created from a forum post, replies to that post. Stored as `tickets.share_resolution_in_telegram` and reset on every new resolution.
 ---
 
 ## POST /api/tickets/[id]/comments

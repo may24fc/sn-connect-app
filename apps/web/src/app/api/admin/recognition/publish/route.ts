@@ -5,7 +5,9 @@ import { z } from 'zod';
 export async function POST(request: Request) {
   const auth = await requireRecognitionUser(true);
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const parsed = z.object({ periodId: z.string().uuid() }).safeParse(await request.json());
+  const parsed = z
+    .object({ periodId: z.string().uuid() })
+    .safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid period' }, { status: 400 });
   try {
     return NextResponse.json({

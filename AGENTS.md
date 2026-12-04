@@ -102,6 +102,14 @@ Measured numbers are required when the task's goal is to improve latency, load t
 - Do not describe a change as faster without numbers. If measurement is impossible, record why and the exact command to run later; the task stays `Deferred` or `Blocked`, not `Done`.
 - Measure against local services only, unless the user explicitly requests production measurement.
 
+## Production Verification
+
+When asked whether a change is live or works in production, use the `verify-production` skill (`.github/skills/verify-production/SKILL.md`) and `pnpm verify:prod`. Checks must be harmless and read-only. `deploy`, `live <sha>`, and unauthenticated `probe` checks are always allowed. Database reads (`count`/`select`) require explicit user approval in the session. Never write to production to verify a change. Report each claim as verified in production, deployed but verified locally, or unverified.
+
+## Existing UI Components
+
+Before any UI change, read the installed `reuse-existing-ui` skill (`$CODEX_HOME/skills/reuse-existing-ui/SKILL.md`, or `~/.codex/skills/reuse-existing-ui/SKILL.md` when `CODEX_HOME` is unset). Inspect `packages/ui/src/index.ts`, relevant shared components, and comparable screens. Reuse existing controls and patterns where they fit instead of rebuilding them with raw HTML and ad hoc classes. Apply this to new screens and edits of existing screens.
+
 ## UI/UX Reference Review
 
 For a UI/UX audit, plan, or material redesign of a user-facing screen or workflow, read and use `.github/skills/ui-ux-reference-review/SKILL.md`. Small copy, spacing, color, or localized component changes do not require the reference review. Ground recommendations in the current app and verified, relevant product references; keep review-only requests read-only. This complements, and does not replace, the Playwright verification rules below.
@@ -116,11 +124,36 @@ Every UI change under `apps/web` or `apps/www` that alters rendered output or cl
 
 Type-checks and unit tests do not replace browser verification, but avoid duplicating unrelated browser coverage.
 
+### Validation layers
+
+Every browser check proves one of two different things. Label each one in trackers and PRs.
+
+| Layer | Command | Proves | Does not prove |
+| --- | --- | --- | --- |
+| `ui-mocked` | `pnpm exec playwright test <spec>` / `pnpm test:e2e:smoke` (port 3002, mock auth) | Rendering, client interaction, responsive layout against stubbed `page.route` responses | API handlers, Zod validation, auth, database, RLS, audit logging |
+| `real-stack` | `pnpm test:e2e:integration` (port 3003, real Supabase Auth, local Supabase) | The full request path: middleware, route handler, database, RLS | Production configuration or data |
+| `rls` | `pnpm test:rls` | Table policies for real user sessions through PostgREST | UI behavior |
+
+- Mock auth is client-side only: the server has no session, so unstubbed `/api/` calls return 401. A passing `ui-mocked` spec is UI-only evidence.
+- A change to an API route, auth, middleware, a migration, or an RLS policy is not `Done` on `ui-mocked` evidence alone. It needs a passing `real-stack` spec or `rls` test that exercises the changed path, including the denied case for the wrong role.
+- Every new or changed policy needs an `rls` test that a wrong role is denied. Real-stack specs live in `e2e/integration/` and must not stub APIs.
+- Run `pnpm e2e:affected` to list the specs and layers for the current change set; extend `e2e/spec-map.json` when it reports uncovered files.
+- Prerequisites for `real-stack` and `rls`: `pnpm supabase:start`, then `pnpm e2e:seed` (local-only sample accounts; the tooling refuses non-local Supabase URLs).
+
+### Spec conventions
+
+- Import `test`/`expect` from `e2e/fixtures` (`./fixtures` or `../fixtures`). Use `loginAs(role)`, `capture(name)`, and `expectNoA11yViolations(page)`. The fixture's page guard fails on page errors, console errors, failed requests, and 5xx responses; opt out narrowly with `test.use({ allowedConsoleErrors, allowedResponses })` and a comment.
+- No `waitForTimeout`, `.only`, or assertion-free specs. `pnpm e2e:hygiene` enforces this in CI; legacy specs listed in `e2e/hygiene-baseline.json` are exempt until migrated, and new files may never be added to it.
+- Tag a spec `@smoke` (`test(title, { tag: '@smoke' }, ...)`) only when it is stable and covers a critical flow; CI runs `@smoke` on every PR.
+- A skipped test is not a pass. Report skipped counts and never mark a task `Done` from a run where the relevant test skipped.
+
+### Running and reporting
+
 - Agents may start a local dev server when that is the most direct way to run Playwright. Do not target production or staging; use local Supabase.
-  - Control Hub: `pnpm dev:web` (port 3001) or `pnpm dev:web:e2e` (port 3002, mock auth enabled). Public site: `pnpm dev` (port 3000).
-  - `pnpm dev:web:e2e` deletes `apps/web/.next` on start; do not run it while another web dev server is using that directory.
+  - Control Hub: `pnpm dev:web` (port 3001) or `pnpm dev:web:e2e` (port 3002, mock auth enabled). Public site: `pnpm dev` (port 3000). The Playwright configs start their own servers (3002 mock, 3003 real-stack with a separate `.next-playwright-integration` dist dir).
+  - `pnpm dev:web:e2e` and the default Playwright config delete `apps/web/.next` on start; do not run them while another web dev server is using that directory.
   - Reuse a server that is already running on the port. Stop any server you started before ending the session.
-- Drive the changed screen with the Playwright tool or MCP available in the session, or with a focused spec under `e2e/` run via `pnpm test:e2e:local` (for example `pnpm exec playwright test --config playwright.local.config.ts <spec>`). Do not run all E2E specs when one route or focused spec covers the change. Existing audit specs: `e2e/web-ui-audit.spec.ts`, `e2e/www-ui-audit.spec.ts`, `e2e/ui-consistency-agent/`.
+- Drive the changed screen with the Playwright tool or MCP available in the session, or with a focused spec under `e2e/` (for example `pnpm exec playwright test e2e/<spec>.spec.ts`). Do not run all E2E specs when one route or focused spec covers the change. Existing audit specs: `e2e/web-ui-audit.spec.ts`, `e2e/www-ui-audit.spec.ts`, `e2e/ui-consistency-agent/`.
 - For critical or cross-cutting flows, audit beyond a smoke test:
   - Load the changed route as each affected role and confirm there are no console errors or failed network requests.
   - Exercise the changed interaction end to end, including empty, loading, error, and long-content states.
@@ -128,4 +161,4 @@ Type-checks and unit tests do not replace browser verification, but avoid duplic
   - Take screenshots of the changed states and look at them before concluding. Save them under the Playwright output or scratch directory, not in tracked source folders.
 - When a change adds or materially alters a critical user flow, add or update a Playwright spec in `e2e/` instead of relying on a one-off manual run.
 - If a change cannot be verified in the browser (missing credentials, a blocked local stack, an unavailable route), say so explicitly, state the reason and the exact command to run later, and do not mark the task `Done`.
-- When the work requires a feature tracker, record the verification there: routes and roles checked, viewports, the spec or command used, and the result.
+- When the work requires a feature tracker, record the verification there: routes and roles checked, viewports, the spec or command used, the validation layer (`ui-mocked`, `real-stack`, or `rls`), and the pass/fail/skip counts. Strategy and the production-like environment plan: [docs/guides/e2e-validation.md](docs/guides/e2e-validation.md).

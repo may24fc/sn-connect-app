@@ -1,24 +1,26 @@
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import { internalErrorResponse } from '@/lib/api/responses';
+import { HttpError, withRoute } from '@/lib/api/route';
 import { logActivity } from '@/lib/audit';
-import { type NextRequest, NextResponse } from 'next/server';
+import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   canAccessTicket,
+  getTicketAttachmentViewUrl,
   getTicketAuthedContext,
   getTicketWriteErrorMessage,
-  type TicketAuthedContext,
-  type TicketAccessRow,
+  loadTicketAccess,
+  TICKET_ATTACHMENT_COLUMNS,
 } from '../../_lib';
 
-interface RouteContext {
-  params: Promise<{ id: string }>;
-}
+const ticketParams = z.object({ id: z.string().uuid() });
+const ticketNotFound = { status: 404, error: 'Ticket not found' };
 
 interface TicketAttachmentRow {
   id: string;
   ticket_id: string;
   uploaded_by: string;
   file_name: string;
-  file_path: string;
   file_size: number;
   mime_type: string;
   created_at: string;
@@ -37,94 +39,70 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_SIZE = 10 * 1024 * 1024;
 
-async function loadTicketAccess(
-  ticketId: string,
-  auth: TicketAuthedContext
-): Promise<TicketAccessRow | null> {
-  const { data, error } = await auth.supabaseAdmin
-    .from('tickets')
-    .select('submitted_by, assigned_to, team')
-    .eq('id', ticketId)
-    .is('deleted_at', null)
-    .maybeSingle();
-
-  if (error || !data) {
-    return null;
-  }
-
-  return data as TicketAccessRow;
-}
-
-export async function GET(_: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const ticket = await loadTicketAccess(id, auth.context);
+export const GET = withRoute(
+  {
+    name: 'GET /api/tickets/[id]/attachments',
+    auth: getTicketAuthedContext,
+    params: ticketParams,
+    invalidParams: ticketNotFound,
+  },
+  async ({ auth, params: { id } }) => {
+    const ticket = await loadTicketAccess(id, auth);
 
     if (!ticket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
 
-    const { user, role, isItHandler, supabaseAdmin } = auth.context;
+    const { user, role, isItHandler, supabaseAdmin } = auth;
 
     if (!canAccessTicket(ticket, user.id, role, isItHandler)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     const { data, error } = await supabaseAdmin
       .from('ticket_attachments')
-      .select('*')
+      .select(TICKET_ATTACHMENT_COLUMNS)
       .eq('ticket_id', id)
       .order('created_at', { ascending: false });
 
     if (error) {
-      return NextResponse.json({ error: 'Failed to fetch ticket attachments' }, { status: 500 });
+      return internalErrorResponse(
+        'GET /api/tickets/[id]/attachments',
+        error,
+        'Failed to fetch ticket attachments'
+      );
     }
 
     const attachments = (data || []) as Array<TicketAttachmentRow>;
-    const attachmentData = await Promise.all(
-      attachments.map(async (attachment) => {
-        const { data: signedData, error: signedError } = await supabaseAdmin.storage
-          .from('ticket-attachments')
-          .createSignedUrl(attachment.file_path, 60 * 10);
 
-        return {
-          ...attachment,
-          signed_url: signedError ? null : signedData?.signedUrl ?? null,
-        };
-      })
-    );
-
-    return NextResponse.json({ data: attachmentData });
-  } catch (error) {
-    console.error('Unexpected error in GET /api/tickets/[id]/attachments:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return NextResponse.json({
+      data: attachments.map((attachment) => {
+        const viewUrl = getTicketAttachmentViewUrl(id, attachment.id);
+        // `signed_url` aliases the stable link so tabs still running the pre-2026-12-02 bundle
+        // (which only renders `signed_url`) keep a working "View attachment" link.
+        return { ...attachment, view_url: viewUrl, signed_url: viewUrl };
+      }),
+    });
   }
-}
+);
 
-export async function POST(request: NextRequest, context: RouteContext) {
-  try {
-    const { id } = await context.params;
-    const auth = await getTicketAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
-    }
-
-    const { user, role, isItHandler, supabaseAdmin } = auth.context;
-    const ticket = await loadTicketAccess(id, auth.context);
+export const POST = withRoute(
+  {
+    name: 'POST /api/tickets/[id]/attachments',
+    auth: getTicketAuthedContext,
+    params: ticketParams,
+    invalidParams: ticketNotFound,
+  },
+  async ({ request, auth, params: { id } }) => {
+    const { user, role, isItHandler, supabaseAdmin } = auth;
+    const ticket = await loadTicketAccess(id, auth);
 
     if (!ticket) {
-      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+      throw new HttpError(404, 'Ticket not found');
     }
 
     if (!canAccessTicket(ticket, user.id, role, isItHandler)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      throw new HttpError(403, 'Forbidden');
     }
 
     const formData = await resolveStagedFormData(await request.formData());
@@ -153,8 +131,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       });
 
     if (uploadError) {
-      console.error('Error uploading ticket attachment:', uploadError);
-      return NextResponse.json({ error: 'Failed to upload ticket attachment' }, { status: 500 });
+      return internalErrorResponse(
+        'POST /api/tickets/[id]/attachments',
+        uploadError,
+        'Failed to upload ticket attachment'
+      );
     }
 
     const { data, error } = await supabaseAdmin
@@ -167,12 +148,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
         file_size: file.size,
         mime_type: file.type,
       })
-      .select('*')
+      .select(TICKET_ATTACHMENT_COLUMNS)
       .single();
 
     if (error || !data) {
       await supabaseAdmin.storage.from('ticket-attachments').remove([filePath]);
-      return NextResponse.json({ error: getTicketWriteErrorMessage(error) }, { status: 500 });
+      return internalErrorResponse(
+        'POST /api/tickets/[id]/attachments',
+        error,
+        getTicketWriteErrorMessage(error)
+      );
     }
 
     await supabaseAdmin
@@ -194,16 +179,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
     });
 
     const attachment = data as TicketAttachmentRow;
-    const { data: signedData } = await supabaseAdmin.storage
-      .from('ticket-attachments')
-      .createSignedUrl(attachment.file_path, 60 * 10);
 
     return NextResponse.json(
-      { data: { ...attachment, signed_url: signedData?.signedUrl ?? null } },
+      { data: { ...attachment, view_url: getTicketAttachmentViewUrl(id, attachment.id) } },
       { status: 201 }
     );
-  } catch (error) {
-    console.error('Unexpected error in POST /api/tickets/[id]/attachments:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
-}
+);

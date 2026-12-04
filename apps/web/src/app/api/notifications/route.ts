@@ -101,7 +101,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const parsed = markReadSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(

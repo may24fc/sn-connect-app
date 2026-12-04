@@ -2,7 +2,7 @@ import { SelfEvaluationWorkspace } from '@/components/performance/SelfEvaluation
 import type { ReactNode } from 'react';
 
 type SelfEvaluationPageProps = {
-  searchParams?: Promise<{ tab?: string }>;
+  searchParams?: Promise<{ tab?: string; focus?: string }>;
 };
 
 export default async function MonthlySelfEvaluationPage({
@@ -18,5 +18,12 @@ export default async function MonthlySelfEvaluationPage({
         ? 'five-percent'
         : 'monthly';
 
-  return <SelfEvaluationWorkspace defaultTab={defaultTab} />;
+  return (
+    <SelfEvaluationWorkspace
+      defaultTab={defaultTab}
+      focusCommitments={
+        defaultTab === 'five-percent' && resolvedSearchParams?.focus === 'commitments'
+      }
+    />
+  );
 }

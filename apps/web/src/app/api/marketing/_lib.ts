@@ -130,6 +130,8 @@ export async function ensureDefaultMarketingPlatforms(
     { name: 'Google Ads', code: 'google' },
     { name: 'Email Marketing', code: 'email' },
     { name: 'SEO', code: 'seo' },
+    { name: 'LinkedIn Ads', code: 'linkedin' },
+    { name: 'TikTok Ads', code: 'tiktok' },
   ];
 
   const { data: existingPlatforms, error: existingError } = await admin
@@ -254,6 +256,8 @@ export function normalizeMarketingPlatformKey(name: string): string {
     return 'email';
   }
   if (value.includes('seo')) return 'seo';
+  if (value.includes('linkedin')) return 'linkedin';
+  if (value.includes('tiktok')) return 'tiktok';
 
   return value.replace(/\s+/g, '-');
 }

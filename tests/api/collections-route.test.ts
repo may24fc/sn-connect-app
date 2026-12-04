@@ -91,7 +91,9 @@ describe('/api/collections route', () => {
 
     expect(response.status).toBe(200);
     expect(supabase.from).toHaveBeenCalledWith('resource_collections');
-    expect(listQuery.or).toHaveBeenCalledWith('title.ilike.%onboard%,description.ilike.%onboard%');
+    expect(listQuery.or).toHaveBeenCalledWith(
+      'title.ilike."%onboard%",description.ilike."%onboard%"'
+    );
     expect(listQuery.range).toHaveBeenCalledWith(10, 19);
     expect(json).toEqual({
       data: [{ id: 'col-1', title: 'Onboarding Pack' }],

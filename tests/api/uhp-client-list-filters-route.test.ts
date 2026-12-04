@@ -107,10 +107,12 @@ describe('GET /api/uhp/clients outreach result filters', () => {
     );
 
     expect(response.status).toBe(200);
+    const f = `"${from}"`;
+    const t = `"${to}"`;
     expect(clientsQuery.or).toHaveBeenCalledWith(
-      `and(replied.eq.true,replied_at.gte.${from},replied_at.lte.${to}),` +
-        `and(interest_state.eq.declined,interest_state_at.gte.${from},interest_state_at.lte.${to}),` +
-        `and(we_form.eq.true,we_form_at.gte.${from},we_form_at.lte.${to})`
+      `and(replied.eq.true,replied_at.gte.${f},replied_at.lte.${t}),` +
+        `and(interest_state.eq.declined,interest_state_at.gte.${f},interest_state_at.lte.${t}),` +
+        `and(we_form.eq.true,we_form_at.gte.${f},we_form_at.lte.${t})`
     );
   });
 

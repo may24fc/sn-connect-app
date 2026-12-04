@@ -170,6 +170,7 @@ export const ticketUpdateSchema = z.object({
   priority: ticketPrioritySchema.optional(),
   status: ticketStatusSchema.optional(),
   resolutionSummary: z.string().trim().max(5000).nullable().optional(),
+  shareResolutionInTelegram: z.boolean().optional(),
 });
 
 export const ticketHandlerSchema = z.object({

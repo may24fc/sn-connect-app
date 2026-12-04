@@ -84,7 +84,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   let email = '';
 
   try {
-    const body: unknown = await request.json();
+    const body: unknown = await request.json().catch(() => null);
     const parsed = bodySchema.safeParse(body);
 
     if (!parsed.success) {

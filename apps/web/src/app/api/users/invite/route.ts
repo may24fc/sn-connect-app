@@ -1,4 +1,5 @@
 import { logActivity } from '@/lib/audit';
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { generateEmployeeNumber } from '@/lib/people/employee-number';
 import { getLoginUrl } from '@/lib/auth/redirect-config';
 import { sendUserInviteEmail } from '@/lib/email';
@@ -61,7 +62,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
+    const limited = await enforceRateLimit(RATE_LIMITS.invitations, user.id);
+    if (limited) return limited;
+
+    const body = await request.json().catch(() => null);
     const parsed = inviteUserSchema.safeParse(body);
 
     if (!parsed.success) {

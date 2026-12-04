@@ -33,6 +33,7 @@ export const marketingCampaignTypeSchema = z.enum([
   'competitor_campaign',
   'dynamic_search_ads',
   'call_only_campaign',
+  'organic_search',
 ]);
 
 export const marketingObjectiveSchema = z.enum([
@@ -62,11 +63,20 @@ export const marketingObjectiveSchema = z.enum([
   'market_capture',
   'search_expansion',
   'direct_calls',
+  'reach_and_brand_awareness',
+  'community_interaction',
+  'website_conversions_sales',
+  'website_visits',
+  'website_conversions',
+  'overall_organic_performance',
 ]);
 
 export const marketingReportTypeValues = [
   'Facebook Ads',
   'Google Ads',
+  'TikTok Ads',
+  'LinkedIn Ads',
+  'SEO',
   'Email Marketing',
   'Organic Creation',
 ] as const;

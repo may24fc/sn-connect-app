@@ -1,3 +1,4 @@
+import { buildIlikeAnyFilter } from '@/lib/api/postgrest-filter';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase, hasAtsAccess } from '../_lib';
 
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
       .order('deleted_at', { ascending: false });
 
     if (search) {
-      query = query.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+      query = query.or(buildIlikeAnyFilter(['title', 'description'], search));
     }
 
     const from = (page - 1) * pageSize;

@@ -4,6 +4,7 @@
  *   super-admin review when explicitly requested.
  */
 
+import { internalErrorResponse } from '@/lib/api/responses';
 import { NextResponse } from 'next/server';
 import { getProjectAuthedContext } from '../_lib';
 
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
       .eq('status', statusParam);
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return internalErrorResponse('GET /api/projects/backlog', error, 'Failed to load backlog');
     }
     return NextResponse.json({ count: count ?? 0 });
   }
@@ -52,7 +53,7 @@ export async function GET(request: Request) {
     .limit(100);
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return internalErrorResponse('GET /api/projects/backlog', error, 'Failed to load backlog');
   }
 
   return NextResponse.json({ items: data ?? [] });

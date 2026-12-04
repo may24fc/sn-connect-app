@@ -1,3 +1,4 @@
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
 import { z } from 'zod';
@@ -70,7 +71,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     .eq('id', id)
     .maybeSingle();
 
-  if (existingError) return NextResponse.json({ error: existingError.message }, { status: 500 });
+  if (existingError)
+    return internalErrorResponse(
+      'PATCH /api/projects/backlog/[id]',
+      existingError,
+      'Failed to update backlog item'
+    );
   if (!existing) return NextResponse.json({ error: 'Backlog item not found' }, { status: 404 });
 
   const hasContentChanges = Object.keys(update).some((key) => key !== 'status');
@@ -109,7 +115,12 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     )
     .maybeSingle();
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'PATCH /api/projects/backlog/[id]',
+      error,
+      'Failed to update backlog item'
+    );
   if (!data) {
     return NextResponse.json({ error: 'Backlog item state changed before the update completed' }, { status: 409 });
   }
@@ -141,7 +152,12 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .eq('id', id)
     .maybeSingle();
 
-  if (existingError) return NextResponse.json({ error: existingError.message }, { status: 500 });
+  if (existingError)
+    return internalErrorResponse(
+      'DELETE /api/projects/backlog/[id]',
+      existingError,
+      'Failed to delete backlog item'
+    );
   if (!existing) return NextResponse.json({ error: 'Backlog item not found' }, { status: 404 });
   if (existing.status !== 'claimable') {
     return NextResponse.json({ error: 'Only claimable pool items can be removed' }, { status: 409 });
@@ -153,7 +169,12 @@ export async function DELETE(_request: NextRequest, { params }: RouteParams) {
     .eq('id', id)
     .eq('status', 'claimable');
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error)
+    return internalErrorResponse(
+      'DELETE /api/projects/backlog/[id]',
+      error,
+      'Failed to delete backlog item'
+    );
 
   logActivity(supabase, {
     userId: user.id,

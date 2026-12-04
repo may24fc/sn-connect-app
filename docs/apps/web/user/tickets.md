@@ -32,6 +32,10 @@ Common statuses include:
 
 Use the page stats to quickly monitor submitted, open, assigned, and resolved counts.
 
+## Sharing a Resolution in Telegram
+
+When you resolve an IT ticket, you can tick **Share resolution summary in the Telegram forum**. The summary is then added to the "Resolved" post in Ticket Progress Feed. If the ticket was created from a forum post, the bot also replies to that post. Leave it unticked to keep the summary inside Control Hub. HR tickets are never posted.
+
 ## Attachment Limits
 
 - Up to 5 files per ticket submission
