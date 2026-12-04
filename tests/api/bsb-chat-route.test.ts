@@ -65,10 +65,18 @@ function ask(content: string) {
 describe('/api/bsb/chat live source checks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env.AI_CHAT_SUPER_ADMIN_ONLY = 'false';
     process.env.OPENAI_API_KEY = 'test-key';
     mockSession([approvedRow]);
     vi.mocked(readDocVersion).mockResolvedValue(LIVE_VERSION);
     vi.mocked(hasCurrentDirectAccess).mockResolvedValue(true);
+  });
+
+  it('denies an ordinary admin while the temporary super-admin gate is enabled', async () => {
+    delete process.env.AI_CHAT_SUPER_ADMIN_ONLY;
+    const response = await ask('When will the team ship the onboarding checklist?');
+    expect(response.status).toBe(404);
+    expect(openAiCreate).not.toHaveBeenCalled();
   });
 
   it('answers an authorized reader with a verbatim cited passage when the source is unchanged', async () => {

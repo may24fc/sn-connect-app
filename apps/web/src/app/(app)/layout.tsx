@@ -1,5 +1,6 @@
 import { AppShell } from '@/components/layout/AppShell';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { AIChatAccessProvider } from '@/contexts/AIChatAccessContext';
 import {
   VERIFIED_AUTH_SNAPSHOT_HEADER,
   parseVerifiedAuthSnapshot,
@@ -22,13 +23,16 @@ export default async function AppLayout({
 }): Promise<ReactNode> {
   const useMockAuth =
     process.env.NEXT_PUBLIC_ENABLE_MOCK_AUTH === 'true' && process.env.NODE_ENV !== 'production';
+  const chatSuperAdminOnly = process.env.AI_CHAT_SUPER_ADMIN_ONLY !== 'false';
 
   // Mock/local auth is restored from localStorage by the client provider.
   if (useMockAuth || !hasSupabaseAuthEnv()) {
     return (
-      <AuthProvider>
-        <AppShell>{children}</AppShell>
-      </AuthProvider>
+      <AIChatAccessProvider superAdminOnly={chatSuperAdminOnly}>
+        <AuthProvider>
+          <AppShell>{children}</AppShell>
+        </AuthProvider>
+      </AIChatAccessProvider>
     );
   }
 
@@ -72,8 +76,10 @@ export default async function AppLayout({
   }
 
   return (
-    <AuthProvider initialUser={initialUser}>
-      <AppShell>{children}</AppShell>
-    </AuthProvider>
+    <AIChatAccessProvider superAdminOnly={chatSuperAdminOnly}>
+      <AuthProvider initialUser={initialUser}>
+        <AppShell>{children}</AppShell>
+      </AuthProvider>
+    </AIChatAccessProvider>
   );
 }

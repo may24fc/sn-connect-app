@@ -34,6 +34,20 @@
     },
     {
       "paths": [
+        "apps/web/src/app/api/ai/unified-chat/**",
+        "apps/web/src/lib/ai/**",
+        "supabase/migrations/*_unified_ai_threads.sql"
+      ],
+      "specs": ["e2e/integration/unified-ai-chat.spec.ts"],
+      "layers": ["integration", "rls"]
+    },
+    {
+      "paths": ["apps/web/src/app/(app)/ai-chat/**", "apps/web/src/contexts/AIChatAccessContext.tsx"],
+      "specs": ["e2e/performance-reflection-insights.spec.ts", "e2e/bsb-okf.spec.ts"],
+      "layers": []
+    },
+    {
+      "paths": [
         "packages/ui/**",
         "apps/web/src/components/layout/**",
         "apps/web/src/app/globals.css"

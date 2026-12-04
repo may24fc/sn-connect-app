@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminClient, getAuthedSupabase } from '../_lib';
+import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 
 const createConversationSchema = z.object({
   title: z.string().min(1).max(255).optional().default('New conversation'),
@@ -8,11 +9,12 @@ const createConversationSchema = z.object({
 
 // GET /api/ai/conversations — list user's conversations
 export async function GET(request: NextRequest) {
-  const { user, error: authError } = await getAuthedSupabase();
+  const { user, role, error: authError } = await getAuthedSupabase();
 
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (!isAiChatRoleAllowed(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   try {
     const adminClient = getAdminClient();
@@ -42,11 +44,12 @@ export async function GET(request: NextRequest) {
 
 // POST /api/ai/conversations — create a new conversation
 export async function POST(request: NextRequest) {
-  const { supabase, user, error: authError } = await getAuthedSupabase();
+  const { supabase, user, role, error: authError } = await getAuthedSupabase();
 
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (!isAiChatRoleAllowed(role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   const body = await request.json().catch(() => null);
   const parsed = createConversationSchema.safeParse(body);

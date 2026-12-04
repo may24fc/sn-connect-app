@@ -1,6 +1,5 @@
 'use client';
 
-import { useAIChat } from '@/hooks/useAIChat';
 import { BsbApprovalRegister } from '@/components/admin/BsbApprovalRegister';
 import {
   useAISources,
@@ -8,7 +7,7 @@ import {
   useUpdateSource,
   useUploadSource,
 } from '@/hooks/useAISources';
-import { AIKnowledgeManager, type ChatInterfaceMessage, PageTitle } from '@hr-portal/ui';
+import { AIKnowledgeManager, PageTitle } from '@hr-portal/ui';
 import type { AccessLevel, FileStatus } from '@hr-portal/ui';
 import { useToast } from '@hr-portal/ui';
 import * as React from 'react';
@@ -24,7 +23,6 @@ export default function SuperAdminAIKnowledgePage(): React.ReactNode {
   const uploadSource = useUploadSource();
   const updateSource = useUpdateSource();
   const deleteSource = useDeleteSource();
-  const { messages, sendMessage, isLoading: isChatLoading, error: chatError, abort } = useAIChat();
 
   const [uploadingFiles, setUploadingFiles] = React.useState<UploadingFile[]>([]);
   const { addToast } = useToast();
@@ -76,32 +74,12 @@ export default function SuperAdminAIKnowledgePage(): React.ReactNode {
     [deleteSource]
   );
 
-  // Bridge SourceCitation (useAIChat) → SourceAttribution (ChatInterfaceMessage)
-  const chatMessages = React.useMemo(
-    (): ChatInterfaceMessage[] =>
-      messages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        content: m.content,
-        timestamp: m.timestamp,
-        ...(m.isStreaming !== undefined && { isStreaming: m.isStreaming }),
-        ...(m.citations !== undefined && {
-          sources: m.citations.map((c) => ({
-            sourceId: c.sourceId,
-            fileName: c.sourceName,
-            chunkPreview: c.exactQuote,
-          })),
-        }),
-      })),
-    [messages]
-  );
-
   return (
     <div className="h-full flex flex-col overflow-auto p-6">
       <div className="mb-4 flex-shrink-0">
         <PageTitle>AI Knowledge Base</PageTitle>
         <p className="mt-1 text-sm text-muted-foreground">
-          Manage policy documents and test the HR AI assistant
+          Manage policy documents used by the AI assistant
         </p>
       </div>
       <div data-testid="ai-knowledge-manager" className="h-[65vh] min-h-[520px] shrink-0 overflow-hidden">
@@ -113,11 +91,6 @@ export default function SuperAdminAIKnowledgePage(): React.ReactNode {
         onAccessChange={handleAccessChange}
         onDeleteSource={handleDeleteSource}
         uploadingFiles={uploadingFiles}
-        chatMessages={chatMessages}
-        onSendChatMessage={sendMessage}
-        isChatLoading={isChatLoading}
-        chatError={chatError?.message ?? null}
-        onAbortChat={abort}
       />
       </div>
       <BsbApprovalRegister />

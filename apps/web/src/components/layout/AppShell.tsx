@@ -4,17 +4,9 @@ import { ApplicationUpdateHeaderAction } from '@/components/ApplicationUpdatePro
 import { TourProvider, useTour } from '@/components/TourProvider';
 import { AppShellSkeleton } from '@/components/layout/AppShellSkeleton';
 import { type UserRoleType, useAuth, useRequireAuth } from '@/contexts/AuthContext';
-import { useAIChat } from '@/hooks/useAIChat';
-import { useAIChatSuggestions } from '@/hooks/useAIChatSuggestions';
-import { useTrackAIChatSuggestionClick } from '@/hooks/useTrackAIChatSuggestionClick';
+import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
 import { useAiSpendingAccess } from '@/hooks/useAiSpendingAccess';
 import { useAtsAccess } from '@/hooks/useAtsAccess';
-import {
-  useConversations,
-  useCreateConversation,
-  useDeleteConversation,
-  useRenameConversation,
-} from '@/hooks/useConversations';
 import { useCrmAccess } from '@/hooks/useCrmAccess';
 import { useExpensesAccess } from '@/hooks/useExpensesAccess';
 import { useMarketingAdSpendAccess } from '@/hooks/useMarketingAdSpendAccess';
@@ -36,6 +28,7 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
+  Button,
   Header,
   NotificationBell,
   PageContextLabelProvider,
@@ -44,18 +37,11 @@ import {
   getNavContextLabel,
   useToast,
 } from '@hr-portal/ui';
-import type { ChatMessage, ConversationItem } from '@hr-portal/ui';
+import { Sparkles } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-
-const AIChatbot = dynamic(
-  () => import('@hr-portal/ui').then((module_) => ({ default: module_.AIChatbot })),
-  {
-    ssr: false,
-  }
-);
+import { type ReactNode, useState } from 'react';
 
 const APP_SHELL_ROLES: Array<UserRoleType> = [
   'employee',
@@ -248,6 +234,7 @@ function AppShellInner({
   onSettingsClick: () => void;
   children: ReactNode;
 }): ReactNode {
+  const chatSuperAdminOnly = useAIChatSuperAdminOnly();
   useHubActivityHeartbeat(true);
   const { startTour, currentGroup } = useTour();
   const { theme, setTheme } = useTheme();
@@ -349,7 +336,13 @@ function AppShellInner({
           aiChatSlot={
             <div className="flex items-center gap-2">
               <ApplicationUpdateHeaderAction />
-              <AppShellAIChatbot />
+              {(!chatSuperAdminOnly || user.role === 'super_admin') && (
+                <Button asChild variant="ghost" size="icon">
+                  <Link href="/ai-chat" aria-label="Open AI assistant" aria-current={pathname === '/ai-chat' ? 'page' : undefined}>
+                    <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
+                  </Link>
+                </Button>
+              )}
             </div>
           }
           theme={theme ?? 'light'}
@@ -403,157 +396,6 @@ function AppShellNotificationBell(): ReactNode {
       }
       onNavigate={(path) => router.push(path)}
       onViewAll={() => router.push(notificationsPath)}
-    />
-  );
-}
-
-function AppShellAIChatbot(): ReactNode {
-  const pathname = usePathname();
-  const { user } = useAuth();
-  // Suggestion-click analytics and the BSB toggle are only defined for the admin chatbot surface.
-  const tracksSuggestionClicks = user?.role === 'admin' || user?.role === 'super_admin';
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const activeConversationIdRef = useRef<string | null>(null);
-
-  const { messages, sendMessage, isLoading, clearHistory, abort, loadMessages } = useAIChat({
-    conversationId: activeConversationId,
-  });
-  const {
-    data: suggestionsData,
-    isFetching: isSuggestionsLoading,
-    refetch: refetchSuggestions,
-  } = useAIChatSuggestions({ enabled: false });
-  const trackSuggestionClick = useTrackAIChatSuggestionClick();
-
-  const { data: conversationsData } = useConversations();
-  const createConversation = useCreateConversation();
-  const renameConversation = useRenameConversation();
-  const deleteConversation = useDeleteConversation();
-
-  useEffect(() => {
-    activeConversationIdRef.current = activeConversationId;
-  }, [activeConversationId]);
-
-  const conversations: Array<ConversationItem> = (conversationsData?.data ?? []).map(
-    (conversation) => ({
-      id: conversation.id,
-      title: conversation.title,
-      createdAt: new Date(conversation.created_at),
-      updatedAt: new Date(conversation.updated_at),
-    })
-  );
-
-  const handleCreate = (): void => {
-    createConversation.mutate(undefined, {
-      onSuccess: (conversation) => {
-        activeConversationIdRef.current = conversation.id;
-        setActiveConversationId(conversation.id);
-        clearHistory();
-        void refetchSuggestions();
-      },
-    });
-  };
-
-  const handleSelect = (id: string): void => {
-    activeConversationIdRef.current = id;
-    setActiveConversationId(id);
-    clearHistory();
-    void loadMessages(id);
-  };
-
-  const guardedSendMessage = useCallback(
-    async (content: string, mode: 'standard' | 'bsb' = 'standard'): Promise<void> => {
-      if (mode === 'bsb') return sendMessage(content, null, 'bsb');
-      const currentConversationId = activeConversationIdRef.current;
-
-      if (currentConversationId) {
-        return sendMessage(content, currentConversationId);
-      }
-
-      try {
-        const conversation = await createConversation.mutateAsync(undefined);
-        activeConversationIdRef.current = conversation.id;
-        setActiveConversationId(conversation.id);
-        return sendMessage(content, conversation.id);
-      } catch {
-        return sendMessage(content);
-      }
-    },
-    [sendMessage, createConversation]
-  );
-
-  const handleRename = (id: string, title: string): void => {
-    renameConversation.mutate({ id, title });
-  };
-
-  const handleDelete = (id: string): void => {
-    const isDeletingActiveConversation = activeConversationIdRef.current === id;
-
-    deleteConversation.mutate(id, {
-      onSuccess: () => {
-        if (isDeletingActiveConversation) {
-          activeConversationIdRef.current = null;
-          setActiveConversationId(null);
-          clearHistory();
-          void refetchSuggestions();
-        }
-      },
-    });
-  };
-
-  const chatMessages: Array<ChatMessage> = messages.map((message) => ({
-    id: message.id,
-    role: message.role,
-    content: message.content,
-    timestamp: message.timestamp,
-    isStreaming: message.isStreaming ?? false,
-    citations:
-      message.citations?.map((citation) => ({
-        id: citation.id,
-        sourceId: citation.sourceId,
-        sourceName: citation.sourceName,
-        exactQuote: citation.exactQuote,
-        ...(citation.citedText !== undefined ? { citedText: citation.citedText } : {}),
-        relevanceScore: citation.relevanceScore,
-      })) ?? [],
-  }));
-
-  return (
-    <AIChatbot
-      userName={user?.name ?? null}
-      userAvatarUrl={user?.avatarUrl ?? null}
-      messages={chatMessages}
-      onStreamMessage={guardedSendMessage}
-      showBsbMode={tracksSuggestionClicks}
-      isStreamLoading={isLoading}
-      onAbort={abort}
-      onClearHistory={clearHistory}
-      conversations={conversations}
-      activeConversationId={activeConversationId}
-      onSelectConversation={handleSelect}
-      onCreateConversation={handleCreate}
-      onRenameConversation={handleRename}
-      onDeleteConversation={handleDelete}
-      suggestions={suggestionsData?.data ?? []}
-      isSuggestionsLoading={isSuggestionsLoading}
-      liveSync={suggestionsData?.liveSync ?? null}
-      onOpenChange={(open) => {
-        if (open) {
-          void refetchSuggestions();
-        }
-      }}
-      onSuggestionSelect={(suggestion) => {
-        if (!tracksSuggestionClicks) return;
-        trackSuggestionClick.mutate({
-          suggestionId: suggestion.id,
-          label: suggestion.label,
-          prompt: suggestion.prompt,
-          surface: 'admin_chatbot',
-          path: pathname,
-          conversationId: activeConversationId,
-          wasFirstMessage: !activeConversationId && messages.length === 0,
-        });
-      }}
     />
   );
 }

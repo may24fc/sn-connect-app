@@ -1,424 +1,279 @@
-import { type Page, expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
-/**
- * Ask AI about 5% Reflections. The insights API is mocked in memory so the
- * panel's full flow (stream → persist → refetch) runs without OpenAI.
- */
-
-type Conversation = {
-  id: string;
-  title: string;
-  evaluationKind: 'five_percent';
-  periodKey: string;
-  monthsBack: number;
-  lastMessageAt: string;
-  createdAt: string;
+const MONTH = new Date().toISOString().slice(0, 7);
+const savedPerformance = {
+  id: '11111111-1111-4111-8111-111111111111',
+  context: 'performance',
+  title: 'Reflection trends',
+  periodKey: MONTH,
+  monthsBack: 3,
+  updatedAt: '2026-12-01T00:00:00.000Z',
+};
+const savedKnowledge = {
+  id: '22222222-2222-4222-8222-222222222222',
+  context: 'knowledge',
+  title: 'Policy question',
+  updatedAt: '2026-12-02T00:00:00.000Z',
 };
 
-type Message = {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  status: 'complete' | 'error' | 'aborted';
-  contextSnapshotHash: string | null;
-  createdAt: string;
-};
-
-type MockState = {
-  conversations: Array<Conversation>;
-  messages: Record<string, Array<Message>>;
-  stale: Set<string>;
-  chatStatus: number;
-  deleteStatus: number;
-  chatBodies: Array<Record<string, unknown>>;
-};
-
-// Cold dev-server compiles of the admin route can exceed the default timeout.
 test.describe.configure({ timeout: 120_000 });
+// Wrapped as [value, options]: Playwright would read a bare two-RegExp array as that tuple.
+test.use({
+  allowedResponses: [
+    [
+      /^500 DELETE \/api\/performance\/insights\/conversations\//,
+      /^429 POST \/api\/ai\/unified-chat$/,
+    ],
+    { scope: 'test' },
+  ],
+});
 
-const MONTH_KEY = new Date().toISOString().slice(0, 7);
-const ANSWER = '**Cat Reyes** (Operations) has not submitted yet. Ana Cruz and Ben Lim have.';
-
-function conversationFixture(id: string, title: string): Conversation {
-  return {
-    id,
-    title,
-    evaluationKind: 'five_percent',
-    periodKey: MONTH_KEY,
-    monthsBack: 3,
-    lastMessageAt: '2026-10-24T01:00:00.000Z',
-    createdAt: '2026-10-24T01:00:00.000Z',
-  };
-}
-
-function sse(events: Array<Record<string, unknown>>): string {
-  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
-}
-
-async function setupPage(page: Page, state: MockState, role: 'admin' | 'super_admin' = 'admin') {
-  await page.addInitScript((mockRole) => {
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() =>
     localStorage.setItem(
       'auth_user',
       JSON.stringify({
         id: 'admin-user',
-        name: 'Admin User',
-        email: 'admin@example.com',
-        role: mockRole,
+        name: 'Super Admin User',
+        email: 'super-admin@example.com',
+        role: 'super_admin',
+        accountKind: 'workforce',
         isOnboardingComplete: true,
       })
+    )
+  );
+  await page.route('**/api/ai/unified-chat/conversations', (route) =>
+    route.fulfill({
+      json: { data: [savedKnowledge, savedPerformance] },
+    })
+  );
+  await page.route('**/api/ai/unified-chat/conversations/performance/**', (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          context: 'performance',
+          conversation: savedPerformance,
+          messages: [
+            {
+              id: 'q1',
+              role: 'user',
+              content: 'Who is pending?',
+              createdAt: '2026-12-01T00:00:00.000Z',
+            },
+            {
+              id: 'a1',
+              role: 'assistant',
+              content: 'One teammate is pending.',
+              status: 'complete',
+              createdAt: '2026-12-01T00:00:01.000Z',
+            },
+          ],
+        },
+      },
+    })
+  );
+  await page.route('**/api/ai/unified-chat/conversations/knowledge/**', (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          context: 'knowledge',
+          conversation: savedKnowledge,
+          messages: [
+            {
+              id: 'k1',
+              role: 'assistant',
+              content: 'Read the policy.',
+              createdAt: '2026-12-02T00:00:00.000Z',
+            },
+          ],
+        },
+      },
+    })
+  );
+});
+
+test('shows saved knowledge and reflection threads together on desktop and mobile', async ({
+  page,
+  capture,
+}) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/ai-chat?context=performance&periodKey=${MONTH}`);
+    await expect(page.getByRole('heading', { name: 'AI assistant' })).toBeVisible();
+    if (width < 1024) await page.getByRole('button', { name: 'Show conversation history' }).click();
+    const history = page.getByRole('complementary', { name: 'Conversation history' });
+    await expect(history.getByText('Policy question')).toBeVisible();
+    await expect(history.getByText('Reflection trends')).toBeVisible();
+    await history.getByRole('button', { name: /^Reflection trends/ }).click();
+    await expect(page.getByText('One teammate is pending.')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'AI conversation' })).toContainText(
+      '5% Reflections'
     );
-  }, role);
+    await capture(`unified-reflection-${width}`);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(
+      false
+    );
+  }
+});
 
-  await page.route('**/api/**', async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const path = url.pathname;
-
-    if (path === '/api/notifications') {
-      await route.fulfill({
-        json: {
-          data: [],
-          unreadCount: 0,
-          pagination: { page: 1, pageSize: 5, total: 0, totalPages: 0 },
-        },
-      });
-      return;
-    }
-
-    if (path === '/api/performance/evaluation-summaries') {
-      await route.fulfill({
-        json: { data: { summary: null, totalSubmissionsAnalyzed: 2, hasSourceData: true } },
-      });
-      return;
-    }
-
-    if (path === '/api/performance/insights/conversations') {
-      await route.fulfill({
-        json: { data: { conversations: state.conversations, total: state.conversations.length } },
-      });
-      return;
-    }
-
-    const itemMatch = path.match(/^\/api\/performance\/insights\/conversations\/([^/]+)$/);
-    if (itemMatch) {
-      const id = itemMatch[1] as string;
-      const conversation = state.conversations.find((entry) => entry.id === id);
-      if (request.method() === 'DELETE') {
-        if (state.deleteStatus !== 204) {
-          await route.fulfill({ status: state.deleteStatus, json: { error: 'Delete failed' } });
-          return;
-        }
-        state.conversations = state.conversations.filter((entry) => entry.id !== id);
-        await route.fulfill({ status: 204, body: '' });
-        return;
-      }
-      if (!conversation) {
-        await route.fulfill({ status: 404, json: { error: 'Conversation not found' } });
-        return;
-      }
-      if (request.method() === 'PATCH') {
-        const body = request.postDataJSON() as { title: string };
-        conversation.title = body.title.trim();
-        await route.fulfill({ json: { data: conversation } });
-        return;
-      }
-      await route.fulfill({
-        json: {
-          data: {
-            conversation,
-            messages: state.messages[id] ?? [],
-            currentSnapshotHash: 'current',
-            isStale: state.stale.has(id),
-          },
-        },
-      });
-      return;
-    }
-
-    if (path === '/api/performance/insights/chat') {
-      const body = request.postDataJSON() as Record<string, unknown>;
-      state.chatBodies.push(body);
-      if (state.chatStatus !== 200) {
-        await route.fulfill({
-          status: state.chatStatus,
-          json: {
-            error: 'Question limit reached. Try again later.',
-            details: { retryAfterSeconds: 3600 },
-          },
-        });
-        return;
-      }
-
-      const id = (body.conversationId as string | undefined) ?? 'conv-new';
-      const created = !body.conversationId;
-      if (created) {
-        state.conversations.unshift(conversationFixture(id, String(body.message)));
-      }
-      state.messages[id] = [
-        ...(state.messages[id] ?? []),
-        {
-          id: `${id}-q`,
-          role: 'user',
-          content: String(body.message),
-          status: 'complete',
-          contextSnapshotHash: null,
-          createdAt: '',
-        },
-        {
-          id: `${id}-a`,
-          role: 'assistant',
-          content: ANSWER,
-          status: 'complete',
-          contextSnapshotHash: 'current',
-          createdAt: '',
-        },
-      ];
-
-      await route.fulfill({
-        status: 200,
-        headers: { 'Content-Type': 'text/event-stream' },
-        body: sse([
-          { type: 'conversation', conversationId: id, title: String(body.message), created },
-          {
-            type: 'context',
-            periodKey: MONTH_KEY,
-            monthsIncluded: [MONTH_KEY],
-            submittedCount: 2,
-            pendingCount: 1,
-            truncated: false,
-            priorMode: 'P0',
-            dataChangedSinceLastAnswer: false,
-          },
-          { type: 'content', text: ANSWER.slice(0, 20) },
-          { type: 'content', text: ANSWER.slice(20) },
-          { type: 'done', messageId: `${id}-a`, usage: { inputTokens: 900, outputTokens: 30 } },
-        ]),
-      });
-      return;
-    }
-
-    await route.fulfill({ json: { data: [] } });
-  });
-}
-
-function trackErrors(page: Page) {
-  const consoleErrors: Array<string> = [];
-  const failedRequests: Array<string> = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text());
-  });
-  page.on('requestfailed', (request) => {
-    if (request.failure()?.errorText !== 'net::ERR_ABORTED') failedRequests.push(request.url());
-  });
-  return { consoleErrors, failedRequests };
-}
-
-function freshState(overrides: Partial<MockState> = {}): MockState {
-  return {
-    conversations: [],
-    messages: {},
-    stale: new Set(),
-    chatStatus: 200,
-    deleteStatus: 204,
-    chatBodies: [],
-    ...overrides,
-  };
-}
-
-async function openPanel(page: Page) {
-  await page.goto('/admin/performance/monthly-self-evaluations?tab=five-percent', {
-    waitUntil: 'domcontentloaded',
-  });
-  await expect(page.getByText('5% Reflection Review')).toBeVisible({ timeout: 90_000 });
-  const panel = page.getByRole('dialog', { name: 'Ask AI about 5% Reflections' });
-  // Retry the click until hydration has attached the handler and the lazy panel chunk loads.
-  await expect(async () => {
-    await page.getByRole('button', { name: 'Ask AI', exact: true }).click();
-    await expect(panel).toBeVisible({ timeout: 5_000 });
-  }).toPass({ timeout: 60_000 });
-  return panel;
-}
-
-for (const viewport of [
-  { name: 'desktop', width: 1440, height: 900, role: 'admin' as const },
-  { name: 'mobile', width: 390, height: 844, role: 'admin' as const },
-  { name: 'super-admin desktop', width: 1440, height: 900, role: 'super_admin' as const },
-]) {
-  test(`asks a starter question and saves the conversation (${viewport.name})`, async ({
-    page,
-  }, testInfo) => {
-    const errors = trackErrors(page);
-    const state = freshState();
-    await page.setViewportSize({ width: viewport.width, height: viewport.height });
-    await setupPage(page, state, viewport.role);
-
-    const panel = await openPanel(page);
-    await expect(panel.getByTestId('insight-window')).toContainText('+3 prior months');
-    await expect(panel.getByText('No saved conversations yet.').first()).toBeAttached();
-
-    await panel.getByRole('button', { name: "Who hasn't submitted this month?" }).click();
-
-    await expect(panel.getByTestId('insight-answer').last()).toContainText('Cat Reyes');
-    await expect(panel.getByText('Cat Reyes', { exact: true })).toBeVisible();
-    expect(state.chatBodies[0]).toMatchObject({
-      evaluationKind: 'five_percent',
-      periodKey: MONTH_KEY,
-      monthsBack: 3,
-      message: "Who hasn't submitted this month?",
+test('sends reflection follow-up to the unified route with its saved context', async ({ page }) => {
+  let body: Record<string, unknown> | null = null;
+  await page.route('**/api/ai/unified-chat', async (route) => {
+    body = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body:
+        [
+          'data: {"type":"unified_context","context":"performance"}',
+          `data: {"type":"conversation","conversationId":"${savedPerformance.id}","title":"Reflection trends","created":false}`,
+          'data: {"type":"content","text":"A teammate submitted today."}',
+          'data: {"type":"done"}',
+        ].join('\n\n') + '\n\n',
     });
+  });
+  await page.goto('/ai-chat');
+  await page.getByRole('button', { name: /^Reflection trends/ }).click();
+  await page.getByLabel('Ask the AI assistant').fill('Any update?');
+  await page.getByRole('button', { name: 'Send question' }).click();
+  await expect(page.getByText('A teammate submitted today.')).toBeVisible();
+  expect(body).toMatchObject({
+    context: 'performance',
+    conversationId: savedPerformance.id,
+    periodKey: MONTH,
+    monthsBack: 3,
+    message: 'Any update?',
+  });
+});
 
-    const shotName = viewport.name.replace(' ', '-');
-    await page.screenshot({ path: testInfo.outputPath(`insights-${shotName}-thread.png`) });
-    await page.evaluate(() => document.documentElement.classList.add('dark'));
-    await page.screenshot({ path: testInfo.outputPath(`insights-${shotName}-thread-dark.png`) });
-    await page.evaluate(() => document.documentElement.classList.remove('dark'));
+test('opens the unified page from the reflection review', async ({ page }) => {
+  await page.route('**/api/performance/**', (route) => route.fulfill({ json: { data: [] } }));
+  await page.goto('/admin/performance/monthly-self-evaluations?tab=five-percent');
+  await expect(page.getByText('5% Reflection Review')).toBeVisible({ timeout: 90_000 });
+  await page.getByRole('link', { name: 'Ask AI', exact: true }).click();
+  await expect(page).toHaveURL(/\/ai-chat\?context=performance&periodKey=/);
+  await expect(page.getByRole('heading', { name: 'AI assistant' })).toBeVisible();
+});
 
-    if (viewport.width < 1024) {
-      await panel.getByRole('button', { name: 'History' }).click();
+test('renames a reflection thread and restores it after a failed delete', async ({ page }) => {
+  let title = savedPerformance.title;
+  let shouldFailDelete = true;
+  await page.route('**/api/ai/unified-chat/conversations', (route) =>
+    route.fulfill({ json: { data: [savedKnowledge, { ...savedPerformance, title }] } })
+  );
+  await page.route(
+    `**/api/performance/insights/conversations/${savedPerformance.id}`,
+    async (route) => {
+      if (route.request().method() === 'PATCH') {
+        title = (route.request().postDataJSON() as { title: string }).title;
+        await route.fulfill({ json: { data: { ...savedPerformance, title } } });
+      } else if (shouldFailDelete) {
+        shouldFailDelete = false;
+        await route.fulfill({ status: 500, json: { error: 'Delete failed' } });
+      } else {
+        await route.fulfill({ status: 204, body: '' });
+      }
     }
-    await expect(
-      panel.getByRole('navigation', { name: 'Saved conversations' }).filter({ visible: true })
-    ).toContainText("Who hasn't submitted this month?");
-
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth + 1
-    );
-    expect(overflow).toBe(false);
-
-    await page.screenshot({ path: testInfo.outputPath(`insights-${shotName}-history.png`) });
-    expect(errors.consoleErrors).toEqual([]);
-    expect(errors.failedRequests).toEqual([]);
-  });
-}
-
-test('follow-up questions reuse the open conversation', async ({ page }) => {
-  const state = freshState({ conversations: [conversationFixture('conv-1', 'Pending teammates')] });
-  state.messages['conv-1'] = [
-    {
-      id: 'm1',
-      role: 'user',
-      content: 'Pending teammates',
-      status: 'complete',
-      contextSnapshotHash: null,
-      createdAt: '',
-    },
-    {
-      id: 'm2',
-      role: 'assistant',
-      content: 'Cat Reyes is pending.',
-      status: 'complete',
-      contextSnapshotHash: 'current',
-      createdAt: '',
-    },
-  ];
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await setupPage(page, state);
-
-  const panel = await openPanel(page);
-  await panel.getByRole('button', { name: 'Pending teammates', exact: true }).click();
-  await expect(panel.getByText('Cat Reyes is pending.')).toBeVisible();
-  await expect(panel.getByRole('combobox', { name: 'Earlier months to include' })).toHaveCount(0);
-
-  await panel.getByLabel('Ask a question about the reflections').fill('And who submitted?');
-  await panel.getByLabel('Ask a question about the reflections').press('Enter');
-
-  await expect(panel.getByTestId('insight-answer')).toHaveCount(2);
-  expect(state.chatBodies[0]).toMatchObject({
-    conversationId: 'conv-1',
-    message: 'And who submitted?',
-  });
-});
-
-test('renames optimistically and rolls back a failed delete', async ({ page }) => {
-  const errors = trackErrors(page);
-  const state = freshState({
-    conversations: [conversationFixture('conv-1', 'Family trends')],
-    deleteStatus: 500,
-  });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await setupPage(page, state);
-
-  const panel = await openPanel(page);
-  const list = panel
-    .getByRole('navigation', { name: 'Saved conversations' })
-    .filter({ visible: true });
-
-  await list.getByRole('button', { name: 'Actions for Family trends' }).click();
+  );
+  await page.goto('/ai-chat');
+  await page.getByRole('button', { name: 'Actions for Reflection trends' }).click();
   await page.getByRole('menuitem', { name: 'Rename' }).click();
-  const titleInput = panel.getByLabel('Conversation title');
-  await titleInput.fill('Family rank drops');
-  await titleInput.press('Enter');
-  await expect(list.getByRole('button', { name: 'Family rank drops', exact: true })).toBeVisible();
-  expect(state.conversations[0]?.title).toBe('Family rank drops');
-
-  let confirmMessage = '';
-  page.once('dialog', (dialog) => {
-    confirmMessage = dialog.message();
-    void dialog.accept();
-  });
-  await list.getByRole('button', { name: 'Actions for Family rank drops' }).click();
-  await page.getByRole('menuitem', { name: 'Delete' }).click();
-
-  await expect(page.getByText('Unable to delete')).toBeVisible();
-  expect(confirmMessage).toContain('permanently erased after 30 days');
-  await expect(list.getByRole('button', { name: 'Family rank drops', exact: true })).toBeVisible();
-
-  state.deleteStatus = 204;
+  await page.getByLabel('Conversation title').fill('Updated reflection trends');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Updated reflection trends')).toBeVisible();
+  expect(title).toBe('Updated reflection trends');
   page.once('dialog', (dialog) => void dialog.accept());
-  await list.getByRole('button', { name: 'Actions for Family rank drops' }).click();
+  await page.getByRole('button', { name: 'Actions for Updated reflection trends' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
-  await expect(list.getByText('No saved conversations yet.')).toBeVisible();
-
-  // The failed DELETE is an expected 500 for this scenario.
-  expect(errors.consoleErrors.filter((text) => !text.includes('500'))).toEqual([]);
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not delete' })).toBeVisible();
+  await expect(page.getByText('Updated reflection trends')).toBeVisible();
 });
 
-test('shows the limit toast and restores the question on 429', async ({ page }) => {
-  const state = freshState({ chatStatus: 429 });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await setupPage(page, state);
-
-  const panel = await openPanel(page);
-  const composer = panel.getByLabel('Ask a question about the reflections');
-  await composer.fill('Summarize the work headlines');
-  await panel.getByRole('button', { name: 'Send question' }).click();
-
-  await expect(page.getByText('Question limit reached')).toBeVisible();
-  await expect(page.getByText('You can ask again in about 60 minutes.')).toBeVisible();
-  await expect(composer).toHaveValue('Summarize the work headlines');
-});
-
-test('warns when reflections changed after the last answer', async ({ page }) => {
-  const state = freshState({
-    conversations: [conversationFixture('conv-1', 'Earlier analysis')],
-    stale: new Set(['conv-1']),
+test('reopens a mixed-source thread and continues it by thread ID', async ({ page, capture }) => {
+  const thread = {
+    id: '33333333-3333-4333-8333-333333333333',
+    context: 'unified',
+    title: 'Meeting follow-up',
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  };
+  let body: Record<string, unknown> | null = null;
+  await page.route('**/api/ai/unified-chat/conversations', (route) =>
+    route.fulfill({ json: { data: [thread, savedKnowledge] } })
+  );
+  await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          context: 'unified',
+          conversation: thread,
+          messages: [
+            {
+              id: 't1:question',
+              role: 'user',
+              content: 'What did the meeting decide?',
+              createdAt: '2026-12-03T00:00:00.000Z',
+            },
+            {
+              id: 't1:answer',
+              role: 'assistant',
+              context: 'combined',
+              content: 'Policy answer [1]',
+              redacted: true,
+              citations: [
+                { id: 1, sourceName: 'Leave policy', exactQuote: 'Ten days', context: 'knowledge' },
+              ],
+              createdAt: '2026-12-03T00:00:01.000Z',
+            },
+          ],
+        },
+      },
+    })
+  );
+  await page.route('**/api/ai/unified-chat', async (route) => {
+    body = route.request().postDataJSON() as Record<string, unknown>;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body:
+        [
+          'data: {"type":"unified_context","context":"knowledge"}',
+          `data: {"type":"unified_conversation","id":"${thread.id}","context":"unified"}`,
+          'data: {"type":"content","text":"Follow-up answer."}',
+          `data: {"type":"done","threadId":"${thread.id}","conversationId":"${thread.id}","context":"unified"}`,
+        ].join('\n\n') + '\n\n',
+    });
   });
-  state.messages['conv-1'] = [
-    {
-      id: 'm1',
-      role: 'user',
-      content: 'Earlier analysis',
-      status: 'complete',
-      contextSnapshotHash: null,
-      createdAt: '',
-    },
-    {
-      id: 'm2',
-      role: 'assistant',
-      content: 'Partial answer',
-      status: 'aborted',
-      contextSnapshotHash: 'old',
-      createdAt: '',
-    },
-  ];
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await setupPage(page, state);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/ai-chat');
+    if (width < 1024) await page.getByRole('button', { name: 'Show conversation history' }).click();
+    const history = page.getByRole('complementary', { name: 'Conversation history' });
+    await expect(history.getByText('Meeting follow-up', { exact: true })).toBeVisible();
+    await history.getByRole('button', { name: /^Meeting follow-up/ }).click();
+    const conversation = page.getByRole('region', { name: 'AI conversation' });
+    await expect(conversation.getByText('Policy answer [1]')).toBeVisible();
+    await expect(conversation.getByText('Source access changed')).toBeVisible();
+    await expect(conversation.getByText('Multiple sources')).toBeVisible();
+    await capture(`unified-thread-${width}`);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(
+      false
+    );
+  }
+  await page.getByLabel('Ask the AI assistant').fill('And after that?');
+  await page.getByRole('button', { name: 'Send question' }).click();
+  await expect(page.getByText('Follow-up answer.')).toBeVisible();
+  expect(body).toMatchObject({ message: 'And after that?', context: 'auto', threadId: thread.id });
+  expect(body).not.toHaveProperty('conversationId');
+});
 
-  const panel = await openPanel(page);
-  await panel.getByRole('button', { name: 'Earlier analysis', exact: true }).click();
-
-  await expect(
-    panel.getByText('Reflections changed since the last answer.', { exact: false })
-  ).toBeVisible();
-  await expect(panel.getByText('Stopped')).toBeVisible();
+test('keeps a failed question available for retry', async ({ page }) => {
+  await page.route('**/api/ai/unified-chat', (route) =>
+    route.fulfill({ status: 429, json: { error: 'Question limit reached' } })
+  );
+  await page.goto(`/ai-chat?context=performance&periodKey=${MONTH}`);
+  const composer = page.getByLabel('Ask the AI assistant');
+  await composer.fill('Summarize this month');
+  await page.getByRole('button', { name: 'Send question' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Question limit reached' })).toBeVisible();
+  await expect(composer).toHaveValue('Summarize this month');
 });

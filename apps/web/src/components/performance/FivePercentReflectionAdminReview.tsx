@@ -1,6 +1,8 @@
 'use client';
 
 import { FilterDateInput, FilterSearchInput, FilterSelect } from '@/components/data-display/FilterControls';
+import { useAuth } from '@/contexts/AuthContext';
+import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
 import { getErrorMessage } from '@/lib/api-error';
 import { downloadFromApi } from '@/lib/download';
 import {
@@ -36,7 +38,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useEvaluationSummary } from './useEvaluationSummary';
 import { Download, MessagesSquare, Sparkles } from 'lucide-react';
-import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import {
   type FivePercentReflectionAdminListEntry,
   type FivePercentReflectionDetailField,
@@ -44,11 +46,6 @@ import {
   fivePercentReflectionDetailSections,
   getFivePercentAverageRank,
 } from './fivePercentReflectionDetailConfig';
-
-const ReflectionInsightsPanel = dynamic(
-  () => import('./insights/ReflectionInsightsPanel').then((module) => module.ReflectionInsightsPanel),
-  { ssr: false }
-);
 
 type AdminListResponse = {
   data?: FivePercentReflectionAdminListEntry[];
@@ -159,6 +156,8 @@ function CommitmentProgressBadge({ record }: { record: FivePercentReflectionReco
 }
 
 export function FivePercentReflectionAdminReview() {
+  const { user } = useAuth();
+  const chatSuperAdminOnly = useAIChatSuperAdminOnly();
   const { addToast } = useToast();
   const [monthKey, setMonthKey] = useState(getCurrentMonthKey());
   const [departmentRole, setDepartmentRole] = useState('all');
@@ -166,9 +165,6 @@ export function FivePercentReflectionAdminReview() {
   const [records, setRecords] = useState<FivePercentReflectionAdminListEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [insightsOpen, setInsightsOpen] = useState(false);
-  // Load the panel chunk on first open, then keep it mounted to preserve its state.
-  const [hasOpenedInsights, setHasOpenedInsights] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -334,16 +330,14 @@ export function FivePercentReflectionAdminReview() {
                 {summaryState.isGenerating ? 'Regenerating...' : 'Regenerate Summary'}
               </Button>
             ) : null}
-            <Button
-              variant="outline"
-              onClick={() => {
-                setHasOpenedInsights(true);
-                setInsightsOpen(true);
-              }}
-            >
-              <MessagesSquare className="h-4 w-4" />
-              Ask AI
-            </Button>
+            {(!chatSuperAdminOnly || user?.role === 'super_admin') && (
+              <Button asChild variant="outline">
+                <Link href={`/ai-chat?context=performance&periodKey=${encodeURIComponent(monthKey)}`}>
+                  <MessagesSquare className="h-4 w-4" />
+                  Ask AI
+                </Link>
+              </Button>
+            )}
             <FivePercentSummaryEmailButton
               monthKey={monthKey}
               monthLabel={formatMonthKey(monthKey)}
@@ -532,13 +526,6 @@ export function FivePercentReflectionAdminReview() {
           </CardContent>
         </Card>
       </div>
-      {hasOpenedInsights ? (
-        <ReflectionInsightsPanel
-          open={insightsOpen}
-          onOpenChange={setInsightsOpen}
-          monthKey={monthKey}
-        />
-      ) : null}
     </div>
   );
 }
