@@ -1,6 +1,8 @@
 import {
   type CommitmentReport,
+  type CommitmentReportPerson,
   formatCommitmentMonth,
+  formatDueDate,
 } from '@/lib/performance/five-percent-commitments';
 import PDFDocument from 'pdfkit';
 
@@ -9,7 +11,7 @@ const PAGE_WIDTH = 595.28;
 const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2;
 const FOOTER_TEXT = 'Control Hub | Confidential';
 const FOOTER_SPACE = 20;
-const STATUS_COLUMN_WIDTH = 78;
+const STATUS_COLUMN_WIDTH = 86;
 
 const COLORS = {
   ink: '#193154',
@@ -19,7 +21,29 @@ const COLORS = {
   panel: '#F5F8FC',
   done: '#047857',
   open: '#B45309',
+  overdue: '#BE123C',
 } as const;
+
+function describeStatus(commitment: CommitmentReportPerson['commitments'][number]): {
+  text: string;
+  color: string;
+} {
+  switch (commitment.status) {
+    case 'done':
+      return { text: `DONE ${formatManilaDate(commitment.completedAt ?? '')}`, color: COLORS.done };
+    case 'done_late':
+      return {
+        text: `LATE ${formatManilaDate(commitment.completedAt ?? '')}`,
+        color: COLORS.done,
+      };
+    case 'not_done':
+      return { text: 'NOT DONE', color: COLORS.muted };
+    case 'overdue':
+      return { text: 'OVERDUE', color: COLORS.overdue };
+    default:
+      return { text: 'OPEN', color: COLORS.open };
+  }
+}
 
 function percent(done: number, total: number): string {
   return total === 0 ? '0%' : `${Math.round((done / total) * 100)}%`;
@@ -67,8 +91,8 @@ function drawStats(doc: PDFKit.PDFDocument, report: CommitmentReport): void {
       value: `${report.commitmentsDone} / ${report.commitmentsTotal}`,
       hint: percent(report.commitmentsDone, report.commitmentsTotal),
     },
-    { label: 'All 3 done', value: String(report.allDoneCount), hint: 'people' },
-    { label: 'None done yet', value: String(report.noneDoneCount), hint: 'people' },
+    { label: 'Overdue', value: String(report.overdueCount), hint: 'no reason yet' },
+    { label: 'Not done', value: String(report.notDoneCount), hint: 'reason given' },
   ];
   const gap = 8;
   const boxWidth = (CONTENT_WIDTH - gap * (stats.length - 1)) / stats.length;
@@ -197,16 +221,15 @@ function drawPeople(doc: PDFKit.PDFDocument, report: CommitmentReport): void {
       ensureSpace(doc, Math.min(bodyHeight, 120) + 8);
       const rowY = doc.y;
 
+      const statusLabel = describeStatus(commitment);
       doc
         .font('Helvetica-Bold')
         .fontSize(8)
-        .fillColor(commitment.completedAt ? COLORS.done : COLORS.open)
-        .text(
-          commitment.completedAt ? `DONE ${formatManilaDate(commitment.completedAt)}` : 'OPEN',
-          MARGIN,
-          rowY + 1,
-          { width: STATUS_COLUMN_WIDTH - 8, lineBreak: false }
-        );
+        .fillColor(statusLabel.color)
+        .text(statusLabel.text, MARGIN, rowY + 1, {
+          width: STATUS_COLUMN_WIDTH - 8,
+          lineBreak: false,
+        });
       doc
         .font('Helvetica')
         .fontSize(9.5)
@@ -282,7 +305,7 @@ export async function renderCommitmentReportPdf(
       .fontSize(9)
       .fillColor(COLORS.muted)
       .text(
-        `Progress on the Work, Family, and Personal commitments set in the ${monthLabel} 5% Reflection. Generated ${formatManilaDate(generatedAt.toISOString(), true)}.`,
+        `Progress on the Work, Family, and Personal commitments set in the ${monthLabel} 5% Reflection, due ${formatDueDate(report.dueDate)}. Reasons for unfinished commitments are kept in Control Hub. Generated ${formatManilaDate(generatedAt.toISOString(), true)}.`,
         { width: CONTENT_WIDTH }
       );
     doc.moveDown(1);

@@ -332,33 +332,39 @@ Each reflection's `work_action`, `family_action`, and `personal_action` are the 
 
 #### GET /api/performance/five-percent-reflections/commitments
 
-Returns the caller's latest reflection (highest `month_key`), or `{ "data": null }` when they have none.
+Returns the caller's commitments from the last 12 months of reflections (from the tracking start onward), newest first. The client splits them into current commitments (the latest reflection, plus anything open or overdue) and the "Past commitments" archive.
 
 ```json
 {
   "data": {
-    "reflectionId": "uuid",
-    "monthKey": "2026-11",
-    "commitments": [
-      { "area": "work", "label": "Work", "action": "Ship the checklist", "completedAt": "2026-12-03T01:00:00.000Z" },
-      { "area": "family", "label": "Family", "action": "Sunday dinner", "completedAt": null },
-      { "area": "personal", "label": "Personal", "action": "Run 3x a week", "completedAt": null }
+    "latestMonthKey": "2026-12",
+    "trackingStartMonth": "2026-11",
+    "items": [
+      { "reflectionId": "uuid", "monthKey": "2026-12", "dueDate": "2027-01-31", "area": "work", "label": "Work", "action": "Ship the checklist", "completedAt": null, "archivedAt": null, "reason": null }
     ]
   }
 }
 ```
-
 #### PATCH /api/performance/five-percent-reflections/commitments
 
-Body: `{ "reflectionId": "uuid", "area": "work" | "family" | "personal", "completed": boolean }`. Uses the RLS-scoped client and filters by `user_id = caller`, so only the owner can change their commitments: any other reflection, including for admins, returns `404 Reflection not found`. Repeating the current state is a no-op that keeps the original completion time. Responds with the same shape as `GET`. Audited as `complete_five_percent_commitment` / `reopen_five_percent_commitment` (area and month only).
+Body is one of:
+
+- `{ "reflectionId", "area", "completed": boolean }` ticks a commitment done or open. Ticking done after the deadline is allowed (shown as "done late") and clears any archive fields.
+- `{ "reflectionId", "area", "action": "archive", "reason" }` archives a commitment that is past due and not done (`409` otherwise). The reason is trimmed and must be 10–500 characters.
+- `{ "reflectionId", "area", "action": "update_reason", "reason" }` edits the reason of an archived commitment (`409` if it is not archived).
+- `{ "reflectionId", "area", "action": "restore" }` clears the archive fields.
+
+Uses the RLS-scoped client and filters by `user_id = caller`, so only the owner can change their commitments: any other reflection, including for admins, returns `404 Reflection not found`. Repeating the current tick state is a no-op that keeps the original completion time. Responds with `{ "data": { "items": [...] } }` for that reflection. Audited as `complete_`, `reopen_`, `archive_`, `restore_five_percent_commitment`, or `update_five_percent_commitment_reason`, with the area and month only. The reason text is never audited.
+
+**Deadlines and status (migration `20261204000001`):** a commitment is due on the last day of the month after the reflection month and becomes overdue at midnight Manila after that. Status is `done`, `done_late`, `not_done` (archived with a reason, stored in `<area>_action_archived_at` and `<area>_action_missed_reason`), `overdue`, or `open`. Reflections before `2026-11` (tick boxes launched on 2026-12-03) never become overdue. Real-stack tests lower that start month with the server-only `FIVE_PERCENT_COMMITMENT_TRACKING_START_MONTH` variable.
 
 #### GET /api/performance/five-percent-reflections/commitments/report?monthKey=YYYY-MM
 
-Admin and super_admin only (`403` otherwise). Uses the shared `exports` rate limit. Returns `application/pdf` (`5-percent-commitments-YYYY-MM.pdf`) with totals, a per-department completion table, each person's three commitments marked `DONE <date>` or `OPEN`, and who in the current audience has not submitted. Audited as `export_five_percent_commitment_report` on the exporting admin's user row.
+Admin and super_admin only (`403` otherwise). Uses the shared `exports` rate limit. Returns `application/pdf` (`5-percent-commitments-YYYY-MM.pdf`) with totals (done, overdue, not done), a per-department completion table, each person's three commitments marked `DONE`, `LATE`, `OVERDUE`, `NOT DONE`, or `OPEN` (reasons are not included), and who in the current audience has not submitted. Audited as `export_five_percent_commitment_report` on the exporting admin's user row.
 
 #### Reminders
 
-The Inngest function `performance-five-percent-commitment-reminders` (`apps/web/src/lib/inngest/functions/remind-five-percent-commitments.ts`) runs Monday and Thursday at 09:00 Asia/Manila. It reminds each active audience member whose latest reflection is from this month or last month and still has an open commitment. The reminder is a `reminder` notification linking to `/performance/self-evaluation?tab=five-percent&focus=commitments`, and it also goes by email or Telegram when the person enabled those channels. A per-day dedupe key prevents retries from sending duplicates.
+The Inngest function `performance-five-percent-commitment-reminders` (`apps/web/src/lib/inngest/functions/remind-five-percent-commitments.ts`) runs Monday and Thursday at 09:00 Asia/Manila. It reminds each active audience member who has an open commitment, or an overdue one with no reason yet. Once something is overdue, the message asks them to mark it done or add a reason. The reminder is a `reminder` notification linking to `/performance/self-evaluation?tab=five-percent&focus=commitments`, and it also goes by email or Telegram when the person enabled those channels. A per-day dedupe key prevents retries from sending duplicates.
 
 ---
 

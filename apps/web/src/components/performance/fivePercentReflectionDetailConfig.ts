@@ -26,6 +26,12 @@ export type FivePercentReflectionRecord = {
   work_action_completed_at?: string | null;
   family_action_completed_at?: string | null;
   personal_action_completed_at?: string | null;
+  work_action_archived_at?: string | null;
+  family_action_archived_at?: string | null;
+  personal_action_archived_at?: string | null;
+  work_action_missed_reason?: string | null;
+  family_action_missed_reason?: string | null;
+  personal_action_missed_reason?: string | null;
 };
 
 export type FivePercentReflectionAdminListEntry = {
@@ -50,7 +56,8 @@ export type FivePercentReflectionDetailField = {
   preserveWhitespace?: boolean;
   emphasizeValue?: boolean;
   /** For commitment (action) fields: when the employee ticked it off, or null while open. */
-  completedAt?: (record: FivePercentReflectionRecord) => string | null;
+  /** Marks the field as that area's commitment (action), so its status can be shown. */
+  commitmentArea?: 'work' | 'family' | 'personal';
 };
 
 export type FivePercentReflectionDetailSection = {
@@ -93,7 +100,7 @@ export const fivePercentReflectionDetailSections: FivePercentReflectionDetailSec
       {
         label: 'Action (Work)',
         value: (record) => record.work_action,
-        completedAt: (record) => record.work_action_completed_at ?? null,
+        commitmentArea: 'work',
         fullWidth: true,
         preserveWhitespace: true,
       },
@@ -127,7 +134,7 @@ export const fivePercentReflectionDetailSections: FivePercentReflectionDetailSec
       {
         label: 'Action (Family)',
         value: (record) => record.family_action,
-        completedAt: (record) => record.family_action_completed_at ?? null,
+        commitmentArea: 'family',
         fullWidth: true,
         preserveWhitespace: true,
       },
@@ -162,7 +169,7 @@ export const fivePercentReflectionDetailSections: FivePercentReflectionDetailSec
       {
         label: 'Action (Personal)',
         value: (record) => record.personal_action,
-        completedAt: (record) => record.personal_action_completed_at ?? null,
+        commitmentArea: 'personal',
         fullWidth: true,
         preserveWhitespace: true,
       },

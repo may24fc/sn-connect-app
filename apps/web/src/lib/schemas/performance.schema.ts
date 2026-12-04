@@ -430,11 +430,30 @@ export const submitFivePercentReflectionDraftSchema =
 
 export const fivePercentCommitmentAreaSchema = z.enum(['work', 'family', 'personal']);
 
-export const updateFivePercentCommitmentSchema = z.object({
+const commitmentTargetShape = {
   reflectionId: z.string().uuid(),
   area: fivePercentCommitmentAreaSchema,
-  completed: z.boolean(),
-});
+};
+const missedReasonSchema = z
+  .string()
+  .trim()
+  .min(10, 'Add a short reason (at least 10 characters).')
+  .max(500, 'Keep the reason under 500 characters.');
+
+export const updateFivePercentCommitmentSchema = z.union([
+  z.object({ ...commitmentTargetShape, completed: z.boolean() }),
+  z.discriminatedUnion('action', [
+    z.object({ ...commitmentTargetShape, action: z.literal('archive'), reason: missedReasonSchema }),
+    z.object({
+      ...commitmentTargetShape,
+      action: z.literal('update_reason'),
+      reason: missedReasonSchema,
+    }),
+    z.object({ ...commitmentTargetShape, action: z.literal('restore') }),
+  ]),
+]);
+
+export const fivePercentMissedReasonSchema = missedReasonSchema;
 
 export const fivePercentCommitmentReportQuerySchema = z.object({
   monthKey: monthKeySchema,

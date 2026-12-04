@@ -3406,7 +3406,9 @@ export type Database = {
           employee_id: string | null
           exploration_topics: string
           family_action: string
+          family_action_archived_at: string | null
           family_action_completed_at: string | null
+          family_action_missed_reason: string | null
           family_feelings: string
           family_headline: string
           family_rank: number
@@ -3415,7 +3417,9 @@ export type Database = {
           id: string
           month_key: string
           personal_action: string
+          personal_action_archived_at: string | null
           personal_action_completed_at: string | null
+          personal_action_missed_reason: string | null
           personal_feelings: string
           personal_headline: string
           personal_rank: number
@@ -3424,7 +3428,9 @@ export type Database = {
           updated_at: string
           user_id: string
           work_action: string
+          work_action_archived_at: string | null
           work_action_completed_at: string | null
+          work_action_missed_reason: string | null
           work_feelings: string
           work_headline: string
           work_rank: number
@@ -3439,7 +3445,9 @@ export type Database = {
           employee_id?: string | null
           exploration_topics: string
           family_action: string
+          family_action_archived_at?: string | null
           family_action_completed_at?: string | null
+          family_action_missed_reason?: string | null
           family_feelings: string
           family_headline: string
           family_rank: number
@@ -3448,7 +3456,9 @@ export type Database = {
           id?: string
           month_key: string
           personal_action: string
+          personal_action_archived_at?: string | null
           personal_action_completed_at?: string | null
+          personal_action_missed_reason?: string | null
           personal_feelings: string
           personal_headline: string
           personal_rank: number
@@ -3457,7 +3467,9 @@ export type Database = {
           updated_at?: string
           user_id: string
           work_action: string
+          work_action_archived_at?: string | null
           work_action_completed_at?: string | null
+          work_action_missed_reason?: string | null
           work_feelings: string
           work_headline: string
           work_rank: number
@@ -3472,7 +3484,9 @@ export type Database = {
           employee_id?: string | null
           exploration_topics?: string
           family_action?: string
+          family_action_archived_at?: string | null
           family_action_completed_at?: string | null
+          family_action_missed_reason?: string | null
           family_feelings?: string
           family_headline?: string
           family_rank?: number
@@ -3481,7 +3495,9 @@ export type Database = {
           id?: string
           month_key?: string
           personal_action?: string
+          personal_action_archived_at?: string | null
           personal_action_completed_at?: string | null
+          personal_action_missed_reason?: string | null
           personal_feelings?: string
           personal_headline?: string
           personal_rank?: number
@@ -3490,7 +3506,9 @@ export type Database = {
           updated_at?: string
           user_id?: string
           work_action?: string
+          work_action_archived_at?: string | null
           work_action_completed_at?: string | null
+          work_action_missed_reason?: string | null
           work_feelings?: string
           work_headline?: string
           work_rank?: number

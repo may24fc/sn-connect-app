@@ -10,6 +10,7 @@ import {
   COMMITMENT_COLUMNS,
   type CommitmentReportReflection,
   buildCommitmentReport,
+  getCommitmentTrackingStartMonth,
 } from '@/lib/performance/five-percent-commitments';
 import { fivePercentCommitmentReportQuerySchema } from '@/lib/schemas/performance.schema';
 import { NextResponse } from 'next/server';
@@ -49,7 +50,13 @@ export const GET = withRoute(
     }
 
     const reflections = (data ?? []) as Array<CommitmentReportReflection>;
-    const report = buildCommitmentReport(query.monthKey, reflections, audience);
+    const report = buildCommitmentReport(
+      query.monthKey,
+      reflections,
+      audience,
+      new Date(),
+      getCommitmentTrackingStartMonth()
+    );
     const pdf = await renderCommitmentReportPdf(report);
 
     // The report spans many reflections, so the audit row is keyed to the exporting admin.

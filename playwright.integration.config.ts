@@ -45,6 +45,8 @@ export default defineConfig<E2EOptions>({
       PLAYWRIGHT_WEB_PORT: String(webPort),
       PLAYWRIGHT_MOCK_AUTH: 'false',
       NEXT_DIST_DIR: '.next-playwright-integration',
+      // Lets specs seed overdue 5% Reflection commitments from past months.
+      FIVE_PERCENT_COMMITMENT_TRACKING_START_MONTH: '2000-01',
     },
   },
 });

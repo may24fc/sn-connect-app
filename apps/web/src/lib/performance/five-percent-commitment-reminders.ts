@@ -5,9 +5,8 @@ import {
   COMMITMENT_COLUMNS,
   type CommitmentReminderTarget,
   type ReminderCandidate,
-  formatCommitmentMonth,
+  getCommitmentTrackingStartMonth,
   getManilaDateParts,
-  previousMonthKey,
   selectCommitmentReminderTargets,
 } from '@/lib/performance/five-percent-commitments';
 import type { createSupabaseAdminClient } from '@/lib/supabase/server';
@@ -21,14 +20,14 @@ export async function loadCommitmentReminderTargets(
   supabaseAdmin: SupabaseAdmin,
   now: Date
 ): Promise<Array<CommitmentReminderTarget>> {
-  const oldestMonthKey = previousMonthKey(getManilaDateParts(now).monthKey);
+  const trackingStartMonth = getCommitmentTrackingStartMonth();
 
   const [{ data, error }, audience] = await Promise.all([
     supabaseAdmin
       .from('five_percent_reflections')
       .select(COMMITMENT_COLUMNS)
       .is('deleted_at', null)
-      .gte('month_key', oldestMonthKey)
+      .gte('month_key', trackingStartMonth)
       .returns<Array<ReminderCandidate>>(),
     listPerformanceAudience(supabaseAdmin),
   ]);
@@ -40,19 +39,23 @@ export async function loadCommitmentReminderTargets(
   return selectCommitmentReminderTargets(
     data ?? [],
     new Set(audience.map((member) => member.userId)),
-    now
+    now,
+    trackingStartMonth
   );
 }
 
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
 export function buildCommitmentReminderMessage(
-  target: Pick<CommitmentReminderTarget, 'monthKey' | 'openCount'>
+  target: Pick<CommitmentReminderTarget, 'openCount' | 'overdueCount'>
 ): string {
-  const reflection = `your ${formatCommitmentMonth(target.monthKey)} 5% Reflection`;
-  if (target.openCount >= 3) {
-    return `None of the 3 commitments from ${reflection} are ticked off yet. Revisit your goals and take one small step today.`;
+  if (target.overdueCount > 0) {
+    const overdue = `${plural(target.overdueCount, 'commitment')} from your 5% Reflection ${target.overdueCount === 1 ? 'is' : 'are'} past due`;
+    return `${overdue}. Mark ${target.overdueCount === 1 ? 'it' : 'them'} done, or add a short reason why ${target.overdueCount === 1 ? 'it' : 'they'} didn't happen.`;
   }
-  const noun = target.openCount === 1 ? 'commitment' : 'commitments';
-  return `You still have ${target.openCount} open ${noun} from ${reflection}. Revisit your goals and tick off anything you have finished.`;
+  return `You still have ${plural(target.openCount, 'open commitment')} from your 5% Reflection. Revisit your goals and tick off anything you have finished.`;
 }
 
 /**
@@ -67,19 +70,22 @@ export async function sendCommitmentReminders(
   const groups = new Map<string, { target: CommitmentReminderTarget; userIds: Array<string> }>();
 
   for (const target of targets) {
-    const key = `${target.monthKey}:${target.openCount}`;
-    const group = groups.get(key) ?? { target, userIds: [] };
+    const message = buildCommitmentReminderMessage(target);
+    const group = groups.get(message) ?? { target, userIds: [] };
     group.userIds.push(target.userId);
-    groups.set(key, group);
+    groups.set(message, group);
   }
 
-  for (const { target, userIds } of groups.values()) {
+  for (const [message, { target, userIds }] of groups) {
     await createNotificationsForUsers(userIds, {
       type: 'reminder',
-      title: 'Check in on your 5% Reflection commitments',
-      message: buildCommitmentReminderMessage(target),
+      title:
+        target.overdueCount > 0
+          ? 'Some 5% Reflection commitments are past due'
+          : 'Check in on your 5% Reflection commitments',
+      message,
       link: COMMITMENTS_PAGE_LINK,
-      metadata: { kind: 'five_percent_commitments', monthKey: target.monthKey },
+      metadata: { kind: 'five_percent_commitments' },
       dedupeKey: `five-percent-commitment-reminder:${dateKey}`,
       dedupeWindowHours: REMINDER_DEDUPE_WINDOW_HOURS,
     });

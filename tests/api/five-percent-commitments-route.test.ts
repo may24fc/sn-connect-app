@@ -108,12 +108,16 @@ describe('PATCH /api/performance/five-percent-reflections/commitments', () => {
 
     expect(response.status).toBe(200);
     const [update] = calledWith(server.calls, 'update');
-    expect(Object.keys(update?.[0] as object)).toEqual(['work_action_completed_at']);
+    expect(Object.keys(update?.[0] as object)).toEqual([
+      'work_action_completed_at',
+      'work_action_archived_at',
+      'work_action_missed_reason',
+    ]);
     expect(calledWith(server.calls, 'eq')).toContainEqual(['user_id', 'user-1']);
     const payload = (await response.json()) as {
-      data: { commitments: Array<{ area: string; completedAt: string | null }> };
+      data: { items: Array<{ area: string; completedAt: string | null }> };
     };
-    expect(payload.data.commitments.find((c) => c.area === 'work')?.completedAt).toBe(
+    expect(payload.data.items.find((c) => c.area === 'work')?.completedAt).toBe(
       '2026-12-03T01:00:00.000Z'
     );
     expect(mocks.logActivity).toHaveBeenCalledWith(
@@ -162,6 +166,90 @@ describe('PATCH /api/performance/five-percent-reflections/commitments', () => {
     expect(
       (await patch({ reflectionId: REFLECTION_ID, area: 'work', completed: true })).status
     ).toBe(401);
+  });
+
+  const REASON = 'Ran out of time after the product launch.';
+
+  it('archives only commitments that are past due, with a validated reason', async () => {
+    // Not past due yet: the deadline of a reflection two months ahead has not passed.
+    const nextMonth = new Date();
+    nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+    const future = { ...row, month_key: nextMonth.toISOString().slice(0, 7) };
+    const notDue = fakeSupabase([roleResult('employee'), { data: future, error: null }]);
+    mocks.server = notDue.client;
+    const tooEarly = await patch({
+      reflectionId: REFLECTION_ID,
+      area: 'work',
+      action: 'archive',
+      reason: REASON,
+    });
+    expect(tooEarly.status).toBe(409);
+    expect(calledWith(notDue.calls, 'update')).toEqual([]);
+
+    mocks.server = fakeSupabase([roleResult('employee')]).client;
+    const tooShort = await patch({
+      reflectionId: REFLECTION_ID,
+      area: 'work',
+      action: 'archive',
+      reason: 'busy',
+    });
+    expect(tooShort.status).toBe(400);
+
+    vi.stubEnv('FIVE_PERCENT_COMMITMENT_TRACKING_START_MONTH', '2000-01');
+    const pastDue = { ...row, month_key: '2025-01' };
+    const overdue = fakeSupabase([
+      roleResult('employee'),
+      { data: pastDue, error: null },
+      {
+        data: { ...pastDue, work_action_archived_at: 'now', work_action_missed_reason: REASON },
+        error: null,
+      },
+    ]);
+    mocks.server = overdue.client;
+    const archived = await patch({
+      reflectionId: REFLECTION_ID,
+      area: 'work',
+      action: 'archive',
+      reason: `  ${REASON} `,
+    });
+    vi.unstubAllEnvs();
+
+    expect(archived.status).toBe(200);
+    const [update] = calledWith(overdue.calls, 'update');
+    expect(update?.[0]).toMatchObject({ work_action_missed_reason: REASON });
+    expect(mocks.logActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: 'archive_five_percent_commitment',
+        metadata: { area: 'work', monthKey: '2025-01' },
+      })
+    );
+  });
+
+  it('restores an archived commitment by clearing the archive fields', async () => {
+    const archivedRow = {
+      ...row,
+      month_key: '2025-01',
+      family_action_archived_at: '2025-03-01T00:00:00Z',
+      family_action_missed_reason: REASON,
+    };
+    const server = fakeSupabase([
+      roleResult('employee'),
+      { data: archivedRow, error: null },
+      { data: row, error: null },
+    ]);
+    mocks.server = server.client;
+
+    const response = await patch({
+      reflectionId: REFLECTION_ID,
+      area: 'family',
+      action: 'restore',
+    });
+
+    expect(response.status).toBe(200);
+    expect(calledWith(server.calls, 'update')).toEqual([
+      [{ family_action_archived_at: null, family_action_missed_reason: null }],
+    ]);
   });
 });
 

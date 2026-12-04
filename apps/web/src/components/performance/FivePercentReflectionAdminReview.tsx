@@ -3,7 +3,13 @@
 import { FilterDateInput, FilterSearchInput, FilterSelect } from '@/components/data-display/FilterControls';
 import { getErrorMessage } from '@/lib/api-error';
 import { downloadFromApi } from '@/lib/download';
-import { countCompletedCommitments } from '@/lib/performance/five-percent-commitments';
+import {
+  type Commitment,
+  commitmentDueDate,
+  formatDueDate,
+  getCommitmentStatus,
+  toCommitments,
+} from '@/lib/performance/five-percent-commitments';
 import { monthlySelfEvaluationDepartmentRoleOptions } from '@/lib/schemas/performance.schema';
 import { EvaluationSummaryView } from './EvaluationSummaryView';
 import { FivePercentSummaryEmailButton } from './FivePercentSummaryEmailButton';
@@ -97,34 +103,58 @@ function renderDetailField(
       ? 'mt-1 whitespace-pre-wrap text-sm text-muted-foreground'
       : 'mt-1 text-sm text-muted-foreground';
 
+  const commitment = field.commitmentArea
+    ? toCommitments(record).find((item) => item.area === field.commitmentArea)
+    : undefined;
+
   return (
     <div key={field.label} className={field.fullWidth ? 'md:col-span-2' : undefined}>
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-sm font-medium text-foreground">{field.label}</p>
-        {field.completedAt ? <CommitmentStatusBadge completedAt={field.completedAt(record)} /> : null}
+        {commitment ? <CommitmentStatusBadge monthKey={record.month_key} commitment={commitment} /> : null}
       </div>
       <p className={valueClassName}>{value}</p>
+      {commitment?.archivedAt && commitment.reason ? (
+        <p className="mt-2 whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-sm">
+          <span className="font-medium">Reason not done: </span>
+          {commitment.reason}
+        </p>
+      ) : null}
     </div>
   );
 }
 
-function CommitmentStatusBadge({ completedAt }: { completedAt: string | null }) {
-  return completedAt ? (
-    <Badge variant="success">
-      Done{' '}
-      {new Date(completedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-    </Badge>
-  ) : (
-    <Badge variant="secondary">Open</Badge>
-  );
+function shortDate(value: string): string {
+  return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function CommitmentStatusBadge({ monthKey, commitment }: { monthKey: string; commitment: Commitment }) {
+  const status = getCommitmentStatus(monthKey, commitment, new Date());
+  if (status === 'done') return <Badge variant="success">Done {shortDate(commitment.completedAt ?? '')}</Badge>;
+  if (status === 'done_late') {
+    return <Badge variant="warning">Done late {shortDate(commitment.completedAt ?? '')}</Badge>;
+  }
+  if (status === 'not_done') return <Badge variant="secondary">Not done</Badge>;
+  if (status === 'overdue') return <Badge variant="error">Overdue</Badge>;
+  return <Badge variant="secondary">Open · due {formatDueDate(commitmentDueDate(monthKey))}</Badge>;
 }
 
 function CommitmentProgressBadge({ record }: { record: FivePercentReflectionRecord }) {
-  const { done, total } = countCompletedCommitments(record);
+  const now = new Date();
+  const statuses = toCommitments(record).map((commitment) =>
+    getCommitmentStatus(record.month_key, commitment, now)
+  );
+  const done = statuses.filter((status) => status === 'done' || status === 'done_late').length;
+  const overdue = statuses.filter((status) => status === 'overdue').length;
+  const notDone = statuses.filter((status) => status === 'not_done').length;
   return (
-    <Badge variant={done === total ? 'success' : done === 0 ? 'secondary' : 'warning'}>
-      {done} / {total} done
-    </Badge>
+    <div className="flex flex-wrap gap-1">
+      <Badge variant={done === statuses.length ? 'success' : done === 0 ? 'secondary' : 'warning'}>
+        {done} / {statuses.length} done
+      </Badge>
+      {overdue > 0 ? <Badge variant="error">{overdue} overdue</Badge> : null}
+      {notDone > 0 ? <Badge variant="secondary">{notDone} not done</Badge> : null}
+    </div>
   );
 }
 
@@ -210,8 +240,9 @@ export function FivePercentReflectionAdminReview() {
       records.reduce(
         (totals, record) => {
           if (!record.submission) return totals;
-          const { done, total } = countCompletedCommitments(record.submission);
-          return { done: totals.done + done, total: totals.total + total };
+          const commitments = toCommitments(record.submission);
+          const done = commitments.filter((commitment) => commitment.completedAt).length;
+          return { done: totals.done + done, total: totals.total + commitments.length };
         },
         { done: 0, total: 0 }
       ),
