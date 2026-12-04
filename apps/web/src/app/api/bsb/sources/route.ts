@@ -8,7 +8,7 @@ const importSchema = z.object({ source: z.string().trim().min(1).max(500) });
 const DRAFT_RESET = {
   decision: 'draft', classification: null, retention_rule: 'pending', retention_until: null, processor: null,
   expires_at: null, allowed_principals: [], acl_checked_at: null, reviewer_id: null, decided_at: null,
-  revoked_at: null, revoked_by: null, revocation_reason: null,
+  revoked_at: null, revoked_by: null, revocation_reason: null, approval_origin: 'manual',
 };
 
 const reviewSchema = z.object({
@@ -25,12 +25,18 @@ async function adminIdentity() {
   const auth = await getAuthedSupabase();
   if (auth.error || !auth.user?.email || !auth.user.email_confirmed_at || !isAiAdmin(auth.role)) return null;
   const { data } = await auth.supabase.from('users').select('status').eq('id', auth.user.id).maybeSingle();
-  return data?.status === 'active' ? auth.user : null;
+  return data?.status === 'active' ? { user: auth.user, role: auth.role } : null;
+}
+
+async function canManageDoc(fileId: string, identity: NonNullable<Awaited<ReturnType<typeof adminIdentity>>>) {
+  const email = identity.role === 'super_admin'
+    ? process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL : identity.user.email;
+  return Boolean(email && await hasCurrentDirectAccess(fileId, email));
 }
 
 export async function GET(request: NextRequest) {
-  const user = await adminIdentity();
-  if (!user) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const identity = await adminIdentity();
+  if (!identity) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const id = new URL(request.url).searchParams.get('id');
   if (id !== null) {
     if (!z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'Invalid source' }, { status: 400 });
@@ -39,7 +45,7 @@ export async function GET(request: NextRequest) {
     if (error || !row || row.decision !== 'draft' || !isOkfV02(row.okf))
       return NextResponse.json({ error: 'Source unavailable' }, { status: 404 });
     try {
-      if (!(await hasCurrentDirectAccess(row.drive_file_id, user.email!)))
+      if (!(await canManageDoc(row.drive_file_id, identity)))
         return NextResponse.json({ error: 'Source unavailable' }, { status: 404 });
       if (!isSameInstant(await readDocVersion(row.drive_file_id), row.source_modified_at))
         return NextResponse.json({ error: 'The Google Doc changed. Re-import it before review.' }, { status: 409 });
@@ -52,7 +58,7 @@ export async function GET(request: NextRequest) {
   // The register can show metadata to admins; raw note text is fetched only after a live ACL check.
   const admin = getAdminClient();
   const { data, error } = await admin.from('bsb_okf_sources')
-    .select('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at,import_source')
+    .select('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at,import_source,approval_origin')
     .order('created_at', { ascending: false }).limit(1000);
   if (error) return NextResponse.json({ error: 'Unable to load register' }, { status: 500 });
   const { data: failures, error: failureError } = await admin.from('bsb_intake_failures')
@@ -62,14 +68,17 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const user = await adminIdentity();
-  if (!user) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const identity = await adminIdentity();
+  if (!identity) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const { user } = identity;
   const parsed = importSchema.safeParse(await request.json().catch(() => null));
   const fileId = parsed.success ? parseGoogleDocId(parsed.data.source) : null;
   if (!fileId) return NextResponse.json({ error: 'Enter a Google Doc link or file ID' }, { status: 400 });
   try {
-    if (!(await hasCurrentDirectAccess(fileId, user.email!)))
-      return NextResponse.json({ error: 'Your admin email needs direct access to this Google Doc before import.' }, { status: 403 });
+    if (!(await canManageDoc(fileId, identity)))
+      return NextResponse.json({ error: identity.role === 'super_admin'
+        ? 'The BSB service account needs direct access to this Google Doc before import.'
+        : 'Your admin email needs direct access to this Google Doc before import.' }, { status: 403 });
   } catch {
     return NextResponse.json({ error: 'Unable to verify this Doc\'s sharing list. Share it with the BSB service account as Editor.' }, { status: 502 });
   }
@@ -105,8 +114,9 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const user = await adminIdentity();
-  if (!user) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const identity = await adminIdentity();
+  if (!identity) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const { user } = identity;
   const parsed = reviewSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid review' }, { status: 400 });
   const input = parsed.data;
@@ -145,10 +155,14 @@ export async function PATCH(request: NextRequest) {
   let readers: Set<string>;
   try { readers = await listDirectUserEmails(row.drive_file_id); }
   catch { return conflict('The BSB service account cannot read this Doc\'s sharing list. Share the Doc with the service account as Editor, then approve again.'); }
-  if (!readers.has(normalizePrincipal(user.email!)))
-    return conflict('Your admin email needs direct access to this Google Doc before approval.');
+  const requiredEmail = identity.role === 'super_admin'
+    ? process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL : user.email;
+  if (!requiredEmail || !readers.has(normalizePrincipal(requiredEmail)))
+    return conflict(identity.role === 'super_admin'
+      ? 'The BSB service account needs direct access to this Google Doc before approval.'
+      : 'Your admin email needs direct access to this Google Doc before approval.');
   const { data: approved, error: updateError } = await admin.from('bsb_okf_sources').update({
-    ...candidate, reviewer_id: user.id, decision: 'approved', decided_at: new Date().toISOString(),
+    ...candidate, reviewer_id: user.id, approval_origin: 'manual', decision: 'approved', decided_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   }).eq('id', input.id).eq('decision', 'draft').eq('updated_at', row.updated_at)
     .select('id').maybeSingle();

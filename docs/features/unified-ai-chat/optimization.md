@@ -52,12 +52,14 @@ flowchart TD
 
 - **Status:** Implemented
 - **Problem/evidence:** General knowledge, approved Google Docs, and 5% Reflections have different permissions and data handling. Raw concatenation would bypass BSB ACL checks and reflection pseudonymization. The first pass also rendered a reloaded thread differently from the live answer, and an approved-note quote disappeared after reload.
-- **Solution:** Each source keeps its own server authorization and retrieval behind the unified route. Live answers and reloaded history use one composer ([unified-answer.ts](../../../apps/web/src/lib/ai/unified-answer.ts)). A turn stores only the approved-note source and fact IDs, never the quote. On reload, [unified-bsb.ts](../../../apps/web/src/lib/ai/unified-bsb.ts) rechecks approval, publishability, Google version, and the reader's direct access, once per note per request; a failed check shows "Source access changed" instead of the quote. Reflection output is never forwarded to the knowledge or BSB engines.
+- **Solution:** Each source keeps its own server authorization and retrieval behind the unified route. Live answers and reloaded history use one composer ([unified-answer.ts](../../../apps/web/src/lib/ai/unified-answer.ts)). A turn stores only the approved-note source and fact IDs, never the quote. On reload, [unified-bsb.ts](../../../apps/web/src/lib/ai/unified-bsb.ts) rechecks approval, publishability, Google version, and the service account's continued access, once per note per request; a failed check shows "Source access changed" instead of the quote. Reflection output is never forwarded to the knowledge or BSB engines.
 - **Code paths:** [unified route](../../../apps/web/src/app/api/ai/unified-chat/route.ts), [migration](../../../supabase/migrations/20261204000002_unified_ai_threads.sql), General, BSB, and reflection API routes.
 - **Validation:** [unified-ai-chat-route.test.ts](../../../tests/api/unified-ai-chat-route.test.ts) (11/11: live recheck, revoked note withheld, no Google check for a role that cannot see notes, no quote stored); `rls` [unified-ai-threads.rls.test.ts](../../../tests/rls/unified-ai-threads.rls.test.ts) (6/6).
 - **Tradeoff:** Reopening a thread with approved notes adds two Google API calls per distinct note. This is accepted for revocation safety; no latency claim is made. Resume condition: measure with `pnpm performance:latency` if note-heavy threads feel slow.
 
 ## Change Log
+
+- 2026-12-04: Replaced the unified-history reader's per-user Google ACL requirement with service-account version/access checks for approved notes. The app's super-admin role gate remains in place. Focused service-access tests and unified route tests passed locally; production release is pending.
 
 - 2026-12-04: Audited three chat engines and four entry points; recorded the intended one-page flow and security constraints. Implementation and verification remain in progress.
 - 2026-12-04: Implemented thread list, reload, rename, and delete, with a shared answer composer and a live approved-note recheck. Validated with unit, RLS, real-stack, and mocked UI tests. Production release is pending.

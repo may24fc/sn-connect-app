@@ -1,17 +1,15 @@
-import { hasCurrentDirectAccess, readDocVersion } from '@/lib/bsb/drive';
-import { isOkfV02, isPublishable, isSameInstant, normalizePrincipal } from '@/lib/bsb/okf';
+import { readDocVersion } from '@/lib/bsb/drive';
+import { isOkfV02, isPublishable, isSameInstant } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export async function rehydrateBsbReference(
   admin: SupabaseClient,
   sourceId: string,
-  factId: string,
-  email: string
+  factId: string
 ): Promise<{
   text: string;
   source: { id: string; sourceId: string; sourceName: string; exactQuote: string; context: 'bsb' };
 } | null> {
-  const principal = normalizePrincipal(email);
   const { data: row, error } = await admin
     .from('bsb_okf_sources')
     .select('*')
@@ -23,8 +21,6 @@ export async function rehydrateBsbReference(
   if (
     error ||
     !row ||
-    !Array.isArray(row.allowed_principals) ||
-    !row.allowed_principals.includes(principal) ||
     !isPublishable(row) ||
     !isOkfV02(row.okf)
   )
@@ -32,11 +28,8 @@ export async function rehydrateBsbReference(
   const fact = row.okf.facts.find((item: { id: string }) => item.id === factId);
   if (!fact) return null;
   try {
-    const [version, access] = await Promise.all([
-      readDocVersion(row.drive_file_id),
-      hasCurrentDirectAccess(row.drive_file_id, principal),
-    ]);
-    if (!isSameInstant(version, row.source_modified_at) || !access) return null;
+    const version = await readDocVersion(row.drive_file_id);
+    if (!isSameInstant(version, row.source_modified_at)) return null;
   } catch {
     return null;
   }

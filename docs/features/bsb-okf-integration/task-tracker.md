@@ -4,7 +4,7 @@
 
 The BSB feature was released to production on 2026-11-24 and the first real Google Doc was approved in production on 2026-11-25 for `cefjumaoas29@gmail.com` with classification `Recording`, retention `Never`, and OpenAI. The production cited-answer claim is supported by a user-supplied screenshot; this audit did not sign in as Cef. Local authorized, stale-source, revoked-source, and citation checks passed. The user waived separate approval evidence and independent review for this release.
 
-A 2026-11-26 review found access-scope, retention, concurrency, retrieval, and browser-verification work. The source-management disclosure fix was released to production through PR #21; signed-out API smoke passed. The source Doc still had an `anyone with the link` Viewer permission at the November 26 ACL check. On 2026-12-01 the owner approved automatic private-draft intake from the Google Meet and Grok/Plaud folder trees and admin-wide access to approved BSB notes. That implementation passed its original local validation and is in [draft PR #22](https://github.com/may24fc/sn-connect-app/pull/22); production still runs the prior per-Doc-reader policy. See the [optimization and audit record](optimization.md).
+A 2026-11-26 review found access-scope, retention, concurrency, retrieval, and browser-verification work. The source-management disclosure fix was released through PR #21. On 2026-12-01 the owner approved recursive intake from the Google Meet and Grok/Plaud folder trees. On 2026-12-04, that intake and the unified super-admin-only chatbot were merged into local `main`, but remain unpublished. The owner has now requested automatic approval of eligible folder Docs and service-account-only Google sharing. Local implementation and release validation are in progress. See the [optimization and audit record](optimization.md).
 
 ## Tasks
 
@@ -37,6 +37,11 @@ A 2026-11-26 review found access-scope, retention, concurrency, retrieval, and b
 - [x] Implement automatic BSB intake and admin-wide approved chat — 2026-12-01; changed the intake cron/worker/Drive reader, Inngest registration, private schema migrations, BSB APIs and register, focused tests, browser spec, and contract. Added an approval version guard against concurrent auto refresh. Local migrations passed; a read-only scan found 577 Docs; two private auto drafts and two code-only failure rows were verified locally. Five focused test files passed (32 tests), web type check and production build passed, and the admin review route passed focused Playwright at 1440px and 390px with screenshots inspected. Draft PR #22 checks and both Vercel previews passed. No production database or app was changed.
 - [x] Deploy the BSB source-management access fix — 2026-11-26; PR #21 merged to `main` as `b87cda7c` after all GitHub checks and both Vercel previews passed. Both production Vercel deployments succeeded. Signed-out production smoke: `/login` 200, `GET /api/bsb/sources` 403, and `GET /api/bsb/sources?id=<uuid>` 403. The authenticated production list/detail flow was not independently exercised; local route tests and Playwright cover it.
 
+### In Progress
+
+- [ ] Automatically approve eligible Docs from the two configured folder trees, keep revoked Docs revoked, and let super-admins use service-account-only Google sharing — 2026-12-04; local worker, schema, source API, history recheck, and register implementation passed 36 focused tests, 4 local RLS tests, 2 real-stack tests, 5 UI mocked browser tests plus a focused copy rerun, web type check, and production build. Next: production migration, deployment, and backfill monitoring.
+- [ ] Release the merged unified chatbot and BSB intake to production — local `main` contains both features but is ahead of remote. Next: finish local gates, verify production folder IDs, cron secret, Google service-account and OpenAI configuration, apply the December BSB and unified-chat migrations, push, deploy, and verify harmless production endpoints.
+
 ### Deferred
 
 - [ ] **Pre-existing mobile chatbot layout.** At 390px in standard (non-BSB) mode the Conversations panel opens by default and squeezes the chat to a narrow column (seen in `bsb-employee-390.png`). Not caused by BSB; resume as a separate chatbot UI fix.
@@ -44,7 +49,6 @@ A 2026-11-26 review found access-scope, retention, concurrency, retrieval, and b
 - [ ] **Define and enforce BSB deletion.** An `until` retention date and revoke stop chat but leave the verbatim snapshot stored. Deferred because the current Doc uses `Never`; resume when deletion semantics and backup retention are agreed, then add purge and tests.
 - [ ] **Expand retrieval coverage.** Chat now pages approved rows but still ranks only the top 12 keyword-matched passages, so stale high-ranked passages can crowd out live ones. Deferred pending a measured large-corpus test; resume with multi-source and stale-ranking cases before changing ranking.
 - [ ] **Complete production browser and source-sharing review.** The current Doc had an `anyone with the link` Viewer permission at the last ACL check, and an independent signed-in Cef desktop/mobile browser pass, including the protected list/detail flow, has not been run. Deferred pending the file owner's sharing decision and authorized production browser access; resume by checking the ACL and cited-answer flow without logging note text.
-- [ ] Deploy automatic intake — production `BSB_INTAKE_FOLDER_IDS` and `CRON_SECRET` are not verified, and the owner asked to skip the Vercel check this session. Resume when production configuration can be verified; apply the two December 1 BSB migrations before deploying the new API, then monitor the private-draft backfill.
 
 ### Skipped
 

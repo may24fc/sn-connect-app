@@ -40,7 +40,8 @@ export async function GET(request: NextRequest) {
         const pending = batch.filter((doc) => {
           const row = stored.get(doc.id);
           return row?.decision !== 'revoked'
-            && (failedIds.has(doc.id) || !row || !isSameInstant(row.source_modified_at, doc.modifiedTime));
+            && (failedIds.has(doc.id) || !row || row.decision === 'draft'
+              || !isSameInstant(row.source_modified_at, doc.modifiedTime));
         });
         skipped += batch.length - pending.length;
         if (pending.length > 0) {

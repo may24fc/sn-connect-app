@@ -307,8 +307,7 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     expect(mocks.rehydrate).toHaveBeenCalledWith(
       expect.anything(),
       SOURCE_ID,
-      'f1',
-      'admin@example.com'
+      'f1'
     );
     const answer = body.data.messages[1];
     expect(answer.content).toContain('Policy answer [1]');

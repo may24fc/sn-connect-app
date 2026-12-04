@@ -133,7 +133,7 @@ test('automatic draft review and intake issue stay visible on desktop and mobile
   await page.getByRole('option', { name: 'Never' }).click();
   await expect(page.getByLabel('Retention until (ISO date/time, if applicable)')).toHaveCount(0);
   await page.getByLabel('Classification').fill('Recording');
-  await expect(page.getByText('Approved Docs are available to active admins and super-admins.')).toBeVisible();
+  await expect(page.getByText('Docs in the configured intake folders are automatically imported and approved', { exact: false })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('bsb-review-form-1440.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 900 });
   await expect(page.getByRole('button', { name: 'Approve with OpenAI' })).toBeVisible();
@@ -150,6 +150,22 @@ test('automatic draft review and intake issue stay visible on desktop and mobile
   await expect(page.getByRole('status').filter({ hasText: 'Complete the source details' })).toBeVisible();
   await expect(page.getByText('draft', { exact: true })).toBeVisible();
   expect(pageErrors).toEqual([]);
+});
+
+test('automatically approved source is labeled without a human reviewer', async ({ page }, testInfo) => {
+  await page.route('**/api/bsb/sources**', (route) => route.fulfill({ json: { data: [{
+    id: '11111111-1111-4111-8111-111111111111', title: 'Automatic meeting note',
+    drive_file_id: 'configured-source', decision: 'approved', import_source: 'auto',
+    approval_origin: 'auto', classification: 'Imported Google Doc', retention_rule: 'never',
+    source_owner_email: 'owner@example.com', acl_checked_at: '2026-12-04T00:00:00Z',
+    reviewer_id: null, expires_at: null, revoked_at: null,
+  }], failures: [] } }));
+  await page.goto('/super-admin/ai-knowledge');
+  const register = page.getByRole('region', { name: 'BSB Approval Register' });
+  await expect(register.getByText('Automatic folder policy')).toBeVisible();
+  await expect(register.getByText('approved', { exact: true })).toBeVisible();
+  await expect(register.getByRole('button', { name: 'Review' })).toHaveCount(0);
+  await register.screenshot({ path: testInfo.outputPath('bsb-automatic-approval.png') });
 });
 
 test('a denied draft review does not show passages or approval controls', async ({

@@ -29,13 +29,15 @@ describe('BSB automatic intake cron', () => {
     vi.mocked(listIntakeDocs).mockImplementation(async (folderId) => folderId === FIRST
       ? [{ id: 'new-doc-00000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
         { id: 'same-doc-0000000000001', modifiedTime: VERSION, folderPath: [FIRST] },
-        { id: 'revoked-doc-000000001', modifiedTime: VERSION, folderPath: [FIRST] }]
+        { id: 'revoked-doc-000000001', modifiedTime: VERSION, folderPath: [FIRST] },
+        { id: 'draft-doc-000000000001', modifiedTime: VERSION, folderPath: [FIRST] }]
       : [{ id: 'second-doc-00000000001', modifiedTime: VERSION, folderPath: [SECOND] }]);
     vi.mocked(createSupabaseAdminClient).mockReturnValue({
       from: vi.fn((table: string) => ({ select: vi.fn(() => ({ in: vi.fn(async (_key: string, ids: string[]) => ({
         data: table === 'bsb_intake_failures' ? [] : ids.includes('same-doc-0000000000001') ? [
           { drive_file_id: 'same-doc-0000000000001', decision: 'approved', source_modified_at: VERSION },
           { drive_file_id: 'revoked-doc-000000001', decision: 'revoked', source_modified_at: VERSION },
+          { drive_file_id: 'draft-doc-000000000001', decision: 'draft', source_modified_at: VERSION },
         ] : [], error: null,
       })) })) })),
     } as unknown as ReturnType<typeof createSupabaseAdminClient>);
@@ -54,14 +56,18 @@ describe('BSB automatic intake cron', () => {
     expect(listIntakeDocs).not.toHaveBeenCalled();
   });
 
-  it('queues new Docs from both folders and skips unchanged or revoked rows', async () => {
+  it('queues new and existing draft Docs, skipping unchanged approved or revoked rows', async () => {
     const response = await GET(request('local-test-secret'));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ scanned: 4, queued: 2, skipped: 2 });
+    expect(await response.json()).toEqual({ scanned: 5, queued: 3, skipped: 2 });
     expect(listIntakeDocs).toHaveBeenCalledWith(FIRST);
     expect(listIntakeDocs).toHaveBeenCalledWith(SECOND);
     expect(inngest.send).toHaveBeenCalledTimes(2);
-    expect(inngest.send).toHaveBeenCalledWith([{ name: 'bsb/document.discovered',
-      data: { fileId: 'new-doc-00000000000001', folderPath: [FIRST], modifiedTime: VERSION } }]);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'bsb/document.discovered',
+        data: { fileId: 'new-doc-00000000000001', folderPath: [FIRST], modifiedTime: VERSION } },
+      { name: 'bsb/document.discovered',
+        data: { fileId: 'draft-doc-000000000001', folderPath: [FIRST], modifiedTime: VERSION } },
+    ]);
   });
 });

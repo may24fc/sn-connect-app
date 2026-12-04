@@ -15,6 +15,13 @@ test.describe('BSB intake and source authorization', { tag: '@real-stack' }, () 
       title: 'Local BSB integration fixture',
       source_modified_at: new Date().toISOString(),
       source_owner_email: 'owner@example.com',
+      classification: 'Imported Google Doc',
+      retention_rule: 'never',
+      processor: 'openai',
+      acl_checked_at: new Date().toISOString(),
+      decided_at: new Date().toISOString(),
+      decision: 'approved',
+      approval_origin: 'auto',
       okf: parseOkfV02(sourceText),
       import_source: 'auto',
       imported_by: null,
@@ -31,6 +38,7 @@ test.describe('BSB intake and source authorization', { tag: '@real-stack' }, () 
 
   test.afterAll(async () => {
     await service.from('bsb_intake_failures').delete().eq('drive_file_id', fileId);
+    if (sourceId) await service.from('audit_logs').delete().eq('record_id', sourceId);
     await service.from('bsb_okf_sources').delete().eq('drive_file_id', fileId);
   });
 
@@ -45,13 +53,13 @@ test.describe('BSB intake and source authorization', { tag: '@real-stack' }, () 
     expect(chat.status()).toBe(404);
   });
 
-  test('returns metadata and intake status to an admin without source text', async ({ page, loginAs }) => {
-    await loginAs('admin');
+  test('returns approved metadata and intake status to a super-admin without source text', async ({ page, loginAs }) => {
+    await loginAs('super_admin');
     const response = await page.request.get('/api/bsb/sources');
     expect(response.status()).toBe(200);
     const body = await response.json();
     expect(body.data).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: sourceId, import_source: 'auto', decision: 'draft' }),
+      expect.objectContaining({ id: sourceId, import_source: 'auto', approval_origin: 'auto', decision: 'approved' }),
     ]));
     expect(body.failures).toEqual(expect.arrayContaining([
       expect.objectContaining({ drive_file_id: fileId, error_code: 'unsupported_content' }),

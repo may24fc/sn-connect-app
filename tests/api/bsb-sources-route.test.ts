@@ -72,7 +72,7 @@ describe('/api/bsb/sources approval live checks', () => {
       ({ select: table === 'bsb_intake_failures' ? failureSelect : select })) } as unknown as ReturnType<typeof getAdminClient>);
     const response = await GET(new Request('http://localhost/api/bsb/sources') as unknown as NextRequest);
     expect(response.status).toBe(200);
-    expect(select).toHaveBeenCalledWith('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at,import_source');
+    expect(select).toHaveBeenCalledWith('id,title,drive_file_id,decision,classification,source_owner_email,retention_rule,retention_until,acl_checked_at,reviewer_id,expires_at,revoked_at,import_source,approval_origin');
     const body = await response.json();
     expect(JSON.stringify(body)).not.toContain(draft.okf.sourceText);
     expect(body.failures).toEqual([{ drive_file_id: 'invalid-doc', error_code: 'unsupported_content' }]);
@@ -94,6 +94,18 @@ describe('/api/bsb/sources approval live checks', () => {
     expect(body.data.sourceText).toBeUndefined();
   });
 
+  it('lets a super-admin review a service-account-only Doc', async () => {
+    vi.mocked(getAuthedSupabase).mockResolvedValue({
+      supabase: { from: vi.fn(() => builder({ data: { status: 'active' }, error: null })) },
+      user: { id: 'super-1', email: 'super@example.com', email_confirmed_at: '2026-11-24T00:00:00Z' },
+      role: 'super_admin', error: null,
+    } as unknown as Awaited<ReturnType<typeof getAuthedSupabase>>);
+    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'drive-sync-bot@example.com';
+    const response = await GET(new Request(`http://localhost/api/bsb/sources?id=${ROW_ID}`) as unknown as NextRequest);
+    expect(response.status).toBe(200);
+    expect(hasCurrentDirectAccess).toHaveBeenCalledWith('doc-id', 'drive-sync-bot@example.com');
+  });
+
   it('blocks import before export when the admin lacks direct Doc access', async () => {
     vi.mocked(hasCurrentDirectAccess).mockResolvedValue(false);
     const response = await POST(new Request('http://localhost/api/bsb/sources', { method: 'POST',
@@ -107,6 +119,21 @@ describe('/api/bsb/sources approval live checks', () => {
     const response = await approve();
     expect(response.status).toBe(200);
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved', allowed_principals: [] }));
+  });
+
+  it('lets a super-admin approve when only the service account has direct access', async () => {
+    vi.mocked(getAuthedSupabase).mockResolvedValue({
+      supabase: { from: vi.fn(() => builder({ data: { status: 'active' }, error: null })) },
+      user: { id: 'super-1', email: 'super@example.com', email_confirmed_at: '2026-11-24T00:00:00Z' },
+      role: 'super_admin', error: null,
+    } as unknown as Awaited<ReturnType<typeof getAuthedSupabase>>);
+    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'drive-sync-bot@example.com';
+    vi.mocked(listDirectUserEmails).mockResolvedValue(new Set(['drive-sync-bot@example.com']));
+    const response = await approve();
+    expect(response.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      approval_origin: 'manual', reviewer_id: 'super-1', decision: 'approved',
+    }));
   });
 
   it('rejects approval if automatic intake refreshed the draft during Google checks', async () => {

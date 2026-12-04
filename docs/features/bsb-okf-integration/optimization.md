@@ -7,7 +7,7 @@
 | Draft ingestion and publication | [Approval API](../../../apps/web/src/app/api/bsb/sources/route.ts), [Drive reader](../../../apps/web/src/lib/bsb/drive.ts), [OKF parser](../../../apps/web/src/lib/bsb/okf.ts), [private schema](../../../supabase/migrations/20261124000001_bsb_okf.sql), [release gate](../../../supabase/migrations/20261124000004_bsb_owner_release.sql), [approval route tests](../../../tests/api/bsb-sources-route.test.ts) |
 | Chat authorization and citation | [BSB chat API](../../../apps/web/src/app/api/bsb/chat/route.ts), [chat hook](../../../apps/web/src/hooks/useAIChat.ts), [chatbot](../../../packages/ui/src/components/AIChatbot.tsx), [chat route tests](../../../tests/api/bsb-chat-route.test.ts), [browser spec](../../../e2e/bsb-okf.spec.ts) |
 | Register disclosure and retention | [Register UI](../../../apps/web/src/components/admin/BsbApprovalRegister.tsx), [Approval API](../../../apps/web/src/app/api/bsb/sources/route.ts), [publication predicate](../../../apps/web/src/lib/bsb/okf.ts), [private schema](../../../supabase/migrations/20261124000001_bsb_okf.sql) |
-| Automatic intake and operational failures | [Intake cron](../../../apps/web/src/app/api/cron/bsb-intake/route.ts), [Drive folder traversal](../../../apps/web/src/lib/bsb/drive.ts), [intake worker](../../../apps/web/src/lib/bsb/intake.ts), [Inngest function](../../../apps/web/src/lib/inngest/functions/process-bsb-intake.ts), [intake migrations](../../../supabase/migrations/20261201000001_bsb_auto_intake.sql), [failure migration](../../../supabase/migrations/20261201000002_bsb_intake_failures.sql), [cron tests](../../../tests/api/bsb-intake-cron.test.ts), [worker tests](../../../tests/lib/bsb-intake.test.ts) |
+| Automatic intake and operational failures | [Intake cron](../../../apps/web/src/app/api/cron/bsb-intake/route.ts), [Drive folder traversal](../../../apps/web/src/lib/bsb/drive.ts), [intake worker](../../../apps/web/src/lib/bsb/intake.ts), [Inngest function](../../../apps/web/src/lib/inngest/functions/process-bsb-intake.ts), [intake migrations](../../../supabase/migrations/20261201000001_bsb_auto_intake.sql), [failure migration](../../../supabase/migrations/20261201000002_bsb_intake_failures.sql), [automatic approval migration](../../../supabase/migrations/20261204000003_bsb_auto_approval.sql), [cron tests](../../../tests/api/bsb-intake-cron.test.ts), [worker tests](../../../tests/lib/bsb-intake.test.ts), [local RLS test](../../../tests/rls/bsb-intake.rls.test.ts) |
 
 ## Visual Guide
 
@@ -15,15 +15,15 @@
 flowchart LR
   A[Daily scan of approved folder trees] --> B[Queue new or changed Docs]
   B --> C[Worker checks folder membership and exports Doc]
-  C --> D[Private OKF draft per Doc]
+  C --> D[Direct service-account grant and source version check]
   C -->|Unsupported or failed| X[Intake issue in admin register]
-  D --> E[Admin with Google access reviews classification and retention]
-  E -->|Approve| F[Approved row]
+  D --> E[Automatic approval with metadata audit]
+  E --> F[Approved row]
   F --> R[Rank passages for active admins and super-admins]
   R --> G[Live source version check]
   G --> H[OpenAI passage selection]
   H --> I[Verbatim quote and citation]
-  E -->|Missing details or ACL| J[Remain draft]
+  D -->|Missing details or access| J[No publication; retry after correction]
   G -->|Revoked, expired, or stale| K[No source disclosure]
 ```
 
@@ -40,12 +40,16 @@ flowchart LR
 
 ## Automatic Intake Review — 2026-12-01
 
+The 2026-12-04 owner decision changes folder intake from private drafts to automatic approval. The folder roots are the publication boundary, and service-account direct access is required. Approved snapshots retain the existing `Never` retention setting and use the truthful classification `Imported Google Doc`; a system approval is distinguished from a human reviewer in the private schema and metadata-only audit. Revoked sources remain revoked. This policy is implemented locally and awaits production release.
+
 | Status | Problem and evidence | Solution and code paths | Validation or resume condition |
 | --- | --- | --- | --- |
-| Implemented locally | The two user-approved folder trees contain 577 native Docs, including 73 nested Google Meet folders. Manual BSB import handled one link at a time. | Daily [folder scan](../../../apps/web/src/app/api/cron/bsb-intake/route.ts) traverses configured roots, queues changed Docs, and [worker](../../../apps/web/src/lib/bsb/intake.ts) creates private drafts. Already approved Docs only return to draft when their source version changes. Revoked Docs stay revoked. | Read-only live scan found 444 Google Meet and 133 Grok/Plaud Docs; local migration and two private-draft smoke imports passed. Production configuration and deployment remain pending. |
+| Implemented locally | The two user-approved folder trees contain 577 native Docs, including 73 nested Google Meet folders. Manual BSB import handled one link at a time. | Daily [folder scan](../../../apps/web/src/app/api/cron/bsb-intake/route.ts) traverses configured roots, queues changed Docs, and [worker](../../../apps/web/src/lib/bsb/intake.ts) approves eligible imports after service-account access and version checks. Changed approved Docs are refreshed to a new approved version; revoked Docs stay revoked. | Read-only live scan found 444 Google Meet and 133 Grok/Plaud Docs; local migration, focused worker tests, and local RLS checks passed. Production configuration and deployment remain pending. |
 | Implemented locally | Some Docs cannot be parsed; two sampled Grok/Plaud Docs were outside the supported 20–200,000 character range. Silent worker failures would hide missing drafts. | Store a code-only failure in [private intake status](../../../supabase/migrations/20261201000002_bsb_intake_failures.sql), show it in the [register](../../../apps/web/src/components/admin/BsbApprovalRegister.tsx), and retry on the next scan. | Local failure rows recorded `unsupported_content` without note text. The admin register passed focused Playwright at 1440px and 390px; screenshots were inspected. |
-| Implemented locally | The former 50-row chat cap would omit approved Docs as the new folder set grows. The user chose active-admin access to approved notes rather than per-Doc reader grants. | [Chat](../../../apps/web/src/app/api/bsb/chat/route.ts) reads approved rows in stable pages and checks current source versions; admin role and account status remain mandatory. Draft review still requires the reviewer's Google access. | Focused route tests cover a Doc after the first 100 rows and non-admin denial. Chat latency and large-corpus cost have not been measured; measure before optimizing. |
+| Implemented locally | The former 50-row chat cap would omit approved Docs as the new folder set grows. The user chose app-role access to approved notes rather than per-Doc reader grants; chatbot access is currently flagged to super-admins only. | [Chat](../../../apps/web/src/app/api/bsb/chat/route.ts) reads approved rows in stable pages and checks current source versions. Source review uses the service-account grant for super-admins and direct-user access for ordinary admins. | Focused route tests cover a Doc after the first 100 rows and non-admin denial. Chat latency and large-corpus cost have not been measured; measure before optimizing. |
+| Implemented locally | Manual approval required the reviewing admin's Google email on each Doc; the owner wants the service account to be the only required Google grant for super-admin use. The unified-chat history path also rechecked the user's direct ACL, so a quote disappeared after reload. | Auto approval checks folder membership, exact version, direct service-account permission, source owner, and OKF validity before publication. Super-admin manual source management and unified history use the service-account grant; ordinary admin manual management retains direct-user checks. See [worker](../../../apps/web/src/lib/bsb/intake.ts), [Approval API](../../../apps/web/src/app/api/bsb/sources/route.ts), and [history recheck](../../../apps/web/src/lib/ai/unified-bsb.ts). | Local worker/API tests (36/36), RLS (4/4), real-stack (2/2), UI mocked (5/5 plus focused copy rerun), type check, and build passed. A live Google Doc with only the service-account grant remains unverified. |
 | Deferred | Daily discovery and a 20-per-minute worker throttle mean the initial 577-Doc backfill is gradual; the number of eligible Docs and total completion time are not yet known. | Monitor queued, created, and failed counts after first production run. Add change notifications only if the daily delay is unacceptable. | Resume after production deployment and first scan, using aggregate counts without note text. |
+
 
 ## Audit — 2026-11-26
 
@@ -62,6 +66,8 @@ This was a read-only code and configuration review. The local BSB parser and rou
 | Medium / Deferred | A signed-in production desktop/mobile journey as Cef and latency measurements remain unverified by this audit. The existing browser spec mocks the source API. [Browser spec](../../../e2e/bsb-okf.spec.ts), [chat API](../../../apps/web/src/app/api/bsb/chat/route.ts). | Run a permissioned production browser pass without logging note text; add local phase timing and a POST-capable benchmark before optimizing. | Screenshots and console/network results for Cef at ~1440px and ~390px; local p50/p95 before and after any latency change. |
 
 ## Change Log
+
+- 2026-12-04: Owner requested automatic approval and service-account-only Google sharing. Implemented local worker publication, metadata-only database audit, source-management and unified-history access changes, and register copy. Focused unit/API tests (36/36), local RLS tests (4/4), real-stack (2/2), UI mocked browser checks (5/5 plus one focused rerun), local migration, web type check, and build passed. Production variables are present, though Vercel hides the folder IDs' values; production migration and deployment remain.
 
 - 2026-12-01: Implemented local automatic folder intake, schema attribution, code-only failure visibility, approval version guard, and active-admin chat access. The real folder scan found 577 Docs; two local private drafts and two failure codes were verified without printing note text. Sampled ACLs in both trees exposed Cef's direct access to the service account. Five focused test files passed (32 tests), web type check and production build passed, and the admin review route passed Playwright at 1440px and 390px with screenshots inspected. The first preview exposed a forbidden helper export in the cron route; moving it into the BSB library fixed the build. All PR checks and both previews passed. No production target was changed.
 

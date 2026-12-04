@@ -1,11 +1,11 @@
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
-import { readDocVersion, readExactDoc } from './drive';
+import { hasCurrentDirectAccess, readDocVersion, readExactDoc } from './drive';
 import { isSameInstant, parseOkfV02 } from './okf';
 
 const DRAFT_RESET = {
   decision: 'draft', classification: null, retention_rule: 'pending', retention_until: null,
   processor: null, expires_at: null, allowed_principals: [], acl_checked_at: null,
-  reviewer_id: null, decided_at: null, revoked_at: null, revoked_by: null,
+  reviewer_id: null, decided_at: null, revoked_at: null, revoked_by: null, approval_origin: 'manual',
   revocation_reason: null,
 };
 
@@ -61,13 +61,24 @@ export async function syncIntakeDoc(fileId: string, folderPath: string[]): Promi
       return 'outside_folder';
     throw error;
   }
-  if (existing && isSameInstant(existing.source_modified_at, source.modifiedAt)) return 'unchanged';
+  // Drafts from earlier scans need publication even when the Doc has not changed.
+  if (existing?.decision === 'approved' && isSameInstant(existing.source_modified_at, source.modifiedAt))
+    return 'unchanged';
   const okf = parseOkfV02(source.text);
   if (!isSameInstant(await readDocVersion(fileId), source.modifiedAt))
     throw new Error('Google Doc changed during BSB intake; retry');
+  const serviceEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+  if (!serviceEmail || !await hasCurrentDirectAccess(fileId, serviceEmail))
+    throw new Error('Google service account needs direct access to the BSB source');
+  if (!source.ownerEmail) throw new Error('Google source owner is unavailable');
+  const decidedAt = new Date().toISOString();
   const payload = {
     drive_file_id: fileId, title: source.title, source_modified_at: source.modifiedAt,
     source_owner_email: source.ownerEmail, okf, imported_by: null, import_source: 'auto',
+    decision: 'approved', approval_origin: 'auto', classification: 'Imported Google Doc',
+    retention_rule: 'never', retention_until: null, processor: 'openai', expires_at: null,
+    allowed_principals: [], acl_checked_at: decidedAt, reviewer_id: null, decided_at: decidedAt,
+    revoked_at: null, revoked_by: null, revocation_reason: null,
   };
   if (!existing) {
     const { error } = await admin.from('bsb_okf_sources').insert(payload);
@@ -75,17 +86,10 @@ export async function syncIntakeDoc(fileId: string, folderPath: string[]): Promi
     return 'created';
   }
   const { data: updated, error } = await admin.from('bsb_okf_sources')
-    .update({ ...payload, ...DRAFT_RESET, updated_at: new Date().toISOString() })
+    .update({ ...DRAFT_RESET, ...payload, updated_at: new Date().toISOString() })
     .eq('id', existing.id).eq('updated_at', existing.updated_at)
     .neq('decision', 'revoked').select('id').maybeSingle();
   if (error) throw error;
   if (!updated) throw new Error('BSB source changed during intake; retry');
-  if (existing.decision === 'approved') {
-    const { error: auditError } = await admin.from('audit_logs').insert({
-      action: 'bsb_auto_reimported_to_draft', table_name: 'bsb_okf_sources',
-      record_id: existing.id, operation: 'UPDATE', metadata: { previous_decision: 'approved' },
-    });
-    if (auditError) console.error('Failed to audit BSB automatic re-import');
-  }
   return 'refreshed';
 }
