@@ -19,6 +19,17 @@
     },
     {
       "paths": [
+        "apps/web/src/app/api/bsb/**",
+        "apps/web/src/app/api/cron/bsb-intake/**",
+        "apps/web/src/lib/bsb/**",
+        "apps/web/src/lib/inngest/client.ts",
+        "apps/web/src/lib/inngest/functions/process-bsb-intake.ts"
+      ],
+      "specs": ["e2e/integration/bsb-intake.spec.ts", "e2e/bsb-okf.spec.ts"],
+      "layers": ["smoke", "integration", "rls"]
+    },
+    {
+      "paths": [
         "apps/web/src/app/api/performance/five-percent-reflections/commitments/**",
         "apps/web/src/lib/performance/five-percent-commitment*",
         "apps/web/src/components/performance/FivePercentCommitmentsCard.tsx",
