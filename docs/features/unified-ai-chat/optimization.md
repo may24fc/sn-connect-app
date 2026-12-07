@@ -84,7 +84,7 @@ The control route drifted by more than the changed routes, so these server delta
 
 ## Change Log
 
-- 2026-12-07: Removed duplicate page auth work, parallelized history reads, added route-loading feedback and an admin-only AI Knowledge shortcut. Local 30-sample server comparison is inconclusive; four after-only browser samples show the shell within 145–379 ms. Real-stack authorization and browser UI checks passed. Production release pending.
+- 2026-12-07: Removed duplicate page auth work, parallelized history reads, added route-loading feedback and an admin-only AI Knowledge shortcut. Local 30-sample server comparison is inconclusive; four after-only browser samples show the shell within 145–379 ms. Real-stack authorization and browser UI checks passed. Commit `a7f24f7b` is live as `dpl_47d9KKuTjEXyJrUTviyD6HvqGvjY`; signed-out API GET returned 401. Signed-in production behavior remains verified locally only.
 
 - 2026-12-04: Replaced the unified-history reader's per-user Google ACL requirement with service-account version/access checks for approved notes. The app's super-admin role gate remains in place. Focused service-access tests and unified route tests passed locally. Commit `8948c58b` is live in production; signed-out access is denied with 401, while signed-in use remains unverified.
 
