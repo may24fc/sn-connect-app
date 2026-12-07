@@ -39,12 +39,24 @@ export function intakeErrorCode(
   error: unknown
 ): 'unsupported_content' | 'google_access' | 'source_changed' | 'intake_error' {
   const message = error instanceof Error ? error.message : '';
-  if (message.includes('20 to 200,000 characters') || message.includes('Unsupported document size'))
+  if (
+    message.includes('20 to 200,000 characters') ||
+    message.includes('Unsupported document size') ||
+    /^Doc (has fewer than 20 readable characters|has [\d,]+ characters; limit is 200,000|produces [\d,]+ passages; limit is 300|exceeds the 300 passage limit)$/.test(message)
+  )
     return 'unsupported_content';
   if (message.includes('changed during BSB intake')) return 'source_changed';
   if (message.includes('Google') || message.includes('403') || message.includes('404'))
     return 'google_access';
   return 'intake_error';
+}
+
+export function intakeErrorDetail(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const message = error.message.replace(/\s+/g, ' ').trim();
+  if (/^Doc (has fewer than 20 readable characters|has [\d,]+ characters; limit is 200,000|produces [\d,]+ passages; limit is 300|exceeds the 300 passage limit)$/.test(message))
+    return message.slice(0, 160);
+  return null;
 }
 
 export async function recordIntakeFailure(fileId: string, folderId: string, error: unknown) {
@@ -55,6 +67,7 @@ export async function recordIntakeFailure(fileId: string, folderId: string, erro
         drive_file_id: fileId,
         folder_root_id: folderId,
         error_code: intakeErrorCode(error),
+        error_detail: intakeErrorDetail(error),
         last_seen_at: new Date().toISOString(),
       },
       { onConflict: 'drive_file_id' }

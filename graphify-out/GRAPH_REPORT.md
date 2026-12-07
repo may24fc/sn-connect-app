@@ -1,82 +1,82 @@
 # Graph Report - sn-connect-app  (2026-12-07)
 
 ## Corpus Check
-- 2375 files · ~4,095,123 words
+- 2376 files · ~4,095,950 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 80 file(s) not represented in the graph (top: .csv 26, .otf 20, .toml 17)
 
 ## Summary
-- 15749 nodes · 38318 edges · 1029 communities (640 shown, 389 thin omitted)
-- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 771 edges (avg confidence: 0.91)
+- 15752 nodes · 38324 edges · 993 communities (609 shown, 384 thin omitted)
+- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 772 edges (avg confidence: 0.91)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `6217d474`
+- Built from commit: `a1be14fe`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- ref_lucide_react
+- ref_react
 - report-utils.ts
-- ref_next_navigation
-- buildPreferredDisplayName
+- useAuth
+- intern/profile/page.tsx
 - create-notification.ts
 - (employee)/invoice/page.tsx
 - normalizeDbRoleClaim
-- useToast
-- createSupabaseAdminClient
+- ref_lucide_react
+- events/route.ts
 - marketing/_lib.ts
 - performance.schema.ts
 - measure-latency.ts
 - ref_next_server
-- AiSpendingPage
+- ai-spending/page.tsx
 - EmployeeSpotlight.tsx
-- getFinanceContext
-- query-keys.ts
+- ref_zod
+- ref_tanstack_react_query
 - interns/[id]/page.tsx
 - getAuthedSupabase
 - getAuthedSupabase
 - requireUhpModule
-- ref_tanstack_react_query
+- ApplicationsPage
 - Controlled Reviewer Access Deployment Runbook
-- announcements/index.ts
+- admin/announcements/[id]/page.tsx
 - enforceRateLimit
 - five-percent-commitments.ts
 - dependencies
 - getPaTaskAuthedContext
 - ui/src/index.ts
-- pseudonymize.ts
+- render.ts
 - Implementation Checklist
 - bsb/sources/route.ts
 - Database Schema Reference
-- (employee)/dashboard/page.tsx
+- OnboardingDocumentsPanel.tsx
 - christmas-tree/_lib.ts
 - type-helpers.ts
-- Implementation Status — 2026-09-19
+- ai-knowledge/index.ts
 - useProjectPool.ts
 - dependencies
 - MarketingReportEditor.tsx
 - getRevenueForecastAuthedContext
 - five-percent-summary-delivery.ts
 - christmas-tree/page.tsx
-- ReportsSubmissionsTab.tsx
+- ReportDetailPage
 - web/package.json
 - employee/[id]/page.tsx
-- performance/evaluations/page.tsx
+- interns/page.tsx
 - useAISources.ts
 - enums.ts
 - [context]/[id]/route.ts
 - Detailed Findings
-- ref_next
+- placeholder.ts
 - scripts
 - ai/src/index.ts
 - agent.ts
 - mobile/package.json
-- MonthlySelfEvaluationAdminReview.tsx
+- Skeleton
 - CompanyCalendarView.tsx
 - biome.json
-- AIChatbot.tsx
-- jsonFetch
+- forms/index.ts
+- uhp.ts
 - useWeeklyCommitments.ts
 - project-member-invitations-route.test.ts
 - ai/chat/route.ts
@@ -97,14 +97,14 @@
 - in-app-notify.ts
 - www/package.json
 - evaluation-cadence-reminders/index.ts
-- useTasks.ts
+- (employee)/dashboard/page.tsx
 - wellness-bingo/_lib.ts
 - bingo/page.tsx
 - generate-sprint-report.mjs
 - UI Primitives Reference
 - inquiries/route.ts
 - recognition.ts
-- tickets/_lib.ts
+- pseudonymize.ts
 - 20261020000001_department_leads_and_work_management.sql
 - @playwright/test
 - branded-types.ts
@@ -117,11 +117,11 @@
 - 20260923000002_create_uhp_workspace.sql
 - SplitCTA.tsx
 - AI Governance Orchestrator agent
-- ref_zod
+- getAuthedOnboardingContext
 - monthly-report-pdf.ts
 - audit-logs/route.ts
 - useDepartments.ts
-- getAuthedPerformanceContext
+- performance/_lib.ts
 - invite/route.ts
 - design_system.py
 - evaluation-summary.ts
@@ -148,19 +148,19 @@
 - backfill-invoice-php-amounts.mjs
 - bingo.ts
 - Executive Form Summary
-- super-admin/dashboard/page.tsx
-- LeaderboardUserDrawer.tsx
+- onboarding.schema.ts
+- useGamification.ts
 - buildWellnessBingoSnapshot
 - text-input-schema-limits.test.ts
 - components.json
 - www/src/app/layout.tsx
-- render.ts
+- project.schema.ts
 - Control Hub HR Portal
 - 20261104000004_project_member_invitations.sql
-- user-bootstrap.ts
-- tickets/route.ts
+- workspace-access.ts
+- uhp/_lib.ts
 - FinancePropertiesPanel.tsx
-- isPerformanceAdmin
+- getAuthedPerformanceContext
 - export-pdf/route.ts
 - monthly-report.ts
 - backfill-marketing-total-spend.mjs
@@ -187,24 +187,24 @@
 - package.json
 - getSfoPricingLookupContext
 - backfill-notification-names.mjs
-- Button
-- useGamification.ts
-- logs/route.ts
+- PageTitle
+- process-project-intake-message.ts
+- createSupabaseAdminClient
 - Control Hub HR Portal Implementation Checklist (V1)
 - public.cross_department_work_requests
 - ref_fs
 - 20260228000007_okr_targets_redesign.sql
 - tasks
 - import-uhp-workspace.mjs
-- useNotifications.ts
+- admin/notifications/page.tsx
 - StaffSection.tsx
 - compilerOptions
-- useFivePercentCommitments.ts
+- 2. Cross-cutting duplication themes
 - DesignSystemGenerator
 - ai/package.json
 - config/package.json
 - generate-embeddings/index.ts
-- MonthColumn
+- (employee)/projects/[id]/page.tsx
 - CrmPageContent.tsx
 - FinanceSnapshotDetail.tsx
 - SN International Group Public Website — Technical Documentation
@@ -213,9 +213,9 @@
 - 20260411000003_add_divisions_and_org_placement.sql
 - ref_src_app_app_admin_admin_directory_page_js
 - volume-points/digest/route.ts
-- reclassify-leadership-account.mjs
+- metrics/route.ts
 - Input Validation Optimization Record
-- api/route.ts
+- tickets/_lib.ts
 - core.py
 - devDependencies
 - uhp-wellness-evaluation.spec.ts
@@ -228,8 +228,8 @@
 - ref_src_app_app_admin_admin_war_room_page_js
 - 20260329000006_create_ticketing_tables.sql
 - public.associate_evaluations
-- LeaderboardTable.tsx
-- PaTasksPage
+- empty-state.tsx
+- pa-tasks/page.tsx
 - Tasks
 - Authentication Optimization Record
 - ref_src_app_app_employee_work_tracker_page_js
@@ -251,7 +251,7 @@
 - UhpVolumePointsPage.tsx
 - Reliability and Workflow Entries
 - ref_src_app_app_employee_projects_id_page_js
-- wise/client.ts
+- useRequireAuth
 - public.employees
 - public.reports
 - 20260210000010_create_internship_tables.sql
@@ -259,10 +259,10 @@
 - 20260828000001_create_ai_spending_tables.sql
 - Resources
 - partner/route.ts
-- XeroConnectionPanel
+- XeroConnectionPanel.tsx
 - ref_src_app_app_employee_projects_new_page_js
 - Optimizations
-- HttpError
+- createSupabaseBrowserClient
 - Common Tasks
 - admin/performance/page.tsx
 - useRevenueForecastAccess.ts
@@ -278,13 +278,13 @@
 - 20260329000003_repair_missing_offboarding_tables.sql
 - 20260611000001_create_weekly_commitments.sql
 - 20260709000001_create_revenue_forecast_tables.sql
-- api-error.ts
+- stageFormDataFiles
 - 20260812000001_create_marketing_spend_tables.sql
 - ref_lib_supabase_server
-- setup-playwright-auth.js
+- forgot-password/route.ts
 - FinancePropertiesPanel.test.tsx
 - www/src/lib/email.ts
-- catalog/route.ts
+- ensure-latency-bench-account.mjs
 - onboarding-validation.spec.ts
 - review-expire/route.ts
 - ui/tsconfig.json
@@ -297,22 +297,22 @@
 - 20260702000002_create_domain_mastery_tables.sql
 - public.pa_task_access_grants
 - scripts
-- reports/export/route.ts
+- Plan: testing that changes work in a production-like environment
 - fixtures/index.ts
 - Records
 - components/README.md
-- expense-conversion.ts
+- ref_supabase_supabase_js
 - Performance Reviews
 - BM25
 - 20260928000002_create_work_tracker_visibility.sql
 - ai/tsconfig.json
-- Production Cost Model
+- toast.tsx
 - config/tsconfig.json
 - database/tsconfig.json
 - 20260227000001_audit_logs_normalization_and_notifications.sql
 - public.employee_directory
-- Admin Guides Index
-- report/route.ts
+- Implemented Optimizations
+- useCompanyPulse.ts
 - vercel-setup.sh
 - public.users
 - 20260217000009_add_all_missing_resources_columns.sql
@@ -331,7 +331,7 @@
 - Tasks
 - drive-doc-sync/route.ts
 - public.project_documentations
-- admin/recruitment/page.tsx
+- devDependencies
 - 20260217000004_add_evaluation_fields_to_performance.sql
 - 20260227000010_add_report_hierarchy.sql
 - 20260402000001_add_company_calendar_notification_sync.sql
@@ -344,11 +344,11 @@
 - Associate Guide
 - useAtsAccess.ts
 - Tasks
-- useResourceCollections.ts
+- reviews/route.ts
 - web/vercel.json
 - useCrmAccess.ts
 - The 6-Step Teaching Loop
-- hr
+- Entries
 - public.individual_performance_summary
 - 20260402000002_enhance_ticket_submission.sql
 - 20260526000002_sync_okr_progress_from_targets.sql
@@ -371,7 +371,7 @@
 - ref_src_app_app_layout_js
 - okr-targets/[id]/evidence/route.ts
 - Virtual Christmas Tree Implementation Checklist
-- admin/reports/page.tsx
+- useTicketHandlers.ts
 - public.announcement_stars
 - public.get_intern_weekly_projects_digest
 - 20260312000001_fix_vector_indexes.sql
@@ -388,10 +388,10 @@
 - public.ai_spending_access_grants
 - Prompting Your AI Agent: A Beginner's Guide for Executive & Personal Assistants
 - vercel.json
-- usePerformanceCycles
+- (employee)/performance/page.tsx
 - public.finance_overview
 - Route Map (Employee and Associate)
-- Deployment Documentation
+- useMarketingDeliverablesReminderRecipients.ts
 - expense-parser.ts
 - ref_next_dist_lib_metadata_types_metadata_interface_js
 - 20260217000005_consolidate_roles.sql
@@ -403,7 +403,7 @@
 - schemas/index.ts
 - users/[id]/route.ts
 - ref_lib_audit
-- Design
+- AI Ticket Copilot — Implementation Plan
 - 20260915000003_fix_christmas_ornament_update_recursion.sql
 - 20260216000019_create_signup_trigger.sql
 - public.user_can_access_project
@@ -456,16 +456,16 @@
 - PA Workflow & Productivity System Proposal
 - www/next-env.d.ts
 - revenue-forecast.ts
-- ErrorBoundary.tsx
+- ReflectionInsightsPanel.tsx
 - style.d.ts
 - ADR-005 Resource Categories enum-to-table
 - ADR-006 Knowledge Base Versioning Strategy
 - Migration Deployment Workflow feature
 - n8n Webhook Receiver (POST /api/webhooks/n8n)
-- local-trial-script.md
-- dashboard/analytics/route.ts
+- request-snapshot.ts
+- Optimistic UI Rollout
 - AI Knowledge Components Reference
-- apps/www Hidden Sections Log
+- apps/www — Documentation Hub
 - useAiSpendingAccess.ts
 - ref_testing_library_jest_dom_vitest
 - scripts/apps/web/src/lib/generated/application-update-summary.generated.ts
@@ -490,9 +490,9 @@
 - public.employee_directory
 - check-spec-hygiene.mjs
 - backfill-employee-department-names.mjs
-- ProjectDetailPage
+- hr
 - marketing-report-config.ts
-- useReports.ts
+- resourceFilterSchema.ts
 - useConversations.ts
 - Context Window Budget rule (80% cap)
 - Cost Optimization principle
@@ -540,32 +540,32 @@
 - Employee Dashboard (`/dashboard`)
 - Documents (My 201 Files)
 - Tasks
-- User Identity and Contributor UI Optimization
-- useCrossDepartmentWorkRequests.ts
+- AppShell
+- CrossDepartmentWorkRequests.tsx
 - ref_src_app_app_admin_admin_checklists_page_js
 - SN AI Quest — Proposal and Open Questions
 - Build, Fix, Commit, Push
-- Tasks
+- scripts
 - Form Components Reference
 - AI HR Assistant
 - Notifications
 - ref_src_app_app_admin_layout_js
-- monthlyCallFeedbackDetailConfig.ts
+- MonthlyCallFeedbackForm.tsx
 - ADR-007: Ownership of Backend Surfaces With No Frontend
 - Finance Feedback Implementation Handoff â€” 2026-10-24
 - performance-insights-context.test.ts
 - onboarding-new-employee/index.ts
-- tickets/[id]/comments/route.ts
-- composeProjectDescription
+- MarketingCampaignFilterValue
+- ProjectDescriptionFields.tsx
 - SFO Xero Pricing Lookup: Discovery and Design
-- useUhpAccess.ts
+- UhpAccessManagerDialog.tsx
 - xero-oauth.ts
 - Expenses and Reconciliation
 - Invoices (Payroll)
 - Projects Workspace
 - Weekly Reports
 - Tickets
-- overrides
+- ref_supabase_ssr
 - preview-five-percent-summary-email.ts
 - 20261024000002_immutable_performance_submission_timestamps.sql
 - Tasks
@@ -573,13 +573,13 @@
 - public.performance_insight_conversations
 - announcement-comments-route.test.ts
 - LeadershipSection.tsx
-- seed-expense-report-prod.mjs
+- AuthContext.test.tsx
 - public.performance_evaluation_summaries
 - public.marketing_deliverables_reminder_recipients
 - 3. Step 1: Connect Your Apps
-- Walkthrough
+- public.ats_access_grants
 - 20260930000002_add_task_rollup_fields.sql
-- ApplicationForm.tsx
+- careers/[id]/page.tsx
 - Local Supabase Workflow
 - ref_src_app_page_js
 - public.employee_directory
@@ -587,11 +587,12 @@
 - public.christmas_exchange_gift_assignments
 - Tasks
 - ref_framer_motion
+- SettingsPage.tsx
 - usePerformanceInsights.ts
 - 5. Step 3: Calendar & Scheduling
 - Work Tracker
 - affected-specs.mjs
-- Metrics Period Consistency Optimization Record
+- page.test.ts
 - Ultimate Health Project workspace
 - 8. Step 6: Putting Tasks on a Schedule
 - Vercel Quick Start Guide
@@ -604,12 +605,12 @@
 - public.uhp_clients
 - MarketingAdSpendDashboard
 - public.employees
-- ContactForm.tsx
-- user-identity.ts
+- InquiryForm.tsx
+- buildPreferredDisplayName
 - public.get_christmas_tree_decoration_state
 - useResourceCategories.ts
 - resourceSchema.ts
-- christmas-tree-layout.spec.ts
+- Measurements
 - public.employee_directory
 - public.ai_expenses
 - public.uhp_clients
@@ -621,19 +622,19 @@
 - public.ai_expenses
 - FinanceWiseBatches
 - ref_lib_finance_auth
-- Tasks
+- peerDependencies
 - 4. Step 2: Teach It Who You Work For
 - Tasks
-- ChecklistSection
+- createFallbackRoleConfig
 - 6. Step 4: Email & Messages
-- login/page.tsx
+- login-page.test.tsx
 - ref_next_server_js
 - 9. Step 7: Reminders, Follow-ups & Task Tracking
 - useUserManagement.ts
 - ServicesAccordion.tsx
 - public.decide_finance_expense
 - public.decide_finance_variance
-- ensure-latency-bench-account.mjs
+- bootstrap-super-admin.mjs
 - Announcement Components Reference
 - rates.ts
 - 7. Policies and Risks
@@ -645,56 +646,46 @@
 - SN AI Quest Task Tracker
 - 20261012000001_fix_project_contributors_audit_trigger.sql
 - devDependencies
-- TestimonialCarousel.tsx
+- public.bsb_intake_failures
 - SN AI Quest — Proposal v3 (Simplified)
 - public.employees
-- local-supabase.ts
-- Frontend–Backend Integration Audit — 2026-09-18
+- ref_node_crypto
 - Task Components Reference
 - 20261012000002_finance_subscription_last_charges.sql
-- five-percent-commitments-route.test.ts
-- EmptyState
-- JobListings.tsx
-- useRequireAuth
+- useToast
+- careers/page.tsx
+- Quick Start: Role-Based Access Control
 - Tasks
 - public.christmas_tree_strands
-- BadgeIcon.tsx
-- MasteryTrackCard.tsx
+- leaderboard/route.ts
 - Work Tracker UI/UX Optimization Review
 - public.finance_overview
 - 20261104000003_project_co_leads.sql
 - VisionSection.tsx
-- RecognitionAdminPage.tsx
 - 4. SN Control Hub Integration and Gamification
 - 6. SN Control Hub: Progress, Visibility, and Scoring
 - search.py
 - public.ticket_telegram_origins
 - FinanceCatalogPanel
-- useDepartmentLeads.ts
 - useFivePercentSummaryEmail.ts
 - Performance Components Reference
 - AccountInventoryPage
 - public.unified_ai_threads
-- database.types.ts
 - src/env.ts
 - public.create_finance_report_snapshot
-- ref_supabase_supabase_js
-- reset-review-environment.mjs
+- transcribe-recording/index.ts
 - public.workspace_access_grants
 - Tasks
 - Internship Components Reference
-- cycles/route.ts
 - UhpSourceSelect
-- placeholder.ts
+- businesses/[slug]/page.tsx
 - Control Hub Telegram Community Deployment Runbook
 - useOffboarding.ts
 - 20261024000003_capture_initial_performance_submissions.sql
 - public.users
 - Work Tracker Kanban Optimization
-- Tasks
 - useRevenueForecastGoals.ts
 - Work Tracker Task Tracker
-- apps/www — Documentation Hub
 - packages_database_src_index_resource
 - idx_uhp_clients_called_at
 - generate_design_system
@@ -706,13 +697,10 @@
 - packages_database_src_index_documenttype
 - public.finance_overview
 - WhatWeDo.tsx
-- Priority Roadmap
 - 20261103000001_add_uhp_vp_standard_targets.sql
-- Tasks
-- Tasks
 - public.christmas_exchange_gift_delivery_addresses
 - AppShell.tsx
-- PerformanceRating
+- performance/evaluations/page.tsx
 - login-form.test.tsx
 - 20261025000003_break_project_policy_recursion.sql
 - update-fx-rates/index.ts
@@ -720,10 +708,8 @@
 - public.uhp_clients
 - idx_invoices_invoice_number
 - public.employee_directory
-- Project leadership and membership
-- Tasks
+- Projects and War Room
 - 9. Time Saved: How It's Calculated, Documented, and Communicated
-- CreateMilestoneDialog
 - Latency Measurement
 - Control Hub — Documentation Hub
 - ResourceCard
@@ -736,7 +722,6 @@
 - image-quality.ts
 - 10. Solution Ownership
 - web/src/app/providers.tsx
-- AI Ticket Copilot — Implementation Plan
 - admin/performance/self-evaluation/page.tsx
 - public.sfo_xero_tenant_connections
 - performance-insights-chat-route.test.ts
@@ -750,9 +735,7 @@
 - ResourceFilters
 - finance-delete-routes.test.ts
 - Data Display Components Reference
-- project-co-leads.spec.ts
 - idx_invoices_invoice_number
-- parseMarkdownBlocks
 - ref_next_dist_server_web_spec_extension_revalidate
 - ref_next_dist_server_web_spec_extension_unstable_cache
 - ref_next_dist_server_web_spec_extension_unstable_no_store
@@ -760,7 +743,6 @@
 - public.uhp_vp_monthly_actuals
 - ref_routes_js
 - ref_src_app_app_employee_projects_invitations_page_js
-- tour-ui-burst-close.spec.ts
 - ref_langwatch_observability
 - deleted-admin-approval.test.ts
 - Multiple Project Leads and Individual Invitations - 2026-11-04
@@ -783,43 +765,25 @@
 - ref_child_process
 - UI/UX Reference Review
 - finance-subscription-last-charge-local.sql
-- department-leads-route.test.ts
 - telegram-link-disconnect-route.test.ts
 - 20261202000006_api_rate_limits.sql
 - FinanceExpenseCorrection
 - request-body-guards.test.ts
 - 20261201000002_bsb_intake_failures.sql
-- useKPIEvidence.ts
-- Button
-- sfo-xero-pricing-lookup/task-tracker.md
 - packages_ui_src_index_chatmessage
 - ref_app_app_finance_properties_page
 - ReviewHubPage
-- CRMInteractionPanel
 - public.bsb_okf_sources
 - devDependencies
 - scripts
 - calendar-events-auth-boundary.test.ts
 - public.five_percent_reflections
-- 9. GLOBAL / LAYOUT
 - packages_database_src_index_documentinsert
 - public.five_percent_reflections
 - public.bsb_okf_sources
-- controlled-reviewer-access.spec.ts
-- playwright.config.ts
-- TerminationReasonField.tsx
 - TrustedMarquee.tsx
-- 7. TEAM PAGE (`/team`)
 - Tasks
-- evaluation-summary-cohort.test.ts
-- OKR
-- 1. HOMEPAGE (`/`)
-- 4. CAREERS PAGE (`/careers`)
-- 5. CONTACT PAGE (`/contact`)
-- five-percent-summary-delivery.test.ts
 - crm-access-role.test.ts
-- telegram-vp-command-route.test.ts
-- Input
 - update-fx-rates Edge Function
 - public.finance_overview
 
@@ -838,14 +802,14 @@
 ## Surprising Connections (you probably didn't know these)
 - `Register the Next.js middleware` --references--> `middleware()`  [INFERRED]
   docs/features/authentication/optimization.md → apps/web/middleware.ts
-- `Done` --references--> `ProjectLeadCell()`  [INFERRED]
-  docs/features/user-identity-display/task-tracker.md → apps/web/src/app/(app)/(admin)/admin/war-room/page.tsx
 - `Direct-Access Blocking Strategy` --references--> `notFound()`  [INFERRED]
   docs/apps/www/hidden-sections-2026-03-30.md → apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts
 - `Individual Lights save reliability and removal flow` --references--> `ConfirmActionDialog()`  [INFERRED]
   docs/features/christmas-tree/optimization.md → apps/web/src/components/ConfirmActionDialog.tsx
-- `Current Status` --references--> `AttachmentDeleteButton()`  [INFERRED]
-  docs/features/attachment-delete-ui/task-tracker.md → apps/web/src/components/attachments/AttachmentDeleteButton.tsx
+- `Deferred` --references--> `AppShellInner()`  [INFERRED]
+  docs/features/authentication/task-tracker.md → apps/web/src/components/layout/AppShell.tsx
+- `Session History` --references--> `AppShellInner()`  [INFERRED]
+  docs/features/authentication/task-tracker.md → apps/web/src/components/layout/AppShell.tsx
 
 ## Import Cycles
 - None detected.
@@ -869,51 +833,51 @@
 - **Supabase migrations and setup docs jointly implementing RLS-as-final-gatekeeper zero-trust security model** — supabase_migrations_readme, supabase_setup, concept_rls_final_gatekeeper [INFERRED 0.85]
 - **Wise Production Credential Collection & Handoff Flow** — docs_payments_wise_production_setup_for_non_tech, docs_payments_wise_credentials_collection_form, docs_production_production_launch_checklist [INFERRED 0.85]
 
-## Communities (1029 total, 389 thin omitted)
+## Communities (993 total, 384 thin omitted)
 
-### Community 0 - "ref_lucide_react"
-Cohesion: 0.04
-Nodes (62): AdminActivityPage(), CATEGORY_BADGE_CLASSES, formatRelativeTime(), getActionIcon(), getCategoryIcon(), CATEGORY_BADGE_CLASSES, formatRelativeTime(), getActionIcon() (+54 more)
+### Community 0 - "ref_react"
+Cohesion: 0.02
+Nodes (186): NewCollectionPage(), RevenueForecastPageContentProps, scenarioOptions, KPIFormEntry, FAQItem, faqs, invoiceFlow, statusInfo (+178 more)
 
 ### Community 1 - "report-utils.ts"
-Cohesion: 0.03
-Nodes (71): AWARENESS_OBJECTIVES, CONSIDERATION_OBJECTIVES, CONVERSION_OBJECTIVES, createLockedMetric(), deriveMarketingSpendFromMetrics(), EMAIL_MARKETING_METRIC_PRESET, FACEBOOK_MARKETING_METRIC_PRESETS, FACEBOOK_OBJECTIVES_BY_CAMPAIGN_TYPE (+63 more)
+Cohesion: 0.04
+Nodes (67): AWARENESS_OBJECTIVES, CONSIDERATION_OBJECTIVES, CONVERSION_OBJECTIVES, createLockedMetric(), deriveMarketingSpendFromMetrics(), EMAIL_MARKETING_METRIC_PRESET, FACEBOOK_MARKETING_METRIC_PRESETS, FACEBOOK_OBJECTIVES_BY_CAMPAIGN_TYPE (+59 more)
 
-### Community 2 - "ref_next_navigation"
-Cohesion: 0.02
-Nodes (74): ExpenseAnalyticsDashboardPage(), formatCurrencyAud(), normalizeCategoryLabel(), normalizeStatusLabel(), PIE_COLORS, renderPieLabel(), STATUS_OPTIONS, toTitleCaseFromSnake() (+66 more)
+### Community 2 - "useAuth"
+Cohesion: 0.07
+Nodes (38): ExpenseAnalyticsDashboardPage(), formatCurrencyAud(), normalizeCategoryLabel(), normalizeStatusLabel(), PIE_COLORS, renderPieLabel(), STATUS_OPTIONS, toTitleCaseFromSnake() (+30 more)
 
-### Community 3 - "buildPreferredDisplayName"
-Cohesion: 0.09
-Nodes (51): GET(), GET(), AdminProfilePage(), calculateAge(), formatBirthday(), calculateAge(), formatBirthday(), SuperAdminProfilePage() (+43 more)
+### Community 3 - "intern/profile/page.tsx"
+Cohesion: 0.10
+Nodes (42): AdminProfilePage(), calculateAge(), formatBirthday(), calculateAge(), formatBirthday(), SuperAdminProfilePage(), calculateAge(), formatBirthday() (+34 more)
 
 ### Community 4 - "create-notification.ts"
-Cohesion: 0.04
-Nodes (122): POST(), DELETE(), deleteTaskSchema, offboardingTaskDetailsSchema, PATCH(), POST(), PUT(), resolveAssignedTo() (+114 more)
+Cohesion: 0.05
+Nodes (93): POST(), DELETE(), deleteTaskSchema, offboardingTaskDetailsSchema, PATCH(), POST(), PUT(), resolveAssignedTo() (+85 more)
 
 ### Community 5 - "(employee)/invoice/page.tsx"
 Cohesion: 0.05
-Nodes (54): AdminInvoiceDetailDialog(), AdminInvoicePage(), extractUserNotes(), formatCurrency(), getAvatarUrl(), getInitials(), PaymentDetailsDialog(), formatCurrency() (+46 more)
+Nodes (60): AdminCreateInvoicePage(), AdminInvoiceDetailDialog(), AdminInvoicePage(), DetailDialogRow, extractUserNotes(), formatCurrency(), getAvatarUrl(), getInitials() (+52 more)
 
 ### Community 6 - "normalizeDbRoleClaim"
-Cohesion: 0.07
-Nodes (37): GET(), getAuthedSupabase(), isNotificationAdmin(), DELETE(), GET(), listQuerySchema, markReadSchema, PATCH() (+29 more)
+Cohesion: 0.09
+Nodes (34): GET(), getAuthedSupabase(), isNotificationAdmin(), DELETE(), GET(), listQuerySchema, markReadSchema, PATCH() (+26 more)
 
-### Community 7 - "useToast"
+### Community 7 - "ref_lucide_react"
 Cohesion: 0.02
-Nodes (314): ArchivedAnnouncementsPage(), getCategoryLabel(), getPriorityVariant(), categoryLabel, priorityVariant, statusLabel, ViewMode, AdminAnnouncementsPage() (+306 more)
+Nodes (236): AdminDirectoryPage(), DIRECTORY_EMPLOYMENT_TYPE_OPTIONS, DIRECTORY_STATUS_OPTIONS, formatDate(), getInitials(), getStatusBadgeVariant(), isManageableDirectoryEntry(), calculateAge() (+228 more)
 
-### Community 8 - "createSupabaseAdminClient"
-Cohesion: 0.03
-Nodes (86): DELETE(), findAuthUserByEmail(), generateTemporaryPassword(), GET(), grantSchema, inviteSchema, normalizeGrants(), POST() (+78 more)
+### Community 8 - "events/route.ts"
+Cohesion: 0.19
+Nodes (17): GET(), mapGoogleEvent(), parseDateParam(), syncCalendarNotifications(), SyncStateRow, dateBadge(), PulseItem(), buildAddToCalendarUrl() (+9 more)
 
 ### Community 9 - "marketing/_lib.ts"
-Cohesion: 0.09
-Nodes (39): DELETE(), GET(), grantSchema, listMarketingAccessGrants(), POST(), revokeGrantSchema, GET(), DELETE() (+31 more)
+Cohesion: 0.10
+Nodes (38): DELETE(), GET(), grantSchema, listMarketingAccessGrants(), POST(), revokeGrantSchema, GET(), DELETE() (+30 more)
 
 ### Community 10 - "performance.schema.ts"
-Cohesion: 0.03
-Nodes (70): DELETE(), GET(), PUT(), assignmentSnapshotSchema, commitmentTargetShape, CreateKPIInput, CreateOKRInput, CreateOKRTargetEvidenceInput (+62 more)
+Cohesion: 0.04
+Nodes (63): DELETE(), GET(), getDeadlineValidationError(), getNextQuarter(), getQuarterFromStartDate(), PATCH(), assignmentSnapshotSchema, commitmentTargetShape (+55 more)
 
 ### Community 11 - "measure-latency.ts"
 Cohesion: 0.09
@@ -921,103 +885,103 @@ Nodes (44): compareSummaries(), deltaPct(), formatComparisonTable(), formatMs(),
 
 ### Community 12 - "ref_next_server"
 Cohesion: 0.03
-Nodes (119): GET(), BankRegistryRow, GET(), DELETE(), GET(), POST(), RouteContext, DELETE() (+111 more)
+Nodes (118): GET(), BankRegistryRow, GET(), DELETE(), GET(), POST(), RouteContext, DELETE() (+110 more)
 
-### Community 13 - "AiSpendingPage"
+### Community 13 - "ai-spending/page.tsx"
 Cohesion: 0.06
-Nodes (45): DELETE(), GET(), PATCH(), POST(), DELETE(), ensureExpenseOwnership(), GET(), PATCH() (+37 more)
+Nodes (51): DELETE(), GET(), PATCH(), POST(), DELETE(), ensureExpenseOwnership(), GET(), PATCH() (+43 more)
 
 ### Community 14 - "EmployeeSpotlight.tsx"
 Cohesion: 0.40
 Nodes (5): AVATAR_COLORS, EmployeeSpotlight(), EmployeeSpotlightProps, getInitials(), Spotlight
 
-### Community 15 - "getFinanceContext"
-Cohesion: 0.09
-Nodes (36): GET(), PUT(), schema, ALLOWED_RECEIPTS, correctionSchema, DELETE(), PATCH(), PUT() (+28 more)
-
-### Community 16 - "query-keys.ts"
+### Community 15 - "ref_zod"
 Cohesion: 0.03
-Nodes (70): AnnouncementDetailPage(), ItHandlersManagementTab(), AnnouncementsPage(), StarredAnnouncementsPage(), MarketingDeliverablesReminderRecipientsDialog(), AIChatSuggestionsResponse, useAnnouncement(), AnnouncementFeedResponse (+62 more)
+Nodes (131): GET(), runtime, decisionSchema, POST(), DELETE(), ExpenseDeleteCandidate, ExpenseEditCandidate, NON_ADMIN_DELETABLE_STATUSES (+123 more)
+
+### Community 16 - "ref_tanstack_react_query"
+Cohesion: 0.03
+Nodes (75): ManagerTeamPerformancePage(), progressTone(), GroupedReportRowProps, ReportActionsMenuProps, initials(), ManageDepartmentLeadsDialog(), AIChatSuggestionsResponse, AnnouncementComment (+67 more)
 
 ### Community 17 - "interns/[id]/page.tsx"
 Cohesion: 0.02
-Nodes (144): AssociateProfileTab, getAssociateProfileTab(), InternDetailPage(), AggregatedPlanRow, INCLUDED_STATUSES, PlanPeriodGroup, ReportsPlansTabProps, CurrentPartnerPanel() (+136 more)
+Nodes (128): AdminActivityPage(), CATEGORY_BADGE_CLASSES, formatRelativeTime(), getActionIcon(), getCategoryIcon(), AdminDashboardPage(), formatRelativeTime(), getActionIcon() (+120 more)
 
 ### Community 18 - "getAuthedSupabase"
-Cohesion: 0.07
-Nodes (51): GET(), RouteContext, POST(), RouteContext, DELETE(), paramsSchema, RouteContext, ALLOWED_MIME_TYPES (+43 more)
+Cohesion: 0.06
+Nodes (52): GET(), RouteContext, POST(), RouteContext, DELETE(), paramsSchema, RouteContext, ALLOWED_MIME_TYPES (+44 more)
 
 ### Community 19 - "getAuthedSupabase"
-Cohesion: 0.08
-Nodes (50): Params, POST(), DELETE(), GET(), normalizeApplication(), Params, PATCH(), ApplicationRow (+42 more)
+Cohesion: 0.04
+Nodes (87): POST(), ALLOWED_EXTENSIONS, extractResumeText(), FILENAME_NOISE_TOKENS, getExtension(), nameFromFilename(), POST(), runtime (+79 more)
 
 ### Community 20 - "requireUhpModule"
-Cohesion: 0.03
-Nodes (113): DELETE(), GET(), listGrants(), parseModule(), POST(), GET(), GET(), POST() (+105 more)
+Cohesion: 0.07
+Nodes (34): DELETE(), paramsSchema, runtime, AttachmentRow, DELETE(), GET(), PATCH(), signAttachments() (+26 more)
 
-### Community 21 - "ref_tanstack_react_query"
-Cohesion: 0.04
-Nodes (57): ApplicationsPage(), getApplicationName(), handleHire(), handleRemoveApplication(), handleStatusChange(), renderAiEvaluationBadge(), AdminJobsPage(), OnboardingData (+49 more)
+### Community 21 - "ApplicationsPage"
+Cohesion: 0.11
+Nodes (17): ApplicationsPage(), getApplicationName(), handleHire(), handleRemoveApplication(), handleStatusChange(), renderAiEvaluationBadge(), AdminJobsPage(), CreateJobPayload (+9 more)
 
 ### Community 22 - "Controlled Reviewer Access Deployment Runbook"
 Cohesion: 0.06
 Nodes (34): review(), 1. Create the review Supabase project, 2. Apply migrations to the review project only, 3. Create the Vercel project and environment variables, 4. Schedule expiry, 5. Seed the synthetic workspace, 6. Smoke test before inviting anyone, 7. Invite a reviewer (+26 more)
 
-### Community 23 - "announcements/index.ts"
+### Community 23 - "admin/announcements/[id]/page.tsx"
 Cohesion: 0.06
-Nodes (36): announcementCategoryLabels, Announcements (9), AnnouncementAnalytics(), AnnouncementAnalyticsProps, AnnouncementAnalyticsDashboard(), AnnouncementAnalyticsDashboardProps, AnnouncementAnalyticsData, formatDuration() (+28 more)
+Nodes (37): categoryLabel, priorityVariant, statusLabel, ViewMode, Announcements (9), AnnouncementAnalytics(), AnnouncementAnalyticsProps, AnnouncementAnalyticsDashboard() (+29 more)
 
 ### Community 24 - "enforceRateLimit"
-Cohesion: 0.03
-Nodes (121): POST(), ALLOWED_EXTENSIONS, extractResumeText(), FILENAME_NOISE_TOKENS, getExtension(), nameFromFilename(), POST(), runtime (+113 more)
+Cohesion: 0.04
+Nodes (88): ALLOWED_DOCUMENT_TYPES, ALLOWED_MIME_TYPES, POST(), storageUploadErrorResponse(), validateUploadInput(), ALLOWED_MIME_TYPES, DraftAccountSuggestion, extractFromPdf() (+80 more)
 
 ### Community 25 - "five-percent-commitments.ts"
-Cohesion: 0.09
-Nodes (46): CommitmentRow, GET, PATCH, CommitmentProgressBadge(), CommitmentStatusBadge(), shortDate(), remindFivePercentCommitments, buildCommitmentReminderMessage() (+38 more)
+Cohesion: 0.05
+Nodes (77): GET, runtime, CommitmentRow, GET, PATCH, DueText(), FivePercentCommitmentsCard(), formatTimestamp() (+69 more)
 
 ### Community 26 - "dependencies"
 Cohesion: 0.09
 Nodes (23): dependencies, class-variance-authority, clsx, framer-motion, hls.js, lucide-react, @radix-ui/react-avatar, @radix-ui/react-checkbox (+15 more)
 
 ### Community 27 - "getPaTaskAuthedContext"
-Cohesion: 0.04
-Nodes (82): DELETE(), deleteAccessGrantSchema, GET(), POST(), GET(), categoryDeleteSchema, categoryUpdateSchema, DELETE() (+74 more)
+Cohesion: 0.05
+Nodes (71): DELETE(), deleteAccessGrantSchema, GET(), POST(), GET(), categoryDeleteSchema, categoryUpdateSchema, DELETE() (+63 more)
 
 ### Community 28 - "ui/src/index.ts"
 Cohesion: 0.01
-Nodes (473): NewCollectionPage(), FAQItem, faqs, invoiceFlow, statusInfo, FAQItem, faqs, reviewFlow (+465 more)
+Nodes (335): ProjectLeadCell(), CurrentPartnerPanel(), XpTierPill(), PersonRow(), ConversationRow(), InsightConversationListProps, DailyReportCard / DailyReportList / DailyReportSummary, HoursProgressCard / HoursProgressMini (+327 more)
 
-### Community 29 - "pseudonymize.ts"
-Cohesion: 0.05
-Nodes (61): stripPotentialPii(), bareWord(), CONTEXT_WORDS, detectMentions(), isAcronym(), isLexiconName(), lexiconCache, namePhrases() (+53 more)
+### Community 29 - "render.ts"
+Cohesion: 0.06
+Nodes (54): formatPeriodLabel(), stripPotentialPii(), SUMMARY_KIND_LABELS, SUMMARY_SOURCE_CONFIG, buildInsightSystemPrompt(), clip(), escapeAttribute(), escapeData() (+46 more)
 
 ### Community 30 - "Implementation Checklist"
-Cohesion: 0.11
-Nodes (19): 10.1 Replace Hardcoded Data 🟡, 10.2 Content Completeness 🔴, 10. DATA & CONTENT INFRASTRUCTURE, 2.1 Hero 🟡, 2.2 Mission & Vision Cards 🟢, 2.3 CEO Message 🔴, 2.4 New Section: Company Timeline 🟡, 2. ABOUT PAGE (`/about`) (+11 more)
+Cohesion: 0.05
+Nodes (42): 10.1 Replace Hardcoded Data 🟡, 10.2 Content Completeness 🔴, 10. DATA & CONTENT INFRASTRUCTURE, 1.1 Hero Section 🔴, 1.2 What's New Marquee 🟢, 1.3 Business Cards Carousel 🟡, 1. HOMEPAGE (`/`), 2.1 Hero 🟡 (+34 more)
 
 ### Community 31 - "bsb/sources/route.ts"
-Cohesion: 0.10
-Nodes (46): Candidate, candidateFacts(), isLive(), POST(), requestSchema, streamAnswer(), adminIdentity(), canManageDoc() (+38 more)
+Cohesion: 0.09
+Nodes (49): Candidate, candidateFacts(), isLive(), POST(), requestSchema, streamAnswer(), adminIdentity(), canManageDoc() (+41 more)
 
 ### Community 32 - "Database Schema Reference"
-Cohesion: 0.06
-Nodes (65): Announcements API, Announcement Lifecycle, Auth API, Mock Authentication, PKCE Auth Flow, Banks API, Calendar API, Google Calendar Integration (+57 more)
+Cohesion: 0.04
+Nodes (81): Jobs Management, Job Application Pipeline, Recruitment (Admin), ATS Access Control, Ticket Status Flow, AI API, Knowledge Sources, RAG Pipeline (+73 more)
 
-### Community 33 - "(employee)/dashboard/page.tsx"
+### Community 33 - "OnboardingDocumentsPanel.tsx"
 Cohesion: 0.06
-Nodes (46): KPIEntryWidget(), announcementCategoryLabels, DashboardPage(), getAnnouncementCategoryBadgeVariant(), getAnnouncementCategoryLabel(), getGreeting(), DocumentUploadCard(), DocumentType (+38 more)
+Nodes (44): DocumentUploadCard(), DocumentType, documentTypeLabels, requiredTypes, StepDocuments(), uploadOrder, DOCUMENT_TYPE_LABELS, EXPECTED_DOCUMENT_TYPES (+36 more)
 
 ### Community 34 - "christmas-tree/_lib.ts"
-Cohesion: 0.07
-Nodes (69): GET(), DELETE(), PATCH(), POST(), PUT(), POST(), buildChristmasTreeSnapshot(), buildExchangeGiftState() (+61 more)
+Cohesion: 0.11
+Nodes (47): GET(), DELETE(), PATCH(), POST(), PUT(), POST(), buildChristmasTreeSnapshot(), buildExchangeGiftState() (+39 more)
 
 ### Community 35 - "type-helpers.ts"
-Cohesion: 0.04
-Nodes (56): Announcement, AnnouncementAttachment, AnnouncementAttachmentInsert, AnnouncementAttachmentUpdate, AnnouncementComment, AnnouncementCommentInsert, AnnouncementCommentUpdate, AnnouncementInsert (+48 more)
+Cohesion: 0.03
+Nodes (65): @hr-portal/database Package README, CompositeTypes, Enums, Json, PublicSchema, Tables, TablesInsert, TablesUpdate (+57 more)
 
-### Community 36 - "Implementation Status — 2026-09-19"
-Cohesion: 0.18
-Nodes (13): AnnouncementCommentsPanel(), AnnouncementComment, AnnouncementCommentsResponse, useAnnouncementComments(), useCreateAnnouncementComment(), useCreateTaskComment(), useTaskComments(), ApiError (+5 more)
+### Community 36 - "ai-knowledge/index.ts"
+Cohesion: 0.08
+Nodes (48): AI Knowledge (15), AccessToggle(), AccessToggleProps, AIKnowledgeManager(), AIKnowledgeManagerProps, ChatInterface(), ChatInterfaceMessage, ChatInterfaceProps (+40 more)
 
 ### Community 37 - "useProjectPool.ts"
 Cohesion: 0.21
@@ -1028,36 +992,36 @@ Cohesion: 0.05
 Nodes (37): dependencies, clsx, compromise, date-fns, exceljs, framer-motion, google-auth-library, googleapis (+29 more)
 
 ### Community 39 - "MarketingReportEditor.tsx"
-Cohesion: 0.06
-Nodes (49): CONTENT_CREATION_APP_OPTIONS, createMetricEntryId(), getMetricUnitLabel(), getMetricUnitOptions(), getMetricValueRule(), getNumericInputAdornment(), HUNDREDTH_STEP_UNITS, INTEGER_ONLY_UNITS (+41 more)
+Cohesion: 0.07
+Nodes (47): CONTENT_CREATION_APP_OPTIONS, createMetricEntryId(), getMetricUnitLabel(), getMetricUnitOptions(), getMetricValueRule(), getNumericInputAdornment(), HUNDREDTH_STEP_UNITS, INTEGER_ONLY_UNITS (+39 more)
 
 ### Community 40 - "getRevenueForecastAuthedContext"
-Cohesion: 0.12
-Nodes (31): DELETE(), dynamic, GET(), isMarketingOrFinanceDepartment(), POST(), GET(), DELETE(), PATCH() (+23 more)
+Cohesion: 0.11
+Nodes (33): DELETE(), dynamic, GET(), isMarketingOrFinanceDepartment(), POST(), GET(), DELETE(), PATCH() (+25 more)
 
 ### Community 41 - "five-percent-summary-delivery.ts"
 Cohesion: 0.13
 Nodes (29): GET(), POST(), deliverFivePercentSummary, EvaluationWindowStatus, decideFivePercentDelivery(), evaluateFivePercentCompletion(), FivePercentCompletion, FivePercentDeliveryDecision (+21 more)
 
 ### Community 42 - "christmas-tree/page.tsx"
-Cohesion: 0.08
-Nodes (46): ChristmasTreeStrand(), DragMode, Point, pointFromClient(), positionOnCurve(), StrandKind, categoryDetails, ChristmasMusicControl() (+38 more)
+Cohesion: 0.05
+Nodes (68): ChristmasTreeStrand(), DragMode, Point, pointFromClient(), positionOnCurve(), StrandKind, categoryDetails, ChristmasMusicControl() (+60 more)
 
-### Community 43 - "ReportsSubmissionsTab.tsx"
-Cohesion: 0.15
-Nodes (36): ReportListResponse, ReportReviewFilter, ReportsSubmissionsTab(), statusVariant, SubmissionView, AdminReportDetailPage(), getSubmittedTimestamp(), getSubmittedTimestamp() (+28 more)
+### Community 43 - "ReportDetailPage"
+Cohesion: 0.13
+Nodes (24): AdminReportDetailPage(), getSubmittedTimestamp(), getSubmittedTimestamp(), ReportDetailPage(), getSubmittedTimestamp(), ReportsPage(), useDeleteReport(), EmployeeListResponse (+16 more)
 
 ### Community 44 - "web/package.json"
-Cohesion: 0.05
-Nodes (36): autoprefixer, clsx, framer-motion, @hookform/resolvers, @hr-portal/ai, @hr-portal/database, @hr-portal/ui, libphonenumber-js (+28 more)
+Cohesion: 0.06
+Nodes (34): autoprefixer, clsx, framer-motion, @hookform/resolvers, @hr-portal/ai, @hr-portal/database, @hr-portal/ui, libphonenumber-js (+26 more)
 
 ### Community 45 - "employee/[id]/page.tsx"
-Cohesion: 0.11
+Cohesion: 0.10
 Nodes (36): AssessmentEvidenceItem, buildStandaloneKpiDetailItem(), buildTargetDetailItem(), computeKpiProgress(), computeOverallWeightedMean(), computeTargetProgress(), computeWeightedMean(), EmployeePerformanceDetailPage() (+28 more)
 
-### Community 46 - "performance/evaluations/page.tsx"
-Cohesion: 0.06
-Nodes (36): emptyEvaluation, getProgressBarColor(), METRIC_ICONS, METRIC_LABELS, TargetEvaluationRow(), formatCategoryLabel(), isActivationKey(), OnboardingPage() (+28 more)
+### Community 46 - "interns/page.tsx"
+Cohesion: 0.04
+Nodes (94): EmployeeManagementPage(), EmployeeManagementTab, formatDate(), formatDateTime(), getInitials(), PerformanceRating, ProbationStage, ProbationStatus (+86 more)
 
 ### Community 47 - "useAISources.ts"
 Cohesion: 0.20
@@ -1065,27 +1029,27 @@ Nodes (16): AdminAIKnowledgePage(), UploadingFile, SuperAdminAIKnowledgePage(), 
 
 ### Community 48 - "enums.ts"
 Cohesion: 0.05
-Nodes (41): dateSchema, employeeBaseSchema, EmployeeCreateInput, employeeCreateSchema, EmployeeUpdateInput, employeeUpdateSchema, AnnouncementCategory, AnnouncementCategoryValues (+33 more)
+Nodes (42): dateSchema, employeeApiCreateSchema, employeeBaseSchema, EmployeeCreateInput, employeeCreateSchema, EmployeeUpdateInput, employeeUpdateSchema, AnnouncementCategory (+34 more)
 
 ### Community 49 - "[context]/[id]/route.ts"
 Cohesion: 0.17
 Nodes (20): Authed, authorize(), canSeeApprovedNotes(), DELETE(), GET(), HistoryMessage, loadThread(), loadUnifiedHistory() (+12 more)
 
 ### Community 50 - "Detailed Findings"
-Cohesion: 0.07
-Nodes (27): 10. Health endpoint is not consumed, 11. Standups have no frontend owner, 1. Resource bulk actions are dead controls, 2. Task comments are completely disconnected, 3. Admin onboarding review cannot inspect uploaded documents, 4. Pagination is systemically incomplete, 5. Announcement comments are implemented only on the backend, 6. Associate-detail and admin actions are visible but disconnected (+19 more)
+Cohesion: 0.05
+Nodes (39): useCreateTaskComment(), useTaskComments(), 10. Health endpoint is not consumed, 11. Standups have no frontend owner, 1. Resource bulk actions are dead controls, 2. Task comments are completely disconnected, 3. Admin onboarding review cannot inspect uploaded documents, 4. Pagination is systemically incomplete (+31 more)
 
-### Community 51 - "ref_next"
-Cohesion: 0.07
-Nodes (11): nextConfig, metadata, nextConfig, metadata, metadata, metadata, metadata, metadata (+3 more)
+### Community 51 - "placeholder.ts"
+Cohesion: 0.08
+Nodes (14): nextConfig, metadata, nextConfig, metadata, metadata, metadata, metadata, RebrandAbout() (+6 more)
 
 ### Community 52 - "scripts"
 Cohesion: 0.03
 Nodes (67): scripts, accounts:classification-report, accounts:temp:create, accounts:temp:delete, accounts:temp:list, build, build:packages, build:web (+59 more)
 
 ### Community 53 - "ai/src/index.ts"
-Cohesion: 0.04
-Nodes (75): buildDriveMetadata(), isRecord(), processDriveDoc, @hr-portal/ai Package README, buildSystemPrompt(), chat(), ChatConfig, ChatResponse (+67 more)
+Cohesion: 0.05
+Nodes (72): buildDriveMetadata(), isRecord(), processDriveDoc, Relevant Code Map, @hr-portal/ai Package README, buildSystemPrompt(), chat(), ChatConfig (+64 more)
 
 ### Community 54 - "agent.ts"
 Cohesion: 0.10
@@ -1095,33 +1059,33 @@ Nodes (32): uiAgent, UIConsistencyAgent, checkAccessibility(), checkConsoleError
 Cohesion: 0.05
 Nodes (41): config, dependencies, @capacitor/android, @capacitor/core, @capacitor/ios, @hr-portal/ai, @hr-portal/database, @hr-portal/ui (+33 more)
 
-### Community 56 - "MonthlySelfEvaluationAdminReview.tsx"
-Cohesion: 0.06
-Nodes (42): EvaluationSummaryView(), EvaluationSummaryViewProps, formatDateTime(), AdminListResponse, formatDateTime(), formatMonthKey(), getCurrentMonthKey(), initials() (+34 more)
+### Community 56 - "Skeleton"
+Cohesion: 0.03
+Nodes (51): EvaluationSummaryView(), EvaluationSummaryViewProps, formatDateTime(), AdminListResponse, FivePercentReflectionAdminReview(), formatDateTime(), formatMonthKey(), getCurrentMonthKey() (+43 more)
 
 ### Community 57 - "CompanyCalendarView.tsx"
-Cohesion: 0.10
-Nodes (35): AdminCompanyPulsePage(), buildCalendarDays(), CompanyCalendarView(), CompanyCalendarViewProps, DayEventPill(), endOfCalendarGrid(), endOfMonth(), formatMonthLabel() (+27 more)
+Cohesion: 0.20
+Nodes (14): buildCalendarDays(), CompanyCalendarView(), CompanyCalendarViewProps, DayEventPill(), endOfCalendarGrid(), endOfMonth(), formatMonthLabel(), getDateKey() (+6 more)
 
 ### Community 58 - "biome.json"
 Cohesion: 0.05
 Nodes (44): noExcessiveCognitiveComplexity, useSimplifiedLogicExpression, noUnusedImports, noUnusedVariables, useExhaustiveDependencies, files, ignore, formatter (+36 more)
 
-### Community 59 - "AIChatbot.tsx"
-Cohesion: 0.10
-Nodes (34): AI Chat (7), AttachedFile, ChatInput(), ChatInputProps, FilePreviewCard(), FilePreviewCardProps, formatFileSize(), Citation (+26 more)
+### Community 59 - "forms/index.ts"
+Cohesion: 0.07
+Nodes (37): ApplicationFormProps, JobOption, STEPS, ApplicationFormData, applicationSchema, Forms (6), BankOption, BankSelector (+29 more)
 
-### Community 60 - "jsonFetch"
-Cohesion: 0.26
-Nodes (11): ProjectInvitationsPage(), ManageContributorsDialog(), jsonFetch(), useAddProjectContributor(), useCancelProjectInvitation(), useMyProjectInvitations(), usePendingProjectInvitations(), useProjectContributorCandidates() (+3 more)
+### Community 60 - "uhp.ts"
+Cohesion: 0.09
+Nodes (32): findExistingDuplicates(), GET(), isOutreachResult(), logInitialOutreach(), OUTREACH_RESULT_VALUES, OutreachResult, POST(), readOutreachDateRange() (+24 more)
 
 ### Community 61 - "useWeeklyCommitments.ts"
-Cohesion: 0.40
-Nodes (8): buildQuery(), normalizeCommitment(), normalizeCommitments(), useMyWeeklyCommitment(), useMyWeeklyCommitments(), useWeeklyCommitment(), useWeeklyCommitments(), WeeklyCommitment
+Cohesion: 0.20
+Nodes (15): getIsoWeekAndYear(), MondayCommitmentModal(), MondayCommitmentModalProps, isCompletedStatus(), WeeklyFocusCard(), buildQuery(), MilestoneItem, normalizeCommitment() (+7 more)
 
 ### Community 62 - "project-member-invitations-route.test.ts"
-Cohesion: 0.06
-Nodes (17): ref_app_api_admin_projects_overview_route, ref_app_api_projects_id_contributors_route, ref_app_api_projects_id_invitations_route, ref_app_api_projects_id_route, ref_app_api_projects_invitations_id_route, ref_app_api_projects_invitations_route, ref_app_api_projects_lead_candidates_route, ref_app_api_projects_lib (+9 more)
+Cohesion: 0.05
+Nodes (18): ref_app_api_admin_projects_overview_route, ref_app_api_projects_id_contributors_route, ref_app_api_projects_id_invitations_route, ref_app_api_projects_id_route, ref_app_api_projects_invitations_id_route, ref_app_api_projects_invitations_route, ref_app_api_projects_lead_candidates_route, ref_app_api_projects_lib (+10 more)
 
 ### Community 63 - "ai/chat/route.ts"
 Cohesion: 0.08
@@ -1136,12 +1100,12 @@ Cohesion: 0.08
 Nodes (36): public.auto_generate_resource_excerpt, public.update_resource_bookmark_count, idx_collection_resources_collection_id, idx_collection_resources_display_order, idx_collection_resources_resource_id, idx_resource_bookmarks_resource_id, idx_resource_bookmarks_user_id, idx_resource_collections_author_id (+28 more)
 
 ### Community 67 - "middleware.ts"
-Cohesion: 0.10
-Nodes (32): config, createForwardedResponse(), getIdentityBoundaryResponse(), getRequestWorkspace(), HANDLER_AUTHENTICATED_API_ROUTES, isHandlerAuthenticatedApiRoute(), isPublicRoute(), isWorkspaceRequestAllowed() (+24 more)
+Cohesion: 0.16
+Nodes (19): config, createForwardedResponse(), getIdentityBoundaryResponse(), getRequestWorkspace(), HANDLER_AUTHENTICATED_API_ROUTES, isHandlerAuthenticatedApiRoute(), isPublicRoute(), isWorkspaceRequestAllowed() (+11 more)
 
 ### Community 68 - "ReportsAnalyticsTab.tsx"
 Cohesion: 0.08
-Nodes (43): AnalyticsReportLike, buildForecastBuckets(), buildForecastDiagnostics(), buildForecastSummary(), buildUtcDate(), extractDateString(), FORECAST_INCLUDED_STATUSES, FORECAST_WEEK_BUCKETS (+35 more)
+Nodes (44): AnalyticsReportLike, buildForecastBuckets(), buildForecastDiagnostics(), buildForecastSummary(), buildUtcDate(), extractDateString(), FORECAST_INCLUDED_STATUSES, FORECAST_WEEK_BUCKETS (+36 more)
 
 ### Community 69 - "Vercel Deployment Guide - HR Portal"
 Cohesion: 0.05
@@ -1160,8 +1124,8 @@ Cohesion: 0.05
 Nodes (39): 1. Login to Vercel, 2. Link Project, 3. Extract IDs, 4. Add Environment Variables, 5. Test Deploy, 6. Add GitHub Secrets, 7. Deploy to Production, Build Fails (+31 more)
 
 ### Community 73 - "OnboardingWizard.tsx"
-Cohesion: 0.05
-Nodes (60): formatPersonalAddress(), PATCH(), NavigationControls(), formatReviewDate(), OnboardingWizard(), parsePersonalAddress(), requiredDocumentLabels, requiredDocumentTypes (+52 more)
+Cohesion: 0.09
+Nodes (35): AdminOnboardingSetupPage(), NavigationControls(), formatReviewDate(), OnboardingWizard(), parsePersonalAddress(), requiredDocumentLabels, requiredDocumentTypes, Step (+27 more)
 
 ### Community 74 - "OKR/KPI Cycle Roster Optimization Record"
 Cohesion: 0.09
@@ -1184,16 +1148,16 @@ Cohesion: 0.10
 Nodes (31): notifyAnnouncementPublished(), notifyResourcePublished(), EdgeFunctionEnv, env, buildNotificationActionUrl(), buildNotificationEmailHtml(), buildNotificationMetadata(), createBulkInAppNotifications() (+23 more)
 
 ### Community 79 - "www/package.json"
-Cohesion: 0.04
-Nodes (47): devDependencies, autoprefixer, postcss, tailwindcss, @types/react, @types/react-dom, typescript, vite (+39 more)
+Cohesion: 0.06
+Nodes (31): autoprefixer, clsx, framer-motion, @hookform/resolvers, @hr-portal/database, @hr-portal/ui, libphonenumber-js, lucide-react (+23 more)
 
 ### Community 80 - "evaluation-cadence-reminders/index.ts"
 Cohesion: 0.11
 Nodes (24): ActivePerformanceCycle, addBusinessDays(), addCalendarDays(), buildPerformanceReminderMessage(), countBusinessDaysUntil(), countCalendarDaysUntil(), ensureQuarterlyLaunchAnnouncement(), EvaluationAudienceUser (+16 more)
 
-### Community 81 - "useTasks.ts"
+### Community 81 - "(employee)/dashboard/page.tsx"
 Cohesion: 0.06
-Nodes (44): getEmployeeAvatarUrl(), TaskManagementPage(), MyTasksPage(), ExecutionView(), TaskKanbanCardProps, useCreateTask(), useProjectMilestones(), useTaskAssignees() (+36 more)
+Nodes (46): getEmployeeAvatarUrl(), TaskManagementPage(), KPIEntryWidget(), announcementCategoryLabels, DashboardPage(), getAnnouncementCategoryBadgeVariant(), getAnnouncementCategoryLabel(), getGreeting() (+38 more)
 
 ### Community 82 - "wellness-bingo/_lib.ts"
 Cohesion: 0.11
@@ -1204,32 +1168,32 @@ Cohesion: 0.09
 Nodes (16): BingoAdminCycleSnapshot, BingoPartnerOption, AdminWeeklySummaryCard(), BingoPage(), BingoSnapshot, BingoTileButton(), flatBingoTileIds, MetricRow() (+8 more)
 
 ### Community 84 - "generate-sprint-report.mjs"
-Cohesion: 0.10
-Nodes (29): ref_url, boldParts(), bullet(), coverBlock, __dirname, doc, docTitle(), doDLabel() (+21 more)
+Cohesion: 0.07
+Nodes (36): baseEvent, decoration, emptySnapshot, pendingExchangeGift, populatedSnapshot, unlockedCategory, ref_url, boldParts() (+28 more)
 
 ### Community 85 - "UI Primitives Reference"
-Cohesion: 0.08
-Nodes (26): API, Avatar, Badge, Checkbox, DropdownMenu, Label, PasswordInput, Progress (+18 more)
+Cohesion: 0.05
+Nodes (41): Table(), TableRow, Card(), API, Avatar, Badge, Button, Card (+33 more)
 
 ### Community 86 - "inquiries/route.ts"
 Cohesion: 0.12
-Nodes (31): AdminClient, claimUniqueInquiry(), deliveryUpdate(), enforceEmailLimits(), GuardResult, initializeGuardedClient(), isSilentlyTrappedSubmission(), logGuardFailure() (+23 more)
+Nodes (30): AdminClient, claimUniqueInquiry(), deliveryUpdate(), enforceEmailLimits(), GuardResult, initializeGuardedClient(), isSilentlyTrappedSubmission(), logGuardFailure() (+22 more)
 
 ### Community 87 - "recognition.ts"
 Cohesion: 0.13
 Nodes (27): PATCH(), POST(), GET(), PATCH(), snapshot(), updateSchema, authorized(), GET() (+19 more)
 
-### Community 88 - "tickets/_lib.ts"
-Cohesion: 0.11
-Nodes (30): GET, paramsSchema, ALLOWED_MIME_TYPES, GET, POST, TicketAttachmentRow, ticketNotFound, ticketParams (+22 more)
+### Community 88 - "pseudonymize.ts"
+Cohesion: 0.09
+Nodes (31): bareWord(), CONTEXT_WORDS, detectMentions(), isAcronym(), isLexiconName(), lexiconCache, namePhrases(), SAFE_WORDS (+23 more)
 
 ### Community 89 - "20261020000001_department_leads_and_work_management.sql"
 Cohesion: 0.15
 Nodes (15): public.ensure_project_assignee_is_contributor, department_leads_active_unique, department_leads_user_active_idx, points_events_milestone_user_completion_uniq, project_departments_department_status_idx, project_departments_project_status_idx, public.department_leads, public.milestone_reward_runs (+7 more)
 
 ### Community 90 - "@playwright/test"
-Cohesion: 0.03
-Nodes (12): accounts, FixedDate, candidates, project, categories, categoryOrderForTest, ticket, projects (+4 more)
+Cohesion: 0.02
+Nodes (18): items, session, accounts, FixedDate, ContributorRole, MockInvitation, people, candidates (+10 more)
 
 ### Community 91 - "branded-types.ts"
 Cohesion: 0.06
@@ -1237,7 +1201,7 @@ Nodes (14): AnnouncementId, DepartmentId, DocumentId, EmployeeId, ExpenseId, Kpi
 
 ### Community 92 - "ui/package.json"
 Cohesion: 0.06
-Nodes (33): exports, clsx, framer-motion, lucide-react, react, react-dom, react-hook-form, recharts (+25 more)
+Nodes (31): exports, clsx, framer-motion, lucide-react, react, react-dom, react-hook-form, recharts (+23 more)
 
 ### Community 93 - "_shared/auth.ts"
 Cohesion: 0.14
@@ -1248,12 +1212,12 @@ Cohesion: 0.06
 Nodes (31): compilerOptions, allowJs, allowSyntheticDefaultImports, declaration, declarationMap, esModuleInterop, exactOptionalPropertyTypes, forceConsistentCasingInFileNames (+23 more)
 
 ### Community 95 - "ref_node_path"
-Cohesion: 0.06
-Nodes (31): nextConfig, screenshot(), testCredentials, Workflow, WorkflowNode, ref_node_fs, ref_node_path, @vitejs/plugin-react (+23 more)
+Cohesion: 0.04
+Nodes (42): nextConfig, screenshot(), testCredentials, Workflow, WorkflowNode, ref_node_fs, ref_node_path, @vitejs/plugin-react (+34 more)
 
 ### Community 96 - "ReportsCompareTab.tsx"
-Cohesion: 0.13
-Nodes (30): ReportsAnalyticsTabProps, aggregateReportMetrics(), buildCampaignSummaryItems(), buildCampaignSummaryKey(), buildWeekPeriodFromReport(), CampaignSummaryAccumulator, dedupeReportsByWindow(), extractDateString() (+22 more)
+Cohesion: 0.16
+Nodes (34): aggregateReportMetrics(), buildCampaignSummaryItems(), buildCampaignSummaryKey(), buildWeekPeriodFromReport(), CampaignSummaryAccumulator, dedupeReportsByWindow(), extractDateString(), findNextComparableWeek() (+26 more)
 
 ### Community 97 - "ensureBoard"
 Cohesion: 0.39
@@ -1271,9 +1235,9 @@ Nodes (27): BookingCard(), BookingCardProps, ease, fade, ease, fade, IntegratedP
 Cohesion: 0.07
 Nodes (27): audit_logs table, get_knowledge_source_versions() function, knowledge_embeddings table (pgvector), knowledge_sources table, match_knowledge_embeddings() function, notifications table, onboarding-new-employee Edge Function, probation-check Edge Function (+19 more)
 
-### Community 101 - "ref_zod"
-Cohesion: 0.08
-Nodes (44): GET(), DELETE(), ProfileRelation, DELETE(), deleteTaskSchema, GET(), normalizeTaskInput(), onboardingTaskInputSchema (+36 more)
+### Community 101 - "getAuthedOnboardingContext"
+Cohesion: 0.07
+Nodes (51): GET(), DELETE(), ProfileRelation, ALLOWED_MIME, GET(), POST(), DELETE(), deleteTaskSchema (+43 more)
 
 ### Community 102 - "monthly-report-pdf.ts"
 Cohesion: 0.15
@@ -1284,16 +1248,16 @@ Cohesion: 0.13
 Nodes (28): ACTION_LABELS, ActivityScope, ADMIN_ROLES, AdminRole, asRecord(), buildChangeSummary(), buildFallbackDescription(), buildSubject() (+20 more)
 
 ### Community 104 - "useDepartments.ts"
-Cohesion: 0.09
-Nodes (23): DepartmentListResponse, DivisionListResponse, TaskComment, PersonWorkSummary, ProjectWorkSummary, WorkItem, WorkTrackerRange, WorkTrackerResponse (+15 more)
+Cohesion: 0.23
+Nodes (9): DepartmentListResponse, DepartmentFilters, packages_database_src_index_department, packages_database_src_index_departmentinsert, Department, DepartmentInsert, ref_hooks_usedepartments, mockDepartment (+1 more)
 
-### Community 105 - "getAuthedPerformanceContext"
+### Community 105 - "performance/_lib.ts"
 Cohesion: 0.08
-Nodes (56): GET(), getAverageRank(), getCurrentMonthKey(), mapSubmissionPayload(), POST(), DELETE(), deleteEvidenceSchema, GET() (+48 more)
+Nodes (50): GET(), getAverageRank(), getCurrentMonthKey(), mapSubmissionPayload(), POST(), AuthedPerformanceContext, canManagePerformance(), formatRoleLabel() (+42 more)
 
 ### Community 106 - "invite/route.ts"
-Cohesion: 0.05
-Nodes (53): dynamic, POST(), resolveWiseRecipientType(), bodySchema, buildResetEmailHtml(), POST(), ALLOWED_ROLES, buildWiseRecipientDetails() (+45 more)
+Cohesion: 0.04
+Nodes (71): DELETE(), findAuthUserByEmail(), generateTemporaryPassword(), GET(), grantSchema, inviteSchema, normalizeGrants(), POST() (+63 more)
 
 ### Community 107 - "design_system.py"
 Cohesion: 0.19
@@ -1301,7 +1265,7 @@ Nodes (13): datetime, _detect_page_type(), format_master_md(), format_page_overr
 
 ### Community 108 - "evaluation-summary.ts"
 Cohesion: 0.11
-Nodes (33): GET(), POST(), buildPromptContext(), buildRoleDistribution(), buildSnapshotHash(), buildSummaryPrompt(), buildTimestampRange(), extractSentimentDistribution() (+25 more)
+Nodes (31): GET(), POST(), buildPromptContext(), buildRoleDistribution(), buildSnapshotHash(), buildSummaryPrompt(), buildTimestampRange(), extractSentimentDistribution() (+23 more)
 
 ### Community 109 - "20260306000001_create_corporate_website_tables.sql"
 Cohesion: 0.12
@@ -1312,8 +1276,8 @@ Cohesion: 0.12
 Nodes (21): FILES_WATCH_MAX_HOURS, getDriveClient(), getWebhookAddress(), loadWebEnv(), parseWatchFileIds(), registerFileWatch(), resolveExpirationHours(), args (+13 more)
 
 ### Community 111 - "Sidebar.tsx"
-Cohesion: 0.07
-Nodes (37): Blocked, Current Status, In Progress, Known Risks, Session History, Skipped, Tasks, UI Consistency Audit Task Tracker (+29 more)
+Cohesion: 0.06
+Nodes (39): Entries, Implemented, Blocked, Current Status, In Progress, Known Risks, Session History, Skipped (+31 more)
 
 ### Community 112 - "20260507000001_create_project_tables.sql"
 Cohesion: 0.14
@@ -1321,7 +1285,7 @@ Nodes (26): idx_project_checklist_items_milestone, idx_project_checklist_items_s
 
 ### Community 113 - "crm/_lib.ts"
 Cohesion: 0.09
-Nodes (43): DELETE(), GET(), getTrackerQueryParam(), grantSchema, POST(), GET(), assertCrmTrackerAccess(), canAccessCrm() (+35 more)
+Nodes (42): DELETE(), GET(), getTrackerQueryParam(), grantSchema, POST(), assertCrmTrackerAccess(), canAccessCrm(), canAccessCrmTracker() (+34 more)
 
 ### Community 114 - "20261015000002_controlled_reviewer_access.sql"
 Cohesion: 0.17
@@ -1345,7 +1309,7 @@ Nodes (23): dependencies, clsx, framer-motion, gsap, @hookform/resolvers, @hr-po
 
 ### Community 119 - "logActivity"
 Cohesion: 0.03
-Nodes (151): dynamic, GET(), InternRow, OverviewProject, DELETE(), GET(), getContext(), leadSchema (+143 more)
+Nodes (164): dynamic, GET(), InternRow, OverviewProject, DELETE(), GET(), getContext(), leadSchema (+156 more)
 
 ### Community 120 - "database/package.json"
 Cohesion: 0.07
@@ -1353,11 +1317,11 @@ Nodes (26): dependencies, @supabase/supabase-js, zod, devDependencies, supabase,
 
 ### Community 121 - "FivePercentReflectionForm.tsx"
 Cohesion: 0.05
-Nodes (71): buildDefaultValues(), CurrentReflectionResponse, FivePercentReflectionForm(), loadCurrentSubmission(), formatMonthKey(), getCurrentMonthKey(), PerformanceIdentityProfile, RankFieldName (+63 more)
+Nodes (73): buildDefaultValues(), CurrentReflectionResponse, FivePercentReflectionForm(), loadCurrentSubmission(), formatMonthKey(), getCurrentMonthKey(), PerformanceIdentityProfile, RankFieldName (+65 more)
 
 ### Community 122 - "createSupabaseServerClient"
 Cohesion: 0.02
-Nodes (162): classificationSchema, GET(), PATCH(), requireSuperAdmin(), GET(), GET(), POST(), adminRoles (+154 more)
+Nodes (190): classificationSchema, GET(), PATCH(), requireSuperAdmin(), GET(), GET(), POST(), adminRoles (+182 more)
 
 ### Community 123 - "Resources Components Documentation"
 Cohesion: 0.10
@@ -1365,11 +1329,11 @@ Nodes (20): Accessibility, Behavior, Data Source, Design Notes, Design System Co
 
 ### Community 124 - "files/page.tsx"
 Cohesion: 0.07
-Nodes (33): FilesPage(), formatDate(), formatFileSize(), getDocColorScheme(), getDocIcon(), getFileExtension(), PreviewState, DocumentListResponse (+25 more)
+Nodes (36): FilesPage(), formatDate(), formatFileSize(), getDocColorScheme(), getDocIcon(), getFileExtension(), PreviewState, PreferredNameCard() (+28 more)
 
 ### Community 125 - "telegram/route.ts"
-Cohesion: 0.04
-Nodes (94): IntakeSchema, isAuthorized(), POST(), PriorityEnum, runtime, ADMIN_ROLES, authorizeTargetUser(), GET() (+86 more)
+Cohesion: 0.06
+Nodes (48): ADMIN_ROLES, authorizeTargetUser(), GET(), PUT(), ADMIN_ROLES, authorizeTargetUser(), DELETE(), POST() (+40 more)
 
 ### Community 126 - "example-usage.ts"
 Cohesion: 0.08
@@ -1377,7 +1341,7 @@ Nodes (12): packages_database_src_database_types_brandemployeeid, packages_datab
 
 ### Community 127 - "insights/chat/route.ts"
 Cohesion: 0.05
-Nodes (69): Latency Measurement, conversationTitle(), dynamic, maxDuration, POST(), rateLimitResponse(), runtime, timing() (+61 more)
+Nodes (70): Latency Measurement, conversationTitle(), dynamic, maxDuration, POST(), rateLimitResponse(), runtime, timing() (+62 more)
 
 ### Community 128 - "public.pa_tasks"
 Cohesion: 0.11
@@ -1395,13 +1359,13 @@ Nodes (17): BINGO_GRID, BINGO_TILE_DEFINITIONS, BINGO_TILE_IDS, BingoTileDefinit
 Cohesion: 0.12
 Nodes (16): 1. Cohort Snapshot, 2. Key Takeaways & Recurring Themes, 3. Sentiment Analytics, 4. Critical Outliers & Edge Cases, 5. Recommended Actions, Associates, Associates, Associates (+8 more)
 
-### Community 132 - "super-admin/dashboard/page.tsx"
-Cohesion: 0.05
-Nodes (54): AdminDashboardPage(), formatRelativeTime(), getActionIcon(), getGreeting(), formatRelativeTime(), getActionIcon(), getGreeting(), SuperAdminDashboardPage() (+46 more)
+### Community 132 - "onboarding.schema.ts"
+Cohesion: 0.09
+Nodes (26): formatPersonalAddress(), PATCH(), bankSelectionSchema, coercePhoneCountryCode(), CompleteOnboardingInput, completeOnboardingSchema, documentMetadataSchema, DocumentsInput (+18 more)
 
-### Community 133 - "LeaderboardUserDrawer.tsx"
-Cohesion: 0.24
-Nodes (13): AchievementsPage(), LeaderboardUserDrawer(), LeaderboardUserDrawerProps, fetchJson(), useFeaturedMasteryPreference(), useUserBadges(), useUserMastery(), BadgeRarity (+5 more)
+### Community 133 - "useGamification.ts"
+Cohesion: 0.07
+Nodes (38): AdminProjectsPage(), AchievementsPage(), LeaderboardUserDrawer(), LeaderboardUserDrawerProps, AdminProjectsDeptRow, AdminProjectsInternRow, AdminProjectsOverview, AdminProjectsTotals (+30 more)
 
 ### Community 134 - "buildWellnessBingoSnapshot"
 Cohesion: 0.27
@@ -1416,12 +1380,12 @@ Cohesion: 0.09
 Nodes (21): aliases, components, hooks, lib, ui, utils, iconLibrary, menuAccent (+13 more)
 
 ### Community 137 - "www/src/app/layout.tsx"
-Cohesion: 0.12
-Nodes (15): aspekta, robotoMono, apps_www_src_app_globals, jsonLd, metadata, Providers(), PageTransition(), PageTransitionContext (+7 more)
+Cohesion: 0.15
+Nodes (12): aspekta, robotoMono, apps_www_src_app_globals, jsonLd, metadata, Providers(), PageTransition(), PageTransitionContext (+4 more)
 
-### Community 138 - "render.ts"
-Cohesion: 0.14
-Nodes (25): formatPeriodLabel(), SUMMARY_KIND_LABELS, SUMMARY_SOURCE_CONFIG, buildInsightSystemPrompt(), buildSnapshotHash(), clip(), escapeAttribute(), escapeData() (+17 more)
+### Community 138 - "project.schema.ts"
+Cohesion: 0.07
+Nodes (28): ChecklistItemCreateInput, checklistItemCreateSchema, checklistItemStatusSchema, ChecklistItemUpdateInput, checklistItemUpdateSchema, COMPLEXITY_TIER_BADGE_CLASSES, COMPLEXITY_TIER_DOT_CLASSES, COMPLEXITY_TIER_LABEL (+20 more)
 
 ### Community 139 - "Control Hub HR Portal"
 Cohesion: 0.14
@@ -1431,21 +1395,21 @@ Nodes (22): Navy & Gold Design System, CI/CD Pipelines (GitHub Actions), Control
 Cohesion: 0.14
 Nodes (23): public.project_departments, public.protect_project_contributor_assignment, public.protect_project_management_fields, project_contributors_protect_assignment, project_member_invitations_invitee_pending, project_member_invitations_pending_unique, projects_protect_management_fields, public.assign_project_member() (+15 more)
 
-### Community 141 - "user-bootstrap.ts"
-Cohesion: 0.11
-Nodes (24): dynamic, WorkspaceLandingPage(), AccountKindType, AuthenticatedUser, completeOnboardingLookup(), loadInitialRecords(), needsOnboardingProfile(), OnboardingQueryResult (+16 more)
+### Community 141 - "workspace-access.ts"
+Cohesion: 0.24
+Nodes (7): dynamic, WorkspaceLandingPage(), getWorkspaceLandingPath(), WORKSPACE_LABELS, WORKSPACE_VALUES, WorkspaceAccessLevel, WorkspaceKey
 
-### Community 142 - "tickets/route.ts"
-Cohesion: 0.09
-Nodes (23): listQuerySchema, DEFAULT_TICKET_CATEGORY_BY_TEAM, HR_TICKET_CATEGORIES, IT_TICKET_CATEGORIES, TICKET_CATEGORY_LABELS, TICKET_CATEGORY_OPTIONS_BY_TEAM, TICKET_CATEGORY_VALUES, TICKET_FEATURE_AREA_LABELS (+15 more)
+### Community 142 - "uhp/_lib.ts"
+Cohesion: 0.16
+Nodes (20): DELETE(), GET(), listGrants(), parseModule(), POST(), GET(), getUhpAuthedContext(), hasUhpModuleAccess() (+12 more)
 
 ### Community 143 - "FinancePropertiesPanel.tsx"
-Cohesion: 0.06
-Nodes (36): DELETE(), deleteSchema, deleteTables, entrySchema, GET(), isForeignKeyViolation(), isUniqueViolation(), monthSchema (+28 more)
+Cohesion: 0.08
+Nodes (25): Correction, empty, FinancePropertiesPanel(), FormKind, isDialogForm(), money(), monthLabel(), propertyStatusClass() (+17 more)
 
-### Community 144 - "isPerformanceAdmin"
-Cohesion: 0.10
-Nodes (39): GET(), PATCH(), POST(), isPerformanceAdmin(), resolveEmployeeIdForUser(), applyComputedOkrState(), calculateOkrProgress(), calculateTargetProgress() (+31 more)
+### Community 144 - "getAuthedPerformanceContext"
+Cohesion: 0.06
+Nodes (56): DELETE(), GET(), PUT(), DELETE(), deleteEvidenceSchema, GET(), POST(), GET() (+48 more)
 
 ### Community 145 - "export-pdf/route.ts"
 Cohesion: 0.16
@@ -1496,8 +1460,8 @@ Cohesion: 0.11
 Nodes (18): compilerOptions, baseUrl, incremental, jsx, lib, module, moduleResolution, noEmit (+10 more)
 
 ### Community 157 - "generate-application-update-summary.mjs"
-Cohesion: 0.17
-Nodes (18): CHANGELOG_PATH, createGenericSummaryItem(), createModuleContent(), createSummaryTitle(), createUserFacingSummary(), FALLBACK_SUMMARY, isTechnicalEntry(), loadSummary() (+10 more)
+Cohesion: 0.16
+Nodes (19): ref_node_fs_promises, CHANGELOG_PATH, createGenericSummaryItem(), createModuleContent(), createSummaryTitle(), createUserFacingSummary(), FALLBACK_SUMMARY, isTechnicalEntry() (+11 more)
 
 ### Community 158 - "20260216000015_verify_and_repair_schema.sql"
 Cohesion: 0.10
@@ -1508,8 +1472,8 @@ Cohesion: 0.17
 Nodes (19): idx_intern_daily_logs_approved, idx_intern_daily_logs_date, idx_intern_daily_logs_internship_id, idx_internships_dates, idx_internships_deleted_at, idx_internships_employee_id, idx_internships_status, idx_internships_supervisor_id (+11 more)
 
 ### Community 160 - "useProjects.ts"
-Cohesion: 0.07
-Nodes (30): MonthColumnProps, ManageContributorsDialogProps, AddProjectContributorInput, ChecklistItemRecord, ChecklistItemStatus, CreateChecklistItemInput, CreateMilestoneInput, CreateProjectInput (+22 more)
+Cohesion: 0.05
+Nodes (47): ProjectDetailPage(), ProjectInvitationsPage(), ProjectsListPage(), ManageContributorsDialog(), ManageContributorsDialogProps, AddProjectContributorInput, ChecklistItemStatus, CreateChecklistItemInput (+39 more)
 
 ### Community 161 - "Unified AI Chat Optimization"
 Cohesion: 0.09
@@ -1520,12 +1484,12 @@ Cohesion: 0.19
 Nodes (18): KnowledgeAccessLevel, buildFallbackSuggestions(), buildGenericPrompt(), buildLiveSyncPayload(), CandidateSource, dedupeSuggestions(), generateSuggestionsWithAI(), GET() (+10 more)
 
 ### Community 163 - "usePerformance.ts"
-Cohesion: 0.13
-Nodes (19): TargetFormState, calculateTargetProgress(), KpiRow, mapReviewStatus(), OkrTargetRow, PerformanceReviewRecord, ReviewCycleRow, ReviewRow (+11 more)
+Cohesion: 0.11
+Nodes (21): TargetFormState, calculateTargetProgress(), KpiRow, mapCycleStatus(), mapReviewStatus(), OkrTargetRow, PerformanceReviewRecord, ReviewCycleRow (+13 more)
 
 ### Community 164 - "xero-import.ts"
 Cohesion: 0.14
-Nodes (25): AdminClient, beginSchema, contactSchema, decimal, FetchContext, importContacts(), importInvoices(), importItems() (+17 more)
+Nodes (26): AdminClient, beginSchema, contactSchema, decimal, FetchContext, importContacts(), importInvoices(), importItems() (+18 more)
 
 ### Community 165 - "20260930000001_create_uhp_client_attachments_and_outreach_digest.sql"
 Cohesion: 0.24
@@ -1533,47 +1497,47 @@ Nodes (10): public.uhp_client_activities, idx_uhp_client_attachments_activity, i
 
 ### Community 166 - "ref_vitest"
 Cohesion: 0.01
-Nodes (80): ref_app_api_internal_renew_drive_watches_route, ref_app_api_reports_pagination, ref_components_attachments_attachmentdeletebutton, ref_components_data_display_daterangefilter, ref_components_data_display_metricsperiodselect, ref_components_data_display_serverpagination, ref_components_data_display_trackerpagination, ref_components_feedback_querystatescreen (+72 more)
+Nodes (79): ref_app_api_departments_leads_route, ref_app_api_internal_renew_drive_watches_route, ref_app_api_reports_pagination, ref_components_attachments_attachmentdeletebutton, ref_components_data_display_daterangefilter, ref_components_data_display_metricsperiodselect, ref_components_data_display_serverpagination, ref_components_data_display_trackerpagination (+71 more)
 
 ### Community 167 - "BSB OKF Integration Optimization Record"
 Cohesion: 0.09
-Nodes (20): API and publication, Automatic intake operations, BSB OKF v0.2 integration contract, Scope and identity, Source and approval state, 2026-11-26, Validation state, Audit — 2026-11-26, Automatic Intake Review — 2026-12-01 (+12 more)
+Nodes (19): API and publication, Automatic intake operations, BSB OKF v0.2 integration contract, Scope and identity, Source and approval state, 2026-11-26, Validation state, Audit — 2026-11-26, Automatic Intake Review — 2026-12-01 (+11 more)
 
 ### Community 168 - "package.json"
-Cohesion: 0.10
-Nodes (20): engines, node, pnpm, supabase, typescript, vitest, name, packageManager (+12 more)
+Cohesion: 0.06
+Nodes (30): engines, node, pnpm, supabase, typescript, vitest, name, next (+22 more)
 
 ### Community 169 - "getSfoPricingLookupContext"
-Cohesion: 0.11
-Nodes (28): GET(), NO_STORE, DELETE(), GET(), lookupSourceSchema, PATCH(), response(), bodySchema (+20 more)
+Cohesion: 0.13
+Nodes (24): GET(), NO_STORE, DELETE(), GET(), lookupSourceSchema, PATCH(), response(), bodySchema (+16 more)
 
 ### Community 170 - "backfill-notification-names.mjs"
 Cohesion: 0.23
 Nodes (18): buildContext(), getEmployeeName(), getUserIdentity(), buildDisplayName(), buildHeaders(), buildReplacement(), fetchByIds(), fetchNotifications() (+10 more)
 
-### Community 171 - "Button"
+### Community 171 - "PageTitle"
 Cohesion: 0.02
-Nodes (249): categoryOptions, priorityOptions, toolbarButtons, InternProjectsPanel(), EMPTY_FORM, FormMode, JobFormData, getInitials() (+241 more)
+Nodes (254): ArchivedAnnouncementsPage(), getCategoryLabel(), getPriorityVariant(), categoryOptions, priorityOptions, toolbarButtons, SETTLED_MATCH_STATUSES, SETTLED_STATUSES (+246 more)
 
-### Community 172 - "useGamification.ts"
-Cohesion: 0.12
-Nodes (15): LeaderboardPage(), AdminProjectsDeptRow, AdminProjectsInternRow, AdminProjectsOverview, AdminProjectsTotals, BadgeDefinition, DomainMasteryRow, FeaturedMasteryPreference (+7 more)
+### Community 172 - "process-project-intake-message.ts"
+Cohesion: 0.20
+Nodes (19): processProjectIntake, PersistIntakeInput, PersistIntakeResult, persistProjectIntake(), resolveAssigneeByName(), buildProjectIntakeConfirmation(), confirmProjectIntakeOnTelegram(), downloadTelegramFile() (+11 more)
 
-### Community 173 - "logs/route.ts"
-Cohesion: 0.04
-Nodes (105): associateEvaluationListQuerySchema, GET(), POST(), upsertAssociateEvaluationSchema, addDaysToDateOnly(), EmployeeRecord, InternshipRecord, nowIso() (+97 more)
+### Community 173 - "createSupabaseAdminClient"
+Cohesion: 0.03
+Nodes (146): CrmAuthedContext, GET(), isAuthorizedCronRequest(), DELETE(), employeePatchSchema, PATCH(), associateEvaluationListQuerySchema, GET() (+138 more)
 
 ### Community 174 - "Control Hub HR Portal Implementation Checklist (V1)"
-Cohesion: 0.08
-Nodes (30): SN HR Portal UI Architecture Guide, Route Group Layout System (auth/employee/admin), Sidebar Variant System (UserRole-driven navigation), Control Hub HR Portal User Testing Guide, Known Limitations (Not Yet Implemented) rationale, SN HR Portal User Workflows Guide, AI-Powered HR Assistant (chat widget), Control Hub Sprint Implementation Checklist (8-Sprint Plan) (+22 more)
+Cohesion: 0.06
+Nodes (42): RLS as Final Gatekeeper (zero-trust: never trust client-side data; FORCE ROW LEVEL SECURITY so even table owners cannot bypass policies), Soft Delete Pattern (deleted_at column instead of hard deletes, preserves history and audit trail), Wise Production Credentials Collection Form, Wise Production Credential Values (API key, Profile ID, Webhook key, Environment), Wise Production Setup Instructions (Non-Technical), Wise API Token & Webhook Key Generation Procedure, Wise Webhook Setup for Local Testing, Wise Sandbox Webhook Simulation Procedure (+34 more)
 
 ### Community 175 - "public.cross_department_work_requests"
 Cohesion: 0.25
 Nodes (15): cross_department_work_requests_project_idx, cross_department_work_requests_requester_idx, cross_department_work_requests_review_idx, public.create_cross_department_work_request(), public.create_project_with_leads(), public.cross_department_work_requests, public.respond_cross_department_work_request(), public.revise_cross_department_work_request() (+7 more)
 
 ### Community 176 - "ref_fs"
-Cohesion: 0.07
-Nodes (20): ref_fs, anomalyRows, env, mayRows, normalRows, reqHeaders, env, reqHeaders (+12 more)
+Cohesion: 0.04
+Nodes (43): ref_fs, ref_path, envPath, testUsers, userIds, anomalyRows, env, mayRows (+35 more)
 
 ### Community 177 - "20260228000007_okr_targets_redesign.sql"
 Cohesion: 0.16
@@ -1584,12 +1548,12 @@ Cohesion: 0.11
 Nodes (17): dependsOn, env, outputs, cache, cache, persistent, globalDependencies, outputs (+9 more)
 
 ### Community 179 - "import-uhp-workspace.mjs"
-Cohesion: 0.30
-Nodes (12): ref_node_fs_promises, allowedClientTypes, booleanValue(), excludedClientTypes, firstValue(), prepareUhpImport(), normalizeRelated(), relationId() (+4 more)
+Cohesion: 0.33
+Nodes (11): allowedClientTypes, booleanValue(), excludedClientTypes, firstValue(), prepareUhpImport(), normalizeRelated(), relationId(), required() (+3 more)
 
-### Community 180 - "useNotifications.ts"
-Cohesion: 0.19
-Nodes (15): AdminNotificationsPage(), formatDate(), formatDate(), NotificationsPage(), AppShellNotificationBell(), NotificationListResponse, NotificationRecord, useDeleteNotification() (+7 more)
+### Community 180 - "admin/notifications/page.tsx"
+Cohesion: 0.22
+Nodes (18): AdminNotificationsPage(), formatDate(), formatDate(), NotificationsPage(), AppShellNotificationBell(), NotificationListResponse, NotificationRecord, useDeleteNotification() (+10 more)
 
 ### Community 181 - "StaffSection.tsx"
 Cohesion: 0.17
@@ -1599,9 +1563,9 @@ Nodes (16): ArrowNavButton(), arrowTransform(), devStaff, ease, easeOutQuad(), e
 Cohesion: 0.12
 Nodes (16): compilerOptions, incremental, jsx, lib, module, moduleResolution, noEmit, paths (+8 more)
 
-### Community 183 - "useFivePercentCommitments.ts"
-Cohesion: 0.10
-Nodes (24): FivePercentCommitmentsCard(), applyChange(), useMyFivePercentCommitments(), useUpdateFivePercentCommitment(), createOptimisticMutation(), createToastMutationHandler(), OptimisticMutationConfig, ToastController (+16 more)
+### Community 183 - "2. Cross-cutting duplication themes"
+Cohesion: 0.15
+Nodes (14): FXRatesRow, FXRates, 2.11 Storage, uploads and CSV — **Medium**, 2.1 Auth and role resolution — **High (security)**, 2.2 The access-grant feature is copied 6–7 times at every layer — **High**, 2.4 API route boilerplate — **Medium**, 2.6 Types and generated schema — **High (enabler)**, 2.8 Date and period math — **High (correctness)** (+6 more)
 
 ### Community 184 - "DesignSystemGenerator"
 Cohesion: 0.16
@@ -1619,17 +1583,17 @@ Nodes (16): dependencies, zod, devDependencies, typescript, exports, typescript,
 Cohesion: 0.19
 Nodes (16): chunkText(), corsHeaders, EmbeddingChunk, estimateTokenCount(), extractContent(), extractFromFile(), extractFromUrl(), extractTextFromPdfBytes() (+8 more)
 
-### Community 188 - "MonthColumn"
-Cohesion: 0.27
-Nodes (8): handleDelete(), MonthColumn(), useMilestoneApprovalCelebration(), WeekCard(), handleComplete(), useCompleteMilestone(), useDeleteMilestone(), useMilestoneChecklist()
+### Community 188 - "(employee)/projects/[id]/page.tsx"
+Cohesion: 0.07
+Nodes (29): ChecklistSection(), handleDelete(), ComplexityTierOption(), CreateMilestoneDialog(), handleSubmit(), EditChecklistItemDialog(), EditMilestoneDialog(), handleSubmit() (+21 more)
 
 ### Community 189 - "CrmPageContent.tsx"
 Cohesion: 0.05
-Nodes (48): CrmAccessManagerButton(), CRMInteractionPanelProps, PipelineContext, audNumberFormatter, createdAtFormatter, createSfoEditFormState(), createTechEditFormState(), CrmPageContent() (+40 more)
+Nodes (49): CrmAccessManagerButton(), CRMInteractionPanel(), CRMInteractionPanelProps, PipelineContext, audNumberFormatter, createdAtFormatter, createSfoEditFormState(), createTechEditFormState() (+41 more)
 
 ### Community 190 - "FinanceSnapshotDetail.tsx"
-Cohesion: 0.16
-Nodes (17): categoryRows(), departmentRows(), exceptionRows(), FinanceSnapshotDetail(), FinanceSnapshotRecord, money(), monthLabel(), percent() (+9 more)
+Cohesion: 0.21
+Nodes (13): categoryRows(), departmentRows(), exceptionRows(), FinanceSnapshotDetail(), money(), monthLabel(), percent(), SnapshotReport() (+5 more)
 
 ### Community 191 - "SN International Group Public Website — Technical Documentation"
 Cohesion: 0.10
@@ -1648,20 +1612,20 @@ Cohesion: 0.18
 Nodes (15): idx_divisions_deleted_at, idx_divisions_name, idx_employees_division, idx_internships_division, idx_onboarding_profiles_division_id, idx_users_division_id, public.divisions, public.employee_directory (+7 more)
 
 ### Community 196 - "volume-points/digest/route.ts"
-Cohesion: 0.14
-Nodes (18): GET(), GET(), monthlyActualsSchema, formatVp(), UhpVolumePointsChart(), UHP_VP_CATEGORY_VALUES, resolveVolumePointTargets(), summarizeVolumePointCategories() (+10 more)
+Cohesion: 0.16
+Nodes (15): GET(), GET(), monthlyActualsSchema, UHP_VP_CATEGORY_VALUES, resolveVolumePointTargets(), summarizeVolumePointCategories(), VolumePointEntryTotal, VolumePointMonthTarget (+7 more)
 
-### Community 197 - "reclassify-leadership-account.mjs"
-Cohesion: 0.11
-Nodes (14): actor, actorAuth, actorEmail, admin, authByEmail, authById, confirmation, env (+6 more)
+### Community 197 - "metrics/route.ts"
+Cohesion: 0.15
+Nodes (14): GET(), POST(), GET(), fetchUhpOutreachRows(), isOutreachClientState(), isValidN8nCallback(), POST(), POST() (+6 more)
 
 ### Community 198 - "Input Validation Optimization Record"
 Cohesion: 0.11
 Nodes (17): Change Log, Current Status, Implemented - Domain-specific limits at both UI and request boundaries, Implemented - Repeatable audit rather than manual-only review, Input Validation Optimization Record, Optimizations, Relevant Code Map, Visual Guide (+9 more)
 
-### Community 199 - "api/route.ts"
-Cohesion: 0.09
-Nodes (33): TicketRow, describeError(), errorResponse(), Parsed, parsePart(), RouteAuthResult, RouteContext, RouteOptions (+25 more)
+### Community 199 - "tickets/_lib.ts"
+Cohesion: 0.04
+Nodes (108): GET(), DELETE(), GET(), POST(), GET, TicketAssigneeOption, GET, paramsSchema (+100 more)
 
 ### Community 200 - "core.py"
 Cohesion: 0.16
@@ -1707,21 +1671,21 @@ Nodes (13): idx_ticket_comments_ticket_id, idx_ticket_handlers_team_active, idx_
 Cohesion: 0.18
 Nodes (13): idx_associate_evaluations_employee_id, idx_associate_evaluations_evaluated_at, idx_associate_evaluations_internship_id, public.associate_evaluations, auth, auth.users, public, public.employees (+5 more)
 
-### Community 212 - "LeaderboardTable.tsx"
+### Community 212 - "empty-state.tsx"
 Cohesion: 0.15
-Nodes (17): initials(), LeaderboardPodium(), LeaderboardPodiumProps, ORDER, ordinal(), PodiumEntry, initials(), LeaderboardTable() (+9 more)
+Nodes (14): appearanceClasses, EmptyStateAction, EmptyStateProps, renderAction(), sizeClasses, HelpLink(), HelpLinkProps, AnchorProps (+6 more)
 
-### Community 213 - "PaTasksPage"
+### Community 213 - "pa-tasks/page.tsx"
 Cohesion: 0.04
-Nodes (75): colorClass(), formatDate(), formatRole(), getDueStatusBadgeClass(), getDueStatusLabel(), getTaskDueStatus(), getTaskTitleTextClass(), PaTasksPage() (+67 more)
+Nodes (78): ALLOWED_ATTACHMENT_EXTENSIONS, ALLOWED_ATTACHMENT_MIME_TYPES, colorClass(), formatDate(), formatRole(), getDueStatusBadgeClass(), getDueStatusLabel(), getTaskDueStatus() (+70 more)
 
 ### Community 214 - "Tasks"
 Cohesion: 0.33
 Nodes (6): Blocked, Deferred, Done, In Progress, Skipped, Tasks
 
 ### Community 215 - "Authentication Optimization Record"
-Cohesion: 0.06
-Nodes (33): 2026-10-07 — Local current-state baseline (`next dev`), 2026-10-07: Local production build (`next start`), 2026-10-07: Production baseline (`https://app.sngroup.com.au`), Audited Optimization Opportunities, Authentication Optimization Record, Change Log, Co-locate application compute and Supabase, Concurrent account and onboarding bootstrap (+25 more)
+Cohesion: 0.11
+Nodes (19): Audited Optimization Opportunities, Authentication Optimization Record, Change Log, Co-locate application compute and Supabase, Current latency hotspots, Evaluate `getClaims()` for eligible middleware checks, Measure the current baseline first, Planned optimization direction (+11 more)
 
 ### Community 217 - "leadership-profile-setup.spec.ts"
 Cohesion: 0.21
@@ -1729,7 +1693,7 @@ Nodes (8): fillPaymentInfo(), fillPersonalInfo(), fillPhoneInput(), LeadershipRo
 
 ### Community 218 - "OKRDetailWorkspace.tsx"
 Cohesion: 0.11
-Nodes (27): emptyObjectiveForm, emptyTargetForm, formatDate(), formatEvaluatorSummary(), formatFileSize(), formatRatingLabel(), getProgressBarColor(), getProgressColor() (+19 more)
+Nodes (26): emptyObjectiveForm, emptyTargetForm, formatDate(), formatEvaluatorSummary(), formatFileSize(), formatRatingLabel(), getProgressBarColor(), getProgressColor() (+18 more)
 
 ### Community 219 - "20260123000007_create_triggers.sql"
 Cohesion: 0.23
@@ -1768,24 +1732,24 @@ Cohesion: 0.29
 Nodes (12): idx_wellness_bingo_boards_cycle_user, idx_wellness_bingo_boards_user, idx_wellness_bingo_cycles_active_dates, idx_wellness_bingo_cycles_single_active, idx_wellness_bingo_partnerships_cycle_users, idx_wellness_bingo_partnerships_pair_unique, public.wellness_bingo_boards, public.wellness_bingo_cycles (+4 more)
 
 ### Community 228 - "announcement.schema.ts"
-Cohesion: 0.09
-Nodes (21): NewAnnouncementPage(), parseCsvList(), useCreateAnnouncement(), AnnouncementAttachmentInput, announcementAttachmentSchema, announcementBaseSchema, announcementCategorySchema, AnnouncementFiltersInput (+13 more)
+Cohesion: 0.05
+Nodes (49): AnnouncementDetailPage(), NewAnnouncementPage(), parseCsvList(), AdminAnnouncementsPage(), formatLabel(), getPriorityBadgeVariant(), getStatusBadgeVariant(), AnnouncementsPage() (+41 more)
 
 ### Community 229 - "tsconfig.json"
 Cohesion: 0.17
 Nodes (11): compilerOptions, baseUrl, paths, exclude, extends, include, ./tsconfig.base.json, @hr-portal/ai (+3 more)
 
 ### Community 232 - "UhpVolumePointsPage.tsx"
-Cohesion: 0.10
-Nodes (33): fetchMetrics(), CategorySummary, Entry, PeriodMode, Summary, TargetDrafts, TargetScope, UhpVolumePointsPage() (+25 more)
+Cohesion: 0.08
+Nodes (38): MetricsPeriodSelect(), fetchMetrics(), formatVp(), UhpVolumePointsChart(), CategorySummary, Entry, PeriodMode, Summary (+30 more)
 
 ### Community 233 - "Reliability and Workflow Entries"
 Cohesion: 0.08
 Nodes (22): Change Log, Control Hub Telegram Community Optimization Record, Current Status, Implemented - Atomic self-service Telegram disconnect, Implemented - Daily recognition review period resolution, Implemented - Default General topic persistence, Implemented — Durable ticket delivery, Implemented - HR recognition monitoring workspace (+14 more)
 
-### Community 235 - "wise/client.ts"
-Cohesion: 0.16
-Nodes (17): BatchItem, column(), POST(), assertConfigured(), cancelTransfer(), createQuote(), createTransfer(), fundTransfer() (+9 more)
+### Community 235 - "useRequireAuth"
+Cohesion: 0.17
+Nodes (11): JobsLayout(), AdminReportsLayout(), AdminLayout(), SuperAdminLayout(), useRequireAuth(), 1. Get User Information, 2. Protect a Route, 3. Check User Role (+3 more)
 
 ### Community 236 - "public.employees"
 Cohesion: 0.29
@@ -1815,25 +1779,25 @@ Nodes (19): Announcements, Bookmarks (`/information-hub/resources/bookmarks`), B
 Cohesion: 0.31
 Nodes (10): normalizePartnershipUsers(), AdminClient, clearExistingPartnership(), ExistingPartnership, getPartnerIdForUser(), notifySelectedPartner(), parsePartnerRequest(), PUT() (+2 more)
 
-### Community 243 - "XeroConnectionPanel"
-Cohesion: 0.18
-Nodes (5): checkLabel(), connectedLabel(), dayLabel(), XeroConnectionPanel(), XeroImportControls()
+### Community 243 - "XeroConnectionPanel.tsx"
+Cohesion: 0.09
+Nodes (17): dynamic, PricingLookupPage(), XERO_RESULTS, checkLabel(), CheckResult, connectedLabel(), Connection, dayLabel() (+9 more)
 
 ### Community 245 - "Optimizations"
-Cohesion: 0.07
-Nodes (25): Cacheable prompt prefix, Change Log, Chat stream after token replacement and the RLS read, Chat stream (new endpoint, no baseline), Chat stream with mention detection, Current Status, Fast mention detection, Host page (+17 more)
+Cohesion: 0.08
+Nodes (24): Cacheable prompt prefix, Change Log, Chat stream after token replacement and the RLS read, Chat stream (new endpoint, no baseline), Chat stream with mention detection, Current Status, Fast mention detection, Host page (+16 more)
 
-### Community 246 - "HttpError"
-Cohesion: 0.25
-Nodes (16): GET(), DELETE(), GET(), POST(), GET, TicketAssigneeOption, GET, GET (+8 more)
+### Community 246 - "createSupabaseBrowserClient"
+Cohesion: 0.19
+Nodes (10): UsePerformanceRealtimeOptions, ApplicationChangePayload, useRealtimeApplications(), UseRealtimeApplicationsOptions, ActiveInternship, internshipPayloadSchema, useRealtimeInternships(), employeePayloadSchema (+2 more)
 
 ### Community 247 - "Common Tasks"
-Cohesion: 0.12
-Nodes (17): Approve/Reject an Invoice (Super Admin), Associate, Common Tasks, Complete an Onboarding Task, Getting Help, HR Administrator, Login, Manager (+9 more)
+Cohesion: 0.08
+Nodes (25): Approve/Reject an Invoice (Super Admin), Associate, Common Tasks, Complete an Onboarding Task, Getting Help, HR Administrator, Login, Manager (+17 more)
 
 ### Community 248 - "admin/performance/page.tsx"
 Cohesion: 0.12
-Nodes (26): AdminPerformancePage(), CardSortMode, EmployeePerformanceSummary, EvaluationAwareOkr, formatDate(), formatNameList(), getCycleBannerBadgeLabel(), getEvaluationBadgeLabel() (+18 more)
+Nodes (25): AdminPerformancePage(), CardSortMode, EmployeePerformanceSummary, EvaluationAwareOkr, formatDate(), formatNameList(), getCycleBannerBadgeLabel(), getEvaluationBadgeLabel() (+17 more)
 
 ### Community 249 - "useRevenueForecastAccess.ts"
 Cohesion: 0.20
@@ -1860,8 +1824,8 @@ Cohesion: 0.33
 Nodes (10): formatCheckResult(), getDisplayName(), getUserRoleFromMetadata(), LEADERSHIP_ROLES, listAllAuthUsers(), loadEnv(), loadEnvFile(), main() (+2 more)
 
 ### Community 255 - "Tickets Navigation Optimization"
-Cohesion: 0.20
-Nodes (7): 2026-10-12: Discoverable role-specific ticket navigation — Implemented, Change Log, Entries, Measurements, Relevant Code Map, Tickets Navigation Optimization, Visual Guide
+Cohesion: 0.11
+Nodes (16): 2026-10-12: Discoverable role-specific ticket navigation — Implemented, Change Log, Entries, Measurements, Relevant Code Map, Tickets Navigation Optimization, Visual Guide, Blocked (+8 more)
 
 ### Community 256 - "20260210000007_create_offboarding_tables.sql"
 Cohesion: 0.31
@@ -1887,9 +1851,9 @@ Nodes (10): idx_weekly_commitment_items_commitment_id, idx_weekly_commitment_ite
 Cohesion: 0.31
 Nodes (10): idx_revenue_forecast_access_grants_user_active, idx_sfo_revenue_entries_year_month_active, idx_sfo_revenue_goals_year_active, public.revenue_forecast_access_grants, public.sfo_revenue_entries, public.sfo_revenue_goals, public.user_has_revenue_forecast_access(), auth (+2 more)
 
-### Community 262 - "api-error.ts"
-Cohesion: 0.11
-Nodes (25): ImportExpensesDialog(), FinanceReportControls(), downloadCurrentPdf(), downloadSnapshot(), ReportData, Snapshot, FivePercentReflectionAdminReview(), formatDateTime() (+17 more)
+### Community 262 - "stageFormDataFiles"
+Cohesion: 0.08
+Nodes (31): addTaskAttachment(), ImportExpensesDialog(), FinanceReportControls(), downloadCurrentPdf(), downloadSnapshot(), ReportData, Snapshot, FinanceSnapshotRecord (+23 more)
 
 ### Community 263 - "20260812000001_create_marketing_spend_tables.sql"
 Cohesion: 0.21
@@ -1897,11 +1861,11 @@ Nodes (16): Marketing Submissions & Dashboard Plan, Ad Spend Tracking Feature (d
 
 ### Community 264 - "ref_lib_supabase_server"
 Cohesion: 0.05
-Nodes (21): ref_app_api_audit_logs_route, ref_app_api_cron_drive_doc_sync_route, ref_app_api_dashboard_analytics_route, ref_app_api_dashboard_pending_route, ref_app_api_dashboard_stats_route, ref_app_api_dashboard_super_admin_stats_route, ref_app_api_documents_upload_route, ref_app_api_expenses_id_verify_route (+13 more)
+Nodes (21): ref_app_api_account_inventory_route, ref_app_api_account_inventory_workspace_accounts_route, ref_app_api_audit_logs_route, ref_app_api_cron_drive_doc_sync_route, ref_app_api_dashboard_analytics_route, ref_app_api_dashboard_pending_route, ref_app_api_dashboard_stats_route, ref_app_api_dashboard_super_admin_stats_route (+13 more)
 
-### Community 265 - "setup-playwright-auth.js"
-Cohesion: 0.12
-Nodes (15): ref_path, envPath, testUsers, userIds, { chromium }, fs, AUTH_FILE, saveAuthState() (+7 more)
+### Community 265 - "forgot-password/route.ts"
+Cohesion: 0.25
+Nodes (8): bodySchema, buildResetEmailHtml(), POST(), passwordResetAuditRecordId(), normaliseRecoveryActionLink(), getPasswordResetRedirectUrl(), ref_resend, { generateLink, insert, lookup, query }
 
 ### Community 266 - "FinancePropertiesPanel.test.tsx"
 Cohesion: 0.10
@@ -1911,9 +1875,9 @@ Nodes (11): ref_app_api_collections_id_resources_route, ref_app_api_collections_
 Cohesion: 0.15
 Nodes (23): ALLOWED_MIME_TYPES, applicationBodySchema, countRecentApplicationAttempts(), GET(), getClientIp(), POST(), GET(), revalidate (+15 more)
 
-### Community 268 - "catalog/route.ts"
-Cohesion: 0.15
-Nodes (14): billingCurrency, DELETE(), PATCH(), updateSchema, billingCurrency, CatalogPage, categoryCode, GET() (+6 more)
+### Community 268 - "ensure-latency-bench-account.mjs"
+Cohesion: 0.20
+Nodes (11): ref_node_util, ALLOWED_ROLES, exit(), findUserByEmail(), main(), readEnvFile(), upsertEnvValues(), { values } (+3 more)
 
 ### Community 269 - "onboarding-validation.spec.ts"
 Cohesion: 0.24
@@ -1963,25 +1927,25 @@ Nodes (9): idx_pa_task_access_grants_access_level, idx_pa_task_access_grants_use
 Cohesion: 0.22
 Nodes (9): scripts, build, changelog:check, clean, dev, prebuild, predev, start (+1 more)
 
-### Community 281 - "reports/export/route.ts"
-Cohesion: 0.21
-Nodes (12): AUD_BASIS_LABELS, ExportRow, filters, GET(), GET(), paramsSchema, snapshotSchema, POST() (+4 more)
+### Community 281 - "Plan: testing that changes work in a production-like environment"
+Cohesion: 0.17
+Nodes (12): CI, Decisions needed before Tier B or C, E2E Validation Strategy, Plan: testing that changes work in a production-like environment, Recommendation, Rollout order, Setup, Tier B design: preprod that acts like production (+4 more)
 
 ### Community 282 - "fixtures/index.ts"
-Cohesion: 0.06
-Nodes (34): A11yOptions, E2E_ACCOUNTS, E2ERole, e2e_fixtures_index_expect, expectNoA11yViolations(), Fixtures, IGNORED_CONSOLE_PATTERNS, isSameOrigin() (+26 more)
+Cohesion: 0.05
+Nodes (44): A11yOptions, E2E_ACCOUNTS, E2EOptions, E2ERole, e2e_fixtures_index_expect, Fixtures, IGNORED_CONSOLE_PATTERNS, isSameOrigin() (+36 more)
 
 ### Community 283 - "Records"
-Cohesion: 0.07
-Nodes (29): Audited — 2026-10-02: Delivery readiness and observability, Audited - 2026-10-12: Notification activation readiness, Implemented — 2026-10-07: Consistent modern dropdown interactions, Implemented — 2026-10-07: Strict metric-period filtering, Implemented — 2026-10-08: Legacy Replied checkbox reconciliation, Implemented — 2026-10-08: Optimistic reply cards and independent period refresh, Implemented - 2026-10-08: Outreach-period response cohorts, Implemented - 2026-10-08: Viewer-local period boundaries and selected-month safety (+21 more)
+Cohesion: 0.06
+Nodes (35): Audited — 2026-10-08: Period semantics and request ownership, Change Log, Metrics Period Consistency Optimization Record, Records, Relevant Code Map, Visual Guide, Audited — 2026-10-02: Delivery readiness and observability, Audited - 2026-10-12: Notification activation readiness (+27 more)
 
 ### Community 284 - "components/README.md"
 Cohesion: 0.15
 Nodes (8): EmptyState, Feedback Components Reference, Design Tokens, Layout (2), Primitives (25), Shared Utilities, Type Definitions, UI Component Reference — Index
 
-### Community 285 - "expense-conversion.ts"
-Cohesion: 0.14
-Nodes (19): CurrencyConversionResult, CurrencyConversionService, CurrencyRateResolution, fetchWisePublicPhpAudRate(), roundFxRate(), roundToCents(), WisePublicRateCacheEntry, assertRatesFresh() (+11 more)
+### Community 285 - "ref_supabase_supabase_js"
+Cohesion: 0.06
+Nodes (34): CurrencyConversionResult, CurrencyConversionService, CurrencyRateResolution, fetchWisePublicPhpAudRate(), roundFxRate(), roundToCents(), WisePublicRateCacheEntry, assertRatesFresh() (+26 more)
 
 ### Community 286 - "Performance Reviews"
 Cohesion: 0.13
@@ -1999,9 +1963,9 @@ Nodes (12): public.validate_task_project_link, idx_hub_usage_daily_activity_date
 Cohesion: 0.22
 Nodes (8): compilerOptions, composite, outDir, rootDir, exclude, extends, include, ../../tsconfig.base.json
 
-### Community 290 - "Production Cost Model"
-Cohesion: 0.12
-Nodes (24): Meta/Facebook Ad Campaign Objective-to-Metric Mapping, RLS as Final Gatekeeper (zero-trust: never trust client-side data; FORCE ROW LEVEL SECURITY so even table owners cannot bypass policies), Environment-Guarded Seed Data Imports (moved out of migrations so `supabase db push` cannot write real business data into the wrong database; each import aborts unless the expected environment-specific user exists), Soft Delete Pattern (deleted_at column instead of hard deletes, preserves history and audit trail), Wise Production Credentials Collection Form, Wise Production Credential Values (API key, Profile ID, Webhook key, Environment), Wise Production Setup Instructions (Non-Technical), Wise API Token & Webhook Key Generation Procedure (+16 more)
+### Community 290 - "toast.tsx"
+Cohesion: 0.23
+Nodes (11): clearToastTimer(), scheduleToastDismiss(), Toast, ToastContext, ToastContextValue, ToastProps, ToastProvider(), ToastState (+3 more)
 
 ### Community 291 - "config/tsconfig.json"
 Cohesion: 0.22
@@ -2019,13 +1983,13 @@ Nodes (8): public.audit_logs, idx_audit_logs_action, idx_audit_logs_action_perfo
 Cohesion: 0.22
 Nodes (8): public.employee_directory, auth.users, public.departments, public.divisions, public.employees, public.internships, public.profile_change_requests, public.users
 
-### Community 295 - "Admin Guides Index"
-Cohesion: 0.07
-Nodes (44): Role/Department/Employee Targeting Arrays, AI Knowledge Base Management, generate-embeddings Edge Function, Retrieval-Augmented Generation (RAG) for AI Assistant, Announcement Analytics Dashboard, Announcements Management, Announcement Targeting Selector, Checklist Management (+36 more)
+### Community 295 - "Implemented Optimizations"
+Cohesion: 0.20
+Nodes (10): Concurrent account and onboarding bootstrap, Dashboard-shell skeleton after successful authentication, Exact dashboard API middleware bypass pilot, Implemented Optimizations, Login-card skeleton during unresolved client authentication, Production-capable Auth phase timing, Reuse middleware verification in the signed-in layout, Server-preloaded signed-in AuthProvider (+2 more)
 
-### Community 296 - "report/route.ts"
-Cohesion: 0.19
-Nodes (20): GET, runtime, COLORS, describeStatus(), drawDepartments(), drawPending(), drawPeople(), drawStats() (+12 more)
+### Community 296 - "useCompanyPulse.ts"
+Cohesion: 0.31
+Nodes (8): AdminCompanyPulsePage(), fetchCompanyCalendarEvents(), PulseEvent, PulseResponse, useCompanyCalendar(), useCompanyPulse(), CompanyCalendarEvent, CompanyCalendarFilters
 
 ### Community 297 - "vercel-setup.sh"
 Cohesion: 0.42
@@ -2092,16 +2056,16 @@ Cohesion: 0.18
 Nodes (10): Blocked, Current Status, Deferred, Done, Employee Directory Task Tracker, In Progress, Known Risks, Session History (+2 more)
 
 ### Community 313 - "drive-doc-sync/route.ts"
-Cohesion: 0.18
-Nodes (17): createDriveClient(), GET(), getSearchParam(), getStoredModifiedTime(), isAuthorizedCronRequest(), isRecord(), isTruthy(), parseWatchFileIds() (+9 more)
+Cohesion: 0.36
+Nodes (9): createDriveClient(), GET(), getSearchParam(), getStoredModifiedTime(), isAuthorizedCronRequest(), isRecord(), isTruthy(), parseWatchFileIds() (+1 more)
 
 ### Community 314 - "public.project_documentations"
 Cohesion: 0.32
 Nodes (7): idx_project_documentations_project_id, idx_project_documentations_submitted_by, public.project_documentations, set_updated_at, auth.users, public.projects, public.update_updated_at_column
 
-### Community 315 - "admin/recruitment/page.tsx"
-Cohesion: 0.16
-Nodes (12): ACTIVE_PIPELINE_STATUSES, AdminRecruitmentPage(), formatDate(), formatEmploymentType(), PIPELINE_STATUS_LABELS, AtsAccessManagerButton(), RecruitmentSection, RecruitmentSectionNavProps (+4 more)
+### Community 315 - "devDependencies"
+Cohesion: 0.22
+Nodes (9): devDependencies, autoprefixer, postcss, tailwindcss, @types/react, @types/react-dom, typescript, vite (+1 more)
 
 ### Community 316 - "20260217000004_add_evaluation_fields_to_performance.sql"
 Cohesion: 0.36
@@ -2151,9 +2115,9 @@ Nodes (10): AtsAccessManagerDialog(), formatRole(), AtsAccessEnvelope, AtsAccess
 Cohesion: 0.11
 Nodes (16): Change Log, Dropdown UI Modernization Optimization Record, Implemented — 2026-10-07: Application-wide completion, Implemented — 2026-10-07: UHP dropdown consistency, Records, Relevant Code Map, Visual Guide, Blocked (+8 more)
 
-### Community 328 - "useResourceCollections.ts"
-Cohesion: 0.18
-Nodes (14): CollectionDetailPage(), AdminCollectionsPage(), CollectionListResponse, CollectionRecord, useAddResourceToCollection(), useCollectionResources(), useDeleteCollection(), useRemoveResourceFromCollection() (+6 more)
+### Community 328 - "reviews/route.ts"
+Cohesion: 0.46
+Nodes (7): PATCH(), POST(), getEmployeeDisplayNameByEmployeeId(), getPerformancePathForRole(), createPerformanceReviewSchema, updatePerformanceReviewSchema, getGmailNotificationEnabledUserIds()
 
 ### Community 329 - "web/vercel.json"
 Cohesion: 0.29
@@ -2167,9 +2131,9 @@ Nodes (12): CrmAccessManagerDialog(), CrmAccessManagerDialogProps, formatRole(),
 Cohesion: 0.18
 Nodes (11): 1. Explain: say what the task is and why it exists, 2. Show: walk through your steps in order, 3. Try: let it do one real run, with you watching, 4. Correct: give specific feedback, 5. Save: lock it in as a routine, 6. Review: check back for the first few runs, 7. Step 5: Teaching Repetitive Tasks, A reusable template for teaching any task (+3 more)
 
-### Community 332 - "hr"
-Cohesion: 0.08
-Nodes (25): Audit log inserts and deleted account authorization, Bounded pagination, Broader duplicate families, Change Log, CRM role-probe consistency, Current administrative role policy, Direct API correctness and security, Entries (+17 more)
+### Community 332 - "Entries"
+Cohesion: 0.14
+Nodes (14): Audit log inserts and deleted account authorization, Bounded pagination, Broader duplicate families, Change Log, CRM role-probe consistency, Direct API correctness and security, Entries, Failure feedback for optimistic actions (+6 more)
 
 ### Community 333 - "public.individual_performance_summary"
 Cohesion: 0.29
@@ -2184,16 +2148,16 @@ Cohesion: 0.29
 Nodes (4): public.trigger_update_okr_progress_from_targets, okr_targets_progress_update, public.calculate_okr_progress_from_targets(), public.okr_targets
 
 ### Community 337 - "web/src/app/layout.tsx"
-Cohesion: 0.18
-Nodes (12): aspekta, apps_web_src_app_globals, metadata, RootLayout(), dynamic, GET(), revalidate, ApplicationVersionPayload (+4 more)
+Cohesion: 0.16
+Nodes (13): aspekta, apps_web_src_app_globals, metadata, RootLayout(), dynamic, GET(), revalidate, ApplicationVersionPayload (+5 more)
 
 ### Community 338 - "Tasks"
 Cohesion: 0.20
 Nodes (9): Blocked, Current Status, Deferred, Done, Feature Task Tracking Task Tracker, In Progress, Session History, Skipped (+1 more)
 
 ### Community 339 - "site-config.ts"
-Cohesion: 0.27
-Nodes (13): ContactPage(), metadata, extractUrlFromIframeSnippet(), getAppLoginUrl(), getAppUrl(), getDefaultUrl(), getFirstConfiguredUrl(), getGoogleAppointmentEmbedUrl() (+5 more)
+Cohesion: 0.09
+Nodes (32): ContactPage(), metadata, apps_www_src_assets_sn_logo, RebrandContact(), AnnouncementBanner(), formatDaysAgo(), Footer(), Header() (+24 more)
 
 ### Community 340 - "compilerOptions"
 Cohesion: 0.29
@@ -2236,24 +2200,24 @@ Cohesion: 0.48
 Nodes (6): idx_crm_sfo_leads_customer_name, idx_crm_sfo_leads_date_of_contact, idx_crm_sfo_leads_follow_up_status, idx_crm_sfo_leads_status, public.crm_sfo_leads, auth.users
 
 ### Community 350 - "Technical implementation"
-Cohesion: 0.17
-Nodes (12): API processing order, API responses, Database security, Duplicate suppression, Environment variables, Migration and rollout, Rate-limit design, Request contract (+4 more)
+Cohesion: 0.09
+Nodes (22): API processing order, API responses, Database security, Duplicate suppression, Environment variables, Migration and rollout, Phone-number experience, Quick-Brief Inquiry and Email Service Enhancement (+14 more)
 
 ### Community 351 - "Supabase Edge Functions Deployment"
 Cohesion: 0.17
 Nodes (11): Auth Methods (either works), Authentication, Deployed Functions (16), Environments, GitHub Actions Secrets, Import Map, Manual Deployment, n8n Integration (+3 more)
 
 ### Community 353 - "okr-targets/[id]/evidence/route.ts"
-Cohesion: 0.19
-Nodes (17): ALLOWED_MIME_TYPES, canCreateTargetEvidence(), createBaseInsertPayload(), createEvidencePayload(), CreateEvidencePayloadResult, createJsonEvidencePayload(), createMultipartEvidencePayload(), DELETE() (+9 more)
+Cohesion: 0.18
+Nodes (18): ALLOWED_MIME_TYPES, canCreateTargetEvidence(), canReadTargetEvidence(), createBaseInsertPayload(), createEvidencePayload(), CreateEvidencePayloadResult, createJsonEvidencePayload(), createMultipartEvidencePayload() (+10 more)
 
 ### Community 354 - "Virtual Christmas Tree Implementation Checklist"
 Cohesion: 0.33
 Nodes (6): Virtual Christmas Tree - HR Manager Timeline, Virtual Christmas Tree HR Timeline (PDF copy), Virtual Christmas Tree Implementation Checklist, Virtual Christmas Tree Implementation Checklist (PDF copy), Christmas Tree Realtime Redaction/Leak Verification, Christmas Tree RLS & Server-Time Trigger Enforcement
 
-### Community 355 - "admin/reports/page.tsx"
-Cohesion: 0.16
-Nodes (15): isIncludedStatus(), mergePlanItems(), ReportsPlansTab(), AdminReportsPage(), FILTER_INCLUDED_STATUSES, isFilterEligibleStatus(), ReportsAnalyticsTab, MarketingDeliverablesReminderRecipientsButton() (+7 more)
+### Community 355 - "useTicketHandlers.ts"
+Cohesion: 0.32
+Nodes (7): ItHandlersManagementTab(), TicketHandlerListResponse, TicketHandlerRecord, useAddTicketHandler(), useRemoveTicketHandler(), useTicketHandlers(), useTicketHandlerStatus()
 
 ### Community 356 - "public.announcement_stars"
 Cohesion: 0.47
@@ -2319,9 +2283,9 @@ Nodes (9): 13. Common Beginner Mistakes, 14. Your First Week: A Day-by-Day Plan,
 Cohesion: 0.33
 Nodes (5): buildCommand, crons, framework, headers, installCommand
 
-### Community 372 - "usePerformanceCycles"
-Cohesion: 0.09
-Nodes (23): EvaluationsPage(), formatDate(), getProgressAwareStatus(), getStatusLabel(), getStatusVariant(), OKREvaluationTable(), formatDate(), formatRatingLabel() (+15 more)
+### Community 372 - "(employee)/performance/page.tsx"
+Cohesion: 0.10
+Nodes (35): CreateObjectiveFormState, emptyForm, formatDate(), formatRatingLabel(), getProgressBarColor(), getProgressColor(), PerformancePage(), emptyForm (+27 more)
 
 ### Community 373 - "public.finance_overview"
 Cohesion: 0.20
@@ -2331,9 +2295,9 @@ Nodes (11): marketing_billing_csv_unique, public.create_finance_report_snapshot(
 Cohesion: 0.18
 Nodes (11): Associate and Intern-Compatible Routes, ATS Delegated Access Routes, Core Employee Routes, Expenses, Projects, and Manager Views, Getting Help, Navigation, Onboarding and Help Routes, Quick Links (+3 more)
 
-### Community 375 - "Deployment Documentation"
-Cohesion: 0.12
-Nodes (11): Automated Setup, Configuration Files, Deployment Documentation, Deployment Topology, Documentation Files, For Deep Dive, For Setup, Need Help? (+3 more)
+### Community 375 - "useMarketingDeliverablesReminderRecipients.ts"
+Cohesion: 0.36
+Nodes (6): MarketingDeliverablesReminderRecipientsDialog(), MarketingDeliverablesReminderRecipient, readJson(), RecipientsResponse, useMarketingDeliverablesReminderRecipients(), useUpdateMarketingDeliverablesReminderRecipient()
 
 ### Community 376 - "expense-parser.ts"
 Cohesion: 0.18
@@ -2364,8 +2328,8 @@ Cohesion: 0.21
 Nodes (8): Change Log, Current Status, Entries, Measurements, Property Development navigation recovery, Relevant Code Map, Visual Guide, Current Status
 
 ### Community 384 - "schemas/index.ts"
-Cohesion: 0.21
-Nodes (15): pageSizeSchema, ResourceFilterInput, resourceFilterSchema, ResourceSortField, resourceSortFieldSchema, sortDirectionSchema, MAX_DOCUMENT_FILE_SIZE, MAX_VIDEO_FILE_SIZE (+7 more)
+Cohesion: 0.25
+Nodes (12): MAX_DOCUMENT_FILE_SIZE, MAX_VIDEO_FILE_SIZE, ResourceTargetingInput, resourceTargetingSchema, TargetRole, targetRoleSchema, ALL_ALLOWED_MIME_TYPES, ALLOWED_MIME_TYPES (+4 more)
 
 ### Community 385 - "users/[id]/route.ts"
 Cohesion: 0.21
@@ -2373,11 +2337,11 @@ Nodes (15): ADMIN_ROLES, DELETE(), getManagedTargetUser(), getRequesterRole(), i
 
 ### Community 386 - "ref_lib_audit"
 Cohesion: 0.07
-Nodes (17): ref_app_api_account_inventory_route, ref_app_api_account_inventory_workspace_accounts_route, ref_app_api_applications_id_hire_route, ref_app_api_finance_properties_corrections_route, ref_app_api_finance_reports_route, ref_app_api_projects_route, ref_lib_audit, ref_lib_expenses_monthly_report (+9 more)
+Nodes (18): ref_app_api_applications_id_hire_route, ref_app_api_finance_properties_corrections_route, ref_app_api_finance_reports_route, ref_app_api_invoices_id_route, ref_app_api_jobs_lib, ref_app_api_jobs_route, ref_lib_audit, ref_lib_expenses_monthly_report (+10 more)
 
-### Community 387 - "Design"
-Cohesion: 0.18
-Nodes (11): Card(), Card, 1. Database (append-only migration, local first), 2. Trigger, 3. Inngest function `generate-ticket-ai-suggestion`, 4. Context assembly, 6. Model call (`packages/ai/src/ticket-triage.ts`), 7. APIs (super-admin only, Zod-validated) (+3 more)
+### Community 387 - "AI Ticket Copilot — Implementation Plan"
+Cohesion: 0.12
+Nodes (16): 1. Database (append-only migration, local first), 2. Trigger, 3. Inngest function `generate-ticket-ai-suggestion`, 4. Context assembly, 6. Model call (`packages/ai/src/ticket-triage.ts`), 7. APIs (super-admin only, Zod-validated), AI Ticket Copilot — Implementation Plan, Current Flow (baseline) (+8 more)
 
 ### Community 390 - "public.user_can_access_project"
 Cohesion: 0.50
@@ -2472,8 +2436,8 @@ Cohesion: 0.24
 Nodes (8): public.create_initial_finance_property_term, finance_property_initial_term, finance_property_terms_effective_idx, public.finance_property_monthly_expected_rent, public.finance_property_terms, public, public.finance_properties, public.users
 
 ### Community 414 - "AGENTS.md"
-Cohesion: 0.07
-Nodes (27): Cross-Cutting Frontend Rollouts, Existing UI Components, Feature Optimization Records, Feature Task Tracking, graphify, Proportional Validation, Running and reporting, Spec conventions (+19 more)
+Cohesion: 0.11
+Nodes (15): Cross-Cutting Frontend Rollouts, Existing UI Components, Feature Optimization Records, Feature Task Tracking, graphify, Proportional Validation, Running and reporting, Spec conventions (+7 more)
 
 ### Community 415 - "ai-expenses/_lib.ts"
 Cohesion: 0.32
@@ -2491,25 +2455,25 @@ Nodes (12): config, config, Navy & Gold Rebrand (replaced Titanium & Indigo acro
 Cohesion: 0.18
 Nodes (16): formatCurrency(), buildGoalProgressRows(), computeRevenueForecast(), ForecastComputation, ForecastMonthRow, ForecastRecordBanner, ForecastScenarioKey, formatCurrencyNoCents() (+8 more)
 
-### Community 443 - "ErrorBoundary.tsx"
-Cohesion: 0.12
-Nodes (5): ErrorBoundary, ErrorBoundaryProps, ErrorBoundaryState, ErrorFallbackUI(), ErrorFallbackUIProps
+### Community 443 - "ReflectionInsightsPanel.tsx"
+Cohesion: 0.09
+Nodes (18): ErrorBoundary, InsightComposer(), groupByPeriod(), InsightConversationList(), InsightThread(), InsightThreadProps, EVALUATION_KIND, MONTHS_BACK_OPTIONS (+10 more)
 
-### Community 449 - "local-trial-script.md"
-Cohesion: 0.22
-Nodes (7): Before the session, Record results, SFO Pricing Lookup Local Trial Script, Staff scenarios and expected results, Dec 4 owner session, Preflight results, SFO Pricing Lookup: Local Trial Readiness
+### Community 449 - "request-snapshot.ts"
+Cohesion: 0.32
+Nodes (7): ALLOWED_APP_METADATA_FIELDS, ALLOWED_USER_METADATA_FIELDS, parseVerifiedAuthSnapshot(), pickStringFields(), serializeVerifiedAuthSnapshot(), VERIFIED_AUTH_SNAPSHOT_HEADER, AuthUserLike
 
-### Community 450 - "dashboard/analytics/route.ts"
+### Community 450 - "Optimistic UI Rollout"
 Cohesion: 0.25
-Nodes (14): ACCOUNTING_ELIGIBLE_ROLES, addMonthsUtc(), addWeeksUtc(), ADMIN_ROLES, ExpenseAnalyticsRow, GET(), getDepartmentLabel(), parseDateParam() (+6 more)
+Nodes (8): Decision, Implemented rollout, Maintenance rule, Optimistic UI Rollout, Remaining rollout candidates, Standard mutation contract, When not to use it, When to use it
 
 ### Community 451 - "AI Knowledge Components Reference"
 Cohesion: 0.14
 Nodes (14): AccessToggle, AI Knowledge Components Reference, AIKnowledgeManager, ChatInterface, ChatMessage, DebugPanel, KnowledgeBasePanel, PlaygroundPanel (+6 more)
 
-### Community 452 - "apps/www Hidden Sections Log"
-Cohesion: 0.14
-Nodes (11): apps/www Hidden Sections Log, Direct-Access Blocking Strategy, Hidden Public Surfaces, Hidden Routes, Reason For Hide, Restore Checklist, Forms Summary, Known Limitations (+3 more)
+### Community 452 - "apps/www — Documentation Hub"
+Cohesion: 0.06
+Nodes (29): apps/www Hidden Sections Log, Direct-Access Blocking Strategy, Hidden Public Surfaces, Hidden Routes, Reason For Hide, Restore Checklist, apps/www — Documentation Hub, Data Sources (+21 more)
 
 ### Community 453 - "useAiSpendingAccess.ts"
 Cohesion: 0.22
@@ -2527,17 +2491,17 @@ Nodes (10): baseline, baselinePath, errors, map, migrated, results, rootDir, spe
 Cohesion: 0.27
 Nodes (11): APPLY, CONFIRM_PROD, fetchDepartmentNamesByUserId(), fetchPlaceholderEmployees(), isLikelyProdUrl(), loadEnv(), loadEnvFile(), main() (+3 more)
 
-### Community 554 - "ProjectDetailPage"
-Cohesion: 0.18
-Nodes (5): ProjectDetailPage(), useCreateProjectDocumentation(), useDeleteProjectDocumentation(), useProject(), useProjectDocumentation()
+### Community 554 - "hr"
+Cohesion: 0.29
+Nodes (8): Current administrative role policy, Blocked, Deferred, Done, In Progress, Skipped, Tasks, hr()
 
 ### Community 555 - "marketing-report-config.ts"
-Cohesion: 0.23
-Nodes (14): ForecastRequirementsCard(), getMarketingCampaignTypeAvailability(), getMarketingObjectiveAvailability(), getMarketingReportTypeBehavior(), MARKETING_REPORT_TYPE_BEHAVIOR, MarketingFieldAvailability, MarketingReportTypeBehavior, requiresMarketingCampaignType() (+6 more)
-
-### Community 556 - "useReports.ts"
 Cohesion: 0.22
-Nodes (9): GroupedReportRowProps, ReportActionsMenuProps, ReportListResponse, ReportRecord, UpdateReportPayload, useUpdateReport(), ReportFilters, MarketingContext (+1 more)
+Nodes (15): ForecastRequirementsCard(), getMarketingCampaignTypeAvailability(), getMarketingObjectiveAvailability(), getMarketingReportTypeBehavior(), MARKETING_REPORT_TYPE_BEHAVIOR, MarketingFieldAvailability, MarketingReportTypeBehavior, requiresMarketingCampaignType() (+7 more)
+
+### Community 556 - "resourceFilterSchema.ts"
+Cohesion: 0.25
+Nodes (7): pageSizeSchema, ResourceFilterInput, resourceFilterSchema, ResourceSortField, resourceSortFieldSchema, sortDirectionSchema, resourceStatusSchema
 
 ### Community 557 - "useConversations.ts"
 Cohesion: 0.21
@@ -2564,16 +2528,16 @@ Cohesion: 0.22
 Nodes (9): 15. Copy-and-Paste Prompt Library, Boundaries & corrections, Email, Reminders & follow-ups, Research & documents, Scheduling, Scheduling a routine, Setup (+1 more)
 
 ### Community 675 - "Marketing Reporting Optimization Record"
-Cohesion: 0.18
-Nodes (11): Change Log, Current Recommendation, Findings, Implemented - 2026-10-08: Ad Spend period response safety, Implemented - 2026-10-15: Restore the admin reporting data contract, Implemented - 2026-10-15: Shared custom date-range filtering, Implemented - Weekly-plan item length and error recovery, Marketing Reporting Optimization Record (+3 more)
+Cohesion: 0.05
+Nodes (40): Change Log, Current Recommendation, Findings, Implemented - 2026-10-08: Ad Spend period response safety, Implemented - 2026-10-15: Restore the admin reporting data contract, Implemented - 2026-10-15: Shared custom date-range filtering, Implemented - Weekly-plan item length and error recovery, Marketing Reporting Optimization Record (+32 more)
 
 ### Community 676 - "unified-ai-chat-route.test.ts"
 Cohesion: 0.19
 Nodes (9): ref_app_api_ai_unified_chat_conversations_context_id_route, ref_app_api_ai_unified_chat_route, load(), mocks, query(), builder, Result, session() (+1 more)
 
 ### Community 677 - "ADR-002: Resources / Information Hub Architecture"
-Cohesion: 0.10
-Nodes (25): ADR-001: Role Mapping Between DB and UI, Role Mapping Option A, Role Mapping Option B, Trigger-Based Resource Analytics Counters, ADR-002: Resources / Information Hub Architecture, Supabase Storage for Resources, Resources RLS Policy Design, PostgreSQL Full-Text Search for Resources (+17 more)
+Cohesion: 0.09
+Nodes (27): ADR-001: Role Mapping Between DB and UI, Role Mapping Option A, Role Mapping Option B, Trigger-Based Resource Analytics Counters, ADR-002: Resources / Information Hub Architecture, Supabase Storage for Resources, Resources RLS Policy Design, PostgreSQL Full-Text Search for Resources (+19 more)
 
 ### Community 678 - "SN AI Quest — Proposal v2"
 Cohesion: 0.12
@@ -2591,13 +2555,13 @@ Nodes (10): Document Categories, Document Overview, Document Statuses, Documents
 Cohesion: 0.20
 Nodes (10): Filtering and Searching, How to Submit Proof, Route Map, Submitting Task Proof, Supported Formats, Task Cards, Tasks, Updating Task Status (+2 more)
 
-### Community 682 - "User Identity and Contributor UI Optimization"
-Cohesion: 0.12
-Nodes (14): 2026-10-12: Contributor-management clarity — Implemented, 2026-10-16: Performance employee identity lookup — Implemented, Change Log, Entries, Measurements, Relevant Code Map, User Identity and Contributor UI Optimization, Visual Guide (+6 more)
+### Community 682 - "AppShell"
+Cohesion: 0.11
+Nodes (16): AppShell(), 2026-10-12: Contributor-management clarity — Implemented, 2026-10-16: Performance employee identity lookup — Implemented, Change Log, Entries, Measurements, Relevant Code Map, User Identity and Contributor UI Optimization (+8 more)
 
-### Community 683 - "useCrossDepartmentWorkRequests.ts"
-Cohesion: 0.10
-Nodes (22): workItemPriority(), WorkTrackerPage(), CrossDepartmentRequestDialog(), CrossDepartmentWorkRequests(), formatDate(), ReviewDialog(), CrossDepartmentWorkRequest, CrossDepartmentWorkRequestStatus (+14 more)
+### Community 683 - "CrossDepartmentWorkRequests.tsx"
+Cohesion: 0.11
+Nodes (24): InternProjectsPanel(), CrossDepartmentRequestDialog(), CrossDepartmentWorkRequests(), formatDate(), RequestScope, ReviewDialog(), statusLabels, CrossDepartmentWorkRequest (+16 more)
 
 ### Community 685 - "SN AI Quest — Proposal and Open Questions"
 Cohesion: 0.15
@@ -2607,9 +2571,9 @@ Nodes (13): 10. Next Steps, 1. How It Works: The Monthly Quest, 2. Groupings, 3.
 Cohesion: 0.22
 Nodes (8): Build And Diagnose, Build, Fix, Commit, Push, Completion Criteria, Migration Gate, Plan Feature Commits, Preflight, Push And Verify, Validate Committed Work
 
-### Community 687 - "Tasks"
-Cohesion: 0.22
-Nodes (9): Blocked, Current Status, Deferred, Done, In Progress, Session History, Skipped, Tasks (+1 more)
+### Community 687 - "scripts"
+Cohesion: 0.29
+Nodes (7): scripts, build, clean, dev, start, test, typecheck
 
 ### Community 688 - "Form Components Reference"
 Cohesion: 0.15
@@ -2623,9 +2587,9 @@ Nodes (9): AI HR Assistant, Chat Controls, How It Works, Important Notes, Openin
 Cohesion: 0.22
 Nodes (9): Actions, Bulk Actions, Filtering, Mark as Read, Notification Types, Notifications, Pagination, Route Map (+1 more)
 
-### Community 692 - "monthlyCallFeedbackDetailConfig.ts"
-Cohesion: 0.17
-Nodes (9): CALL_LENGTH_LABELS, CLARITY_LABELS, ENGAGEMENT_LABELS, MonthlyCallFeedbackAdminListEntry, MonthlyCallFeedbackDetailField, MonthlyCallFeedbackDetailSection, monthlyCallFeedbackDetailSections, MonthlyCallFeedbackRecord (+1 more)
+### Community 692 - "MonthlyCallFeedbackForm.tsx"
+Cohesion: 0.08
+Nodes (30): CALL_LENGTH_LABELS, CLARITY_LABELS, ENGAGEMENT_LABELS, MonthlyCallFeedbackAdminListEntry, MonthlyCallFeedbackDetailField, MonthlyCallFeedbackDetailSection, monthlyCallFeedbackDetailSections, MonthlyCallFeedbackRecord (+22 more)
 
 ### Community 694 - "ADR-007: Ownership of Backend Surfaces With No Frontend"
 Cohesion: 0.20
@@ -2643,20 +2607,20 @@ Nodes (15): ref_lib_performance_insights_history, ref_lib_performance_insights_m
 Cohesion: 0.18
 Nodes (8): CANONICAL_APP_URL, DEFAULT_TASKS, DefaultTask, inputSchema, OnboardingInput, sendEmail(), SendEmailParams, SendEmailResult
 
-### Community 698 - "tickets/[id]/comments/route.ts"
-Cohesion: 0.22
-Nodes (10): createCommentSchema, loadTicket(), POST, TicketCommentRow, ticketNotFound, ticketParams, TicketParticipantRow, TICKET_COMMENT_COLUMNS (+2 more)
+### Community 698 - "MarketingCampaignFilterValue"
+Cohesion: 0.60
+Nodes (6): ReportsAnalyticsTabProps, ReportsCompareTabProps, ReportsSubmissionsTabProps, MarketingCampaignFilterValue, MarketingObjectiveFilterValue, MarketingReportTypeFilterValue
 
-### Community 699 - "composeProjectDescription"
-Cohesion: 0.27
-Nodes (10): NewProjectPage(), handleSubmit(), EditProjectDialog(), handleSubmit(), useCreateProject(), composeProjectDescription(), DEFAULT_SECTIONS, normalizeLines() (+2 more)
+### Community 699 - "ProjectDescriptionFields.tsx"
+Cohesion: 0.13
+Nodes (18): EditProjectDialog(), handleSubmit(), getProjectDateRangeError(), handleSubmit(), EditProjectDialog(), handleSubmit(), ProjectDescriptionFields(), ProjectDescriptionFieldsProps (+10 more)
 
 ### Community 700 - "SFO Xero Pricing Lookup: Discovery and Design"
 Cohesion: 0.17
 Nodes (12): Confirmed task description and product direction, Evidence and limits, Implementation boundary after Nov 25 review, Import checkpoint and freshness, Nov 23: workflow and acceptance interview, Nov 24: source and interpretation decisions, Nov 25: proposed implementation design, Route and access (+4 more)
 
-### Community 701 - "useUhpAccess.ts"
-Cohesion: 0.31
+### Community 701 - "UhpAccessManagerDialog.tsx"
+Cohesion: 0.36
 Nodes (9): Props, UhpAccessManagerDialog(), readJson(), UhpAccessGrant, UhpAccessResponse, useGrantUhpAccess(), useRevokeUhpAccess(), useUhpAccessGrants() (+1 more)
 
 ### Community 702 - "xero-oauth.ts"
@@ -2683,13 +2647,13 @@ Nodes (7): Creating a New Report, Editing a Draft Report (`/reports/[id]/edit`),
 Cohesion: 0.25
 Nodes (8): API Surface, Attachment Limits, Route Map, Sharing a Resolution in Telegram, Status Tracking, Ticket Teams and Categories, Tickets, What You Can Do
 
-### Community 708 - "overrides"
-Cohesion: 0.18
-Nodes (11): next, @next/swc-darwin-arm64, @next/swc-darwin-x64, @next/swc-linux-arm64-gnu, @next/swc-linux-arm64-musl, @next/swc-linux-x64-gnu, @next/swc-linux-x64-musl, @next/swc-win32-arm64-msvc (+3 more)
+### Community 708 - "ref_supabase_ssr"
+Cohesion: 0.33
+Nodes (5): getRelativeTime(), JobListings(), normalizeDbJob(), createSupabaseBrowserClient(), ref_supabase_ssr
 
 ### Community 709 - "preview-five-percent-summary-email.ts"
-Cohesion: 0.15
-Nodes (9): ref_node_url, __dir, envPath, key, lines, Area, OUTPUT_DIR, PENDING_NAMES (+1 more)
+Cohesion: 0.09
+Nodes (15): ref_lib_performance_evaluation_summary, ref_lib_performance_five_percent_summary_delivery, ref_lib_performance_five_percent_summary_email, ref_node_url, __dir, envPath, key, lines (+7 more)
 
 ### Community 710 - "20261024000002_immutable_performance_submission_timestamps.sql"
 Cohesion: 0.25
@@ -2700,8 +2664,8 @@ Cohesion: 0.22
 Nodes (8): 5% Reflection Commitments Task Tracker, Blocked, Current Status, Deferred, In Progress, Session History, Skipped, Tasks
 
 ### Community 713 - "SFO Performance Optimization Record"
-Cohesion: 0.11
-Nodes (17): Change Log, Current Status, Entries, Implemented, Measurements, Relevant Code Map, SFO Performance Optimization Record, Visual Guide (+9 more)
+Cohesion: 0.12
+Nodes (15): Change Log, Current Status, Measurements, Relevant Code Map, SFO Performance Optimization Record, Visual Guide, Blocked, Current Status (+7 more)
 
 ### Community 714 - "public.performance_insight_conversations"
 Cohesion: 0.33
@@ -2715,9 +2679,9 @@ Nodes (6): ref_app_api_announcements_id_comments_route, ref_app_api_announcement
 Cohesion: 0.29
 Nodes (6): ease, fade, leaders, LeadershipSection(), line, stagger()
 
-### Community 717 - "seed-expense-report-prod.mjs"
-Cohesion: 0.18
-Nodes (8): EMP1, EMP2, EMP3, env, juneAnomalyRows, juneRows, mayRows, reqHeaders
+### Community 717 - "AuthContext.test.tsx"
+Cohesion: 0.33
+Nodes (3): ref_contexts_authcontext, AuthStateCallback, mocks
 
 ### Community 719 - "public.marketing_deliverables_reminder_recipients"
 Cohesion: 0.50
@@ -2727,17 +2691,17 @@ Nodes (3): public.marketing_deliverables_reminder_recipients, public.employees, 
 Cohesion: 0.29
 Nodes (7): 3. Step 1: Connect Your Apps, Always test the connection, Connect in a sensible order, Disconnecting and fixing problems, How to ask, Start read-only, then widen access, What will happen
 
-### Community 721 - "Walkthrough"
-Cohesion: 0.18
-Nodes (10): Phone-number experience, Quick-Brief Inquiry and Email Service Enhancement, Spam and repeated-submission protection, Walkthrough, What emails are sent, What happens if email delivery fails, What is intentionally deferred, What was changed (+2 more)
+### Community 721 - "public.ats_access_grants"
+Cohesion: 0.53
+Nodes (5): idx_ats_access_grants_user_active, public.ats_access_grants, public.user_has_ats_access(), auth.users, public.users
 
 ### Community 722 - "20260930000002_add_task_rollup_fields.sql"
 Cohesion: 0.67
 Nodes (3): idx_tasks_legacy_checklist_item_id, idx_tasks_project_rollup, public.tasks
 
-### Community 723 - "ApplicationForm.tsx"
-Cohesion: 0.11
-Nodes (16): GET(), GET(), GET(), fetchJob(), generateMetadata(), JobDetailPage(), PageProps, ApplicationForm() (+8 more)
+### Community 723 - "careers/[id]/page.tsx"
+Cohesion: 0.25
+Nodes (9): GET(), GET(), GET(), fetchJob(), generateMetadata(), JobDetailPage(), PageProps, PLACEHOLDER_JOBS (+1 more)
 
 ### Community 725 - "Local Supabase Workflow"
 Cohesion: 0.50
@@ -2760,12 +2724,16 @@ Cohesion: 0.20
 Nodes (9): Blocked, Current Status, Deferred, Done, In Progress, Session History, Skipped, Tasks (+1 more)
 
 ### Community 731 - "ref_framer_motion"
-Cohesion: 0.06
-Nodes (51): AboutCard(), ease, fade, AboutHero(), ease, RebrandAbout(), ContactHero(), ease (+43 more)
+Cohesion: 0.05
+Nodes (56): metadata, metadata, AboutCard(), ease, fade, AboutHero(), ease, ContactHero() (+48 more)
+
+### Community 732 - "SettingsPage.tsx"
+Cohesion: 0.09
+Nodes (28): copyTextToClipboard(), createTelegramWebLinkIntent(), getTelegramStatusLabel(), NotificationPreferenceOption, notificationPreferences, SettingsPage(), TelegramLinkActionsProps, TelegramLinkDialogState (+20 more)
 
 ### Community 733 - "usePerformanceInsights.ts"
-Cohesion: 0.10
-Nodes (28): InsightThread(), InsightThreadProps, ReflectionInsightsPanel(), formatInsightMonth(), formatInsightWindow(), REFLECTION_STARTER_QUESTIONS, applyStreamEvent(), fetchConversation() (+20 more)
+Cohesion: 0.06
+Nodes (50): CollectionDetailPage(), ReflectionInsightsPanel(), useAnnouncementComments(), useCreateAnnouncementComment(), applyChange(), useMyFivePercentCommitments(), useUpdateFivePercentCommitment(), applyStreamEvent() (+42 more)
 
 ### Community 734 - "5. Step 3: Calendar & Scheduling"
 Cohesion: 0.33
@@ -2776,12 +2744,12 @@ Cohesion: 0.33
 Nodes (5): Access, My Work, Task and Project Links, Team Visibility, Work Tracker
 
 ### Community 736 - "affected-specs.mjs"
-Cohesion: 0.09
-Nodes (22): ref_node_child_process, ref_node_util, featureSegment(), git(), globToRegExp(), listSpecs(), main(), matchFile() (+14 more)
+Cohesion: 0.11
+Nodes (18): ref_node_child_process, featureSegment(), git(), globToRegExp(), listSpecs(), main(), matchFile(), report() (+10 more)
 
-### Community 737 - "Metrics Period Consistency Optimization Record"
-Cohesion: 0.14
-Nodes (10): Audited — 2026-10-08: Period semantics and request ownership, Change Log, Metrics Period Consistency Optimization Record, Records, Relevant Code Map, Visual Guide, Change Log, Relevant Code Map (+2 more)
+### Community 737 - "page.test.ts"
+Cohesion: 0.40
+Nodes (3): createSupabaseServerClient, redirect, RedirectSignal
 
 ### Community 738 - "Ultimate Health Project workspace"
 Cohesion: 0.29
@@ -2792,8 +2760,8 @@ Cohesion: 0.33
 Nodes (6): 8. Step 6: Putting Tasks on a Schedule, Be specific about timing, Ease in safely, Event-based triggers ("whenever X happens, do Y"), How to ask for a schedule, Manage your schedules
 
 ### Community 740 - "Vercel Quick Start Guide"
-Cohesion: 0.08
-Nodes (25): Add Environment Variables, Build Fails, Deployment Timeout, Environment Variable Scopes, Environment Variables Missing, Get Project IDs, Get Vercel Token, GitHub Actions Workflow (+17 more)
+Cohesion: 0.05
+Nodes (36): Automated Setup, Configuration Files, Deployment Documentation, Deployment Topology, Documentation Files, For Deep Dive, For Setup, Need Help? (+28 more)
 
 ### Community 741 - "Apps/Web Audit - 2026-03-29"
 Cohesion: 0.18
@@ -2801,27 +2769,27 @@ Nodes (11): Clean Code Standards, Agent Guidelines — Control Hub HR Portal, Sc
 
 ### Community 743 - "UhpClientTrackerPage"
 Cohesion: 0.11
-Nodes (27): json(), UhpClientDetailDialog(), saveSourceUrl(), selectActivityScreenshot(), defaultCustomMetricsRange(), getClientRowRollback(), shouldSurfaceMetricsError(), UhpClientTrackerPage() (+19 more)
+Nodes (28): json(), UhpClientDetailDialog(), saveSourceUrl(), selectActivityScreenshot(), defaultCustomMetricsRange(), getClientRowRollback(), shouldSurfaceMetricsError(), UhpClientTrackerPage() (+20 more)
 
 ### Community 745 - "20261202000005_sfo_xero_import.sql"
 Cohesion: 0.17
 Nodes (7): public.sfo_xero_invoices, public.sfo_xero_sync_runs, public.sfo_xero_tenant_connections, public.sfo_xero_begin_sync(), sfo_xero_invoices_tenant_date_idx, sfo_xero_sources_one_enabled_xero_idx, public.sfo_xero_sources
 
 ### Community 749 - "Control Hub SFO: Xero Pricing Lookup"
-Cohesion: 0.18
-Nodes (11): 1. Executive summary, 2. Control Hub context, 3. Proposed trial scope, 4. Daily plan: November 23–December 4, 2026, 5. Trial acceptance and decisions, 6. Dependencies and risks, 7. Decisions needed before live-data implementation, Control Hub SFO: Xero Pricing Lookup (+3 more)
+Cohesion: 0.07
+Nodes (25): Environment-Guarded Seed Data Imports (moved out of migrations so `supabase db push` cannot write real business data into the wrong database; each import aborts unless the expected environment-specific user exists), Before the session, Record results, SFO Pricing Lookup Local Trial Script, Staff scenarios and expected results, Change Log, Relevant Code Map, Reliability Entries (+17 more)
 
 ### Community 751 - "MarketingAdSpendDashboard"
 Cohesion: 0.20
 Nodes (8): extractLabelFromUrl(), fetchRevenueComparison(), formatCurrency(), isValidHttpUrl(), looksLikeUrl(), MarketingAdSpendDashboard(), normalizePlatformKey(), resolveInvoiceLabel()
 
-### Community 754 - "ContactForm.tsx"
-Cohesion: 0.10
-Nodes (16): ContactForm(), contactLinks, ease, fade, MessageSection(), InquiryPhoneInput(), InquiryPhoneInputProps, InquiryFormData (+8 more)
+### Community 754 - "InquiryForm.tsx"
+Cohesion: 0.12
+Nodes (15): InquiryFormProps, ContactForm(), InquiryPhoneInput(), InquiryPhoneInputProps, InquiryFormData, inquirySchema, NormalizedInquiry, normalizeInquiry() (+7 more)
 
-### Community 755 - "user-identity.ts"
-Cohesion: 0.33
-Nodes (9): buildNotificationUserIdentity(), getPreferredEmail(), getPreferredFirstName(), getPreferredLastName(), normalizeValue(), NotificationEmployeeRow, NotificationOnboardingRow, NotificationUserIdentity (+1 more)
+### Community 755 - "buildPreferredDisplayName"
+Cohesion: 0.10
+Nodes (29): GET(), GET(), GET(), GET(), buildEmployeeDisplayName(), buildNotificationUserIdentity(), getPreferredEmail(), getPreferredFirstName() (+21 more)
 
 ### Community 756 - "public.get_christmas_tree_decoration_state"
 Cohesion: 0.33
@@ -2835,9 +2803,9 @@ Nodes (10): ResourceCategoriesPage(), buildCategoryTree(), CATEGORIES_QUERY_KEY,
 Cohesion: 0.18
 Nodes (10): ResourceId, UserId, resourceBaseSchema, ResourceCreateInput, resourceIdSchema, resourceSchema, ResourceStatusValue, ResourceUpdateInput (+2 more)
 
-### Community 759 - "christmas-tree-layout.spec.ts"
-Cohesion: 0.20
-Nodes (7): baseEvent, decoration, emptySnapshot, pendingExchangeGift, populatedSnapshot, unlockedCategory, check()
+### Community 759 - "Measurements"
+Cohesion: 0.50
+Nodes (4): 2026-10-07 — Local current-state baseline (`next dev`), 2026-10-07: Local production build (`next start`), 2026-10-07: Production baseline (`https://app.sngroup.com.au`), Measurements
 
 ### Community 761 - "public.employee_directory"
 Cohesion: 0.22
@@ -2863,9 +2831,9 @@ Nodes (7): finance_property_maintenance_date_idx, finance_property_rent_month_id
 Cohesion: 0.05
 Nodes (26): ref_app_api_crm_lib, ref_app_api_finance_catalog_route, ref_app_api_finance_expenses_export_route, ref_app_api_finance_properties_route, ref_app_api_finance_reports_export_route, ref_app_api_finance_wise_batches_id_export_route, ref_app_api_finance_wise_batches_id_results_route, ref_app_api_finance_wise_batches_import_exceptions_id_route (+18 more)
 
-### Community 775 - "Tasks"
-Cohesion: 0.22
-Nodes (9): Blocked, Current Status, Deferred, Done, In Progress, Metrics Period Consistency Task Tracker, Session History, Skipped (+1 more)
+### Community 775 - "peerDependencies"
+Cohesion: 0.67
+Nodes (3): peerDependencies, react, react-dom
 
 ### Community 776 - "4. Step 2: Teach It Who You Work For"
 Cohesion: 0.40
@@ -2875,33 +2843,33 @@ Nodes (5): 4. Step 2: Teach It Who You Work For, Ask it to read it back, Give it
 Cohesion: 0.22
 Nodes (9): Blocked, Current Status, Deferred, Done, In Progress, Session History, Skipped, Tasks (+1 more)
 
-### Community 778 - "ChecklistSection"
-Cohesion: 0.20
-Nodes (5): ChecklistSection(), EditChecklistItemDialog(), useCreateChecklistItem(), useDeleteChecklistItem(), useUpdateChecklistItem()
+### Community 778 - "createFallbackRoleConfig"
+Cohesion: 0.67
+Nodes (3): createFallbackRoleConfig(), inferFallbackFieldType(), titleCaseFromKey()
 
 ### Community 779 - "6. Step 4: Email & Messages"
 Cohesion: 0.40
 Nodes (5): 6. Step 4: Email & Messages, Auto-handling the boring stuff (with guardrails), Drafting, Learn your voice, Triage
 
-### Community 780 - "login/page.tsx"
-Cohesion: 0.11
-Nodes (19): GET(), LoginForm(), LoginPage(), LoginPageProps, UserRoleRecord, Home(), UserRoleRecord, getAuthenticatedHomeRedirect() (+11 more)
+### Community 780 - "login-page.test.tsx"
+Cohesion: 0.33
+Nodes (4): createSupabaseServerClient, hasSupabaseAuthEnv, redirect, RedirectSignal
 
 ### Community 782 - "9. Step 7: Reminders, Follow-ups & Task Tracking"
 Cohesion: 0.40
 Nodes (5): 9. Step 7: Reminders, Follow-ups & Task Tracking, Delegation and handoffs, Follow-ups, Reminders, Task tracking
 
 ### Community 783 - "useUserManagement.ts"
-Cohesion: 0.20
-Nodes (9): InviteUserModalProps, ApproveOnboardingPayload, ApproveOnboardingResponse, DeleteRejectedOnboardingSubmissionPayload, DeleteRejectedOnboardingSubmissionResponse, InviteUserPayload, InviteUserResponse, InviteUserRole (+1 more)
+Cohesion: 0.18
+Nodes (10): InviteUserModalProps, ApproveOnboardingPayload, ApproveOnboardingResponse, DeleteRejectedOnboardingSubmissionPayload, DeleteRejectedOnboardingSubmissionResponse, InviteUserPayload, InviteUserResponse, InviteUserRole (+2 more)
 
 ### Community 784 - "ServicesAccordion.tsx"
 Cohesion: 0.29
 Nodes (6): ease, fade, line, services, ServicesAccordion(), stagger()
 
-### Community 788 - "ensure-latency-bench-account.mjs"
-Cohesion: 0.15
-Nodes (18): ref_node_process, ensurePublicRows(), loadEnv(), loadEnvFile(), main(), parseArgs(), parseEnvLine(), slugifyDepartment() (+10 more)
+### Community 788 - "bootstrap-super-admin.mjs"
+Cohesion: 0.23
+Nodes (11): ref_node_process, ensurePublicRows(), loadEnv(), loadEnvFile(), main(), parseArgs(), parseEnvLine(), slugifyDepartment() (+3 more)
 
 ### Community 790 - "Announcement Components Reference"
 Cohesion: 0.20
@@ -2928,8 +2896,8 @@ Cohesion: 0.50
 Nodes (4): 12. When It Gets Something Wrong, Be specific about what was wrong, Make corrections stick, Useful recovery phrases
 
 ### Community 796 - "label"
-Cohesion: 0.14
-Nodes (14): FinanceExpenses(), label(), matchLabel(), money(), paymentLabel(), statusBadge(), Blocked, Deferred (+6 more)
+Cohesion: 0.13
+Nodes (15): FinanceExpenses(), label(), matchLabel(), money(), paymentLabel(), statusBadge(), Blocked, Deferred (+7 more)
 
 ### Community 798 - "bsb-chat-route.test.ts"
 Cohesion: 0.06
@@ -2943,21 +2911,13 @@ Nodes (4): Current Status, Decisions Recorded (HR feedback, 2026-11-16), Session
 Cohesion: 0.25
 Nodes (8): devDependencies, autoprefixer, postcss, tailwindcss, @types/pdfkit, @types/react, @types/react-dom, typescript
 
-### Community 802 - "TestimonialCarousel.tsx"
-Cohesion: 0.40
-Nodes (5): PORTRAITS, splitQuote(), Testimonial, TestimonialCarousel(), TestimonialCarouselProps
-
 ### Community 803 - "SN AI Quest — Proposal v3 (Simplified)"
 Cohesion: 0.22
 Nodes (9): How It Works, Judging and Prize, Monthly Schedule, Proof of Time Saved, Simple Rules, SN AI Quest — Proposal v3 (Simplified), The Idea, Timeline (+1 more)
 
-### Community 807 - "local-supabase.ts"
-Cohesion: 0.16
-Nodes (14): args, identifierHash, service, service, service, anonClient(), clientOptions, localEnv (+6 more)
-
-### Community 808 - "Frontend–Backend Integration Audit — 2026-09-18"
-Cohesion: 0.20
-Nodes (9): Areas Substantially Connected, Frontend–Backend Integration Audit — 2026-09-18, Guidance for Follow-up Agents, Prioritized Findings, Purpose, Recommended Implementation Order, Scope, Summary (+1 more)
+### Community 807 - "ref_node_crypto"
+Cohesion: 0.14
+Nodes (16): createDriveClient(), GET(), isAuthorizedCronRequest(), parseWatchFileIds(), registerFileWatch(), resolveExpirationHours(), resolveWebhookBaseUrl(), runtime (+8 more)
 
 ### Community 809 - "Task Components Reference"
 Cohesion: 0.20
@@ -2967,21 +2927,17 @@ Nodes (10): Task Components Reference, TaskAssigneeSelect, TaskCard, TaskDetailV
 Cohesion: 0.67
 Nodes (3): expense_entries_subscription_latest_idx, public.finance_subscription_last_charges, public.expense_entries
 
-### Community 811 - "five-percent-commitments-route.test.ts"
-Cohesion: 0.20
-Nodes (5): Call, mocks, Result, row, segment
-
-### Community 812 - "EmptyState"
+### Community 812 - "useToast"
 Cohesion: 0.02
-Nodes (141): AdminCreateInvoicePage(), AdminResourceDetailPage(), NewResourcePage(), AdminResourcesPage(), AdminPendingResourcesPage(), TaskDetailPage(), TaskDetailPageProps, categoryLabels (+133 more)
+Nodes (153): KPI_COLORS, statusVariant, ArchivedResourcesPage(), getCategoryLabel(), getResourceTypeLabel(), AdminCollectionsPage(), AdminResourceDetailPage(), NewResourcePage() (+145 more)
 
-### Community 813 - "JobListings.tsx"
-Cohesion: 0.17
-Nodes (11): metadata, DbJob, EMPLOYMENT_TYPES, getRelativeTime(), JobListings(), normalizeDbJob(), NormalizedJob, getItemState() (+3 more)
+### Community 813 - "careers/page.tsx"
+Cohesion: 0.18
+Nodes (5): metadata, ApplicationForm(), getItemState(), WHY_ITEMS, WhyCarousel()
 
-### Community 814 - "useRequireAuth"
-Cohesion: 0.05
-Nodes (37): JobsLayout(), AdminReportsLayout(), AdminLayout(), SuperAdminLayout(), useRequireAuth(), 1. Get User Information, 1. Start the Development Server, 2. Access the Login Page (+29 more)
+### Community 814 - "Quick Start: Role-Based Access Control"
+Cohesion: 0.08
+Nodes (26): 1. Start the Development Server, 2. Access the Login Page, 3. Test Credentials, 404 on Route, 4. Test Each Role, Admin Role, Associate Role, Check if User is Authenticated (+18 more)
 
 ### Community 815 - "Tasks"
 Cohesion: 0.22
@@ -2991,13 +2947,9 @@ Nodes (9): Blocked, Current Status, Deferred, Done, In Progress, Session History
 Cohesion: 0.29
 Nodes (7): christmas_tree_strands_event_idx, public.christmas_tree_strands, public, public.christmas_tree_events, public.handle_updated_at, public.users, trigger_christmas_tree_strands_updated_at
 
-### Community 817 - "BadgeIcon.tsx"
-Cohesion: 0.22
-Nodes (9): BadgeIcon(), BadgeIconProps, BadgeRarity, ICON_MAP, RARITY_CLASSES, RARITY_LABEL, SIZE_CLASSES, getDomainRarityClasses() (+1 more)
-
-### Community 818 - "MasteryTrackCard.tsx"
-Cohesion: 0.29
-Nodes (8): DEPT_CONFIG, getNextLevelXp(), MasteryTrackCard(), MasteryTrackCardProps, formatMasteryTitle(), MASTERY_LEVEL_THRESHOLDS, MASTERY_TITLE_STEM, MASTERY_TITLE_STEM_FALLBACK
+### Community 818 - "leaderboard/route.ts"
+Cohesion: 0.21
+Nodes (10): dynamic, GET(), DEPT_CONFIG, getNextLevelXp(), MasteryTrackCard(), MasteryTrackCardProps, formatMasteryTitle(), MASTERY_LEVEL_THRESHOLDS (+2 more)
 
 ### Community 819 - "Work Tracker UI/UX Optimization Review"
 Cohesion: 0.18
@@ -3015,10 +2967,6 @@ Nodes (6): public.current_user_can_assign_project_lead(), public.user_leads_proj
 Cohesion: 0.29
 Nodes (7): ease, fade, line, orbitNodes, stagger(), visionNotes, VisionSection()
 
-### Community 824 - "RecognitionAdminPage.tsx"
-Cohesion: 0.14
-Nodes (14): categoryOrder, Evidence, EvidencePool(), formatDate(), formatDateTime(), HistoryTable(), Period, PeriodSummary() (+6 more)
-
 ### Community 825 - "4. SN Control Hub Integration and Gamification"
 Cohesion: 0.33
 Nodes (6): 4. SN Control Hub Integration and Gamification, Member roles and accountability, Recorded videos, Theme, Visibility and privacy, What Control Hub will provide
@@ -3035,10 +2983,6 @@ Nodes (7): argparse, format_output(), UI/UX Pro Max Search - BM25 search engine 
 Cohesion: 0.22
 Nodes (4): FinanceCatalogPanel(), money(), SubscriptionCheckRow, subscriptionChecks()
 
-### Community 831 - "useDepartmentLeads.ts"
-Cohesion: 0.28
-Nodes (7): initials(), ManageDepartmentLeadsDialog(), DepartmentLeadRecord, key, useAppointDepartmentLead(), useDepartmentLeads(), useRemoveDepartmentLead()
-
 ### Community 832 - "useFivePercentSummaryEmail.ts"
 Cohesion: 0.20
 Nodes (10): FivePercentSummaryEmailButton(), handleConfirm(), formatDateTime(), FivePercentSummaryEmailStatus, FivePercentSummaryEmailTrigger, SendResponse, StatusResponse, useFivePercentSummaryEmail() (+2 more)
@@ -3051,21 +2995,13 @@ Nodes (8): OKRCard / OKRList, OKRStatusBadge, Performance Components Reference, 
 Cohesion: 0.33
 Nodes (8): public.ai_conversations, public.performance_insight_conversations, public.unified_ai_threads, public.unified_ai_turns, public.bsb_okf_sources, public.users, unified_ai_threads_owner_recent, unified_ai_turns_thread_chronological
 
-### Community 836 - "database.types.ts"
-Cohesion: 0.14
-Nodes (13): FXRatesRow, FXRates, 2.6 Types and generated schema — **High (enabler)**, 3. Recommended remediation order, @hr-portal/database Package README, CompositeTypes, Database, Enums (+5 more)
-
 ### Community 838 - "public.create_finance_report_snapshot"
 Cohesion: 0.40
 Nodes (4): public.create_finance_report_snapshot(), public.expense_entries, public.finance_variance_signoffs, public.wise_batch_import_rows
 
-### Community 839 - "ref_supabase_supabase_js"
-Cohesion: 0.19
-Nodes (11): ref_supabase_supabase_js, admin, anomalies, employeeIds, corsHeaders, generateSummary(), getSupabaseAdmin(), processRecording() (+3 more)
-
-### Community 840 - "reset-review-environment.mjs"
-Cohesion: 0.20
-Nodes (8): admin, apply, envArgIndex, envFile, environment, isHostedProject, now, reviewProjectRef
+### Community 839 - "transcribe-recording/index.ts"
+Cohesion: 0.36
+Nodes (7): corsHeaders, generateSummary(), getSupabaseAdmin(), processRecording(), StandupRecording, transcribeAudio(), WebhookPayload
 
 ### Community 842 - "public.workspace_access_grants"
 Cohesion: 0.52
@@ -3079,25 +3015,21 @@ Nodes (6): Blocked, Deferred, Done, In Progress, Skipped, Tasks
 Cohesion: 0.25
 Nodes (7): EODReportForm, InternHoursProgressBar, Internship Components Reference, InternStatusBadge / InternReportStatusBadge / HoursProgressBadge, Status Config, Type Definitions, Utility Functions
 
-### Community 846 - "cycles/route.ts"
-Cohesion: 0.36
-Nodes (8): DELETE(), GET(), getDeadlineValidationError(), getNextQuarter(), getQuarterFromStartDate(), PATCH(), getReviewCycleName(), getReviewCycleQuarterBounds()
-
 ### Community 847 - "UhpSourceSelect"
 Cohesion: 0.83
 Nodes (4): UhpSourceSelect(), cancel(), commit(), handleKeyDown()
 
-### Community 848 - "placeholder.ts"
-Cohesion: 0.04
-Nodes (65): metadata, BusinessDetailPage(), PageProps, deriveHighlights(), generateMetadata(), generateStaticParams(), PageProps, ProjectDetailPage() (+57 more)
+### Community 848 - "businesses/[slug]/page.tsx"
+Cohesion: 0.05
+Nodes (47): metadata, BusinessDetailPage(), PageProps, deriveHighlights(), generateMetadata(), generateStaticParams(), PageProps, ProjectDetailPage() (+39 more)
 
 ### Community 849 - "Control Hub Telegram Community Deployment Runbook"
 Cohesion: 0.25
 Nodes (7): Control Hub Telegram Community Deployment Runbook, Operations and troubleshooting, Pilot, Prerequisites, Rollback, Smoke test, Topic discovery and environment
 
 ### Community 850 - "useOffboarding.ts"
-Cohesion: 0.36
-Nodes (7): OffboardingEmployeeRecord, OffboardingTaskRecord, useOffboarding(), formatDueLabel(), OffboardingChecklistItemSummary, toChecklistItem(), useOffboardingSummary()
+Cohesion: 0.31
+Nodes (8): OffboardingEmployeeRecord, OffboardingResponse, OffboardingTaskRecord, useOffboarding(), formatDueLabel(), OffboardingChecklistItemSummary, toChecklistItem(), useOffboardingSummary()
 
 ### Community 851 - "20261024000003_capture_initial_performance_submissions.sql"
 Cohesion: 0.50
@@ -3107,10 +3039,6 @@ Nodes (3): kpis_capture_submission_timestamp, okrs_capture_submission_timestamp,
 Cohesion: 0.20
 Nodes (10): 2026-10-12: Browser-test build isolation — Implemented, 2026-10-12: Full-card drag target — Implemented, 2026-10-12: Precise insertion and immediate repeated moves — Implemented, 2026-10-12: Status-move interaction reliability — Implemented, Change Log, Entries, Measurements, Relevant Code Map (+2 more)
 
-### Community 856 - "Tasks"
-Cohesion: 0.25
-Nodes (8): Blocked, Current Status, Deferred, In Progress, Marketing Reporting Task Tracker, Session History, Skipped, Tasks
-
 ### Community 857 - "useRevenueForecastGoals.ts"
 Cohesion: 0.28
 Nodes (7): CreateGoalPayload, mapGoals(), RevenueForecastGoal, RevenueForecastGoalsResponse, useCreateRevenueForecastGoal(), useDeleteRevenueForecastGoal(), useRevenueForecastGoals()
@@ -3118,10 +3046,6 @@ Nodes (7): CreateGoalPayload, mapGoals(), RevenueForecastGoal, RevenueForecastGo
 ### Community 858 - "Work Tracker Task Tracker"
 Cohesion: 0.29
 Nodes (3): Current Status, Session History, Work Tracker Task Tracker
-
-### Community 859 - "apps/www — Documentation Hub"
-Cohesion: 0.22
-Nodes (9): apps/www — Documentation Hub, Data Sources, Documents, Environment Variables, Overview, Planning & Migration, Restoring Hidden Routes, Route Map (+1 more)
 
 ### Community 862 - "generate_design_system"
 Cohesion: 0.29
@@ -3139,33 +3063,21 @@ Nodes (6): public.finance_overview(), public.expense_entries, public.finance_bud
 Cohesion: 0.33
 Nodes (6): c01(), TextReveal(), TextRevealProps, WhatWeDo(), WhatWeDoProps, WORD_REVEAL_RANGE
 
-### Community 874 - "Priority Roadmap"
-Cohesion: 0.22
-Nodes (8): Audit Summary, Phase 1 — Fix Critical Issues (Trust & Credibility), Phase 2 — Visual Differentiation, Phase 3 — Interactive Polish, Phase 4 — Content & Data, Priority Roadmap, SN International Group — Corporate Website UI/UX Enhancement Checklist, Uniqueness Differentiators (What Makes This Stand Out)
-
 ### Community 875 - "20261103000001_add_uhp_vp_standard_targets.sql"
 Cohesion: 0.40
 Nodes (4): public.uhp_vp_standard_targets, set_updated_at, public.update_updated_at_column, public.users
-
-### Community 877 - "Tasks"
-Cohesion: 0.22
-Nodes (8): Attachment Delete UI Task Tracker, Blocked, Current Status, Deferred, In Progress, Session History, Skipped, Tasks
-
-### Community 878 - "Tasks"
-Cohesion: 0.22
-Nodes (8): Blocked, Current Status, Deferred, In Progress, Preferred Names Task Tracker, Session History, Skipped, Tasks
 
 ### Community 880 - "public.christmas_exchange_gift_delivery_addresses"
 Cohesion: 0.29
 Nodes (6): public.christmas_exchange_gift_delivery_addresses, public, public.christmas_tree_events, public.handle_updated_at, public.users, trigger_christmas_exchange_gift_delivery_addresses_updated_at
 
 ### Community 881 - "AppShell.tsx"
-Cohesion: 0.11
-Nodes (25): ApplicationUpdateHeaderAction(), useApplicationUpdate(), APP_SHELL_ROLES, AppShellInner(), AppShellProps, ACTIVITY_ROW_IDS, AppShellSkeleton(), NAV_ITEMS (+17 more)
+Cohesion: 0.14
+Nodes (20): ApplicationUpdateHeaderAction(), useApplicationUpdate(), APP_SHELL_ROLES, AppShellInner(), AppShellProps, ACTIVITY_ROW_IDS, AppShellSkeleton(), NAV_ITEMS (+12 more)
 
-### Community 882 - "PerformanceRating"
-Cohesion: 0.33
-Nodes (6): EvaluationFormState, TargetEvaluation, EvaluationFormState, TargetEvaluation, OkrRow, PerformanceRating
+### Community 882 - "performance/evaluations/page.tsx"
+Cohesion: 0.12
+Nodes (24): EvaluationFormState, TargetEvaluation, emptyEvaluation, EvaluationFormState, EvaluationsPage(), formatDate(), getProgressAwareStatus(), getProgressBarColor() (+16 more)
 
 ### Community 883 - "login-form.test.tsx"
 Cohesion: 0.29
@@ -3187,37 +3099,29 @@ Nodes (3): public.bsb_chat_rate_limits, auth, auth.users
 Cohesion: 0.22
 Nodes (8): public.employee_directory, auth.users, public.departments, public.divisions, public.employees, public.internships, public.profile_change_requests, public.users
 
-### Community 893 - "Project leadership and membership"
-Cohesion: 0.33
-Nodes (6): Individual invitations, `PATCH /api/projects/[id]`, `POST /api/projects`, `POST /api/projects/[id]/contributors`, Project leadership and membership, Projects API
-
-### Community 894 - "Tasks"
+### Community 893 - "Projects and War Room"
 Cohesion: 0.25
-Nodes (8): Blocked, Current Status, Deferred, In Progress, Session History, Skipped, Tasks, Ultimate Health Project Task Tracker
+Nodes (7): Projects and War Room, Individual invitations, `PATCH /api/projects/[id]`, `POST /api/projects`, `POST /api/projects/[id]/contributors`, Project leadership and membership, Projects API
 
 ### Community 895 - "9. Time Saved: How It's Calculated, Documented, and Communicated"
 Cohesion: 0.50
 Nodes (4): 9. Time Saved: How It's Calculated, Documented, and Communicated, How it's calculated, How it's communicated, How it's documented
 
-### Community 896 - "CreateMilestoneDialog"
-Cohesion: 0.24
-Nodes (10): CreateMilestoneDialog(), handleSubmit(), EditMilestoneDialog(), handleSubmit(), handleSubmit(), getMilestoneDateWindowError(), getProjectDateRangeError(), isIsoAfter() (+2 more)
-
 ### Community 897 - "Latency Measurement"
-Cohesion: 0.22
-Nodes (7): Comparison and Recording, Environment Setup, Latency Measurement, Live Sampling, Measuring an Already-Merged Change, Phase Instrumentation, Production Measurement
+Cohesion: 0.17
+Nodes (10): Comparison and Recording, Environment Setup, Latency Measurement, Live Sampling, Measuring an Already-Merged Change, Phase Instrumentation, Production Measurement, Measure Latency Improvements (+2 more)
 
 ### Community 898 - "Control Hub — Documentation Hub"
-Cohesion: 0.15
-Nodes (19): Associate Management, Associate Program Lifecycle, Employee Management, Inactive Account Deactivation/Reactivation, Profile Change Request Workflow, Admin Getting Started, Needs Attention Carousel, Performance Management (+11 more)
+Cohesion: 0.08
+Nodes (46): Meta/Facebook Ad Campaign Objective-to-Metric Mapping, AI Knowledge Base Management, generate-embeddings Edge Function, Retrieval-Augmented Generation (RAG) for AI Assistant, Announcement Analytics Dashboard, Announcements Management, Associate Management, Associate Program Lifecycle (+38 more)
 
 ### Community 899 - "ResourceCard"
 Cohesion: 0.33
 Nodes (6): Design Notes, Props, ResourceCard, Usage, Variants, Resource
 
 ### Community 900 - "API Hardening Optimization Record"
-Cohesion: 0.25
-Nodes (6): API Hardening Optimization Record, Baseline Audit (2026-12-02), Measurements, Relevant Code Map, Scope, Standards Used
+Cohesion: 0.15
+Nodes (9): API Hardening Optimization Record, Baseline Audit (2026-12-02), Measurements, Relevant Code Map, Scope, Standards Used, Current Status, Session History (+1 more)
 
 ### Community 902 - "departments-divisions-create-route.test.ts"
 Cohesion: 0.33
@@ -3251,10 +3155,6 @@ Nodes (3): 10. Solution Ownership, How it works, What's expected
 Cohesion: 0.29
 Nodes (7): Providers(), ProvidersProps, ApplicationUpdateProvider(), createQueryClient(), LinkProvider(), next-themes, @tanstack/react-query-devtools
 
-### Community 913 - "AI Ticket Copilot — Implementation Plan"
-Cohesion: 0.25
-Nodes (8): AI Ticket Copilot — Implementation Plan, Current Flow (baseline), Delivery Phases, Goal, Risks and Open Questions, Suggestion Contents, Target Flow, Validation Plan
-
 ### Community 914 - "admin/performance/self-evaluation/page.tsx"
 Cohesion: 0.29
 Nodes (3): AdminSelfEvaluationPageProps, SelfEvaluationPageProps, SelfEvaluationWorkspace()
@@ -3285,19 +3185,11 @@ Nodes (5): ResourceFeedFiltersInput, Filter Controls, Props, ResourceFilters, Us
 
 ### Community 928 - "finance-delete-routes.test.ts"
 Cohesion: 0.04
-Nodes (34): ref_app_api_employees_identity, ref_app_api_finance_catalog_id_route, ref_app_api_finance_expenses_id_route, ref_app_api_jobs_lib, ref_app_api_jobs_route, ref_app_api_tasks_id_comments_route, ref_app_api_tasks_id_route, ref_app_api_tasks_lib (+26 more)
+Nodes (32): ref_app_api_employees_identity, ref_app_api_finance_catalog_id_route, ref_app_api_finance_expenses_id_route, ref_app_api_tasks_id_comments_route, ref_app_api_tasks_id_route, ref_app_api_tasks_lib, ref_app_api_tasks_route, ref_app_api_tickets_lib (+24 more)
 
 ### Community 929 - "Data Display Components Reference"
 Cohesion: 0.40
 Nodes (4): BentoGrid, Data Display Components Reference, EmptyState, StatCard
-
-### Community 930 - "project-co-leads.spec.ts"
-Cohesion: 0.40
-Nodes (3): ContributorRole, MockInvitation, people
-
-### Community 935 - "parseMarkdownBlocks"
-Cohesion: 0.70
-Nodes (5): parseMarkdownBlocks(), flushAll(), flushList(), flushParagraph(), flushQuote()
 
 ### Community 944 - "public.uhp_vp_monthly_actuals"
 Cohesion: 0.67
@@ -3355,14 +3247,6 @@ Nodes (4): aud(), FinanceExpenseCorrection(), actualAudPayload(), save()
 Cohesion: 0.33
 Nodes (4): ref_app_api_documents_route, ref_app_api_users_id_leaderboard_preferences_route, state, validDocument
 
-### Community 989 - "Button"
-Cohesion: 0.40
-Nodes (5): Button, Props, Sizes, Usage, Variants
-
-### Community 991 - "sfo-xero-pricing-lookup/task-tracker.md"
-Cohesion: 0.22
-Nodes (6): Change Log, Relevant Code Map, Reliability Entries, SFO Xero Pricing Lookup Reliability Record, Visual Guide, Pricing Lookup UI Reference Review
-
 ### Community 998 - "devDependencies"
 Cohesion: 0.50
 Nodes (4): devDependencies, @types/react, @types/react-dom, typescript
@@ -3371,61 +3255,17 @@ Nodes (4): devDependencies, @types/react, @types/react-dom, typescript
 Cohesion: 0.50
 Nodes (4): scripts, build, clean, typecheck
 
-### Community 1004 - "9. GLOBAL / LAYOUT"
-Cohesion: 0.33
-Nodes (6): 9.1 Header 🟢, 9.2 Footer 🟡, 9.3 Accessibility 🟡, 9.4 Performance & SEO 🟢, 9.5 Micro-interactions & Polish 🟢, 9. GLOBAL / LAYOUT
-
-### Community 1009 - "playwright.config.ts"
-Cohesion: 0.33
-Nodes (3): E2EOptions, webPort, webPort
-
-### Community 1010 - "TerminationReasonField.tsx"
-Cohesion: 0.50
-Nodes (4): applySuggestion(), REASON_SUGGESTIONS, TERMINATION_REASON_MAX_LENGTH, TerminationReasonField()
-
 ### Community 1011 - "TrustedMarquee.tsx"
 Cohesion: 0.50
 Nodes (4): ITEM_CLASS(), LogoItem, LOGOS, TrustedMarquee()
-
-### Community 1012 - "7. TEAM PAGE (`/team`)"
-Cohesion: 0.40
-Nodes (5): 7.1 Executive Portraits 🔴, 7.2 Team Grid 🟡, 7.3 Team Stats 🟢, 7.4 Heading Hierarchy Fix 🟡, 7. TEAM PAGE (`/team`)
 
 ### Community 1013 - "Tasks"
 Cohesion: 0.40
 Nodes (5): Blocked, Deferred, In Progress, Skipped, Tasks
 
-### Community 1014 - "evaluation-summary-cohort.test.ts"
-Cohesion: 0.40
-Nodes (3): ref_lib_performance_evaluation_summary, { completeTextMock }, QueryResult
-
-### Community 1015 - "OKR"
-Cohesion: 0.50
-Nodes (4): OKREvaluationTableProps, OKRCardProps, OKRListProps, OKR
-
-### Community 1016 - "1. HOMEPAGE (`/`)"
-Cohesion: 0.50
-Nodes (4): 1.1 Hero Section 🔴, 1.2 What's New Marquee 🟢, 1.3 Business Cards Carousel 🟡, 1. HOMEPAGE (`/`)
-
-### Community 1017 - "4. CAREERS PAGE (`/careers`)"
-Cohesion: 0.50
-Nodes (4): 4.1 Why Join Us Carousel 🟢, 4.2 Job Listings 🟡, 4.3 Application Form 🔴, 4. CAREERS PAGE (`/careers`)
-
-### Community 1018 - "5. CONTACT PAGE (`/contact`)"
-Cohesion: 0.50
-Nodes (4): 5.1 Contact Form 🟢, 5.2 Contact Cards 🟢, 5.3 Google Maps 🟢, 5. CONTACT PAGE (`/contact`)
-
-### Community 1019 - "five-percent-summary-delivery.test.ts"
-Cohesion: 0.50
-Nodes (3): ref_lib_performance_five_percent_summary_delivery, ref_lib_performance_five_percent_summary_email, audience
-
 ### Community 1020 - "crm-access-role.test.ts"
-Cohesion: 0.50
-Nodes (3): from, getUser, rpc
-
-### Community 1022 - "Input"
-Cohesion: 0.67
-Nodes (3): Input, Props, Usage
+Cohesion: 0.40
+Nodes (4): GET(), from, getUser, rpc
 
 ### Community 1155 - "public.finance_overview"
 Cohesion: 0.29
@@ -3436,24 +3276,24 @@ Nodes (6): public.finance_overview(), public.expense_entries, public.finance_bud
   docs/ENVIRONMENT.md · relation: shares_data_with
 
 ## Knowledge Gaps
-- **4683 isolated node(s):** `config`, `nextConfig`, `name`, `version`, `private` (+4678 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 6556 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **389 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **4682 isolated node(s):** `config`, `nextConfig`, `name`, `version`, `private` (+4677 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 6557 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **384 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **What is the exact relationship between `n8n Workflow Environment Variables` and `Telegram Bot Integration Env Vars (App-level)`?**
   _Edge tagged AMBIGUOUS (relation: shares_data_with) - confidence is low._
-- **Why does `Control Hub — Documentation Hub` connect `Control Hub — Documentation Hub` to `Database Schema Reference`, `PA Workflow & Productivity System Proposal`, `Production Cost Model`, `apps/www Hidden Sections Log`, `Apps/Web Audit - 2026-03-29`, `ADR-002: Resources / Information Hub Architecture`, `Admin Guides Index`, `database.types.ts`, `Priority Roadmap`, `Control Hub HR Portal Implementation Checklist (V1)`, `ai/src/index.ts`, `Deployment Documentation`, `components/README.md`, `SN International Group Public Website — Technical Documentation`?**
-  _High betweenness centrality (0.076) - this node is a cross-community bridge._
-- **Why does `createSupabaseAdminClient()` connect `createSupabaseAdminClient` to `users/[id]/route.ts`, `create-notification.ts`, `normalizeDbRoleClaim`, `buildWellnessBingoSnapshot`, `marketing/_lib.ts`, `ref_next_server`, `review-expire/route.ts`, `getFinanceContext`, `isPerformanceAdmin`, `tickets/route.ts`, `getAuthedSupabase`, `getAuthedSupabase`, `monthly-report.ts`, `requireUhpModule`, `enforceRateLimit`, `getAuthedSupabase`, `five-percent-commitments.ts`, `getPaTaskAuthedContext`, `bsb/sources/route.ts`, `ai-expenses/_lib.ts`, `christmas-tree/_lib.ts`, `xero-import.ts`, `getRevenueForecastAuthedContext`, `five-percent-summary-delivery.ts`, `getSfoPricingLookupContext`, `logs/route.ts`, `ai/src/index.ts`, `drive-doc-sync/route.ts`, `tickets/[id]/comments/route.ts`, `xero-oauth.ts`, `volume-points/digest/route.ts`, `wellness-bingo/_lib.ts`, `recognition.ts`, `tickets/_lib.ts`, `ref_zod`, `audit-logs/route.ts`, `getAuthedPerformanceContext`, `invite/route.ts`, `evaluation-summary.ts`, `crm/_lib.ts`, `user-identity.ts`, `repository.ts`, `HttpError`, `logActivity`, `createSupabaseServerClient`, `telegram/route.ts`?**
-  _High betweenness centrality (0.044) - this node is a cross-community bridge._
-- **Why does `PA/EA Task Tracker Module Implementation Plan` connect `useTasks.ts` to `useAtsAccess.ts`, `20260812000001_create_marketing_spend_tables.sql`, `useToast`, `query-keys.ts`, `PA Workflow & Productivity System Proposal`, `ui/src/index.ts`?**
-  _High betweenness centrality (0.035) - this node is a cross-community bridge._
+- **Why does `Control Hub — Documentation Hub` connect `Control Hub — Documentation Hub` to `Database Schema Reference`, `PA Workflow & Productivity System Proposal`, `type-helpers.ts`, `apps/www — Documentation Hub`, `Apps/Web Audit - 2026-03-29`, `ADR-002: Resources / Information Hub Architecture`, `Vercel Quick Start Guide`, `Control Hub HR Portal Implementation Checklist (V1)`, `ai/src/index.ts`, `Common Tasks`, `components/README.md`, `SN International Group Public Website — Technical Documentation`?**
+  _High betweenness centrality (0.069) - this node is a cross-community bridge._
+- **Why does `createSupabaseAdminClient()` connect `createSupabaseAdminClient` to `users/[id]/route.ts`, `create-notification.ts`, `normalizeDbRoleClaim`, `buildWellnessBingoSnapshot`, `events/route.ts`, `forgot-password/route.ts`, `marketing/_lib.ts`, `ref_next_server`, `review-expire/route.ts`, `ref_zod`, `getAuthedPerformanceContext`, `uhp/_lib.ts`, `getAuthedSupabase`, `getAuthedSupabase`, `monthly-report.ts`, `enforceRateLimit`, `getAuthedSupabase`, `five-percent-commitments.ts`, `getPaTaskAuthedContext`, `bsb/sources/route.ts`, `ai-expenses/_lib.ts`, `christmas-tree/_lib.ts`, `xero-import.ts`, `getRevenueForecastAuthedContext`, `five-percent-summary-delivery.ts`, `getSfoPricingLookupContext`, `process-project-intake-message.ts`, `leaderboard/route.ts`, `ai/src/index.ts`, `drive-doc-sync/route.ts`, `xero-oauth.ts`, `volume-points/digest/route.ts`, `metrics/route.ts`, `tickets/_lib.ts`, `reviews/route.ts`, `wellness-bingo/_lib.ts`, `recognition.ts`, `getAuthedOnboardingContext`, `audit-logs/route.ts`, `performance/_lib.ts`, `invite/route.ts`, `evaluation-summary.ts`, `crm/_lib.ts`, `buildPreferredDisplayName`, `repository.ts`, `logActivity`, `createSupabaseServerClient`, `telegram/route.ts`?**
+  _High betweenness centrality (0.052) - this node is a cross-community bridge._
+- **Why does `@hr-portal/ai Package README` connect `ai/src/index.ts` to `Control Hub — Documentation Hub`?**
+  _High betweenness centrality (0.033) - this node is a cross-community bridge._
 - **Are the 6 inferred relationships involving `createSupabaseAdminClient()` (e.g. with `_lib.test.ts` and `attachment-delete-routes.test.ts`) actually correct?**
   _`createSupabaseAdminClient()` has 6 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `config`, `nextConfig`, `name` to the rest of the system?**
-  _4683 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `ref_lucide_react` be split into smaller, more focused modules?**
-  _Cohesion score 0.03575076608784474 - nodes in this community are weakly interconnected._
+  _4682 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Should `ref_react` be split into smaller, more focused modules?**
+  _Cohesion score 0.01935958778064041 - nodes in this community are weakly interconnected._

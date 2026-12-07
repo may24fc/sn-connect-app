@@ -8,13 +8,29 @@ vi.mock('@/lib/bsb/drive', () => ({
 }));
 
 import { hasCurrentDirectAccess, readDocVersion, readExactDoc } from '@/lib/bsb/drive';
-import { syncIntakeDoc } from '@/lib/bsb/intake';
+import { intakeErrorCode, intakeErrorDetail, syncIntakeDoc } from '@/lib/bsb/intake';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 const FOLDER = '1tzyeKvD-OCVlYdoTFaGI6SWvT9z8I454';
 const DOC = '1AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789-xy';
 const VERSION = '2026-12-01T00:00:00.000Z';
 const TEXT = 'The approved meeting note records a concrete decision and action.';
+
+describe('BSB intake diagnostics', () => {
+  it('classifies parser length and passage limits with a safe specific detail', () => {
+    const cases = [
+      'Doc has fewer than 20 readable characters',
+      'Doc has 200,001 characters; limit is 200,000',
+      'Doc produces 301 passages; limit is 300',
+      'Doc exceeds the 300 passage limit',
+    ];
+    for (const message of cases) {
+      expect(intakeErrorCode(new Error(message))).toBe('unsupported_content');
+      expect(intakeErrorDetail(new Error(message))).toBe(message);
+    }
+    expect(intakeErrorDetail(new Error('Google service account needs direct access'))).toBeNull();
+  });
+});
 
 function mockDatabase(existing: Record<string, unknown> | null = null) {
   const inserted = vi.fn().mockResolvedValue({ error: null });

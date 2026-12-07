@@ -62,7 +62,7 @@ export async function GET(request: NextRequest) {
     .order('created_at', { ascending: false }).limit(1000);
   if (error) return NextResponse.json({ error: 'Unable to load register' }, { status: 500 });
   const { data: failures, error: failureError } = await admin.from('bsb_intake_failures')
-    .select('drive_file_id,error_code,last_seen_at').order('last_seen_at', { ascending: false }).limit(1000);
+    .select('drive_file_id,error_code,error_detail,last_seen_at').order('last_seen_at', { ascending: false }).limit(1000);
   if (failureError) return NextResponse.json({ error: 'Unable to load intake status' }, { status: 500 });
   return NextResponse.json({ data, failures }, { headers: { 'Cache-Control': 'no-store' } });
 }
