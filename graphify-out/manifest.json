@@ -72,8 +72,8 @@
     "semantic_hash": ""
   },
   "apps/web/next-env.d.ts": {
-    "mtime": 1796379154.5192468,
-    "seen": 1796380270.352648,
+    "mtime": 1796613022.9183598,
+    "seen": 1796613544.2552052,
     "ast_hash": "8cfe5fb1ae094748ba35fb80863e47b1",
     "semantic_hash": ""
   },
@@ -7728,9 +7728,9 @@
     "semantic_hash": "5b21e7c028b1f48c0ab88ff2972a553c"
   },
   "CHANGELOG.md": {
-    "mtime": 1796378648.8753226,
-    "seen": 1796379075.4018214,
-    "ast_hash": "a86b8a8b915062e6a3bdd8414c3f5ce2",
+    "mtime": 1796612361.08488,
+    "seen": 1796613544.2678518,
+    "ast_hash": "720d955561ee6088d33462750332cd44",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -13974,8 +13974,8 @@
     "semantic_hash": ""
   },
   "e2e/bsb-okf.spec.ts": {
-    "mtime": 1796378166.8916154,
-    "seen": 1796379075.3999794,
+    "mtime": 1796613012.2584176,
+    "seen": 1796613544.2633128,
     "ast_hash": "b1ff78e18a9c9ca3e76ae9f24646573a",
     "semantic_hash": ""
   },
@@ -14574,15 +14574,15 @@
     "semantic_hash": ""
   },
   "apps/web/src/app/(app)/ai-chat/UnifiedAIChat.tsx": {
-    "mtime": 1796379691.823439,
-    "seen": 1796380270.3530498,
-    "ast_hash": "2bcb5ffdff4e8f9b5be3363239121ee0",
+    "mtime": 1796611454.4845617,
+    "seen": 1796613544.257408,
+    "ast_hash": "00e5d5ee168c97855da7c935508a093d",
     "semantic_hash": ""
   },
   "apps/web/src/app/(app)/ai-chat/page.tsx": {
-    "mtime": 1796379691.7590053,
-    "seen": 1796380270.3530524,
-    "ast_hash": "597f02013a31ef46467604f444370943",
+    "mtime": 1796612230.496529,
+    "seen": 1796613544.257419,
+    "ast_hash": "443b27399400f566344c5564c274cde1",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts": {
@@ -14592,9 +14592,9 @@
     "semantic_hash": ""
   },
   "apps/web/src/app/api/ai/unified-chat/conversations/route.ts": {
-    "mtime": 1796379691.7620025,
-    "seen": 1796380270.3531742,
-    "ast_hash": "8dcc3291253e57ea0b8a421fe77adf7e",
+    "mtime": 1796610893.679523,
+    "seen": 1796613544.2576454,
+    "ast_hash": "6f3bdf6ddfa2d149c67c48bca0de1cf4",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/ai/unified-chat/route.ts": {
@@ -14814,15 +14814,21 @@
     "semantic_hash": ""
   },
   "docs/features/unified-ai-chat/optimization.md": {
-    "mtime": 1796380161.5431905,
-    "seen": 1796380270.3569987,
-    "ast_hash": "a3b06c060dc6587c31b3bde845423e35",
+    "mtime": 1796613208.9447682,
+    "seen": 1796613544.268564,
+    "ast_hash": "85a883297eaef2c6c2dce17fb0135af9",
     "semantic_hash": ""
   },
   "docs/features/unified-ai-chat/task-tracker.md": {
-    "mtime": 1796380148.039243,
-    "seen": 1796380270.357,
-    "ast_hash": "79e5d9a995fde74de1fcf620a218018f",
+    "mtime": 1796613221.0092459,
+    "seen": 1796613544.2685692,
+    "ast_hash": "8f704196392593b43935cec29365b80f",
+    "semantic_hash": ""
+  },
+  "apps/web/src/app/(app)/ai-chat/loading.tsx": {
+    "mtime": 1796610911.5347183,
+    "seen": 1796613544.2574143,
+    "ast_hash": "eea973aa353228a57bf5dd291518e8f3",
     "semantic_hash": ""
   }
 }

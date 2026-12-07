@@ -4,11 +4,15 @@
 
 Released 2026-12-04. One star-linked page at `/ai-chat` serves knowledge, Business Second Brain (BSB), and 5% Reflection sources. Answers persist in owner-scoped unified threads, and the history list combines threads with unlinked legacy conversations. A temporary flag (`AI_CHAT_SUPER_ADMIN_ONLY`, default on) limits every chatbot surface to super-admins. The production migration and portal deployment are live; signed-in production use remains user verification.
 
+On 2026-12-07, local navigation and loading improvements passed the production build and real-stack role checks. The server benchmark remains inconclusive; see [optimization.md](optimization.md). This change is pending production release.
+
 See [optimization.md](optimization.md) for the context and security tradeoffs.
 
 ## Tasks
 
 ### Done
+
+- [x] Improve star navigation and add a role-specific AI Knowledge shortcut - 2026-12-07; `apps/web/src/app/(app)/ai-chat/{page,loading,UnifiedAIChat}.tsx`, `apps/web/src/app/api/ai/unified-chat/conversations/route.ts`, `CHANGELOG.md`; web typecheck and production build passed, route unit tests 11/11, `real-stack` unified chat spec 6/6 with local Supabase and Next production build, and real-stack browser check passed for super-admin at 1440px/390px and employee denial with no page errors. Local 30-sample server timings were inconclusive: `/ai-chat` p50 103.8→106.9 ms, p95 184.3→208.5 ms, while the control route p50 rose 12.9 ms and p95 rose 50.9 ms. An after-only browser trace showed the shell 145–379 ms after the star click in four samples; no before trace used the same click method.
 
 - [x] Inventory chat surfaces, persistence, and access gates - 2026-12-04; read-only review of `apps/web/src/components/layout/AppShell.tsx`, `apps/web/src/app/api/ai/chat/route.ts`, `apps/web/src/app/api/bsb/chat/route.ts`, `apps/web/src/app/api/performance/insights/chat/route.ts`, and related hooks; validated by source inspection and agent cross-review.
 - [x] Create the single star-linked chat page and replace duplicate chat launchers - 2026-12-04; `apps/web/src/app/(app)/ai-chat/**`, `apps/web/src/components/layout/AppShell.tsx`, `apps/web/src/components/performance/FivePercentReflectionAdminReview.tsx`, AI Knowledge pages, `packages/ui/src/components/ai-knowledge/AIKnowledgeManager.tsx`; validated `ui-mocked` with `pnpm exec playwright test e2e/performance-reflection-insights.spec.ts e2e/bsb-okf.spec.ts` (10/10 passed, 0 skipped; super_admin and employee; 1440px and 390px; no horizontal overflow; screenshots reviewed).
@@ -32,6 +36,8 @@ See [optimization.md](optimization.md) for the context and security tradeoffs.
 ### Blocked
 
 ## Session History
+
+- 2026-12-07: The star page now renders a loading shell, uses the layout's verified user rather than repeating page auth, and loads independent history sources concurrently. AI Knowledge appears beside New conversation for admin and super-admin roles, linking to their respective existing pages; the current super-admin-only chat flag still hides the chat page from other roles. Local production build, route unit tests, six real-stack tests, and desktop/mobile browser checks passed. The mocked dev-server UI test was attempted but its star click failed before navigation during hydration; browser verification on the production build passed. Server latency numbers did not prove a speedup. Production release remains to do.
 
 - 2026-12-04 (release): Unified-chat code and migration were pushed to `main` and deployed as `8948c58b` / `dpl_8KizV3U1Bw4EpY7398ouezzN199k`. The production migration list has `20261204000002` on both sides, the signed-out conversations route returned 401, and the super-admin-only flag remains default-on. Reloaded BSB references now rely on the service account rather than each super-admin's Google email. The initial CI run found a stale layout-test assertion and a local-only SFO test eager initialization; both have focused local fixes pending a follow-up CI run. Signed-in production chat still requires user verification.
 

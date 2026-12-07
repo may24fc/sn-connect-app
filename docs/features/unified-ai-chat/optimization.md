@@ -2,7 +2,7 @@
 
 ## Current Status
 
-One page now replaces the duplicate entry points and separate histories, backed by durable mixed-source threads. This record tracks the reliability, complexity, security, and user-flow tradeoffs. No latency improvement is claimed.
+One page now replaces the duplicate entry points and separate histories, backed by durable mixed-source threads. The 2026-12-07 navigation work removes a redundant page auth lookup, starts independent history reads together, and gives immediate route-loading feedback. Local server latency measurements are inconclusive, so no server speedup is claimed.
 
 ## Relevant Code Map
 
@@ -13,6 +13,10 @@ One page now replaces the duplicate entry points and separate histories, backed 
 - [Reflection chat route](../../../apps/web/src/app/api/performance/insights/chat/route.ts): reflection snapshot, pseudonymization, and owner-scoped history.
 - [Reflection panel](../../../apps/web/src/components/performance/insights/ReflectionInsightsPanel.tsx): separate reflection chat UI.
 - [AI Knowledge manager](../../../packages/ui/src/components/ai-knowledge/AIKnowledgeManager.tsx): separate embedded playground.
+- [AI chat page](../../../apps/web/src/app/(app)/ai-chat/page.tsx) and [loading shell](../../../apps/web/src/app/(app)/ai-chat/loading.tsx): page navigation and loading feedback.
+- [AI chat client](../../../apps/web/src/app/(app)/ai-chat/UnifiedAIChat.tsx): history state and role-specific AI Knowledge link.
+- [Unified conversation list](../../../apps/web/src/app/api/ai/unified-chat/conversations/route.ts): concurrent history reads.
+- [Real-stack unified chat spec](../../../e2e/integration/unified-ai-chat.spec.ts): role denial and history behavior.
 
 ## UI Reference Review
 
@@ -40,6 +44,27 @@ flowchart TD
 
 ## Entries
 
+### Star navigation and history loading
+
+- **Status:** Implemented
+- **Problem/evidence:** Opening the star destination appeared slow, and the history route awaited three independent reads in sequence. The page also repeated an auth lookup after the shared app layout had verified and bootstrapped the user.
+- **Solution:** Show a shared-component loading shell during route navigation, let the app layout supply page auth, and fetch knowledge, reflection, and unified-thread histories concurrently. The chatbot and API role gates remain active. An AI Knowledge link beside New conversation opens the role's existing source-management route.
+- **Code paths:** AI chat page, loading shell, AI chat client, and unified conversation list above.
+- **Validation:** Web typecheck and production build passed; 11/11 unified route tests and 6/6 local production-build real-stack Playwright tests passed. A separate real-stack browser check passed for super-admin at 1440px and 390px and employee page/API denial, with no page errors. Screenshots were reviewed. A dev-server mock UI run failed before the changed assertion because its pre-hydration star click did not navigate; the focused local production-build browser check covered the resulting UI.
+- **Interpretation:** The server benchmark did not show a reliable speedup. A separate browser trace measured shell visibility at 145–379 ms after the star click (four local samples, no comparable before trace); treat that as an after-only observation.
+
+#### Measurements
+
+2026-12-07; before and after based on `6217d474` with uncommitted changes for the after run; local Supabase, local Next production build on port 3101, super-admin sample account, 30 samples and 3 warmups per target. All 30 requests per target returned 200. Same machine and targets. Values are total request time in ms.
+
+| Target | Before p50 | After p50 | Delta p50 | Before p95 | After p95 | Delta p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `/ai-chat` | 103.8 | 106.9 | +3.1 | 184.3 | 208.5 | +24.2 |
+| `/api/ai/unified-chat/conversations` | 92.1 | 96.9 | +4.8 | 148.3 | 147.4 | -0.9 |
+| `/super-admin/dashboard` (control) | 101.4 | 114.3 | +12.9 | 178.1 | 228.9 | +50.9 |
+
+The control route drifted by more than the changed routes, so these server deltas cannot establish a speedup or regression. Raw runs: `perf-results/unified-ai-chat/2026-12-07T02-32-46-634Z-before.json` and `perf-results/unified-ai-chat/2026-12-07T03-05-42-546Z-after-page.json` (local, ignored by Git). Resume with the same `pnpm performance:latency --feature unified-ai-chat --targets '/ai-chat,/api/ai/unified-chat/conversations,/super-admin/dashboard' --label <label> --base-url http://localhost:3101` command if users still report slow opening.
+
 ### Single entry point and combined history
 
 - **Status:** Implemented
@@ -58,6 +83,8 @@ flowchart TD
 - **Tradeoff:** Reopening a thread with approved notes adds two Google API calls per distinct note. This is accepted for revocation safety; no latency claim is made. Resume condition: measure with `pnpm performance:latency` if note-heavy threads feel slow.
 
 ## Change Log
+
+- 2026-12-07: Removed duplicate page auth work, parallelized history reads, added route-loading feedback and an admin-only AI Knowledge shortcut. Local 30-sample server comparison is inconclusive; four after-only browser samples show the shell within 145–379 ms. Real-stack authorization and browser UI checks passed. Production release pending.
 
 - 2026-12-04: Replaced the unified-history reader's per-user Google ACL requirement with service-account version/access checks for approved notes. The app's super-admin role gate remains in place. Focused service-access tests and unified route tests passed locally. Commit `8948c58b` is live in production; signed-out access is denied with 401, while signed-in use remains unverified.
 

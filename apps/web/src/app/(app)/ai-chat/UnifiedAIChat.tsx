@@ -22,6 +22,7 @@ import {
   Textarea,
 } from '@hr-portal/ui';
 import {
+  BookOpen,
   History,
   Loader2,
   MessageSquarePlus,
@@ -30,6 +31,7 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   type FormEvent,
@@ -444,9 +446,18 @@ export function UnifiedAIChat() {
             Ask one assistant across your available sources.
           </p>
         </div>
-        <Button variant="outline" onClick={() => startNew()} disabled={isStreaming}>
-          <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> New conversation
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin ? (
+            <Button asChild variant="outline">
+              <Link href={user?.role === 'super_admin' ? '/super-admin/ai-knowledge' : '/admin/ai-knowledge'}>
+                <BookOpen aria-hidden="true" /> AI Knowledge
+              </Link>
+            </Button>
+          ) : null}
+          <Button variant="outline" onClick={() => startNew()} disabled={isStreaming}>
+            <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> New conversation
+          </Button>
+        </div>
       </div>
       <div className="flex min-h-[28rem] flex-1 overflow-hidden rounded-xl border bg-card lg:min-h-0">
         <aside

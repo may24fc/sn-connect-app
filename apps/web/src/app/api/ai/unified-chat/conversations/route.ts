@@ -11,32 +11,14 @@ export async function GET() {
   if (!isAiChatRoleAllowed(auth.role))
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-  const { data: knowledge, error } = await auth.supabase
+  const knowledgeQuery = auth.supabase
     .from('ai_conversations')
     .select('id, title, created_at, updated_at')
     .eq('user_id', auth.user.id)
     .is('deleted_at', null)
     .order('updated_at', { ascending: false })
     .limit(50);
-  if (error) return NextResponse.json({ error: 'Unable to load conversations' }, { status: 500 });
-
-  let performance: Awaited<ReturnType<typeof listConversations>>['conversations'] = [];
-  if (isPerformanceAdmin(auth.role)) {
-    try {
-      performance = (
-        await listConversations(auth.supabase, {
-          userId: auth.user.id,
-          kind: 'five_percent',
-          limit: 50,
-          offset: 0,
-        })
-      ).conversations;
-    } catch {
-      return NextResponse.json({ error: 'Unable to load conversations' }, { status: 500 });
-    }
-  }
-
-  const { data: threads, error: threadError } = await auth.supabase
+  const threadsQuery = auth.supabase
     .from('unified_ai_threads')
     .select(
       'id, title, created_at, updated_at, deleted_at, knowledge_conversation_id, performance_conversation_id'
@@ -44,7 +26,25 @@ export async function GET() {
     .eq('user_id', auth.user.id)
     .order('updated_at', { ascending: false })
     .limit(200);
-  if (threadError)
+  let results;
+  try {
+    results = await Promise.all([
+      knowledgeQuery,
+      isPerformanceAdmin(auth.role)
+        ? listConversations(auth.supabase, {
+            userId: auth.user.id,
+            kind: 'five_percent',
+            limit: 50,
+            offset: 0,
+          })
+        : Promise.resolve({ conversations: [] }),
+      threadsQuery,
+    ]);
+  } catch {
+    return NextResponse.json({ error: 'Unable to load conversations' }, { status: 500 });
+  }
+  const [{ data: knowledge, error }, { conversations: performance }, { data: threads, error: threadError }] = results;
+  if (error || threadError)
     return NextResponse.json({ error: 'Unable to load conversations' }, { status: 500 });
   type ThreadRow = {
     id: string;
