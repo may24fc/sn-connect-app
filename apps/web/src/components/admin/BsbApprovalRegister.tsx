@@ -1,6 +1,7 @@
 'use client';
 
 import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
+import { PaginationBar } from '@/components/data-display/PaginationBar';
 import {
   Button, Card, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger,
@@ -18,7 +19,7 @@ interface SourceRow {
 }
 
 interface SourceDetail { id: string; facts: Array<{ id: string; exactQuote: string }> }
-interface IntakeFailure { drive_file_id: string; error_code: string; last_seen_at: string }
+interface IntakeFailure { drive_file_id: string; error_code: string; error_detail?: string | null; last_seen_at: string }
 
 const intakeErrorLabels: Record<string, string> = {
   unsupported_content: 'Unsupported Doc length or structure',
@@ -31,9 +32,6 @@ const fields = [
   ['classification', 'Classification'], ['retentionUntil', 'Retention until (ISO date/time, if applicable)'],
   ['expiresAt', 'Optional access expiry (ISO date/time)'],
 ] as const;
-
-const columnLabels = ['Source reference', 'Classification', 'Retention', 'ACL check',
-  'Approved by', 'Decision', 'Expiry', 'Revocation', 'Actions'];
 
 export function BsbApprovalRegister() {
   const chatSuperAdminOnly = useAIChatSuperAdminOnly();
@@ -50,12 +48,21 @@ export function BsbApprovalRegister() {
   const [revokeId, setRevokeId] = useState<string | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [docSource, setDocSource] = useState('');
+  const [sourcePage, setSourcePage] = useState(1);
+  const [failurePage, setFailurePage] = useState(1);
+  const sourcePageSize = 10;
+  const failurePageSize = 10;
+  const sourcePages = Math.max(1, Math.ceil(rows.length / sourcePageSize));
+  const failurePages = Math.max(1, Math.ceil(failures.length / failurePageSize));
+  const visibleRows = rows.slice((sourcePage - 1) * sourcePageSize, sourcePage * sourcePageSize);
+  const visibleFailures = failures.slice((failurePage - 1) * failurePageSize, failurePage * failurePageSize);
 
   async function refresh() {
     const response = await fetch('/api/bsb/sources', { cache: 'no-store' });
     if (response.ok) {
       const result = await response.json() as { data: SourceRow[]; failures?: IntakeFailure[] };
       setRows(result.data); setFailures(result.failures ?? []);
+      setSourcePage(1); setFailurePage(1);
     }
     else setMessage('Approval Register is unavailable.');
   }
@@ -115,22 +122,26 @@ export function BsbApprovalRegister() {
     {message && <p role="status" className="mt-2 text-sm">{message}</p>}
 
     <div className="mt-3">
-      <Table className="min-w-[800px] text-xs">
-        <TableHeader><TableRow>{columnLabels.map((label) =>
-          <TableHead key={label} className="p-2">{label}</TableHead>)}</TableRow></TableHeader>
-        <TableBody>{rows.map((row) => <TableRow key={row.id}>
-          <TableCell className="p-2 align-top"><span className="font-medium">{row.title}</span>
-            {row.import_source === 'auto' && <span className="ml-1 text-muted-foreground">(automatic import)</span>}<br />
-            <span className="break-all text-muted-foreground">{row.drive_file_id}</span><br />
-            Owner: {row.source_owner_email ?? 'Pending'}</TableCell>
-          <TableCell className="p-2 align-top">{row.classification ?? 'Pending'}</TableCell>
-          <TableCell className="p-2 align-top">{row.retention_rule === 'never' ? 'Never' : row.retention_until ?? 'Pending'}</TableCell>
-          <TableCell className="p-2 align-top">{row.acl_checked_at ?? 'Pending'}</TableCell>
-          <TableCell className="p-2 align-top">{row.approval_origin === 'auto' && row.decision === 'approved' ? 'Automatic folder policy' : row.reviewer_id ?? 'Pending'}</TableCell>
-          <TableCell className="p-2 align-top font-medium">{row.decision}</TableCell>
-          <TableCell className="p-2 align-top">{row.expires_at ?? (row.decision === 'approved' ? 'No expiry' : 'Pending')}</TableCell>
-          <TableCell className="p-2 align-top">{row.revoked_at ?? '—'}</TableCell>
-          <TableCell className="space-y-1 p-2 align-top">
+      <div className="space-y-2">
+        {visibleRows.map((row) => <article key={row.id} className="rounded-md border p-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-medium">{row.title}
+                {row.import_source === 'auto' && <span className="ml-1 text-xs text-muted-foreground">(automatic import)</span>}</h3>
+              <p className="break-all text-xs text-muted-foreground">{row.drive_file_id}</p>
+              <p className="text-xs text-muted-foreground">Owner: {row.source_owner_email ?? 'Pending'}</p>
+            </div>
+            <span className="rounded-full border px-2 py-1 text-xs font-medium">{row.decision}</span>
+          </div>
+          <dl className="mt-3 grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div><dt className="text-xs text-muted-foreground">Classification</dt><dd className="break-words">{row.classification ?? 'Pending'}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Retention</dt><dd className="break-words">{row.retention_rule === 'never' ? 'Never' : row.retention_until ?? 'Pending'}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">ACL check</dt><dd className="break-all">{row.acl_checked_at ?? 'Pending'}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Approved by</dt><dd className="break-words">{row.approval_origin === 'auto' && row.decision === 'approved' ? 'Automatic folder policy' : row.reviewer_id ?? 'Pending'}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Expiry</dt><dd className="break-words">{row.expires_at ?? (row.decision === 'approved' ? 'No expiry' : 'Pending')}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Revocation</dt><dd className="break-words">{row.revoked_at ?? '—'}</dd></div>
+          </dl>
+          <div className="mt-3 flex flex-wrap gap-2">
             {row.decision === 'draft' && <Button type="button" variant="link" size="xs"
               onClick={() => void review(row)}>Review</Button>}
             {row.decision === 'approved' && <Button type="button" variant="destructive" size="xs"
@@ -138,22 +149,26 @@ export function BsbApprovalRegister() {
             <Button type="button" variant="outline" size="xs" disabled={pending}
               aria-label={`Re-import ${row.title}`}
               onClick={() => void act('POST', { source: row.drive_file_id })}>Re-import</Button>
-          </TableCell>
-        </TableRow>)}</TableBody>
-      </Table>
+          </div>
+        </article>)}
+      </div>
       {rows.length === 0 && <p className="p-3 text-sm text-muted-foreground">No source imported.</p>}
+      <PaginationBar className="mt-3" page={sourcePage} totalPages={sourcePages}
+        onPageChange={setSourcePage} total={rows.length} pageSize={sourcePageSize} itemLabel="sources" />
     </div>
 
     {failures.length > 0 && <Card className="mt-4 p-3">
       <h3 className="font-medium">Docs needing intake attention ({failures.length})</h3>
       <p className="text-xs text-muted-foreground">Intake did not publish these Docs. The next daily scan retries them after the issue is fixed.</p>
-      <Table className="mt-2 text-xs"><TableHeader><TableRow>
+      <Table className="mt-2 w-full table-fixed text-xs"><TableHeader><TableRow>
         <TableHead>Google Doc ID</TableHead><TableHead>Issue</TableHead><TableHead>Last attempt</TableHead>
-      </TableRow></TableHeader><TableBody>{failures.map((failure) => <TableRow key={failure.drive_file_id}>
+      </TableRow></TableHeader><TableBody>{visibleFailures.map((failure) => <TableRow key={failure.drive_file_id}>
         <TableCell className="break-all">{failure.drive_file_id}</TableCell>
-        <TableCell>{intakeErrorLabels[failure.error_code] ?? 'Import failed'}</TableCell>
+        <TableCell>{failure.error_detail || intakeErrorLabels[failure.error_code] || 'Import failed'}</TableCell>
         <TableCell>{failure.last_seen_at}</TableCell>
       </TableRow>)}</TableBody></Table>
+      <PaginationBar className="mt-3" page={failurePage} totalPages={failurePages}
+        onPageChange={setFailurePage} total={failures.length} pageSize={failurePageSize} itemLabel="failed Docs" />
     </Card>}
 
     {rows.filter((row) => row.id === selected).map((row) => <Card key={row.id} className="mt-4 p-3">

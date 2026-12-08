@@ -106,13 +106,16 @@ test('automatic draft review and intake issue stay visible on desktop and mobile
     if (route.request().method() === 'GET' && new URL(route.request().url()).searchParams.has('id'))
       return route.fulfill({ json: { data: { id: '11111111-1111-4111-8111-111111111111',
         facts: [{ id: 'F1', exactQuote: 'A source passage for review.' }] } } });
-    if (route.request().method() === 'GET') return route.fulfill({ json: { data: [{
-      id: '11111111-1111-4111-8111-111111111111', title: 'Configured meeting note', drive_file_id: 'configured-source',
-      decision: 'draft', import_source: 'auto', classification: null, source_owner_email: 'owner@example.com', retention_rule: 'pending',
-      retention_until: null, organizer_approval_ref: null, business_approval_ref: null, notice_ref: null,
-      independent_review_ref: null, acl_checked_at: null, acl_evidence_ref: null, reviewer_id: null,
-      expires_at: null, revoked_at: null, allowed_principals: [],
-    }], failures: [{ drive_file_id: 'invalid-doc-id', error_code: 'unsupported_content',
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: [
+      ...Array.from({ length: 11 }, (_, index) => ({
+        id: index === 0 ? '11111111-1111-4111-8111-111111111111'
+          : `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
+        title: index === 0 ? 'Configured meeting note' : `Configured meeting note ${index + 1}`,
+        drive_file_id: `configured-source-${index + 1}`, decision: 'draft' as const, import_source: 'auto' as const,
+        classification: null, source_owner_email: 'owner@example.com', retention_rule: 'pending',
+        retention_until: null, acl_checked_at: null, reviewer_id: null, expires_at: null, revoked_at: null,
+      })),
+    ], failures: [{ drive_file_id: 'invalid-doc-id', error_code: 'unsupported_content',
       last_seen_at: '2026-12-01T00:00:00Z' }] } });
     return route.fulfill({ status: 400, json: { error: 'Complete the source details' } });
   });
@@ -123,11 +126,18 @@ test('automatic draft review and intake issue stay visible on desktop and mobile
     const registerBox = await page.getByRole('region', { name: 'BSB Approval Register' }).boundingBox();
     return Boolean(managerBox && registerBox && registerBox.y >= managerBox.y + managerBox.height);
   }, { timeout: 30_000 }).toBe(true);
-  await expect(page.getByRole('button', { name: 'Re-import Configured meeting note' })).toBeVisible();
-  await expect(page.getByText('(automatic import)')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Re-import Configured meeting note', exact: true })).toBeVisible();
+  await expect(page.getByText('1–10 of 11 sources')).toBeVisible();
+  const register = page.getByRole('region', { name: 'BSB Approval Register' });
+  await expect.poll(() => register.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Next page' }).first().click();
+  await expect(page.getByText('11–11 of 11 sources')).toBeVisible();
+  await expect(page.getByText('Configured meeting note 11', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Previous page' }).first().click();
+  await expect(page.getByText('(automatic import)').first()).toBeVisible();
   await expect(page.getByText('Docs needing intake attention (1)')).toBeVisible();
   await expect(page.getByText('Unsupported Doc length or structure')).toBeVisible();
-  await page.getByRole('button', { name: 'Review' }).click();
+  await page.getByRole('button', { name: 'Review' }).first().click();
   await expect(page.getByText('Read 1 imported passages')).toBeVisible();
   await page.getByRole('combobox', { name: 'Retention rule' }).click();
   await page.getByRole('option', { name: 'Never' }).click();
@@ -136,6 +146,7 @@ test('automatic draft review and intake issue stay visible on desktop and mobile
   await expect(page.getByText('Docs in the configured intake folders are automatically imported and approved', { exact: false })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('bsb-review-form-1440.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 900 });
+  await expect.poll(() => register.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await expect(page.getByRole('button', { name: 'Approve with OpenAI' })).toBeVisible();
   await expect(page.getByText('Docs needing intake attention (1)')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('bsb-review-form-390.png'), fullPage: true });
@@ -148,7 +159,7 @@ test('automatic draft review and intake issue stay visible on desktop and mobile
     classification: 'Recording' });
   expect(payload).not.toHaveProperty('allowedPrincipals');
   await expect(page.getByRole('status').filter({ hasText: 'Complete the source details' })).toBeVisible();
-  await expect(page.getByText('draft', { exact: true })).toBeVisible();
+  await expect(page.getByText('draft', { exact: true }).first()).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
 

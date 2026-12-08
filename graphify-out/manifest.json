@@ -72,8 +72,8 @@
     "semantic_hash": ""
   },
   "apps/web/next-env.d.ts": {
-    "mtime": 1796613022.9183598,
-    "seen": 1796613544.2552052,
+    "mtime": 1796632415.3885612,
+    "seen": 1796633102.138445,
     "ast_hash": "8cfe5fb1ae094748ba35fb80863e47b1",
     "semantic_hash": ""
   },
@@ -13920,9 +13920,9 @@
     "semantic_hash": ""
   },
   "apps/web/src/app/api/bsb/sources/route.ts": {
-    "mtime": 1796377927.4857054,
-    "seen": 1796379075.398335,
-    "ast_hash": "e2845377fa29083440cbe307c99cf183",
+    "mtime": 1796630893.519083,
+    "seen": 1796633102.1399486,
+    "ast_hash": "aaa89f74c65ab77aa4e57aaa0255d6d8",
     "semantic_hash": ""
   },
   "apps/web/src/app/api/sfo/pricing-lookup/route.ts": {
@@ -13938,9 +13938,9 @@
     "semantic_hash": ""
   },
   "apps/web/src/components/admin/BsbApprovalRegister.tsx": {
-    "mtime": 1796378362.9464355,
-    "seen": 1796379075.398932,
-    "ast_hash": "c45d856f63328ed9a79a8619231387c1",
+    "mtime": 1796631875.6872785,
+    "seen": 1796633102.1412988,
+    "ast_hash": "9c2eb4a742afb615d49a50acdaaddc79",
     "semantic_hash": ""
   },
   "apps/web/src/lib/bsb/drive.ts": {
@@ -13950,9 +13950,9 @@
     "semantic_hash": ""
   },
   "apps/web/src/lib/bsb/okf.ts": {
-    "mtime": 1796352616.1190221,
-    "seen": 1796379075.399452,
-    "ast_hash": "22b8e94cc9599bed86a0b6891e58717f",
+    "mtime": 1796630714.0108407,
+    "seen": 1796633102.1424544,
+    "ast_hash": "08ea231c903f0b6267ababa527a8373d",
     "semantic_hash": ""
   },
   "apps/web/src/lib/sfo-xero-pricing/access.ts": {
@@ -13974,9 +13974,9 @@
     "semantic_hash": ""
   },
   "e2e/bsb-okf.spec.ts": {
-    "mtime": 1796613012.2584176,
-    "seen": 1796613544.2633128,
-    "ast_hash": "b1ff78e18a9c9ca3e76ae9f24646573a",
+    "mtime": 1796632280.0404503,
+    "seen": 1796633102.143347,
+    "ast_hash": "cc174044b935765bb14e6851f6e16915",
     "semantic_hash": ""
   },
   "e2e/milestone-checklist-completion.spec.ts": {
@@ -14100,15 +14100,15 @@
     "semantic_hash": ""
   },
   "docs/features/bsb-okf-integration/optimization.md": {
-    "mtime": 1796380118.1481724,
-    "seen": 1796380270.356897,
-    "ast_hash": "7cff338fb8077eb19f618be95d86d836",
+    "mtime": 1796632268.8863547,
+    "seen": 1796633102.1488128,
+    "ast_hash": "6fd59f224cbbec5c9ec783937cf4abb2",
     "semantic_hash": ""
   },
   "docs/features/bsb-okf-integration/task-tracker.md": {
-    "mtime": 1796380156.3419871,
-    "seen": 1796380270.3568988,
-    "ast_hash": "8922d43985f8ad2b660475e145bba6c4",
+    "mtime": 1796632255.1665132,
+    "seen": 1796633102.1488159,
+    "ast_hash": "ffc6c69f695258ae047ad68a7c9c9fb6",
     "semantic_hash": ""
   },
   "docs/features/sfo-xero-pricing-lookup/discovery-and-design.md": {
@@ -14664,9 +14664,9 @@
     "semantic_hash": ""
   },
   "apps/web/src/lib/bsb/intake.ts": {
-    "mtime": 1796379691.7710612,
-    "seen": 1796380270.354317,
-    "ast_hash": "cfc929d9beae41684e87b68f7c23723e",
+    "mtime": 1796631864.155996,
+    "seen": 1796633102.1424513,
+    "ast_hash": "2a17d40577b932ff5121c0ef683a9f9b",
     "semantic_hash": ""
   },
   "apps/web/src/lib/inngest/functions/process-bsb-intake.ts": {
@@ -14778,9 +14778,9 @@
     "semantic_hash": ""
   },
   "tests/lib/bsb-intake.test.ts": {
-    "mtime": 1796379691.7810585,
-    "seen": 1796380270.3563228,
-    "ast_hash": "418afc70c568ba45ce57f07b18e74584",
+    "mtime": 1796631976.477973,
+    "seen": 1796633102.146633,
+    "ast_hash": "052b4cb8515a82df9bc06166dab5de53",
     "semantic_hash": ""
   },
   "tests/lib/five-percent-commitments.test.ts": {
@@ -14814,21 +14814,27 @@
     "semantic_hash": ""
   },
   "docs/features/unified-ai-chat/optimization.md": {
-    "mtime": 1796613208.9447682,
-    "seen": 1796613544.268564,
-    "ast_hash": "85a883297eaef2c6c2dce17fb0135af9",
+    "mtime": 1796614680.4024103,
+    "seen": 1796633102.149047,
+    "ast_hash": "39144f9989d804d627a65c942fc6a20e",
     "semantic_hash": ""
   },
   "docs/features/unified-ai-chat/task-tracker.md": {
-    "mtime": 1796613221.0092459,
-    "seen": 1796613544.2685692,
-    "ast_hash": "8f704196392593b43935cec29365b80f",
+    "mtime": 1796614673.2050216,
+    "seen": 1796633102.149049,
+    "ast_hash": "9f9023466d9e0e5d722592a00522a315",
     "semantic_hash": ""
   },
   "apps/web/src/app/(app)/ai-chat/loading.tsx": {
     "mtime": 1796610911.5347183,
     "seen": 1796613544.2574143,
     "ast_hash": "eea973aa353228a57bf5dd291518e8f3",
+    "semantic_hash": ""
+  },
+  "supabase/migrations/20261207000001_bsb_intake_failure_details.sql": {
+    "mtime": 1796631396.5712972,
+    "seen": 1796633102.1459012,
+    "ast_hash": "1a011512e3d60238c0409a472c2f2fa8",
     "semantic_hash": ""
   }
 }

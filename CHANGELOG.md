@@ -53,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **BSB Approval Register** — Source entries now use compact responsive cards with pagination, removing the wide table scroll. Intake failures show specific parser length or passage-limit details when available.
 - **BSB source privacy** — The approval register lists source metadata without note text. Draft passages load only after the reviewing admin's current direct Google Doc permission and source version are checked. Import and approval also require that admin's direct Doc access.
 
 - **Compact filter toolbar** — The PA Task Tracker, expense ledger, expense analytics, and the four performance review screens (Monthly Self-Evaluation, Quarterly Temperature Check, Monthly Call Feedback, 5% Reflection) replace labelled filter cards with a single toolbar: filters read as their name when unset and `Name: Value` (highlighted) when set, with a Clear button only while filters are active. Shared controls live in `components/data-display/FilterControls.tsx`. Expense Export CSV / XLSX / Monthly Report are now one Export menu; expense analytics Week/Month is a toggle

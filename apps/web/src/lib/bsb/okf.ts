@@ -9,15 +9,23 @@ export interface OkfV02 {
   facts: OkfFact[];
 }
 
+export function okfParseError(text: string): string | null {
+  if (text.trim().length < 20) return 'Doc has fewer than 20 readable characters';
+  if (text.length > 200_000) return `Doc has ${text.length.toLocaleString()} characters; limit is 200,000`;
+  const passageCount = text.split(/\r?\n\s*\r?\n/).map((part) => part.trim()).filter(Boolean)
+    .reduce((total, part) => total + Math.ceil(part.length / 1200), 0);
+  if (passageCount > 300) return `Doc produces ${passageCount} passages; limit is 300`;
+  return null;
+}
+
 // Deterministic draft parser: preserve source text verbatim. No model sees an unapproved note.
 export function parseOkfV02(text: string): OkfV02 {
-  if (text.trim().length < 20 || text.length > 200_000) {
-    throw new Error('The Google Doc must contain 20 to 200,000 characters.');
-  }
+  const parseError = okfParseError(text);
+  if (parseError) throw new Error(parseError);
   const facts = text.split(/\r?\n\s*\r?\n/).map((part) => part.trim()).filter(Boolean)
     .flatMap((part) => part.length <= 1200 ? [part] : part.match(/[\s\S]{1,1200}/g) ?? [])
     .map((exactQuote, index) => ({ id: `F${index + 1}`, exactQuote }));
-  if (facts.length === 0 || facts.length > 300) throw new Error('Unsupported document size.');
+  if (facts.length === 0 || facts.length > 300) throw new Error('Doc exceeds the 300 passage limit');
   return { version: '0.2', sourceText: text, facts };
 }
 
