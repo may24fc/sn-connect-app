@@ -51,7 +51,7 @@ See [Vercel Deployment Setup](#vercel-deployment-setup) section below for detail
 - **Build Packages**: Builds shared packages with caching
 - **Build Web**: Builds the Next.js web application
 - **E2E**: Runs Playwright end-to-end tests (PR and master only)
-- **Security**: Runs dependency audits and vulnerability scans
+- **Security**: Runs the pnpm production dependency audit; dependency review is paused until GitHub recognizes the repository dependency graph
 - **CI Success**: Aggregates all job results and provides summary
 
 **Features:**

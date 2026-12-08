@@ -298,9 +298,8 @@ jobs:
         run: pnpm audit --prod --audit-level=moderate
         continue-on-error: true
 
-      - name: Run dependency review (PRs only)
-        uses: actions/dependency-review-action@v4
-        if: github.event_name == 'pull_request'
+      # Dependency review is paused until GitHub reports the dependency graph
+      # as enabled for this repository. Keep pnpm audit visible above.
 
   # Job 7: Summary and status check (reports only; not a required check by team decision)
   ci-success:
