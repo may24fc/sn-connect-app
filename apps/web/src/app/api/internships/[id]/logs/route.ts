@@ -77,7 +77,10 @@ function enrichDailyLogRow(
 ): Record<string, unknown> {
   return {
     ...row,
-    project_entries: normalizeProjectEntries(row.project_entries, row.tasks_completed as string | null),
+    project_entries: normalizeProjectEntries(
+      row.project_entries,
+      row.tasks_completed as string | null
+    ),
     blockers: normalizeStringList(undefined, row.challenges as string | null),
     next_steps: normalizeStringList(undefined, row.learnings as string | null),
     attachments,
@@ -211,10 +214,7 @@ function buildDailyLogInsertValues(
   };
 }
 
-export async function GET(
-  _request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
     const { supabase, user, role, error } = await getAuthedInternshipContext();
@@ -257,10 +257,7 @@ export async function GET(
   }
 }
 
-export async function POST(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
     const { supabase, user, role, error } = await getAuthedInternshipContext();
@@ -306,9 +303,7 @@ export async function POST(
       return NextResponse.json(
         {
           error:
-            uploadError instanceof Error
-              ? uploadError.message
-              : 'Failed to upload attachments',
+            uploadError instanceof Error ? uploadError.message : 'Failed to upload attachments',
         },
         { status: 400 }
       );
@@ -382,10 +377,7 @@ export async function POST(
   }
 }
 
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
     const { supabase, user, role, error } = await getAuthedInternshipContext();
@@ -420,17 +412,15 @@ export async function PATCH(
       const payload = parsed.data;
       const { data: existingLog } = await supabase
         .from('intern_daily_logs')
-        .select('id, status, hours_worked, project_entries, attachments, tasks_completed, learnings, challenges')
+        .select(
+          'id, status, hours_worked, project_entries, attachments, tasks_completed, learnings, challenges'
+        )
         .eq('id', payload.logId)
         .eq('internship_id', id)
         .single();
 
       if (!existingLog) {
         return NextResponse.json({ error: 'Log not found' }, { status: 404 });
-      }
-
-      if (existingLog.status !== 'draft') {
-        return NextResponse.json({ error: 'Only draft logs can be edited' }, { status: 403 });
       }
 
       const adminClient = createSupabaseAdminClient();
@@ -446,14 +436,17 @@ export async function PATCH(
 
       let uploadedAttachments: Array<DailyLogAttachment> = [];
       try {
-        uploadedAttachments = await uploadDailyLogAttachments(adminClient, id, payload.logId, files);
+        uploadedAttachments = await uploadDailyLogAttachments(
+          adminClient,
+          id,
+          payload.logId,
+          files
+        );
       } catch (uploadError) {
         return NextResponse.json(
           {
             error:
-              uploadError instanceof Error
-                ? uploadError.message
-                : 'Failed to upload attachments',
+              uploadError instanceof Error ? uploadError.message : 'Failed to upload attachments',
           },
           { status: 400 }
         );
@@ -497,15 +490,18 @@ export async function PATCH(
         payload.attachmentLinks !== undefined ||
         uploadedAttachments.length > 0
       ) {
-        updates.attachments = [
-          ...retainedAttachments,
-          ...uploadedAttachments,
-          ...linkAttachments,
-        ];
+        updates.attachments = [...retainedAttachments, ...uploadedAttachments, ...linkAttachments];
       }
+      const nextStatus = payload.status ?? existingLog.status;
       if (payload.status !== undefined) updates.status = payload.status;
+      // A correction changes the submitted record, so send it back for review.
+      if (existingLog.status === 'submitted' && nextStatus === 'submitted') {
+        updates.is_approved = false;
+        updates.approved_by = null;
+        updates.approved_at = null;
+      }
 
-      const { data, error: updateError } = await supabase
+      const { data, error: updateError } = await adminClient
         .from('intern_daily_logs')
         .update(updates)
         .eq('id', payload.logId)
@@ -521,11 +517,15 @@ export async function PATCH(
 
       await removeDailyLogAttachments(adminClient, removedAttachments);
 
-      if (payload.status === 'submitted') {
-        const hoursToAdd = payload.hoursWorked ?? existingLog.hours_worked;
-        const internshipUpdate = await supabase
+      const hoursDelta =
+        (nextStatus === 'submitted' ? Number(payload.hoursWorked ?? existingLog.hours_worked) : 0) -
+        (existingLog.status === 'submitted' ? Number(existingLog.hours_worked) : 0);
+      if (hoursDelta !== 0) {
+        const internshipUpdate = await adminClient
           .from('internships')
-          .update({ completed_hours: Number(internship.completed_hours || 0) + Number(hoursToAdd) })
+          .update({
+            completed_hours: Math.max(0, Number(internship.completed_hours || 0) + hoursDelta),
+          })
           .eq('id', id)
           .select('id, completed_hours')
           .single();

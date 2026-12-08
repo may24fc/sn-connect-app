@@ -82,7 +82,7 @@ export const createInternDailyLogSchema = z.object({
   status: internDailyLogStatusSchema.default('submitted'),
 });
 
-/** Schema for interns editing their own draft logs. */
+/** Schema for interns editing their own daily logs, including submitted corrections. */
 export const updateInternDraftLogSchema = z.object({
   logId: z.string().uuid(),
   logDate: isoDateSchema.optional(),

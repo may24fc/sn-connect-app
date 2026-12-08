@@ -3,6 +3,15 @@
   "rules": [
     {
       "paths": [
+        "apps/web/src/app/(app)/(employee)/intern/reports/page.tsx",
+        "apps/web/src/app/api/internships/[id]/logs/route.ts",
+        "packages/ui/src/components/internship/EODReportForm.tsx"
+      ],
+      "specs": ["e2e/intern-eod-autosave.spec.ts", "e2e/integration/intern-eod-autosave.spec.ts"],
+      "layers": ["smoke", "integration"]
+    },
+    {
+      "paths": [
         "apps/web/middleware.ts",
         "apps/web/src/lib/auth/**",
         "apps/web/src/contexts/AuthContext.tsx",
@@ -53,7 +62,10 @@
       "layers": ["integration", "rls"]
     },
     {
-      "paths": ["apps/web/src/app/(app)/ai-chat/**", "apps/web/src/contexts/AIChatAccessContext.tsx"],
+      "paths": [
+        "apps/web/src/app/(app)/ai-chat/**",
+        "apps/web/src/contexts/AIChatAccessContext.tsx"
+      ],
       "specs": ["e2e/performance-reflection-insights.spec.ts", "e2e/bsb-okf.spec.ts"],
       "layers": []
     },

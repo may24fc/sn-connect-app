@@ -19,6 +19,7 @@ import { Button } from '../../primitives/button';
 import {
   Card,
   CardContent,
+  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
@@ -111,11 +112,7 @@ function StringListField({
         ))}
       </div>
 
-      <button
-        type="button"
-        onClick={addEntry}
-        className={tertiaryActionButtonClassName}
-      >
+      <button type="button" onClick={addEntry} className={tertiaryActionButtonClassName}>
         <Plus className="h-3.5 w-3.5" />
         {addLabel}
       </button>
@@ -234,6 +231,9 @@ function ProjectEntryField({
 
 interface EODReportFormProps {
   onSubmit: (data: EODReportFormData & { status: 'draft' | 'submitted' }) => void | Promise<void>;
+  onAutoSave?: (
+    data: EODReportFormData & { status: 'draft' | 'submitted' }
+  ) => void | Promise<void>;
   onSubmitError?: (message: string, error: unknown) => void;
   isSubmitting?: boolean;
   isSavingDraft?: boolean;
@@ -242,6 +242,7 @@ interface EODReportFormProps {
   className?: string;
   defaultValues?: Partial<EODReportFormData>;
   editMode?: boolean;
+  savedStatus?: 'draft' | 'submitted';
   onCancel?: () => void;
 }
 
@@ -288,8 +289,20 @@ function buildFallbackProjectEntries(value?: string): Array<ProjectFocusEntry> {
 }
 
 /** Mirrors the allowed types of the associate-daily-log-attachments bucket. */
-const EOD_ATTACHMENT_EXTENSIONS = ['pdf', 'doc', 'docx', 'txt', 'jpg', 'jpeg', 'png', 'webp', 'gif'];
-const EOD_ATTACHMENT_ACCEPT = EOD_ATTACHMENT_EXTENSIONS.map((extension) => `.${extension}`).join(',');
+const EOD_ATTACHMENT_EXTENSIONS = [
+  'pdf',
+  'doc',
+  'docx',
+  'txt',
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+];
+const EOD_ATTACHMENT_ACCEPT = EOD_ATTACHMENT_EXTENSIONS.map((extension) => `.${extension}`).join(
+  ','
+);
 
 function isAllowedEodAttachment(file: File): boolean {
   const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -330,6 +343,7 @@ function buildInitialExistingAttachments(
 
 export function EODReportForm({
   onSubmit,
+  onAutoSave,
   onSubmitError,
   isSubmitting = false,
   isSavingDraft = false,
@@ -338,9 +352,11 @@ export function EODReportForm({
   className,
   defaultValues,
   editMode = false,
+  savedStatus = 'draft',
   onCancel,
 }: EODReportFormProps): React.ReactNode {
-  const initialDate = defaultValues?.date ?? defaultDate ?? new Date().toISOString().split('T')[0] ?? '';
+  const initialDate =
+    defaultValues?.date ?? defaultDate ?? new Date().toISOString().split('T')[0] ?? '';
   const initialProjectEntries = React.useMemo(
     () => buildInitialProjectEntries(defaultValues),
     [defaultValues]
@@ -370,19 +386,21 @@ export function EODReportForm({
 
   const [date, setDate] = React.useState(initialDate);
   const [hoursLogged, setHoursLogged] = React.useState(defaultValues?.hoursLogged ?? 4);
-  const [projectEntries, setProjectEntries] = React.useState<Array<ProjectFocusEntry>>(initialProjectEntries);
+  const [projectEntries, setProjectEntries] =
+    React.useState<Array<ProjectFocusEntry>>(initialProjectEntries);
   const [blockers, setBlockers] = React.useState<string[]>(initialBlockers);
   const [nextSteps, setNextSteps] = React.useState<string[]>(initialNextSteps);
-  const [attachments, setAttachments] = React.useState<Array<File>>(defaultValues?.attachments ?? []);
-  const [attachmentLinks, setAttachmentLinks] = React.useState<string[]>(
-    initialAttachmentLinks
+  const [attachments, setAttachments] = React.useState<Array<File>>(
+    defaultValues?.attachments ?? []
   );
+  const [attachmentLinks, setAttachmentLinks] = React.useState<string[]>(initialAttachmentLinks);
   const [existingAttachments, setExistingAttachments] = React.useState<Array<DailyLogAttachment>>(
     initialExistingAttachments
   );
   const [errors, setErrors] = React.useState<FormErrors>({});
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [attachmentError, setAttachmentError] = React.useState<string | null>(null);
+  const autosaveReady = React.useRef(false);
 
   const getSubmissionErrorMessage = (error: unknown): string => {
     if (error instanceof Error) {
@@ -416,8 +434,7 @@ export function EODReportForm({
     return {
       hasPartialEntry,
       entries: trimmedEntries.filter(
-        (entry) =>
-          entry.projectFocus && entry.challenge && entry.actionTaken && entry.outcome
+        (entry) => entry.projectFocus && entry.challenge && entry.actionTaken && entry.outcome
       ),
     };
   };
@@ -457,9 +474,7 @@ export function EODReportForm({
     const normalizedEntries = normalizeProjectEntries();
     const normalizedBlockers = blockers.map((entry) => entry.trim()).filter(Boolean);
     const normalizedNextSteps = nextSteps.map((entry) => entry.trim()).filter(Boolean);
-    const normalizedAttachmentLinks = attachmentLinks
-      .map((entry) => entry.trim())
-      .filter(Boolean);
+    const normalizedAttachmentLinks = attachmentLinks.map((entry) => entry.trim()).filter(Boolean);
 
     return {
       date,
@@ -475,6 +490,53 @@ export function EODReportForm({
       status,
     } satisfies EODReportFormData & { status: 'draft' | 'submitted' };
   };
+
+  React.useEffect(() => {
+    if (!onAutoSave) return;
+    if (!autosaveReady.current) {
+      autosaveReady.current = true;
+      return;
+    }
+
+    const normalizedEntries = normalizeProjectEntries();
+    const complete = Boolean(
+      date &&
+        hoursLogged > 0 &&
+        hoursLogged <= maxHoursPerDay &&
+        normalizedEntries.entries.length > 0 &&
+        !normalizedEntries.hasPartialEntry &&
+        blockers.some((entry) => entry.trim()) &&
+        nextSteps.some((entry) => entry.trim())
+    );
+    if (!complete) return;
+
+    const timer = window.setTimeout(() => {
+      // File uploads happen on explicit save/submit so a keystroke never
+      // starts duplicate storage uploads. Existing files and links are kept.
+      void Promise.resolve(onAutoSave(buildPayload(savedStatus))).catch((error: unknown) => {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Your changes could not be autosaved. Please try again.';
+        setSubmitError(message);
+        onSubmitError?.(message, error);
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    date,
+    hoursLogged,
+    projectEntries,
+    blockers,
+    nextSteps,
+    attachmentLinks,
+    existingAttachments,
+    onAutoSave,
+    onSubmitError,
+    editMode,
+    maxHoursPerDay,
+    savedStatus,
+  ]);
 
   const handleFormSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
@@ -566,7 +628,12 @@ export function EODReportForm({
             )}
           </div>
           <div>
-            <CardTitle>{editMode ? 'Edit Draft Report' : 'End of Day Report'}</CardTitle>
+            <CardTitle>{editMode ? 'Edit Daily Report' : 'End of Day Report'}</CardTitle>
+            <CardDescription>
+              {editMode
+                ? 'Complete corrections save automatically after you pause. Submit when they are ready.'
+                : 'Once required fields are complete, your report saves automatically as a draft.'}
+            </CardDescription>
           </div>
         </div>
       </CardHeader>
@@ -663,9 +730,7 @@ export function EODReportForm({
               Add another project / focus
             </button>
 
-            {errors.projectEntries && (
-              <p className="text-xs text-error">{errors.projectEntries}</p>
-            )}
+            {errors.projectEntries && <p className="text-xs text-error">{errors.projectEntries}</p>}
           </div>
 
           <StringListField
@@ -710,7 +775,6 @@ export function EODReportForm({
                 <Paperclip className="h-4 w-4 text-muted-foreground" />
                 Proof Attachments
               </Label>
-
             </div>
 
             {existingAttachments.length > 0 && (

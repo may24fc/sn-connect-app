@@ -29,14 +29,7 @@ import {
   PageTitle,
   PageEyebrow,
 } from '@hr-portal/ui';
-import {
-  CheckCircle2,
-  FileEdit,
-  FileText,
-  Loader2,
-  Plus,
-  Send,
-} from 'lucide-react';
+import { CheckCircle2, FileEdit, FileText, Loader2, Plus, Send } from 'lucide-react';
 import Link from 'next/link';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -104,17 +97,14 @@ export default function InternReportsPage(): ReactNode {
   // ── Data fetching ──
   const listQuery = useInternships({ page: 1, pageSize: 1, status: 'active' });
   const activeInternshipId = listQuery.data?.data?.[0]?.id ?? null;
-  const internshipId =
-    listQuery.data?.data?.[0]?.internshipId ?? activeInternshipId;
+  const internshipId = listQuery.data?.data?.[0]?.internshipId ?? activeInternshipId;
   const logsQuery = useInternshipLogs(internshipId, !!internshipId);
 
   const createLog = useCreateInternDailyLog();
   const updateDraftLog = useUpdateInternDraftLog();
 
-  const isLoading =
-    listQuery.isLoading || (!!internshipId && logsQuery.isLoading);
-  const hasNoInternship =
-    !listQuery.isLoading && listQuery.data?.data?.length === 0;
+  const isLoading = listQuery.isLoading || (!!internshipId && logsQuery.isLoading);
+  const hasNoInternship = !listQuery.isLoading && listQuery.data?.data?.length === 0;
 
   const logs = (logsQuery.data?.data ?? []) as DailyLogRow[];
 
@@ -131,9 +121,8 @@ export default function InternReportsPage(): ReactNode {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: logs ref is stable from query
   const editingLog = useMemo(
-    () =>
-      editingLogId ? logs.find((l) => l.id === editingLogId) ?? null : null,
-    [editingLogId, logs],
+    () => (editingLogId ? (logs.find((l) => l.id === editingLogId) ?? null) : null),
+    [editingLogId, logs]
   );
 
   const runEodToastAction = useCallback(
@@ -146,13 +135,11 @@ export default function InternReportsPage(): ReactNode {
         successDescription?: string;
         errorTitle: string;
       },
-      rethrowOnError = false,
+      rethrowOnError = false
     ): Promise<T | undefined> => {
       const toastId = addToast({
         title: options.loadingTitle,
-        ...(options.loadingDescription
-          ? { description: options.loadingDescription }
-          : {}),
+        ...(options.loadingDescription ? { description: options.loadingDescription } : {}),
         duration: 0,
       });
 
@@ -160,9 +147,7 @@ export default function InternReportsPage(): ReactNode {
         const result = await action();
         updateToast(toastId, {
           title: options.successTitle,
-          ...(options.successDescription
-            ? { description: options.successDescription }
-            : {}),
+          ...(options.successDescription ? { description: options.successDescription } : {}),
           variant: 'success',
           duration: 3000,
         });
@@ -170,9 +155,7 @@ export default function InternReportsPage(): ReactNode {
       } catch (error) {
         updateToast(toastId, {
           title: options.errorTitle,
-          ...(error instanceof Error && error.message
-            ? { description: error.message }
-            : {}),
+          ...(error instanceof Error && error.message ? { description: error.message } : {}),
           variant: 'error',
           duration: 5000,
         });
@@ -184,31 +167,46 @@ export default function InternReportsPage(): ReactNode {
         return undefined;
       }
     },
-    [addToast, updateToast],
+    [addToast, updateToast]
   );
 
   // ── Handlers ──
   const handleCreateOrSubmit = useCallback(
     async (data: EODReportFormData & { status: 'draft' | 'submitted' }) => {
       if (!internshipId) return;
+      const save = () =>
+        editingLogId
+          ? updateDraftLog.mutateAsync({
+              internshipId,
+              logId: editingLogId,
+              logDate: data.date,
+              hoursWorked: data.hoursLogged,
+              projectEntries: data.projectEntries,
+              ...(data.blockers ? { blockers: data.blockers } : {}),
+              ...(data.nextSteps ? { nextSteps: data.nextSteps } : {}),
+              ...(data.attachmentLinks ? { attachmentLinks: data.attachmentLinks } : {}),
+              ...(data.attachments ? { attachments: data.attachments } : {}),
+              ...(data.existingAttachments
+                ? { retainedAttachments: data.existingAttachments }
+                : {}),
+              status: data.status,
+            })
+          : createLog.mutateAsync({
+              internshipId,
+              logDate: data.date,
+              hoursWorked: data.hoursLogged,
+              projectEntries: data.projectEntries,
+              ...(data.blockers ? { blockers: data.blockers } : {}),
+              ...(data.nextSteps ? { nextSteps: data.nextSteps } : {}),
+              ...(data.attachmentLinks ? { attachmentLinks: data.attachmentLinks } : {}),
+              ...(data.attachments ? { attachments: data.attachments } : {}),
+              ...(data.existingAttachments
+                ? { retainedAttachments: data.existingAttachments }
+                : {}),
+              status: data.status,
+            });
       await runEodToastAction(
-        () =>
-          createLog.mutateAsync({
-            internshipId,
-            logDate: data.date,
-            hoursWorked: data.hoursLogged,
-            projectEntries: data.projectEntries,
-            ...(data.blockers ? { blockers: data.blockers } : {}),
-            ...(data.nextSteps ? { nextSteps: data.nextSteps } : {}),
-            ...(data.attachmentLinks
-              ? { attachmentLinks: data.attachmentLinks }
-              : {}),
-            ...(data.attachments ? { attachments: data.attachments } : {}),
-            ...(data.existingAttachments
-              ? { retainedAttachments: data.existingAttachments }
-              : {}),
-            status: data.status,
-          }),
+        save,
         {
           loadingTitle:
             data.status === 'draft' ? 'Saving EOD draft...' : 'Submitting EOD report...',
@@ -216,22 +214,19 @@ export default function InternReportsPage(): ReactNode {
             data.status === 'draft'
               ? 'Your work is being saved so you can continue later.'
               : 'Your end-of-day report is being submitted.',
-          successTitle:
-            data.status === 'draft' ? 'EOD draft saved' : 'EOD report submitted',
+          successTitle: data.status === 'draft' ? 'EOD draft saved' : 'EOD report submitted',
           successDescription:
             data.status === 'draft'
               ? 'You can return later to finish or submit it.'
               : `${data.hoursLogged} hours logged for ${new Date(data.date).toLocaleDateString()}.`,
           errorTitle:
-            data.status === 'draft'
-              ? 'Unable to save EOD draft'
-              : 'Unable to submit EOD report',
+            data.status === 'draft' ? 'Unable to save EOD draft' : 'Unable to submit EOD report',
         },
-        true,
+        true
       );
       setViewMode('list');
     },
-    [internshipId, createLog, runEodToastAction],
+    [internshipId, editingLogId, createLog, updateDraftLog, runEodToastAction]
   );
 
   const handleUpdateDraft = useCallback(
@@ -247,13 +242,9 @@ export default function InternReportsPage(): ReactNode {
             projectEntries: data.projectEntries,
             ...(data.blockers ? { blockers: data.blockers } : {}),
             ...(data.nextSteps ? { nextSteps: data.nextSteps } : {}),
-            ...(data.attachmentLinks
-              ? { attachmentLinks: data.attachmentLinks }
-              : {}),
+            ...(data.attachmentLinks ? { attachmentLinks: data.attachmentLinks } : {}),
             ...(data.attachments ? { attachments: data.attachments } : {}),
-            ...(data.existingAttachments
-              ? { retainedAttachments: data.existingAttachments }
-              : {}),
+            ...(data.existingAttachments ? { retainedAttachments: data.existingAttachments } : {}),
             status: data.status,
           }),
         {
@@ -263,23 +254,56 @@ export default function InternReportsPage(): ReactNode {
             data.status === 'draft'
               ? 'Saving your latest draft changes.'
               : 'Finalizing and submitting your draft report.',
-          successTitle:
-            data.status === 'draft' ? 'EOD draft updated' : 'Draft submitted as EOD',
+          successTitle: data.status === 'draft' ? 'EOD draft updated' : 'Draft submitted as EOD',
           successDescription:
             data.status === 'draft'
               ? 'Your changes were saved.'
               : `${data.hoursLogged} hours logged for ${new Date(data.date).toLocaleDateString()}.`,
           errorTitle:
-            data.status === 'draft'
-              ? 'Unable to update EOD draft'
-              : 'Unable to submit EOD draft',
+            data.status === 'draft' ? 'Unable to update EOD draft' : 'Unable to submit EOD draft',
         },
-        true,
+        true
       );
       setEditingLogId(null);
       setViewMode('list');
     },
-    [internshipId, editingLogId, updateDraftLog, runEodToastAction],
+    [internshipId, editingLogId, updateDraftLog, runEodToastAction]
+  );
+
+  const handleAutoSave = useCallback(
+    async (data: EODReportFormData & { status: 'draft' | 'submitted' }) => {
+      if (!internshipId) return;
+      if (editingLogId) {
+        await updateDraftLog.mutateAsync({
+          internshipId,
+          logId: editingLogId,
+          logDate: data.date,
+          hoursWorked: data.hoursLogged,
+          projectEntries: data.projectEntries,
+          ...(data.blockers ? { blockers: data.blockers } : {}),
+          ...(data.nextSteps ? { nextSteps: data.nextSteps } : {}),
+          ...(data.attachmentLinks ? { attachmentLinks: data.attachmentLinks } : {}),
+          ...(data.existingAttachments ? { retainedAttachments: data.existingAttachments } : {}),
+          status: data.status,
+        });
+        return;
+      }
+
+      const result = await createLog.mutateAsync({
+        internshipId,
+        logDate: data.date,
+        hoursWorked: data.hoursLogged,
+        projectEntries: data.projectEntries,
+        ...(data.blockers ? { blockers: data.blockers } : {}),
+        ...(data.nextSteps ? { nextSteps: data.nextSteps } : {}),
+        ...(data.attachmentLinks ? { attachmentLinks: data.attachmentLinks } : {}),
+        ...(data.existingAttachments ? { retainedAttachments: data.existingAttachments } : {}),
+        status: 'draft',
+      });
+      const savedLogId = (result as { data?: { id?: string } })?.data?.id;
+      if (savedLogId) setEditingLogId(savedLogId);
+    },
+    [internshipId, editingLogId, createLog, updateDraftLog]
   );
 
   const handleQuickSubmitDraft = useCallback(
@@ -298,10 +322,10 @@ export default function InternReportsPage(): ReactNode {
           successTitle: 'Draft submitted as EOD',
           successDescription: 'Your report is now marked as submitted.',
           errorTitle: 'Unable to submit EOD draft',
-        },
+        }
       );
     },
-    [internshipId, updateDraftLog, runEodToastAction],
+    [internshipId, updateDraftLog, runEodToastAction]
   );
 
   // ── Render ──
@@ -341,6 +365,7 @@ export default function InternReportsPage(): ReactNode {
       <div className="space-y-6">
         <PageHeader />
         <EODReportForm
+          onAutoSave={handleAutoSave}
           onSubmit={handleCreateOrSubmit}
           onSubmitError={(message) =>
             addToast({
@@ -349,12 +374,8 @@ export default function InternReportsPage(): ReactNode {
               variant: 'error',
             })
           }
-          isSubmitting={
-            createLog.isPending && createLog.variables?.status !== 'draft'
-          }
-          isSavingDraft={
-            createLog.isPending && createLog.variables?.status === 'draft'
-          }
+          isSubmitting={createLog.isPending && createLog.variables?.status !== 'draft'}
+          isSavingDraft={createLog.isPending && createLog.variables?.status === 'draft'}
           onCancel={() => setViewMode('list')}
         />
       </div>
@@ -368,6 +389,8 @@ export default function InternReportsPage(): ReactNode {
         <PageHeader />
         <EODReportForm
           editMode
+          savedStatus={editingLog.status === 'draft' ? 'draft' : 'submitted'}
+          onAutoSave={handleAutoSave}
           onSubmit={handleUpdateDraft}
           onSubmitError={(message) =>
             addToast({
@@ -377,13 +400,9 @@ export default function InternReportsPage(): ReactNode {
             })
           }
           isSubmitting={
-            updateDraftLog.isPending &&
-            updateDraftLog.variables?.status === 'submitted'
+            updateDraftLog.isPending && updateDraftLog.variables?.status === 'submitted'
           }
-          isSavingDraft={
-            updateDraftLog.isPending &&
-            updateDraftLog.variables?.status === 'draft'
-          }
+          isSavingDraft={updateDraftLog.isPending && updateDraftLog.variables?.status === 'draft'}
           defaultValues={{
             date: editingLog.log_date,
             hoursLogged: Number(editingLog.hours_worked),
@@ -392,9 +411,7 @@ export default function InternReportsPage(): ReactNode {
               : {}),
             ...(editingLog.blockers ? { blockers: editingLog.blockers } : {}),
             ...(editingLog.next_steps ? { nextSteps: editingLog.next_steps } : {}),
-            ...(editingLog.attachments
-              ? { existingAttachments: editingLog.attachments }
-              : {}),
+            ...(editingLog.attachments ? { existingAttachments: editingLog.attachments } : {}),
             ...(editingLog.tasks_completed !== '(draft)'
               ? { tasksCompleted: editingLog.tasks_completed }
               : {}),
@@ -476,9 +493,7 @@ export default function InternReportsPage(): ReactNode {
                     <Badge variant="secondary" className="text-xs">
                       Draft
                     </Badge>
-                    <span className="text-xs text-muted-foreground">
-                      {log.hours_worked} hrs
-                    </span>
+                    <span className="text-xs text-muted-foreground">{log.hours_worked} hrs</span>
                   </div>
                   <p className="text-sm text-muted-foreground truncate">
                     {log.project_entries?.[0]
@@ -522,10 +537,22 @@ export default function InternReportsPage(): ReactNode {
         </h2>
         {submitted.length > 0 ? (
           submitted.map((log) => (
-            <DailyReportCard
-              key={log.id}
-              report={logToReport(log, internshipId!)}
-            />
+            <div key={log.id} className="space-y-2">
+              <div className="flex justify-end">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setEditingLogId(log.id);
+                    setViewMode('edit');
+                  }}
+                >
+                  <FileEdit className="mr-1.5 h-3.5 w-3.5" />
+                  Edit this day
+                </Button>
+              </div>
+              <DailyReportCard report={logToReport(log, internshipId!)} />
+            </div>
           ))
         ) : (
           <Card>
@@ -549,27 +576,18 @@ function PageHeader(): ReactNode {
   return (
     <div className="flex items-center gap-3">
       <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-50 dark:bg-zinc-900">
-        <FileText
-          className="h-5 w-5 text-slate-700 dark:text-zinc-400"
-          strokeWidth={1.5}
-        />
+        <FileText className="h-5 w-5 text-slate-700 dark:text-zinc-400" strokeWidth={1.5} />
       </div>
       <div>
         <PageEyebrow />
         <div className="flex items-center gap-1.5">
-          <PageTitle eyebrow={false}>
-            My Reports
-          </PageTitle>
+          <PageTitle eyebrow={false}>My Reports</PageTitle>
           <SectionTooltip content="Submit end-of-day reports to track your internship progress. Save as draft to finish later." />
         </div>
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
           Your end-of-day reports &mdash; drafts &amp; submissions
         </p>
-        <HelpLink
-          href="/help/reports"
-          label="Reports FAQ"
-          LinkComponent={Link}
-        />
+        <HelpLink href="/help/reports" label="Reports FAQ" LinkComponent={Link} />
       </div>
     </div>
   );

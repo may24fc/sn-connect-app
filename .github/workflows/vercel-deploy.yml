@@ -2,14 +2,14 @@ name: Vercel Deployment
 
 on:
   push:
-    branches: [master, dev]
+    branches: [main, dev]
     paths:
       - 'apps/web/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/vercel-deploy.yml'
   pull_request:
-    branches: [master]
+    branches: [main]
     paths:
       - 'apps/web/**'
       - 'packages/**'
@@ -69,19 +69,19 @@ jobs:
         run: pnpm add -g vercel@latest
 
       - name: Pull Vercel environment information (Preview)
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/master')
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
         run: |
           vercel pull --yes --environment=preview --token=${{ secrets.VERCEL_TOKEN }}
         working-directory: ./apps/web
 
       - name: Pull Vercel environment information (Production)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
         working-directory: ./apps/web
 
       - name: Build project artifacts (Preview)
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/master')
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
         run: |
           vercel build --token=${{ secrets.VERCEL_TOKEN }}
         working-directory: ./apps/web
@@ -90,7 +90,7 @@ jobs:
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
       - name: Build project artifacts (Production)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
         working-directory: ./apps/web
@@ -99,7 +99,7 @@ jobs:
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
       - name: Deploy to Vercel (Preview)
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/master')
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
         id: deploy-preview
         run: |
           DEPLOYMENT_URL=$(vercel deploy --prebuilt --token=${{ secrets.VERCEL_TOKEN }})
@@ -111,7 +111,7 @@ jobs:
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
       - name: Deploy to Vercel (Production)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: deploy-production
         run: |
           DEPLOYMENT_URL=$(vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }})
@@ -178,7 +178,7 @@ jobs:
             }
 
       - name: Create deployment status comment (Production)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.deploy-production.outputs.url != ''
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deploy-production.outputs.url != ''
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -222,7 +222,7 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const isProduction = context.eventName === 'push' && context.ref === 'refs/heads/master';
+            const isProduction = context.eventName === 'push' && context.ref === 'refs/heads/main';
             const deploymentUrl = isProduction
               ? '${{ steps.deploy-production.outputs.url }}'
               : '${{ steps.deploy-preview.outputs.url }}';
