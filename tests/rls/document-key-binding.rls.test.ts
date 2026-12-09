@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { serviceClient, signInAs } from './local-supabase';
 
 /**
@@ -57,6 +58,8 @@ let userA = '';
 let userB = '';
 let employeeA = '';
 let employeeB = '';
+let clientB: SupabaseClient;
+let clientAdmin: SupabaseClient;
 const planted: Array<{ bucket: string; key: string }> = [];
 const documentIds: Array<string> = [];
 const invoiceIds: Array<string> = [];
@@ -172,6 +175,8 @@ beforeAll(async () => {
   userA = a.userId;
   userB = b.userId;
   state.client = b.client;
+  clientB = b.client;
+  clientAdmin = (await signInAs('admin')).client;
   employeeA = await employeeIdFor(userA);
   employeeB = await employeeIdFor(userB);
 });
@@ -232,6 +237,40 @@ describe('invoice document preview', () => {
     );
     expect(preview.status).toBe(200);
     expect(await urlServesObject(preview.json.url)).toBe(true);
+  });
+});
+
+describe('invoice created by an admin', () => {
+  async function createAsAdmin(employeeId: string, documentId: string) {
+    state.client = clientAdmin;
+    try {
+      const res = await call(invoices.POST as Handler, {
+        method: 'POST',
+        body: { ...invoiceBody(documentId), employeeId },
+      });
+      const id = (res.json.data as { id?: string } | undefined)?.id ?? null;
+      if (id) invoiceIds.push(id);
+      return { status: res.status, id };
+    } finally {
+      state.client = clientB;
+    }
+  }
+
+  it('refuses another employee’s document for the employee it is created for (400)', async () => {
+    const key = `${employeeA}/other/${randomUUID()}-doc.pdf`;
+    await plant('employee-documents', key, 'application/pdf');
+    const otherDocument = await insertDocument(employeeA, userA, key);
+    const created = await createAsAdmin(employeeB, otherDocument);
+    expect(created.status).toBe(400);
+    expect(created.id).toBeNull();
+  });
+
+  it('accepts that employee’s own document (201)', async () => {
+    const key = `${employeeB}/other/${randomUUID()}-doc.pdf`;
+    await plant('employee-documents', key, 'application/pdf');
+    const ownDocument = await insertDocument(employeeB, userB, key);
+    const created = await createAsAdmin(employeeB, ownDocument);
+    expect(created.status).toBe(201);
   });
 });
 
@@ -343,6 +382,27 @@ describe('marketing content image preview', () => {
     const foreign = await preview(`${userA}/${name}`);
     if (foreign.status !== 403) wrong.push(`other user's path answered ${foreign.status}`);
     expect(wrong).toEqual([]);
+  });
+
+  it('refuses an uppercase id path and an uppercase extension with 400', async () => {
+    const lower = `${userB}/${randomUUID()}.png`;
+    await plant('marketing-content-images', lower, 'image/png');
+    const upperId = await preview(lower.toUpperCase());
+    const upperExtension = await preview(`${userB}/${randomUUID()}.JPEG`);
+    expect([upperId.status, upperExtension.status]).toEqual([400, 400]);
+  });
+
+  it('lets an admin open another user’s correctly shaped image (200, served)', async () => {
+    const path = `${userA}/${randomUUID()}.png`;
+    await plant('marketing-content-images', path, 'image/png');
+    state.client = clientAdmin;
+    try {
+      const res = await preview(path);
+      expect(res.status).toBe(200);
+      expect(await urlServesObject((res.json.data as { signedUrl?: string }).signedUrl)).toBe(true);
+    } finally {
+      state.client = clientB;
+    }
   });
 
   it('signs and serves the caller’s own image', async () => {
