@@ -844,3 +844,54 @@ Deferred, still in the tracker: the lightweight client-existence endpoint (scree
 - **Counting** (Nit 8): `skippedBlankRows` counts rows that have other data but no name, phone or email. Fully blank CSV lines are dropped by `parseCsv` and are not counted. Document this in the helper.
 - **Documentation** (Nit 9): the API README notes that `bulkImports` is shared, so one spreadsheet import uses two tokens (parse and commit). A 403 or 429 before the staged file is read leaves the staged object to PR4's sweeper.
 - **Dependencies:** no new dependency. `exceljs` 4.4.0 is maintenance-only. `jszip` 3.10.1 has the CVE-2022-48285 fix, and that path-traversal bug doesn't apply anyway because nothing is written to disk. The reviewer knows of no `saxes` CVE. `unzipper` is not used by `load`. This came from reading the installed code; there was no network check.
+
+### 13.7 Round-1 review changes (2026-12-09; these replace §13.2 and §13.6 where they differ)
+
+**What the reviewers found.** Security and code review both found the same 4 Blockers. In each one, the preflight read the file differently from `exceljs` `load`:
+- it read only double-quoted attributes, while `exceljs` also reads single-quoted ones;
+- it classified parts by raw filename, while JSZip honours Unicode path extra fields;
+- `exceljs` expands defined names cell by cell, and rebuilds repeated sheet declarations;
+- the route resolved several staged files before checking the count.
+
+Research on `exceljs` 4.4.0 showed that its streaming reader has the same problem. It unzips by local headers through `unzipper`, spools sheets to temp files with no cleanup guarantee, and emits sheets in zip order.
+
+**Decision: one parser.** For XLSX, **no third-party parser sees the upload**. Our zip walk is the only zip reader. A small strict SpreadsheetML reader in `uhp-import-sheet.server.ts` reads only the parts it needs. `exceljs` is no longer used by this path, and no dependency is added. The structure caps from §13.6 (col, mergeCell, dataValidation) are removed, because nothing expands those elements any more.
+
+**General rules the fix must satisfy:**
+1. **One reading of the bytes.**
+   - The parts are chosen by their exact byte names from our zip walk.
+   - Reject duplicate names, names that collide after normalization, Unicode path or comment extra fields (0x7075, 0x6375), and data-descriptor entries (flag bit 3).
+   - Local entries must tile the file from offset 0 up to the central directory, in central-directory order.
+   - The first worksheet is found through `xl/workbook.xml` (the first `<sheet>`'s `r:id`) and `xl/_rels/workbook.xml.rels` (that id's `Target`, resolved against `xl/`). `sharedStrings` and `styles` are found through the same rels by type, falling back to `xl/sharedStrings.xml` and `xl/styles.xml`.
+   - A missing target, `..`, an absolute path or an ambiguous match is rejected as unreadable.
+2. **Strict XML tokenizer:**
+   - It handles both quote styles, the 5 predefined entities and numeric character references (valid code points only).
+   - It handles CDATA, and skips comments and processing instructions.
+   - It matches elements by local name, so prefixes such as `x:row` work.
+   - It rejects DOCTYPE and ENTITY declarations and malformed markup.
+3. **Allocation is bounded by construction, not by caps that predict a library:**
+   - The sheet is read in one pass. The header is the first non-blank row, and the read stops when the 51st non-blank data row is found.
+   - Only cells in mapped columns are kept.
+   - Shared strings are materialized only for the indexes those rows reference, in a second pass over `sharedStrings`.
+   - Styles keep only `numFmts` and the `cellXfs` `numFmtId` list.
+   - The zip entry count and the 10 MB inflated budget stay.
+4. **Cell values:**
+   - `t="s"` is a shared string. `t="inlineStr"` is the `<is>` text, with rich-text runs joined.
+   - `t="str"` and other formula cells use the cached `<v>` only; `<f>` is ignored.
+   - `t="b"` and `t="e"` are blank.
+   - Numbers use the **literal `<v>` text** when it is a plain integer, so they are never rounded, and zero-padded when the cell's `numFmt` code matches `^0+$`. Any other number uses `String(Number(v))`.
+   - The §13.6 cleaning rules (control and bidi characters) apply to every value.
+5. **One request, one file, checked before any Storage read.** The raw multipart must hold exactly one entry, under the field `file`. Anything else is a 400 before `resolveStagedFormData` runs.
+6. **CSV is bounded as it is read.** Parse incrementally and stop as soon as the 51st non-blank data row is found. Never build the full row matrix, and never make a cleaned copy of the whole file.
+7. **The UI states only confirmed facts.** No heading or count claims a save the server hasn't confirmed. After an uncertain attempt, wording says contacts "may have been saved". The tracker refresh still happens.
+8. **Only accepted input locks the source tabs.** Rejected files don't lock them.
+
+**Tests:**
+- The structure-cap tests become "this file parses quickly and correctly": huge merges, validations, cols and defined names are present but ignored.
+- New tests cover single-quoted attributes, entities, prefixed elements, a Unicode path extra field, a duplicate name, a data descriptor, a sheet path chosen through the rels (not the first worksheet file in zip order), and a shared-strings index past 51 rows that is never materialized.
+- The EOCD test asserts a successful parse.
+- The focus test waits for the opener to detach before closing.
+- A second staged field is a 400 with no Storage read.
+- A CSV of millions of tiny rows stops early.
+
+**Docs:** the API README states that staged files left after a 403 or 429 stay until PR4's sweeper ships.
