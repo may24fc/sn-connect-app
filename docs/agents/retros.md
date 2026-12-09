@@ -2,6 +2,22 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: storage key binding follow-up (#52, #54, #56, with the parent's #53), lead retro
+
+- **Phase times:** about 116 min from kickoff (11:09Z) to the last merge (13:05Z). Reproduction of all findings 20 (estimate). #52: implement 6, review round 1 about 6, fix loop 13, round 2 about 6, PR and CI 14; merged 11:57Z. #54: implement about 15 (estimate), round 1 about 10, Should-fix loop and a rebase onto the #52 squash about 15 (estimate), round 2 about 6, CI 17; merged 12:45Z. #56: implement about 17 (estimate), round 1 about 9, fix loop about 10, red/green trigger proof and fresh local reset 5, round 2 about 8, CI 11; merged 13:05Z. PRs B and C overlapped A's release, and only one implementer ran at a time.
+- **Team:** Opus `implementer` for all three PRs. Each needed one round-1 fix loop and none escalated; that was the right pick for migrations, triggers and admin-client paths. One Sonnet verifier carried every test lane. **Codex was out of credits for the whole run**, so all 12 reviews (2 rounds × 2 reviewers × 3 PRs) ran on Opus in Plan mode as the fallback, each on a clean pinned worktree. The Claude 5-hour window was at 85–89% at kickoff.
+- **Research: 0 to Codex, 2 to the Sonnet Plan-mode fallback** (per-table write policies, three tables each). Both verdicts matched the runtime results. The implementer of the third PR found one more open storage policy, which the parent shipped as hotfix #53.
+- **Necessary:** every round-1 security finding was real: a same-record duplicate row could still remove a shared file, and a trigger matched by position instead of the whole key. Each was proven red against the old code or policy before it went green.
+- **Avoidable:**
+  - **Tests that passed without reaching the guard, about 13 min over two fix loops.** Refusal cases ended early when an earlier check refused, or asserted only "some error".
+  - **Reports not reaching the parent, about 30 min of delay.** The lead's reproduction reports went to its own session output, not to the parent, until the parent asked.
+  - **CRLF churn, about 8 min.** `core.autocrlf=true` in the worktrees made precheck flip between pass and fail, and one CRLF-only CHANGELOG commit had to be amended before push.
+  - **A force-push to an open PR branch** (#54) after a rebase, against the repo rule. The parent checked the content difference by hand before merging.
+  - **A shared local DB reset ran on an earlier clearance.** A later hold from the parent arrived after it finished, and PR3's local data was wiped.
+  - **A migration number clash** with the parent's hotfix (both `000006`), fixed by renumbering and a local `migration repair`, about 3 min.
+- **Changes (made in this PR):** a kickoff working rule for lead coordination (report to the parent by message, update open PR branches only by merging `origin/main`, re-confirm a shared local DB clearance right before a reset), and a verifier rule that every refusal case reaches its guard and asserts which guard refused.
+- **Proposed to the parent:** set `core.autocrlf=false` in `scripts/worktree/setup-env.mjs` for new worktrees.
+
 ## 2026-12-09: silent audit writes and the www applications rate limit (#47), lead retro
 
 - **Phase times:** about 36 min from kickoff to green CI (head `88614e81`); merged as `115e8d78`. Setup and research 8, plan 2, implement ∥ verify 6, review round 1 about 5 (estimate), fix loop 1 8, review round 2 about 2 (estimate), fix loop 2 3, waiting on the user for the narrow round under 2 (estimate), round 3 and releaser and CI 5 (min). No phase took over 10 min.

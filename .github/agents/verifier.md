@@ -38,6 +38,7 @@ Prove that the change works, and label what each check actually proves. Runs alo
 7. If a failure is an application bug, report it with the failing step and evidence. Do not patch application code.
 8. **Commit before review.** Before any review handoff, commit your own specs, tests, and tracker entries as a local commit (or, if the parent asked, hand the file list to the parent to commit). Report the SHA or the file list. Reviewers refuse a snapshot with uncommitted files.
 9. **Every claim in your report maps to an assertion in the committed diff.** Before reporting, re-read `git show <your SHA>` and match each claimed check to its `expect` line. A column you select but don't assert doesn't count. (#45: a claimed `performed_by` null assertion was only added to the `select`. Security review caught it, which cost one fix loop.)
+10. **Every refusal case reaches the guard it tests.** No conditional skips (`if (id)`, early `return`, `continue`): a case runs its assertion or fails. A refusal asserts the status code, or the error code and message of the guard that refused, so an earlier check can't make it pass. A policy or trigger case writes through the user's own session, and each guard also gets an allowed case. (Storage key binding: two fix loops, about 13 min, for tests that passed without reaching their guard.)
 
 ## Output
 
