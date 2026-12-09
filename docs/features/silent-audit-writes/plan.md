@@ -51,15 +51,19 @@ There is no `changes` column and no `created_at` column. Service-role writes byp
 | W4 | `apps/web`: `lib/inngest/functions/process-drive-doc.ts:214`, `api/users/assign-intern/route.ts:189,255`, `api/users/assign-employee/route.ts:162`, `api/ai/sources/upload/route.ts:250`, `api/onboarding/profile/step/route.ts:193`, `api/internships/[id]/actions/route.ts:153,270` | valid shape, `{ error }` ignored | `{ error }` checked and logged without PII; response unchanged |
 | E5 | probation-check:374, milestone-announcements:269, intern-* | names and emails in metadata | removed (decision 6) |
 
-Follow-up (pre-existing, not a silent write): `api/onboarding/profile/step/route.ts:193` stores `payment_bank_name` in audit `new_values`/`metadata`. That's bank data, but this PR doesn't change it.
+Follow-ups (pre-existing, not silent writes): non-audit logs that emit raw error messages or filenames (`apps/www/src/app/api/applications/route.ts` upload and insert error logs, `transcribe-recording/index.ts:173,282`, `generate-embeddings/index.ts:529`); document titles and filenames in knowledge-source audit metadata. Also: `api/onboarding/profile/step/route.ts:193` stores `payment_bank_name` in audit `new_values`/`metadata`. That's bank data, but this PR doesn't change it.
 
 Out of scope: `transcribe-recording/index.ts:115` `max_tokens_to_sample` (CLAUDE.md Known Risk). It sits on the Anthropic request, not near the audit lines (203/221), so it stays a follow-up.
+
+## Accepted risks (security review r1)
+
+- **Email-bucket quota abuse:** a third party who knows an applicant's email can use up that email's hourly bucket, and the generic 429 shows the bucket is full. Accepted. The original design already had a per-email limit, the inquiry limiter has the same property, the 429 text is identical for the IP and email limits, and the window is short (an hour). Verifying email ownership before submission is out of scope.
 
 ## Acceptance criteria
 
 1. Every site above writes a row that the local `audit_logs` accepts. Evidence: each payload inserted with the service role on the local stack inside a rolled-back transaction.
-2. No audit-write path discards `{ error }`, and none logs `error.message` or PII.
-3. www applications: the 4th submission from one email within the hour returns 429 with `Retry-After`. The 11th from one IP also returns 429. An RPC error returns 503 and inserts nothing.
+2. No changed audit-write path discards `{ error }` or lets a thrown or rejected write escape: both forms are caught at the write and never change the caller's result. None logs `error.message` or PII. No write that starts succeeding persists model free text derived from a résumé (counts only).
+3. www applications: a burst of 4 submissions from one email returns 429 with `Retry-After` on the 4th; a burst of 11 from one IP returns 429 on the 11th. An RPC error, an invalid RPC response or an admin-client initialisation failure returns 503 and inserts nothing. The limiter is the shared token bucket: it refills continuously (3 or 10 tokens per hour), so it is not a strict rolling-hour count. That's accepted (security review r1), because it's the repo's standard limiter semantics.
 4. No migration. `pnpm precheck` passes, and so do the focused typechecks and tests.
 
 ## Tests (verifier)
