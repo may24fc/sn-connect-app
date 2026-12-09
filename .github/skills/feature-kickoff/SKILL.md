@@ -43,6 +43,8 @@ Roles live in `.github/agents/` (team, sizes, and Paseo profile settings: [`.git
 - **Review snapshot:** before every review handoff, the parent integrates and commits **all** lane deliverables (implementer code, verifier specs and tests, tracker entries); each lane commits its own files first, or hands them to the parent. That integrated commit is the candidate SHA. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate SHA, plus the round-1 base and SHA in round 2. Reviewers stop if `git status --porcelain` is not empty. They review `git diff <base>...<sha>`.
 - There is one implementer at a time. Pick `implementer` (Opus) or `implementer-2` (Sonnet, high thinking) by difficulty, per [Choosing the implementer](../../agents/README.md#choosing-the-implementer): Opus for migrations, RLS, auth, admin-client access, new mutation or cache designs, concurrency, or open design questions; Sonnet for clearly specified work that copies an existing pattern. If `implementer-2` reports `Escalate to implementer`, restart the lane on Opus with its report and commit. Parallelism comes from the verifier, planner, and reviewer lanes running alongside it.
 
+**Split by risk class** (user decision 2026-12-09): one PR per risk class (UI, untrusted parser, migrations/RLS/storage policies, auth/service role, scheduled jobs) when splitting saves time or review overhead. Rules in [README "Split PRs by risk class"](../../agents/README.md#split-prs-by-risk-class).
+
 Team size by change type:
 
 - **Small:** implementer + code-reviewer.

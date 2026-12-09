@@ -45,6 +45,18 @@ planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if r
 
 Add `security-reviewer` to any of these when its triggers apply. See `.github/skills/feature-kickoff/SKILL.md` for the kickoff steps.
 
+## Split PRs by risk class
+
+User decision 2026-12-09 (PR3 retro, `docs/features/uhp-outreach-import/retro-pr3.md`): one PR carries one risk class when splitting saves time or review overhead. Risk classes:
+
+- UI and UX changes on existing APIs;
+- a new parser or handling of an untrusted file format;
+- migrations, RLS or storage policies;
+- auth, middleware or service-role access;
+- scheduled or batch jobs.
+
+Split when a PR would mix a risky class with low-risk work, because review loops on the risky part then hold back the rest (PR3: every review loop came from the XLSX parser while the CSV and UI work waited about 3 hours). Keep it as one PR when the parts can't ship apart (the UI needs the new API) or the change is small enough that a split only adds CI and release runs (about 5 to 10 minutes each). The planner names the split in `plan.md`; with no planner, the parent decides. Ship the low-risk PR first when it doesn't depend on the risky one.
+
 ## Choosing the implementer
 
 User decision 2026-12-09: pick the implementer by difficulty. The planner recommends one in `plan.md`; with no planner, the parent decides.
