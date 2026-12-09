@@ -6,6 +6,7 @@ import {
   normalizeUhpLink,
   uhpLinkLabel,
 } from '@/lib/uhp';
+import { UHP_IMPORT_DEFAULT_SOURCE } from '@/lib/uhp-import';
 import { describe, expect, it } from 'vitest';
 
 describe('mergeUhpSourceOptions', () => {
@@ -19,6 +20,13 @@ describe('mergeUhpSourceOptions', () => {
         'Telegram group',
       ])
     ).toEqual([...UHP_CLIENT_SOURCE_DEFAULTS, 'Coffee meetup', 'Telegram group']);
+  });
+
+  it('offers the import default source before the first import, without duplicating it', () => {
+    expect(UHP_CLIENT_SOURCE_DEFAULTS).toContain(UHP_IMPORT_DEFAULT_SOURCE);
+    expect(mergeUhpSourceOptions([])).toContain('24FC');
+    // A stored "24fc" folds into the default spelling instead of adding a second option.
+    expect(mergeUhpSourceOptions(['24fc', '24FC'])).toEqual([...UHP_CLIENT_SOURCE_DEFAULTS]);
   });
 });
 

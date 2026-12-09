@@ -1,0 +1,106 @@
+'use client';
+
+import type { UhpImportCommitCounts } from '@/lib/uhp-import-client';
+import { Button } from '@hr-portal/ui';
+import { CheckCircle2, Loader2, Undo2 } from 'lucide-react';
+
+export type UhpImportUndoState =
+  | { status: 'idle' }
+  | { status: 'pending' }
+  | { status: 'done'; message: string }
+  | { status: 'error'; message: string };
+
+/**
+ * Counts for this dialog session's batch, plus Undo. The toast primitive has no action
+ * slot, so Undo lives here (plan §12.4).
+ */
+export function UhpImportResultPanel({
+  counts,
+  uploading,
+  undo,
+  canUndo,
+  onUndo,
+}: {
+  counts: UhpImportCommitCounts;
+  uploading: boolean;
+  undo: UhpImportUndoState;
+  canUndo: boolean;
+  onUndo: () => void;
+}) {
+  const items: Array<[string, number]> = [
+    ['Created', counts.created],
+    ['Updated', counts.updated],
+    ['Skipped', counts.skipped],
+    ['Conflicts', counts.conflicts],
+  ];
+  if (counts.unchanged) items.splice(2, 0, ['Already up to date', counts.unchanged]);
+  if (counts.alreadyImported) items.push(['Saved earlier', counts.alreadyImported]);
+
+  return (
+    <section
+      data-testid="uhp-import-result"
+      className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 dark:border-emerald-900 dark:bg-emerald-950/30"
+      aria-labelledby="uhp-import-result-title"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="uhp-import-result-title" className="flex items-center gap-2 text-sm font-medium">
+          <CheckCircle2
+            className="h-4 w-4 text-emerald-700 dark:text-emerald-400"
+            aria-hidden="true"
+          />
+          Import saved
+        </h3>
+        {canUndo && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="uhp-import-undo"
+            disabled={undo.status === 'pending' || uploading}
+            onClick={onUndo}
+          >
+            {undo.status === 'pending' ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Undo2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Undo import
+          </Button>
+        )}
+      </div>
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" aria-live="polite">
+        {items.map(([label, value]) => (
+          <div key={label} className="rounded-md bg-card px-3 py-2">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="text-lg font-semibold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="space-y-1 text-sm" aria-live="polite">
+        {uploading && (
+          <p className="flex items-center gap-1.5 text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            Attaching screenshots…
+          </p>
+        )}
+        {canUndo && undo.status === 'idle' && (
+          <p className="text-xs text-muted-foreground">
+            Undo is available for 24 hours. It removes the clients this import created, unless
+            someone has already worked on them. It does not reverse filled-in phone or email
+            details.
+          </p>
+        )}
+        {(undo.status === 'done' || undo.status === 'error') && (
+          <p
+            className={
+              undo.status === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-foreground'
+            }
+            role={undo.status === 'error' ? 'alert' : undefined}
+          >
+            {undo.message}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}

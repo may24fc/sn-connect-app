@@ -1,0 +1,79 @@
+'use client';
+
+import { Button, DialogFooter } from '@hr-portal/ui';
+import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
+
+export function UhpImportAlert({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <p role="alert" className="flex items-center gap-1.5 text-sm text-rose-700 dark:text-rose-400">
+      <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+      {message}
+    </p>
+  );
+}
+
+export function UhpImportFooter({
+  rowCount,
+  toImport,
+  checking,
+  committing,
+  recheckDisabled,
+  confirmDisabled,
+  closeDisabled,
+  hasUnconfirmed,
+  onRecheck,
+  onClose,
+  onConfirm,
+}: {
+  rowCount: number;
+  toImport: number;
+  checking: boolean;
+  committing: boolean;
+  recheckDisabled: boolean;
+  confirmDisabled: boolean;
+  closeDisabled: boolean;
+  hasUnconfirmed: boolean;
+  onRecheck: () => void;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const confirmLabel = toImport
+    ? `Import ${toImport} contact${toImport === 1 ? '' : 's'}`
+    : 'Confirm skips';
+  return (
+    <DialogFooter className="gap-2 sm:items-center sm:space-x-0">
+      {rowCount > 0 && (
+        <p className="text-xs text-muted-foreground sm:mr-auto" aria-live="polite">
+          {toImport} to save, {rowCount - toImport} to skip
+        </p>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        data-testid="uhp-import-recheck"
+        disabled={recheckDisabled}
+        onClick={onRecheck}
+      >
+        {checking ? (
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+        ) : (
+          <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+        )}
+        Re-check
+      </Button>
+      <Button type="button" variant="outline" disabled={closeDisabled} onClick={onClose}>
+        {hasUnconfirmed ? 'Cancel' : 'Close'}
+      </Button>
+      <Button
+        type="button"
+        data-testid="uhp-import-confirm"
+        disabled={confirmDisabled}
+        onClick={onConfirm}
+      >
+        {committing && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
+        {confirmLabel}
+      </Button>
+    </DialogFooter>
+  );
+}

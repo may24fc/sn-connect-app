@@ -50,7 +50,17 @@ import {
   useToast,
 } from '@hr-portal/ui';
 import { format } from 'date-fns';
-import { AlertTriangle, ExternalLink, ImageUp, Loader2, Plus, RefreshCw, Send } from 'lucide-react';
+import {
+  AlertTriangle,
+  ExternalLink,
+  ImageUp,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Send,
+  Upload,
+} from 'lucide-react';
+import dynamic from 'next/dynamic';
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -63,6 +73,52 @@ import { UhpAccessManagerButton } from './UhpAccessManagerDialog';
 import { UhpClientDetailDialog } from './UhpClientDetailDialog';
 import { UhpSourceSelect } from './UhpSourceSelect';
 import { UhpWorkspaceHeader } from './UhpWorkspaceHeader';
+
+const loadImportDialog = () => import('./UhpContactImportDialog');
+// Loaded on demand so the import UI does not grow the tracker's first-load bundle.
+const UhpContactImportDialog = dynamic(
+  () => loadImportDialog().then((module) => module.UhpContactImportDialog),
+  { ssr: false }
+);
+/** Starts fetching the dialog's chunk on hover or focus, before the click. */
+function preloadImportDialog() {
+  void loadImportDialog();
+}
+
+/** The Import contacts button and its dialog; the dialog mounts only while open. */
+function UhpImportContactsButton({
+  sourceOptions,
+  onImported,
+  onOpenClient,
+}: {
+  sourceOptions: ReadonlyArray<string>;
+  onImported: () => void;
+  onOpenClient: (clientId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        variant="outline"
+        data-testid="uhp-import-open"
+        onPointerEnter={preloadImportDialog}
+        onFocus={preloadImportDialog}
+        onClick={() => setOpen(true)}
+      >
+        <Upload className="mr-2 h-4 w-4" /> Import contacts
+      </Button>
+      {open && (
+        <UhpContactImportDialog
+          open
+          onOpenChange={setOpen}
+          sourceOptions={sourceOptions}
+          onImported={onImported}
+          onOpenClient={onOpenClient}
+        />
+      )}
+    </>
+  );
+}
 
 type Client = {
   id: string;
@@ -607,9 +663,16 @@ export function UhpClientTrackerPage({
               {sendingTelegram ? 'Sending report...' : 'Send Telegram report'}
             </Button>
             {canWrite && (
-              <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
-                <Plus className="mr-2 h-4 w-4" /> Add client
-              </Button>
+              <>
+                <UhpImportContactsButton
+                  sourceOptions={sourceOptions}
+                  onImported={() => void Promise.all([loadClients(), refreshMetrics()])}
+                  onOpenClient={setSelectedClientId}
+                />
+                <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
+                  <Plus className="mr-2 h-4 w-4" /> Add client
+                </Button>
+              </>
             )}
           </div>
         }
