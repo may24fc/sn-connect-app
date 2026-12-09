@@ -104,6 +104,8 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - **Verified on `bdba1f90`:** ui-mocked spec 27 passed, real-stack 4 passed, `e2e:hygiene` passed. At 390px the dialog frame's `scrollTop` stays 0, the title is visible, there is no gap under the footer, and the result heading is in view with focus. Specs committed in `f78771a7` and `5bb4ecb7`.
   - Test layering: the real-stack spec has no stubs, because `pnpm e2e:hygiene` bans them, so the screenshot extractor stub lives in the ui-mocked spec. Users the specs create get a random password each run, so no credential literal is committed.
 
+- [ ] PR4: daily cron that deletes **only UHP's** abandoned `upload-staging` objects older than 24 hours. New UHP screenshot uploads are staged under a `<user id>/uhp/` marker; other features' staged files are never touched. No migration. Started 2026-12-09 on branch `feat/uhp-staging-sweep-pr4` from `origin/main` `96a78788`; approved by the user 2026-12-09; contract in plan.md §14
+
 ### Deferred
 - [ ] PR2 follow-ups, from code review and the verifier (non-blocking): resume condition, the user prioritises them.
   - After a lost commit response, a retry that returns only `unchanged` should refresh the tracker and use a heading that admits it can't be sure.
@@ -116,7 +118,6 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 - [ ] `volume-points` write routes also lack `canWriteUhp`. This predates PR0, isn't client data, and middleware blocks real workspace sessions; found by the PR0 security review. Resume condition: user approves extending the read-only block
 - [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
 - [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
-- [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
 - [ ] Later: background extraction and staging table, indexed `phone_key`, batched attachment endpoint - not needed at 20-50 contacts a day (plan.md §7); resume condition: batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429
 
 ### Skipped
