@@ -20,7 +20,10 @@ function imageOwnerId(path: string): string {
 
 async function getAuthenticatedUser(): Promise<{ id: string } | null> {
   const supabase = await createSupabaseServerClient();
-  const { data: { user }, error } = await supabase.auth.getUser();
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
   if (error || !user) return null;
   return (await getActiveUserRole(user.id)) ? user : null;
 }
@@ -28,7 +31,10 @@ async function getAuthenticatedUser(): Promise<{ id: string } | null> {
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     const supabase = await createSupabaseServerClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const role = await getActiveUserRole(user.id);
@@ -46,10 +52,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     }
 
     const { data, error } = await createSupabaseAdminClient()
-      .storage
-      .from(BUCKET)
+      .storage.from(BUCKET)
       .createSignedUrl(path, 60 * 60);
-    if (error || !data) return NextResponse.json({ error: 'Failed to load image preview' }, { status: 500 });
+    if (error || !data)
+      return NextResponse.json({ error: 'Failed to load image preview' }, { status: 500 });
 
     return NextResponse.json({ data: { signedUrl: data.signedUrl } });
   } catch (error) {
@@ -64,9 +70,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const file = (await resolveStagedFormData(await request.formData())).get('file');
-    if (!(file instanceof File)) return NextResponse.json({ error: 'An image file is required' }, { status: 400 });
+    if (!(file instanceof File))
+      return NextResponse.json({ error: 'An image file is required' }, { status: 400 });
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
-      return NextResponse.json({ error: 'Only JPEG, PNG, and WebP images are supported' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Only JPEG, PNG, and WebP images are supported' },
+        { status: 400 }
+      );
     }
     if (file.size > MAX_FILE_SIZE) {
       return NextResponse.json({ error: 'Image must be 5MB or smaller' }, { status: 400 });

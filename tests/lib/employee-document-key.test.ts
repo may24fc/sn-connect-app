@@ -59,7 +59,9 @@ function adminReturning(result: { data: Row | null; error: { message: string } |
     is: () => query,
     maybeSingle: async () => result,
   };
-  return { from: vi.fn(() => query) } as unknown as Parameters<typeof resolveOwnedEmployeeDocument>[0];
+  return { from: vi.fn(() => query) } as unknown as Parameters<
+    typeof resolveOwnedEmployeeDocument
+  >[0];
 }
 
 function row(overrides: Partial<Row> = {}): Row {

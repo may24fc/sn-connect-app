@@ -4,7 +4,12 @@ import type { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
 import { extractText, getDocumentProxy } from 'unpdf';
 
-const OCR_SUPPORTED_MIME_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+const OCR_SUPPORTED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
 
 type InvoiceDocumentExtractionRaw = {
   invoiceNumber: string | null;

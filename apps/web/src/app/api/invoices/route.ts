@@ -332,7 +332,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'Failed to load invoice document' }, { status: 500 });
         }
         return NextResponse.json(
-          { error: 'Invoice document must be one of the employee\'s own documents' },
+          { error: "Invoice document must be one of the employee's own documents" },
           { status: 400 }
         );
       }

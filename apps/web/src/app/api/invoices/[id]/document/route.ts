@@ -17,10 +17,7 @@ export const runtime = 'nodejs';
  *   - admin / super_admin: may view any invoice's document.
  *   - employee: may only view documents attached to their own invoices.
  */
-export async function GET(
-  _request: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const parsedParams = paramsSchema.safeParse(await params);
     if (!parsedParams.success) {
