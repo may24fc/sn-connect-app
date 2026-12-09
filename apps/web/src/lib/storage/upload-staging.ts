@@ -15,6 +15,16 @@ export const UPLOAD_STAGING_MAX_FILE_SIZE = 50 * 1024 * 1024;
 export const UPLOAD_STAGING_MAX_FILES = 50;
 
 /**
+ * Optional feature scopes for staged uploads. A scoped upload is staged at
+ * `<user id>/<scope>/<uuid>-<name>`, so a scheduled job can find and sweep
+ * only that feature's abandoned objects. Unscoped uploads stay at
+ * `<user id>/<uuid>-<name>` and are never swept.
+ */
+export const UPLOAD_STAGING_SCOPES = ['uhp'] as const;
+
+export type UploadStagingScope = (typeof UPLOAD_STAGING_SCOPES)[number];
+
+/**
  * A staged file replaces `formData.append(field, file)` with
  * `formData.append(STAGED_FIELD_PREFIX + field, JSON.stringify(ref))`, keeping
  * its position so routes that pair files with other fields by index still work.
