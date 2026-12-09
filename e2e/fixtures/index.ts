@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { type Page, type Response, test as base, expect } from '@playwright/test';
 
@@ -14,6 +16,10 @@ import { type Page, type Response, test as base, expect } from '@playwright/test
  *   `/api/` also fails because it means the session is broken. Opt out per spec with
  *   `test.use({ allowedConsoleErrors: [...], allowedResponses: [...] })`.
  * - `expectNoA11yViolations(page)` fails on serious or critical axe violations.
+ * - `test.use({ fixedNow: '<ISO timestamp>' })` freezes the browser clock for specs that
+ *   click calendar days, so they do not rot as the real month moves on.
+ * - Specs listed in `e2e/spec-map.json` `realAuthSpecs` fail fast with the right command
+ *   when run against the mock-auth server, instead of timing out on a server-side 404.
  */
 
 export type E2ERole = 'employee' | 'associate' | 'admin' | 'super_admin';
@@ -35,6 +41,7 @@ interface Fixtures {
   /** `/api/` calls that reached the dev server unauthenticated in `ui-mocked` mode. */
   unmockedApiCalls: Array<string>;
   pageGuard: undefined;
+  realAuthGuard: undefined;
 }
 
 /** Options each Playwright config sets with `defineConfig<E2EOptions>`. */
@@ -43,6 +50,14 @@ export interface E2EOptions {
   allowedConsoleErrors: Array<RegExp>;
   /** Matched against `"<status> <METHOD> <pathname>"`, for example /^404 GET \/api\/x/. */
   allowedResponses: Array<RegExp>;
+  /**
+   * Opt-in frozen browser clock (ISO timestamp). `Date.now()` and `new Date()` return this
+   * instant on every page of the test, so date pickers open on a known month; timers keep
+   * running. Use it in specs that click calendar days:
+   * `test.use({ fixedNow: '2026-10-15T04:00:00.000Z' })`. Only the browser is affected;
+   * the Next.js server and Supabase keep real time.
+   */
+  fixedNow: string | undefined;
 }
 
 const IGNORED_CONSOLE_PATTERNS = [
@@ -50,6 +65,15 @@ const IGNORED_CONSOLE_PATTERNS = [
   /^Failed to load resource/,
   /Download the React DevTools/,
 ];
+
+function readRealAuthSpecs(rootDir: string): Set<string> {
+  const map: unknown = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'e2e', 'spec-map.json'), 'utf8')
+  );
+  const specs =
+    typeof map === 'object' && map !== null && 'realAuthSpecs' in map ? map.realAuthSpecs : [];
+  return new Set(Array.isArray(specs) ? specs.filter((s) => typeof s === 'string') : []);
+}
 
 function isSameOrigin(response: Response, page: Page): boolean {
   try {
@@ -63,6 +87,37 @@ export const test = base.extend<Fixtures & E2EOptions>({
   validationLayer: ['ui-mocked', { option: true }],
   allowedConsoleErrors: [[], { option: true }],
   allowedResponses: [[], { option: true }],
+  fixedNow: [undefined, { option: true }],
+
+  page: async ({ page, fixedNow }, use) => {
+    if (fixedNow !== undefined) {
+      const now = new Date(fixedNow);
+      if (Number.isNaN(now.getTime())) throw new Error(`fixedNow is not a valid date: ${fixedNow}`);
+      // Installed before the test navigates; persists across navigations in this page.
+      await page.clock.setFixedTime(now);
+    }
+    await use(page);
+  },
+
+  realAuthGuard: [
+    async ({ validationLayer }, use, testInfo) => {
+      // Only the mock-auth server this config starts; a custom PLAYWRIGHT_BASE_URL may be real.
+      const mockServer =
+        process.env.PLAYWRIGHT_MOCK_AUTH !== 'false' && !process.env.PLAYWRIGHT_BASE_URL;
+      if (validationLayer === 'ui-mocked' && mockServer && testInfo.config.configFile) {
+        const rootDir = path.dirname(testInfo.config.configFile);
+        const spec = path.relative(rootDir, testInfo.file).replace(/\\/g, '/');
+        if (readRealAuthSpecs(rootDir).has(spec)) {
+          throw new Error(
+            `${spec} opens a route whose server-side gate needs a real session (e2e/spec-map.json realAuthSpecs). ` +
+              `Run: PLAYWRIGHT_MOCK_AUTH=false pnpm exec playwright test ${spec} (after pnpm e2e:seed).`
+          );
+        }
+      }
+      await use(undefined);
+    },
+    { auto: true },
+  ],
 
   // biome-ignore lint/correctness/noEmptyPattern: Playwright fixtures require an object pattern.
   unmockedApiCalls: async ({}, use) => {
