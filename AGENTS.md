@@ -151,7 +151,7 @@ Every browser check proves one of two different things. Label each one in tracke
 
 - Import `test`/`expect` from `e2e/fixtures` (`./fixtures` or `../fixtures`). Use `loginAs(role)`, `capture(name)`, and `expectNoA11yViolations(page)`. The fixture's page guard fails on page errors, console errors, failed requests, and 5xx responses; opt out narrowly with `test.use({ allowedConsoleErrors, allowedResponses })` and a comment.
 - No `waitForTimeout`, `.only`, or assertion-free specs. `pnpm e2e:hygiene` enforces this in CI; legacy specs listed in `e2e/hygiene-baseline.json` are exempt until migrated, and new files may never be added to it.
-- Tag a spec `@smoke` (`test(title, { tag: '@smoke' }, ...)`) only when it is stable and covers a critical flow; CI runs `@smoke` on every PR.
+- Tag a spec `@smoke` (`test(title, { tag: '@smoke' }, ...)`) only when it is stable and covers a critical flow; CI runs `@smoke` with the real-stack specs only on push to `main` or `dev` and on manual `workflow_dispatch`, not on PRs. PR-time evidence is your local Playwright run and the Vercel preview; CI's `E2E and RLS` job is a post-merge safety net.
 - A skipped test is not a pass. Report skipped counts and never mark a task `Done` from a run where the relevant test skipped.
 
 ### Running and reporting

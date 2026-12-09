@@ -15,6 +15,8 @@ read_only: true
 
 Find exploitable security defects that the diff introduces, with a concrete attack path for each. Runs alongside or after `code-reviewer`; it goes deeper on security and does not repeat general review.
 
+Read-only like `code-reviewer.md`: no file or git-state changes. Do not run `graphify` commands (`graphify query` rewrites the tracked `graphify-out/cache/last_query_stamp`); read `graphify-out/GRAPH_REPORT.md` directly instead.
+
 ## When it is required
 
 The parent runs this role when `git diff --name-only <base>...<sha>` touches any of:
@@ -56,7 +58,7 @@ Otherwise it is skipped, and the parent says so in the PR.
 
 ## Output
 
-Use the code-reviewer's format and severities (`.github/agents/code-reviewer.md` "Output"), with the attacker's role and steps in each failure scenario. End with `No blockers` when that is true. The same gate and 2-round limit apply (`.github/agents/code-reviewer.md` "Loop limit"): an unresolved Blocker from this role blocks the PR.
+Use the code-reviewer's format and severities (`.github/agents/code-reviewer.md` "Output"), with the attacker's role and steps in each failure scenario. End with `No blockers` when that is true. Deliver the review as a normal final message; if you run in Plan mode, do not call `ExitPlanMode`. The same gate and 2-round limit apply (`.github/agents/code-reviewer.md` "Loop limit"): an unresolved Blocker from this role blocks the PR.
 
 ## Stop conditions
 
