@@ -123,7 +123,7 @@
         "scripts/playwright/**",
         "scripts/e2e/**"
       ],
-      "specs": [],
+      "specs": ["e2e/page-guard-options.spec.ts"],
       "layers": ["smoke", "integration", "rls"]
     },
     {
