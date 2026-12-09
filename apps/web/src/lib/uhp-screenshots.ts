@@ -26,7 +26,10 @@ async function postScreenshot<T>(url: string, file: File, fields: Record<string,
   const formData = new FormData();
   formData.append('file', file);
   for (const [key, value] of Object.entries(fields)) formData.append(key, value);
-  const response = await fetch(url, { method: 'POST', body: await stageFormDataFiles(formData) });
+  const response = await fetch(url, {
+    method: 'POST',
+    body: await stageFormDataFiles(formData, { scope: 'uhp' }),
+  });
   const payload = (await response.json().catch(() => ({}))) as { data?: T; error?: string };
   if (!(response.ok && payload.data)) throw new Error(payload.error ?? 'Upload failed');
   return payload.data;

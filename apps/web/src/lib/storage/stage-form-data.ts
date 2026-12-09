@@ -3,6 +3,7 @@ import {
   STAGED_FIELD_PREFIX,
   type StagedFileReference,
   UPLOAD_STAGING_BUCKET,
+  type UploadStagingScope,
 } from './upload-staging';
 
 const isMockAuth =
@@ -16,8 +17,14 @@ const isMockAuth =
  * Without this, files over Vercel's 4.5 MB request body limit are rejected
  * before the route runs. Falls back to the original FormData when no browser
  * Supabase client is configured (mock auth / local without env).
+ *
+ * Pass `scope` to stage under `<user id>/<scope>/`, which lets that feature's
+ * scheduled sweep delete abandoned uploads (see `UPLOAD_STAGING_SCOPES`).
  */
-export async function stageFormDataFiles(formData: FormData): Promise<FormData> {
+export async function stageFormDataFiles(
+  formData: FormData,
+  options?: { scope?: UploadStagingScope }
+): Promise<FormData> {
   const entries = Array.from(formData.entries());
   const files = entries
     .map(([, value]) => value)
@@ -35,7 +42,10 @@ export async function stageFormDataFiles(formData: FormData): Promise<FormData> 
   const response = await fetch('/api/uploads/staging', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ files: files.map((file) => ({ name: file.name, size: file.size })) }),
+    body: JSON.stringify({
+      files: files.map((file) => ({ name: file.name, size: file.size })),
+      ...(options?.scope ? { scope: options.scope } : {}),
+    }),
   });
 
   if (!response.ok) {
