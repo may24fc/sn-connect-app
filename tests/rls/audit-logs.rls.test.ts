@@ -101,10 +101,10 @@ describe('audit_logs insert policy', () => {
 
   it('rejects a future-dated performed_at', async () => {
     const tag = `${marker}_future`;
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const soon = new Date(Date.now() + 2 * 60 * 1000).toISOString();
     const { error } = await employee.client
       .from('audit_logs')
-      .insert(row({ action: tag, performed_by: employee.userId, performed_at: tomorrow }));
+      .insert(row({ action: tag, performed_by: employee.userId, performed_at: soon }));
     expect(error?.code).toBe('42501');
     expect(await markerRows(tag)).toHaveLength(0);
   });
