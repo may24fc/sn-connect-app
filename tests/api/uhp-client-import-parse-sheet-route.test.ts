@@ -131,6 +131,7 @@ function loggedText(): string {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(enforceRateLimit).mockResolvedValue(null);
+  vi.mocked(resolveStagedFormData).mockReset();
   vi.mocked(resolveStagedFormData).mockImplementation(async (formData: FormData) => formData);
   signIn();
   consoleSpies = [
@@ -216,11 +217,50 @@ describe('POST /api/uhp/clients/import/parse-sheet: the upload', () => {
     await expectBadRequest(await POST(request(new FormData())));
   });
 
-  it('rejects two files, and a file under another field name', async () => {
+  it('rejects two files before any Storage read', async () => {
     await expectBadRequest(await call(csvFile('Name\nAda\n'), csvFile('Name\nBo\n', 'b.csv')));
+    expect(resolveStagedFormData).not.toHaveBeenCalled();
+  });
+
+  it('rejects a second multipart field of any kind before any Storage read', async () => {
+    const form = new FormData();
+    form.append('file', makeFile(csvFile('Name\nAda\n')).file);
+    form.append('note', 'extra');
+    await expectBadRequest(await POST(request(form)));
+    const staged = new FormData();
+    staged.append(
+      '__staged__:file',
+      JSON.stringify({ path: 'user-1/b.csv', name: 'b.csv', type: 'text/csv' })
+    );
+    staged.append(
+      '__staged__:other',
+      JSON.stringify({ path: 'user-1/c.csv', name: 'c.csv', type: 'text/csv' })
+    );
+    await expectBadRequest(await POST(request(staged)));
+    expect(resolveStagedFormData).not.toHaveBeenCalled();
+  });
+
+  it('rejects a file under another field name before any Storage read', async () => {
     const form = new FormData();
     form.append('upload', makeFile(csvFile('Name\nAda\n')).file);
     await expectBadRequest(await POST(request(form)));
+    expect(resolveStagedFormData).not.toHaveBeenCalled();
+  });
+
+  it('accepts one staged entry and resolves it once', async () => {
+    const staged = new FormData();
+    staged.append(
+      '__staged__:file',
+      JSON.stringify({ path: 'user-1/b.csv', name: 'b.csv', type: 'text/csv' })
+    );
+    vi.mocked(resolveStagedFormData).mockImplementationOnce(async () => {
+      const resolved = new FormData();
+      resolved.append('file', makeFile(csvFile('Name\nAda\n')).file);
+      return resolved;
+    });
+    const response = await POST(request(staged));
+    expect(response.status).toBe(200);
+    expect(resolveStagedFormData).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a text field posted as the file', async () => {

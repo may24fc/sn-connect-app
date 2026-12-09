@@ -2045,6 +2045,8 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
           await expect(status).toContainText(scenario.message);
           await expect(status).toContainText('Choose another file to try again.');
           await expect(status).toHaveAttribute('data-status', 'idle');
+          // A file the server refused is not accepted input: the tabs stay unlocked.
+          await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
           await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
           await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
           // A way out: the drop zone still takes a different file, and Confirm stays off.
@@ -2083,6 +2085,9 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       await expect(sheetStatus).toContainText(/5 MB/i);
       expect(harness.parseSheetCalls).toBe(0);
       await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      // Nothing was accepted, so the source tabs stay unlocked.
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
       await capture('import-sheet-rejected-files');
     });
 
@@ -2169,17 +2174,60 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
           expect(harness.commits[1]?.batchId).toBe(harness.commits[0]?.batchId);
           const panel = page.getByTestId('uhp-import-result');
           await expect(panel).toBeVisible();
-          // Not "nothing changed": the contacts were saved, or were already on file.
-          await expect(panel.getByRole('heading')).not.toHaveText(
-            /no clients changed|nothing saved/i
-          );
-          await expect(panel.getByRole('heading')).toHaveText(/saved|already on file/i);
-          await expect(panel).not.toHaveAttribute('data-outcome', /^(none|attention)$/);
+          // Only confirmed facts: a client the server says an earlier attempt saved is "saved";
+          // an unchanged row after an unknown outcome proves nothing, so it may have been saved.
+          const heading = panel.getByRole('heading');
+          if (kind === 'alreadyImported') {
+            await expect(heading).toHaveText('Import saved');
+            await expect(panel).toHaveAttribute('data-outcome', 'saved');
+          } else {
+            await expect(heading).toHaveText('Contacts may have been saved');
+            await expect(heading).not.toHaveText(/no clients changed|nothing saved/i);
+            await expect(panel).not.toHaveAttribute('data-outcome', 'saved');
+          }
           await expect.poll(() => harness.trackerLoads).toBeGreaterThan(loadsBefore);
           expect(harness.attachmentUploads).toEqual([]);
           await capture(`import-sheet-uncertain-retry-${kind}`);
         });
       }
+    });
+
+    test.describe('uncertain commit, then a conflicts-only retry', () => {
+      test.use({
+        allowedConsoleErrors: [RADIX_ID_HYDRATION, /Failed to load resource|ERR_ABORTED/],
+      });
+
+      test('does not claim a save, and says the contacts may have been saved', async ({
+        page,
+        capture,
+      }) => {
+        const harness = await stubTracker(page, {
+          extract: {},
+          parseSheet: [sheetOk([SHEET_ROWS[0] as (typeof SHEET_ROWS)[number]])],
+          // The first reply never arrives; the retry finds only a conflict.
+          commitReplies: [() => ({ status: 0, body: null }), conflictOnlyReply],
+        });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+        await dialog.getByTestId('uhp-import-confirm').click();
+        await expect.poll(() => harness.commits.length).toBe(1);
+        await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+        const loadsBefore = harness.trackerLoads;
+
+        await dialog.getByTestId('uhp-import-confirm').click();
+        await expect.poll(() => harness.commits.length).toBe(2);
+        const panel = page.getByTestId('uhp-import-result');
+        await expect(panel).toBeVisible();
+        // Never a confirmed-save heading: the earlier attempt's outcome is unknown.
+        await expect(panel.getByRole('heading')).not.toHaveText(/^Import (partly )?saved$/);
+        await expect(panel).not.toHaveAttribute('data-outcome', 'saved');
+        await expect(panel).toContainText(/may have been saved/i);
+        await expectCount(panel, 'Conflicts', 1);
+        await expect.poll(() => harness.trackerLoads).toBeGreaterThan(loadsBefore);
+        await capture('import-sheet-uncertain-conflicts-only');
+      });
     });
 
     for (const viewport of [
@@ -2224,6 +2272,12 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
 
         // The re-check lands behind the details and removes the match, so the opener is gone.
         gateRecheck.open();
+        // Wait until the opener has really left the DOM (the details dialog hides it from the
+        // accessibility tree, so match the markup), and only then close the details.
+        await expect(
+          row.locator(`button[aria-label="Open existing client ${STRONG.name}"]`)
+        ).toHaveCount(0);
+        await expect(detail).toBeVisible();
         await page.keyboard.press('Escape');
         await expect(page.getByRole('dialog')).toHaveCount(1);
         await expect(row).toHaveAttribute('data-check-state', 'checked');

@@ -6,8 +6,10 @@ import {
   type SheetCell,
   type ZipEntry,
   buildXlsx,
+  buildXlsxParts,
   buildZip,
   csvBytes,
+  inlineRows,
   sheetXml,
   zipWith,
 } from '../helpers/uhp-sheet-fixtures';
@@ -325,13 +327,14 @@ describe('cell to text (XLSX)', () => {
     expect(long.rows[0]?.phone).toBe('9007199254740991');
   });
 
-  it('writes a date as YYYY-MM-DD, and leaves booleans and errors blank', async () => {
+  it('gives a date cell its serial number as text (no format detection), and leaves booleans and errors blank', async () => {
     const parsed = await parseXlsx([
       ['Name', 'Phone', 'Email'],
       ['Ada', new Date(Date.UTC(2026, 11, 9)), true],
       ['Bo', { error: '#N/A' }, false],
     ]);
-    expect(parsed.rows[0]).toEqual({ name: 'Ada', phone: '2026-12-09', email: '' });
+    // 2026-12-09 is serial 46365 (plan 13.7 rule 4).
+    expect(parsed.rows[0]).toEqual({ name: 'Ada', phone: '46365', email: '' });
     expect(parsed.rows[1]).toEqual({ name: 'Bo', phone: '', email: '' });
   });
 
@@ -433,15 +436,18 @@ describe('XLSX preflight', () => {
     await expectRejected('xlsx', buildZip(entries), COULD_NOT_READ);
   });
 
-  it('does not reject an archive at the 200-entry limit on count alone', async () => {
-    const entries: Array<ZipEntry> = Array.from({ length: 200 }, (_, index) => ({
-      name: `xl/extra/part-${index}.bin`,
+  it('parses a complete workbook that sits exactly at the 200-entry limit', async () => {
+    const fillers: Array<ZipEntry> = Array.from({ length: 196 }, (_, index) => ({
+      name: `docProps/filler-${index}.bin`,
       data: Buffer.from('x'),
       method: 0,
     }));
-    const outcome = await parse('xlsx', buildZip(entries));
-    // Not a real workbook, so it can still fail later, but the entry count is not the reason.
-    if (!outcome.ok) expect(outcome.message).toMatch(COULD_NOT_READ);
+    const bytes = buildXlsxParts({
+      sheetInner: inlineRows([['Name'], ['Ada']]),
+      extraEntries: fillers,
+    });
+    const outcome = await parse('xlsx', bytes);
+    expect(outcome.ok && outcome.data.rows).toEqual([{ name: 'Ada', phone: '', email: '' }]);
   });
 
   it('rejects an XML part with a DOCTYPE, in any case', async () => {
@@ -546,7 +552,6 @@ describe('failure messages do not echo file content', () => {
 
 // ---- plan.md 13.6: design-check changes ---------------------------------------------------------
 
-const TOO_COMPLEX = /too complex to read\. Save it as CSV and try again\./i;
 const SHEET_ONE = 'xl/worksheets/sheet1.xml';
 const SHEET_TWO = 'xl/worksheets/sheet2.xml';
 const BENIGN_SHEET = sheetXml(
@@ -617,15 +622,15 @@ describe('zip structure agrees with JSZip', () => {
     await expectRejected('xlsx', zipWith([{ ...sheet, zip64: true }]), COULD_NOT_READ);
   });
 
-  it('uses the last end-of-central-directory signature, so a decoy earlier in a part does not help', async () => {
-    // A fake record hidden in a part's data, followed by the genuine one.
+  it('uses the last end-of-central-directory signature: a decoy in a part does not stop a complete workbook parsing', async () => {
+    // A fake record hidden in a stored part's data, before the genuine one.
     const decoy = Buffer.concat([Buffer.from('PK\x05\x06'), Buffer.alloc(18)]);
-    const outcome = await parse(
-      'xlsx',
-      zipWith([{ name: 'xl/media/decoy.bin', data: decoy, method: 0 }, sheet])
-    );
-    // Accepted or rejected for other reasons, but never because the decoy was taken as the record.
-    if (!outcome.ok) expect(outcome.message).toMatch(COULD_NOT_READ);
+    const bytes = buildXlsxParts({
+      sheetInner: inlineRows([['Name'], ['Ada']]),
+      extraEntries: [{ name: 'xl/media/decoy.bin', data: decoy, method: 0 }],
+    });
+    const outcome = await parse('xlsx', bytes);
+    expect(outcome.ok && outcome.data.rows).toEqual([{ name: 'Ada', phone: '', email: '' }]);
   });
 });
 
@@ -647,151 +652,6 @@ describe('inflate budget (10 MB)', () => {
       ]),
       COULD_NOT_READ
     );
-  });
-});
-
-describe('worksheet structure caps', () => {
-  // Each is a tiny file that, loaded by exceljs unchecked, would expand hugely.
-  const bad: Array<{ label: string; inner: string }> = [
-    {
-      label: '<col max="2000000000">',
-      inner: '<cols><col min="1" max="2000000000" width="10"/></cols><sheetData/>',
-    },
-    {
-      label: '<col max> just past 16384',
-      inner: '<cols><col min="1" max="16385" width="10"/></cols><sheetData/>',
-    },
-    {
-      label: '<col min> greater than max',
-      inner: '<cols><col min="5" max="3" width="10"/></cols><sheetData/>',
-    },
-    {
-      label: 'a mergeCell of A1:XFD1048576',
-      inner: '<sheetData/><mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>',
-    },
-    {
-      label: 'mergeCells totalling over 10,000 cells in many small ranges',
-      inner: `<sheetData/><mergeCells count="101">${Array.from(
-        { length: 101 },
-        (_, index) => `<mergeCell ref="A${index * 2 + 1}:CV${index * 2 + 1}"/>`
-      ).join('')}</mergeCells>`,
-    },
-    {
-      label: 'a dataValidation sqref over 10,000 cells',
-      inner:
-        '<sheetData/><dataValidations count="1"><dataValidation type="list" sqref="A1:XFD1048576"><formula1>"a,b"</formula1></dataValidation></dataValidations>',
-    },
-    {
-      label: 'dataValidation sqrefs that add up past 10,000 cells',
-      inner:
-        '<sheetData/><dataValidations count="2"><dataValidation type="list" sqref="A1:CV60 A70:CV130"><formula1>"a"</formula1></dataValidation><dataValidation type="list" sqref="A200:A210"><formula1>"b"</formula1></dataValidation></dataValidations>',
-    },
-    {
-      label: 'a row past 1048576',
-      inner:
-        '<sheetData><row r="1048577"><c r="A1048577" t="inlineStr"><is><t>x</t></is></c></row></sheetData>',
-    },
-    {
-      label: 'a cell column past XFD',
-      inner:
-        '<sheetData><row r="1"><c r="XFE1" t="inlineStr"><is><t>x</t></is></c></row></sheetData>',
-    },
-    {
-      label: 'a cell reference past XFD1048576',
-      inner:
-        '<sheetData><row r="1"><c r="XFE1048577" t="inlineStr"><is><t>x</t></is></c></row></sheetData>',
-    },
-  ];
-
-  for (const { label, inner } of bad) {
-    it(`rejects ${label}, in the first worksheet and in a second one`, async () => {
-      const hostile = sheetXml(inner);
-      expect(hostile.length).toBeLessThan(4000);
-      await expectRejected('xlsx', zipWith([{ name: SHEET_ONE, data: hostile }]), TOO_COMPLEX);
-      // The caps cover every worksheet, not only the first: sheet 1 is benign here.
-      await expectRejected(
-        'xlsx',
-        zipWith([
-          { name: SHEET_ONE, data: BENIGN_SHEET },
-          { name: SHEET_TWO, data: hostile },
-        ]),
-        TOO_COMPLEX
-      );
-    });
-  }
-
-  // Merge and validation areas, and the merge count, are totals for the whole workbook: a cap per
-  // sheet times 200 sheets would still let exceljs expand millions of cells.
-  const merge = (ref: string) => `<mergeCell ref="${ref}"/>`;
-  const mergeSheet = (...refs: Array<string>) =>
-    sheetXml(
-      `<sheetData/><mergeCells count="${refs.length}">${refs.map(merge).join('')}</mergeCells>`
-    );
-  const validationSheet = (sqref: string) =>
-    sheetXml(
-      `<sheetData/><dataValidations count="1"><dataValidation type="list" sqref="${sqref}"><formula1>"a"</formula1></dataValidation></dataValidations>`
-    );
-
-  it('sums merged area across worksheets: 6,000 + 5,000 cells is over the 10,000 total', async () => {
-    await expectRejected(
-      'xlsx',
-      zipWith([
-        { name: SHEET_ONE, data: mergeSheet('A1:CV60') },
-        { name: SHEET_TWO, data: mergeSheet('A1:CV50') },
-      ]),
-      TOO_COMPLEX
-    );
-  });
-
-  it('sums data validation sqref area across worksheets', async () => {
-    await expectRejected(
-      'xlsx',
-      zipWith([
-        { name: SHEET_ONE, data: validationSheet('A1:CV60') },
-        { name: SHEET_TWO, data: validationSheet('A1:CV50') },
-      ]),
-      TOO_COMPLEX
-    );
-  });
-
-  it('sums the merge count across worksheets: 600 + 600 merges is over the 1,000 total', async () => {
-    const many = (start: number) =>
-      mergeSheet(
-        ...Array.from({ length: 600 }, (_, index) => `A${start + index}:B${start + index}`)
-      );
-    await expectRejected(
-      'xlsx',
-      zipWith([
-        { name: SHEET_ONE, data: many(1) },
-        { name: SHEET_TWO, data: many(1) },
-      ]),
-      TOO_COMPLEX
-    );
-    // One sheet alone, over 1,000 merges, is rejected too.
-    await expectRejected(
-      'xlsx',
-      zipWith([
-        {
-          name: SHEET_ONE,
-          data: mergeSheet(
-            ...Array.from({ length: 1001 }, (_, index) => `A${index + 1}:B${index + 1}`)
-          ),
-        },
-      ]),
-      TOO_COMPLEX
-    );
-  });
-
-  it('accepts totals exactly at the caps when split across two worksheets', async () => {
-    const outcome = await parse(
-      'xlsx',
-      zipWith([
-        { name: SHEET_ONE, data: mergeSheet('A1:CV50') },
-        { name: SHEET_TWO, data: mergeSheet('A1:CV50') },
-      ])
-    );
-    // Not a real workbook, so it can fail later, but never as "too complex".
-    if (!outcome.ok) expect(outcome.message).not.toMatch(TOO_COMPLEX);
   });
 });
 
@@ -937,8 +797,683 @@ describe('cell to text: numbers and formula results (plan 13.6)', () => {
         { formula: 'C9' },
       ],
     ]);
-    expect(parsed.rows[0]).toEqual({ name: 'Cached Name', phone: '', email: '2026-12-09' });
+    expect(parsed.rows[0]).toEqual({ name: 'Cached Name', phone: '', email: '46365' });
     expect(parsed.rows[1]).toEqual({ name: 'CachedResult', phone: '412345678', email: '' });
     expect(JSON.stringify(parsed)).not.toMatch(/DIV|A9|B9|C9/);
+  });
+});
+
+// ---- plan.md 13.7: our own bounded reader ------------------------------------------------------
+
+const ADA = { name: 'Ada', phone: '0400 000 000', email: '' };
+const NAME_PHONE = inlineRows([
+  ['Name', 'Phone'],
+  ['Ada', '0400 000 000'],
+]);
+const ANY_REJECTION = /could not read this file|too complex to read/i;
+const SLOW_MS = 4000;
+
+/** Parses and asserts the result is correct and came back quickly. */
+async function expectParsesQuickly(bytes: Buffer, rows: Array<Record<string, string>> = [ADA]) {
+  const started = Date.now();
+  const outcome = await parse('xlsx', bytes);
+  expect(Date.now() - started).toBeLessThan(SLOW_MS);
+  expect(outcome.ok).toBe(true);
+  if (outcome.ok) expect(outcome.data.rows).toEqual(rows);
+}
+
+async function expectRejection(bytes: Buffer) {
+  const outcome = await parse('xlsx', bytes);
+  expect(outcome.ok, 'the file must not parse').toBe(false);
+  if (!outcome.ok) expect(outcome.message).toMatch(ANY_REJECTION);
+}
+
+const sheetDoc = (inner: string) =>
+  `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${inner}</worksheet>`;
+const inline = (ref: string, text: string) =>
+  `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+const ROW_ADA = `<sheetData><row r="1">${inline('A1', 'Name')}${inline('B1', 'Phone')}</row><row r="2">${inline('A2', 'Ada')}${inline('B2', '0400 000 000')}</row></sheetData>`;
+
+describe('XLSX parts the reader never expands (plan 13.7)', () => {
+  const HUGE_REF = 'A1:XFD1048576';
+  it('accepts huge merges, validations, columns and defined names, and returns the rows', async () => {
+    const inner =
+      `<cols><col min="1" max="2000000000" width="10"/></cols>${ROW_ADA}` +
+      `<mergeCells count="1"><mergeCell ref="${HUGE_REF}"/></mergeCells>` +
+      `<dataValidations count="1"><dataValidation type="list" sqref="${HUGE_REF}"><formula1>"a"</formula1></dataValidation></dataValidations>`;
+    await expectParsesQuickly(
+      buildXlsxParts({
+        sheetDocument: sheetDoc(inner),
+        definedNames: `<definedName name="Everything">Sheet1!$A$1:$XFD$1048576</definedName><definedName name="_xlnm.Print_Area" localSheetId="0">Sheet1!$A:$XFD</definedName>`,
+      })
+    );
+  });
+
+  it('accepts many merges and a large sqref list, in a second worksheet too', async () => {
+    const merges = Array.from(
+      { length: 5000 },
+      (_, i) => `<mergeCell ref="A${i + 1}:XFD${i + 1}"/>`
+    ).join('');
+    const sqref = Array.from({ length: 5000 }, (_, i) => `B${i + 1}:XFD${i + 1}`).join(' ');
+    const heavy = sheetDoc(
+      `${ROW_ADA}<mergeCells count="5000">${merges}</mergeCells><dataValidations count="1"><dataValidation type="list" sqref="${sqref}"><formula1>"a"</formula1></dataValidation></dataValidations>`
+    );
+    await expectParsesQuickly(
+      buildXlsxParts({
+        sheetDocument: heavy,
+        extraEntries: [{ name: 'xl/worksheets/sheet2.xml', data: Buffer.from(heavy) }],
+      })
+    );
+  });
+});
+
+describe('accepted XLSX features (harmless; each must parse with the right rows)', () => {
+  const sharedStrings = (count: number, values: Record<number, string> = {}) =>
+    `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${count}" uniqueCount="${count}">${Array.from(
+      { length: count },
+      (_, index) => `<si><t>${values[index] ?? 'x'}</t></si>`
+    ).join('')}</sst>`;
+
+  const accepted: Array<{
+    label: string;
+    bytes: () => Buffer;
+    rows?: Array<Record<string, string>>;
+  }> = [
+    {
+      label: 'single-quoted attributes everywhere',
+      bytes: () =>
+        buildXlsxParts({
+          sheetDocument: `<?xml version='1.0'?><worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>Name</t></is></c><c r='B1' t='inlineStr'><is><t>Phone</t></is></c></row><row r='2'><c r='A2' t='inlineStr'><is><t>Ada</t></is></c><c r='B2' t='inlineStr'><is><t>0400 000 000</t></is></c></row></sheetData></worksheet>`,
+        }),
+    },
+    {
+      label: 'a single-quoted attribute with a 2 MB value',
+      bytes: () =>
+        buildXlsxParts({
+          sheetDocument: sheetDoc(
+            `<sheetData><row r="1">${inline('A1', 'Name')}${inline('B1', 'Phone')}</row><row r="2" junk='${'x'.repeat(2_000_000)}'>${inline('A2', 'Ada')}${inline('B2', '0400 000 000')}</row></sheetData>`
+          ),
+        }),
+    },
+    {
+      label: 'x:-prefixed elements in the worksheet and the workbook',
+      bytes: () =>
+        buildXlsxParts({
+          workbookXml: `<?xml version="1.0"?><x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets><x:sheet name="S" sheetId="1" r:id="rId1"/></x:sheets></x:workbook>`,
+          sheetDocument: `<?xml version="1.0"?><x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData><x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>Name</x:t></x:is></x:c><x:c r="B1" t="inlineStr"><x:is><x:t>Phone</x:t></x:is></x:c></x:row><x:row r="2"><x:c r="A2" t="inlineStr"><x:is><x:t>Ada</x:t></x:is></x:c><x:c r="B2" t="inlineStr"><x:is><x:t>0400 000 000</x:t></x:is></x:c></x:row></x:sheetData></x:worksheet>`,
+        }),
+    },
+    {
+      label: 'predefined entities and numeric character references',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: inlineRows([
+            ['Name'],
+            ['A&amp;B &lt;&#65;&#x42;&gt; &quot;q&quot; &apos;s&apos; &#x1F600;'],
+          ]),
+        }),
+      rows: [{ name: `A&B <AB> "q" 's' \u{1F600}`, phone: '', email: '' }],
+    },
+    {
+      label: 'CDATA, comments and processing instructions',
+      bytes: () =>
+        buildXlsxParts({
+          sheetDocument: sheetDoc(
+            `<!-- a comment --><?proc data?><sheetData><row r="1">${inline('A1', 'Name')}</row><row r="2"><c r="A2" t="inlineStr"><is><t><![CDATA[Ada <&> ]]>Lovelace</t></is></c></row></sheetData>`
+          ),
+        }),
+      rows: [{ name: 'Ada <&> Lovelace', phone: '', email: '' }],
+    },
+    {
+      label:
+        'the first worksheet chosen through workbook rels, with sheet2.xml listed first in the zip',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          sheetPath: 'xl/worksheets/sheet1.xml',
+          extraEntries: [
+            {
+              name: 'xl/worksheets/sheet2.xml',
+              data: Buffer.from(sheetXml(inlineRows([['Name'], ['Wrong Sheet']]))),
+            },
+          ],
+          extraFirst: true,
+        }),
+    },
+    {
+      label: 'a worksheet part with a name that is not sheetN.xml',
+      bytes: () =>
+        buildXlsxParts({ sheetInner: NAME_PHONE, sheetPath: 'xl/worksheets/data-export.xml' }),
+    },
+    {
+      label: 'a shared string index far beyond the rows read (99,999 strings)',
+      bytes: () => {
+        const rows = `<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>99998</v></c></row></sheetData>`;
+        return buildXlsxParts({
+          sheetInner: rows,
+          sharedStrings: sharedStrings(99_999, {
+            0: 'Name',
+            1: 'Phone',
+            2: 'Ada',
+            99998: '0400 000 000',
+          }),
+        });
+      },
+    },
+    {
+      label: 'a literal 20-digit numeric value keeps every digit',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: `<sheetData><row r="1">${inline('A1', 'Name')}${inline('B1', 'Phone')}</row><row r="2">${inline('A2', 'Ada')}<c r="B2"><v>12345678901234567890</v></c></row></sheetData>`,
+        }),
+      rows: [{ name: 'Ada', phone: '12345678901234567890', email: '' }],
+    },
+    {
+      label: 'a formula cell: the cached value, never the formula',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: `<sheetData><row r="1">${inline('A1', 'Name')}</row><row r="2"><c r="A2" t="str"><f>CONCATENATE("SECRET","x")</f><v>Ada</v></c></row></sheetData>`,
+        }),
+      rows: [{ name: 'Ada', phone: '', email: '' }],
+    },
+    {
+      label: 'a workbook with 200 entries',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: Array.from({ length: 196 }, (_, index) => ({
+            name: `docProps/f${index}.bin`,
+            data: Buffer.from('x'),
+            method: 0,
+          })),
+        }),
+    },
+  ];
+
+  it.each(accepted)('parses $label', async ({ bytes, rows }) => {
+    await expectParsesQuickly(bytes(), rows);
+  });
+
+  it('never returns formula text for an accepted formula cell', async () => {
+    const outcome = await parse(
+      'xlsx',
+      buildXlsxParts({
+        sheetInner: `<sheetData><row r="1">${inline('A1', 'Name')}</row><row r="2"><c r="A2" t="str"><f>CONCATENATE("SECRET","x")</f><v>Ada</v></c></row></sheetData>`,
+      })
+    );
+    expect(JSON.stringify(outcome)).not.toContain('SECRET');
+  });
+});
+
+describe('malformed or hostile XLSX is rejected (table)', () => {
+  const good = () => buildXlsxParts({ sheetInner: NAME_PHONE });
+  /** The byte offsets of a good workbook: first local header, first data, central directory, end. */
+  const layout = () => {
+    const bytes = good();
+    const centralOffset = bytes.readUInt32LE(bytes.length - 22 + 16);
+    return { bytes, centralOffset };
+  };
+  const nameOf = 'xl/worksheets/sheet1.xml';
+  const sheetEntry = (extra: Partial<ZipEntry> = {}): ZipEntry => ({
+    name: nameOf,
+    data: Buffer.from(sheetXml(NAME_PHONE)),
+    ...extra,
+  });
+  // A workbook whose worksheet entry carries the given zip-level quirks.
+  function buildZipFrom(extra: Partial<ZipEntry>): Buffer {
+    return buildZip([
+      {
+        name: '[Content_Types].xml',
+        data: Buffer.from(
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+        ),
+      },
+      { name: 'xl/workbook.xml', data: workbookOf('rId1') },
+      { name: 'xl/_rels/workbook.xml.rels', data: relsOf('worksheets/sheet1.xml') },
+      sheetEntry(extra),
+    ]);
+  }
+  const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const workbookOf = (id: string) =>
+    Buffer.from(
+      `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${REL_NS}"><sheets><sheet name="S" sheetId="1" r:id="${id}"/></sheets></workbook>`
+    );
+  const relsOf = (target: string) =>
+    Buffer.from(
+      `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="${target}"/></Relationships>`
+    );
+
+  /** A workbook whose rels file lists `extraCount` unused relationships and the given raw extras. */
+  function buildZipWithRels(extraCount: number, rawExtra = ''): Buffer {
+    const filler = Array.from(
+      { length: extraCount },
+      (_, index) =>
+        `<Relationship Id="x${index}" Type="${REL_NS}/image" Target="media/i${index}.png"/>`
+    ).join('');
+    return buildZip([
+      {
+        name: '[Content_Types].xml',
+        data: Buffer.from(
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+        ),
+      },
+      { name: 'xl/workbook.xml', data: workbookOf('rId1') },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: Buffer.from(
+          `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="worksheets/sheet1.xml"/>${filler}${rawExtra}</Relationships>`
+        ),
+      },
+      sheetEntry(),
+    ]);
+  }
+  /** A workbook with the given `<sheet>` elements; rId1 and rId2 both point at real sheet parts. */
+  function buildZipWithSheets(sheets: string): Buffer {
+    return buildZip([
+      {
+        name: '[Content_Types].xml',
+        data: Buffer.from(
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+        ),
+      },
+      {
+        name: 'xl/workbook.xml',
+        data: Buffer.from(
+          `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${REL_NS}"><sheets>${sheets}</sheets></workbook>`
+        ),
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: Buffer.from(
+          `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL_NS}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`
+        ),
+      },
+      sheetEntry(),
+      sheetEntry({ name: 'xl/worksheets/sheet2.xml' }),
+    ]);
+  }
+
+  const rejected: Array<{ label: string; bytes: () => Buffer }> = [
+    // -- one per round-1 Blocker class
+    {
+      label: 'a Unicode path extra field (0x7075) on the worksheet entry',
+      bytes: () =>
+        buildZipFrom({
+          extra: {
+            id: 0x7075,
+            data: Buffer.concat([
+              Buffer.from([1, 0, 0, 0, 0]),
+              Buffer.from('xl/worksheets/other.xml'),
+            ]),
+          },
+        }),
+    },
+    {
+      label: 'a Unicode comment extra field (0x6375)',
+      bytes: () =>
+        buildZipFrom({ extra: { id: 0x6375, data: Buffer.from([1, 0, 0, 0, 0, 0x78]) } }),
+    },
+    {
+      label: 'a repeated <sheet> declaration',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          workbookXml: `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${REL_NS}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        }),
+    },
+    // -- truncation
+    { label: 'a zip cut mid local header', bytes: () => layout().bytes.subarray(0, 15) },
+    {
+      label: 'a zip cut mid data',
+      bytes: () => layout().bytes.subarray(0, Math.floor(layout().centralOffset / 2)),
+    },
+    {
+      label: 'a zip cut mid central directory',
+      bytes: () => layout().bytes.subarray(0, layout().centralOffset + 20),
+    },
+    {
+      label: 'a zip cut inside the end record',
+      bytes: () => layout().bytes.subarray(0, layout().bytes.length - 10),
+    },
+    {
+      label: 'a zip missing its last byte',
+      bytes: () => layout().bytes.subarray(0, layout().bytes.length - 1),
+    },
+    // -- local header disagrees with the central entry, one field each
+    {
+      label: 'a local header with a different name',
+      bytes: () => buildZipFrom({ localName: 'xl/worksheets/sheet9.xml' }),
+    },
+    {
+      label: 'a local header with a different method',
+      bytes: () => buildZipFrom({ localMethod: 0 }),
+    },
+    {
+      label: 'a local header with a different CRC',
+      bytes: () => buildZipFrom({ localCrc: 0x12345678 }),
+    },
+    {
+      label: 'a local header with a different compressed size',
+      bytes: () => buildZipFrom({ localCompressedSize: 3 }),
+    },
+    {
+      label: 'a local header with a different uncompressed size',
+      bytes: () => buildZipFrom({ localUncompressedSize: 3 }),
+    },
+    // -- zip-level hazards
+    { label: 'zip64 sizes', bytes: () => buildZipFrom({ zip64: true }) },
+    {
+      label: 'a zip64 end record count',
+      bytes: () =>
+        buildXlsxParts({ sheetInner: NAME_PHONE, zipOptions: { eocdEntryCount: 0xffff } }),
+    },
+    {
+      label: 'a zip64 locator',
+      bytes: () => buildXlsxParts({ sheetInner: NAME_PHONE, zipOptions: { zip64Locator: true } }),
+    },
+    { label: 'an encrypted entry', bytes: () => buildZipFrom({ flags: 0x0001 }) },
+    { label: 'a data descriptor entry (flag bit 3)', bytes: () => buildZipFrom({ flags: 0x0008 }) },
+    {
+      label: 'a duplicate entry name',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [
+            sheetEntry({ data: Buffer.from(sheetXml(inlineRows([['Name'], ['Other']]))) }),
+          ],
+        }),
+    },
+    {
+      label: 'names that are equal when case-folded',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [sheetEntry({ name: 'XL/Worksheets/Sheet1.xml' })],
+        }),
+    },
+    {
+      label: 'a hidden local entry between entries',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [
+            {
+              name: 'docProps/a.bin',
+              data: Buffer.from('a'),
+              method: 0,
+              hiddenBefore: {
+                name: 'xl/worksheets/sheet1.xml',
+                data: Buffer.from(sheetXml(inlineRows([['Name'], ['Hidden']]))),
+              },
+            },
+          ],
+        }),
+    },
+    {
+      label: 'bytes before the first local entry',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          zipOptions: { leading: Buffer.from('JUNKJUNK') },
+        }),
+    },
+    {
+      label: 'bytes after the end record',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          zipOptions: { appendAfterEnd: Buffer.from('tail') },
+        }),
+    },
+    // -- paths
+    {
+      label: 'a ".." path in the worksheet rel target',
+      bytes: () => buildXlsxParts({ sheetInner: NAME_PHONE, sheetTarget: '../../etc/sheet1.xml' }),
+    },
+    {
+      label: 'an absolute path in the worksheet rel target',
+      bytes: () =>
+        buildXlsxParts({ sheetInner: NAME_PHONE, sheetTarget: '/xl/worksheets/sheet1.xml' }),
+    },
+    {
+      label: 'a rel target that matches no entry',
+      bytes: () =>
+        buildXlsxParts({ sheetInner: NAME_PHONE, sheetTarget: 'worksheets/missing.xml' }),
+    },
+    {
+      label: 'a ".." entry name',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [{ name: '../evil.xml', data: Buffer.from('<a/>') }],
+        }),
+    },
+    {
+      label: 'an absolute entry name',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [{ name: '/abs/evil.xml', data: Buffer.from('<a/>') }],
+        }),
+    },
+    {
+      label: 'a backslash entry name',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [{ name: 'xl\\evil.xml', data: Buffer.from('<a/>') }],
+        }),
+    },
+    {
+      label: 'a row with more than 16,384 cells',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: `<sheetData><row r="1">${inline('A1', 'Name')}</row><row r="2">${'<c t="inlineStr"><is><t>x</t></is></c>'.repeat(16_385)}</row></sheetData>`,
+        }),
+    },
+    {
+      label: 'a non-ASCII entry name',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [{ name: 'xl/caf\u00e9.bin', data: Buffer.from('x'), method: 0 }],
+        }),
+    },
+    {
+      label: 'XML nested 65 levels deep',
+      bytes: () =>
+        buildXlsxParts({
+          sheetDocument: sheetDoc(`${'<a>'.repeat(65)}${'</a>'.repeat(65)}${ROW_ADA}`),
+        }),
+    },
+    {
+      label: 'an element with 101 attributes',
+      bytes: () =>
+        buildXlsxParts({
+          sheetDocument: sheetDoc(
+            `<row ${Array.from({ length: 101 }, (_, index) => `a${index}="1"`).join(' ')}/>${ROW_ADA}`
+          ),
+        }),
+    },
+    {
+      label: 'more than 1,000 relationships',
+      bytes: () => buildZipWithRels(1001),
+    },
+    {
+      label: 'a duplicate sheet name',
+      bytes: () =>
+        buildZipWithSheets(
+          '<sheet name="S" sheetId="1" r:id="rId1"/><sheet name="S" sheetId="2" r:id="rId2"/>'
+        ),
+    },
+    {
+      label: 'a duplicate sheetId',
+      bytes: () =>
+        buildZipWithSheets(
+          '<sheet name="A" sheetId="1" r:id="rId1"/><sheet name="B" sheetId="1" r:id="rId2"/>'
+        ),
+    },
+    {
+      label: 'a duplicate r:id',
+      bytes: () =>
+        buildZipWithSheets(
+          '<sheet name="A" sheetId="1" r:id="rId1"/><sheet name="B" sheetId="2" r:id="rId1"/>'
+        ),
+    },
+    {
+      label: 'a duplicate relationship Id',
+      bytes: () =>
+        buildZipWithRels(
+          0,
+          `<Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="worksheets/sheet1.xml"/>`
+        ),
+    },
+    // -- methods and budgets
+    { label: 'an unknown compression method', bytes: () => buildZipFrom({ method: 9 }) },
+    {
+      label: 'a declared total over 10 MB',
+      bytes: () => buildZipFrom({ declaredUncompressedSize: 11 * 1024 * 1024 }),
+    },
+    {
+      label: 'more than 10 MB actually inflated',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: [{ name: 'xl/media/bomb.xml', data: Buffer.alloc(11 * 1024 * 1024, 0x20) }],
+        }),
+    },
+    {
+      label: 'more than 200 entries',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          extraEntries: Array.from({ length: 200 }, (_, index) => ({
+            name: `docProps/f${index}.bin`,
+            data: Buffer.from('x'),
+            method: 0,
+          })),
+        }),
+    },
+    // -- XML
+    {
+      label: 'a DOCTYPE in the worksheet',
+      bytes: () => buildXlsxParts({ sheetDocument: `<!DOCTYPE x>${sheetDoc(ROW_ADA)}` }),
+    },
+    {
+      label: 'a lowercase doctype in the workbook',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: NAME_PHONE,
+          workbookXml: `<!doctype x>${workbookOf('rId1')}`,
+        }),
+    },
+    {
+      label: 'an ENTITY declaration',
+      bytes: () =>
+        buildXlsxParts({
+          sheetDocument: `<?xml version="1.0"?><!ENTITY xxe SYSTEM "file:///etc/passwd">${sheetDoc(ROW_ADA)}`,
+        }),
+    },
+    {
+      label: 'an unclosed element',
+      bytes: () => buildXlsxParts({ sheetDocument: '<worksheet><sheetData><row r="1">' }),
+    },
+    {
+      label: 'mismatched tags',
+      bytes: () =>
+        buildXlsxParts({ sheetDocument: '<worksheet><sheetData></worksheet></sheetData>' }),
+    },
+    {
+      label: 'an unquoted attribute',
+      bytes: () => buildXlsxParts({ sheetDocument: sheetDoc('<sheetData><row r=1/></sheetData>') }),
+    },
+    {
+      label: 'an unknown entity',
+      bytes: () => buildXlsxParts({ sheetInner: inlineRows([['Name'], ['A&foo;B']]) }),
+    },
+    {
+      label: 'a numeric reference to NUL',
+      bytes: () => buildXlsxParts({ sheetInner: inlineRows([['Name'], ['A&#0;B']]) }),
+    },
+    {
+      label: 'a numeric reference to a surrogate',
+      bytes: () => buildXlsxParts({ sheetInner: inlineRows([['Name'], ['A&#xD800;B']]) }),
+    },
+    {
+      label: 'a numeric reference past U+10FFFF',
+      bytes: () => buildXlsxParts({ sheetInner: inlineRows([['Name'], ['A&#x110000;B']]) }),
+    },
+    {
+      label: 'a UTF-16 worksheet',
+      bytes: () =>
+        buildZipFrom({
+          data: Buffer.concat([
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from(sheetXml(NAME_PHONE).toString(), 'utf16le'),
+          ]),
+        }),
+    },
+    // -- value and structure limits
+    {
+      label: 'a header row with more than 200 columns',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: inlineRows([
+            ['Name', ...Array.from({ length: 200 }, (_, index) => `Col${index}`)],
+            ['Ada'],
+          ]),
+        }),
+    },
+    {
+      label: 'an inline cell over 10,000 characters',
+      bytes: () => buildXlsxParts({ sheetInner: inlineRows([['Name'], ['a'.repeat(10_001)]]) }),
+    },
+    {
+      label: 'a shared string over 10,000 characters',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: `<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData>`,
+          sharedStrings: `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Name</t></si><si><t>${'a'.repeat(10_001)}</t></si></sst>`,
+        }),
+    },
+    {
+      label: 'more than 100,000 <si> shared strings',
+      bytes: () =>
+        buildXlsxParts({
+          sheetInner: `<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData>`,
+          sharedStrings: `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Name</t></si><si><t>Ada</t></si>${'<si><t/></si>'.repeat(100_000)}</sst>`,
+        }),
+    },
+  ];
+
+  it.each(rejected)('rejects $label', async ({ bytes }) => {
+    await expectRejection(bytes());
+  });
+});
+
+describe('a small CSV of tiny rows is stopped early (plan 13.7)', () => {
+  it('rejects 5 MB of one-character rows at the 51st contact, without building the matrix', async () => {
+    const body = Buffer.from(`Name\n${'a\n'.repeat(2_621_000)}`);
+    expect(body.length).toBeGreaterThan(5 * 1024 * 1024 - 1024);
+    const started = Date.now();
+    expect(body.length).toBeLessThanOrEqual(5 * 1024 * 1024);
+    const outcome = await parse('csv', body);
+    expect(Date.now() - started).toBeLessThan(SLOW_MS);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toMatch(/more than 50 contacts/);
+  });
+
+  it('finishes 5 MB of blank lines, reporting no contacts', async () => {
+    const started = Date.now();
+    const outcome = await parse('csv', Buffer.from(`Name\n${'\n'.repeat(5 * 1024 * 1024 - 8)}`));
+    expect(Date.now() - started).toBeLessThan(SLOW_MS);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.message).toMatch(/No contacts found/);
+  });
+
+  it('keeps the first 50 contacts of an exactly-50-row file among many blank rows', async () => {
+    const lines = Array.from({ length: 50 }, (_, index) => `C${index}\n\n`).join('');
+    const outcome = await parse('csv', Buffer.from(`Name\n${lines}`));
+    expect(outcome.ok && outcome.data.rows).toHaveLength(50);
   });
 });
