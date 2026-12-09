@@ -109,8 +109,10 @@ function fakeStorage(objects: { path: string; created_at: string | null }[]) {
   const removeCalls: string[][] = [];
   const failRemoveFor = new Set<string>();
   const failListPrefix = new Set<string>();
+  const listCalls: { prefix: string; offset: number }[] = [];
   const storage: StagingSweepStorage = {
     async list(prefix, { limit, offset }) {
+      listCalls.push({ prefix, offset });
       if (failListPrefix.has(prefix)) return { data: null, error: new Error('list failed') };
       const all = listEntries(store, prefix);
       return { data: all.slice(offset, offset + limit), error: null };
@@ -122,7 +124,7 @@ function fakeStorage(objects: { path: string; created_at: string | null }[]) {
       return { error: null };
     },
   };
-  return { storage, store, removeCalls, failRemoveFor, failListPrefix };
+  return { storage, store, removeCalls, failRemoveFor, failListPrefix, listCalls };
 }
 
 const uhp = (u: string, n: number, created: string | null = OLD) => ({
@@ -146,6 +148,7 @@ describe('sweepUhpStagedUploads', () => {
       candidates: 1,
       deleted: 1,
       failed: 0,
+      indeterminate: 0,
       capped: false,
       nextOffset: 0,
     });
@@ -371,7 +374,7 @@ describe('sweepUhpStagedUploads', () => {
       expect(res.nextOffset).toBe(0);
     });
 
-    it('counts a hung remove as failed and stops the run', async () => {
+    it('counts a hung remove as indeterminate and stops the run', async () => {
       const objs = [uhp(uid(1), 1), uhp(uid(2), 2)];
       const f = fakeStorage(objs);
       const storage: StagingSweepStorage = { list: f.storage.list, remove: () => never() };
@@ -379,9 +382,129 @@ describe('sweepUhpStagedUploads', () => {
       const res = await sweepUhpStagedUploads(storage, { now: NOW, deadline: Date.now() + 80 });
       expect(Date.now() - t0).toBeLessThan(2000);
       expect(res.capped).toBe(true);
-      expect(res.failed).toBe(1);
+      expect(res.indeterminate).toBe(1);
+      expect(res.failed).toBe(0);
       expect(res.deleted).toBe(0);
       expect(f.store.size).toBe(2);
+    });
+  });
+
+  describe('listing cap and folder budget', () => {
+    it('skips a heavy folder after maxPagesPerFolder pages and still sweeps the next one', async () => {
+      const heavy = uid(1);
+      const objs = Array.from({ length: 30 }, (_, i) => uhp(heavy, i, YOUNG));
+      const target = uhp(uid(2), 500);
+      const f = fakeStorage([...objs, target]);
+      const res = await sweepUhpStagedUploads(f.storage, {
+        now: NOW,
+        pageSize: 5,
+        maxPagesPerFolder: 2,
+      });
+      expect(f.store.has(target.path)).toBe(false);
+      expect(res.deleted).toBe(1);
+      expect(res.capped).toBe(true);
+      expect(res.nextOffset).toBe(0);
+      const heavyListed = f.listCalls.filter((c) => c.prefix === `${heavy}/uhp`).length;
+      expect(heavyListed).toBe(2);
+    });
+
+    it('moves the cursor past the heavy folder when capped by maxFolders', async () => {
+      const objs = Array.from({ length: 30 }, (_, i) => uhp(uid(1), i, YOUNG));
+      const f = fakeStorage([...objs, uhp(uid(2), 500), uhp(uid(3), 501)]);
+      const res = await sweepUhpStagedUploads(f.storage, {
+        now: NOW,
+        pageSize: 5,
+        maxPagesPerFolder: 2,
+        maxFolders: 1,
+      });
+      expect(res.capped).toBe(true);
+      expect(res.nextOffset).toBe(1);
+    });
+
+    it('never treats the _uhp-sweep cursor entry as a user folder', async () => {
+      const listed: string[] = [];
+      const storage: StagingSweepStorage = {
+        async list(prefix) {
+          if (prefix === '') return { data: [{ name: '_uhp-sweep', id: null }], error: null };
+          listed.push(prefix);
+          return { data: [], error: null };
+        },
+        remove: async () => ({ error: null }),
+      };
+      const res = await sweepUhpStagedUploads(storage, { now: NOW });
+      expect(listed).toEqual([]);
+      expect(res.foldersScanned).toBe(0);
+      expect(isSweepableUhpStagedPath('_uhp-sweep/cursor.json')).toBe(false);
+    });
+
+    it('does not let a persistently slow folder pin the cursor', async () => {
+      const slow = uid(1);
+      const targets = [uhp(uid(2), 2), uhp(uid(3), 3)];
+      const f = fakeStorage([uhp(slow, 1), ...targets]);
+      const storage: StagingSweepStorage = {
+        list: (prefix, o) =>
+          prefix === `${slow}/uhp` ? new Promise<never>(() => {}) : f.storage.list(prefix, o),
+        remove: f.storage.remove,
+      };
+      let startOffset = 0;
+      let runs = 0;
+      while (targets.some((t) => f.store.has(t.path)) && runs < 4) {
+        runs++;
+        const res = await sweepUhpStagedUploads(storage, {
+          now: NOW,
+          maxFolders: 2,
+          folderBudgetMs: 40,
+          startOffset,
+          deadline: Date.now() + 5000,
+        });
+        expect(res.capped).toBe(true);
+        startOffset = res.nextOffset;
+      }
+      for (const t of targets) expect(f.store.has(t.path)).toBe(false);
+      expect(runs).toBeLessThanOrEqual(3);
+    });
+
+    it('moves past a folder whose list is slower than the folder budget', async () => {
+      const f = fakeStorage([uhp(uid(1), 1), uhp(uid(2), 2)]);
+      const storage: StagingSweepStorage = {
+        list: async (prefix, o) => {
+          if (prefix === `${uid(1)}/uhp`) await new Promise((r) => setTimeout(r, 300));
+          return f.storage.list(prefix, o);
+        },
+        remove: f.storage.remove,
+      };
+      const res = await sweepUhpStagedUploads(storage, {
+        now: NOW,
+        folderBudgetMs: 40,
+        deadline: Date.now() + 5000,
+      });
+      expect(res.capped).toBe(true);
+      expect(res.nextOffset).toBe(0);
+      expect(f.store.has(uhp(uid(2), 2).path)).toBe(false);
+    });
+  });
+
+  describe('remove outcomes', () => {
+    it('counts a timed-out remove as indeterminate, not failed', async () => {
+      const f = fakeStorage([uhp(uid(1), 1), uhp(uid(1), 2)]);
+      const storage: StagingSweepStorage = {
+        list: f.storage.list,
+        remove: () => new Promise<never>(() => {}),
+      };
+      const res = await sweepUhpStagedUploads(storage, { now: NOW, deadline: Date.now() + 80 });
+      expect(res.indeterminate).toBe(2);
+      expect(res.failed).toBe(0);
+      expect(res.deleted).toBe(0);
+      expect(res.capped).toBe(true);
+    });
+
+    it('still counts a returned remove error as failed', async () => {
+      const objs = [uhp(uid(1), 1), uhp(uid(1), 2)];
+      const f = fakeStorage(objs);
+      f.failRemoveFor.add(objs[0]?.path ?? '');
+      const res = await sweepUhpStagedUploads(f.storage, { now: NOW });
+      expect(res.failed).toBe(2);
+      expect(res.indeterminate).toBe(0);
     });
   });
 });

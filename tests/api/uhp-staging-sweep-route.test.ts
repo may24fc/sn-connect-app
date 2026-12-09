@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseAdminClient: vi.fn() }));
 
 import { GET } from '@/app/api/cron/uhp-staging-sweep/route';
+import { UHP_SWEEP_CURSOR_PATH } from '@/lib/storage/uhp-staging-sweep';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 const insert = vi.fn();
@@ -18,9 +19,17 @@ function req(headers: Record<string, string> = {}) {
 }
 
 const SECRET = randomUUID();
-const maybeSingle = vi.fn();
-const chain: Record<string, unknown> = { maybeSingle };
-for (const m of ['select', 'eq', 'order', 'limit']) chain[m] = vi.fn(() => chain);
+const download = vi.fn();
+const upload = vi.fn();
+const auditSelect = vi.fn();
+const fromTable = vi.fn();
+const readBlob = (b: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsText(b);
+  });
 const never = () => new Promise<never>(() => {});
 const authed = () => req({ authorization: `Bearer ${SECRET}` });
 const rootOffsets = () =>
@@ -31,12 +40,13 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
     vi.clearAllMocks();
     process.env.CRON_SECRET = SECRET;
     insert.mockResolvedValue({ error: null });
-    maybeSingle.mockResolvedValue({ data: null, error: null });
+    download.mockResolvedValue({ data: null, error: { message: 'Object not found' } });
+    upload.mockResolvedValue({ data: {}, error: null });
     remove.mockResolvedValue({ error: null });
     list.mockResolvedValue({ data: [], error: null });
     vi.mocked(createSupabaseAdminClient).mockReturnValue({
-      storage: { from: vi.fn(() => ({ list, remove })) },
-      from: vi.fn(() => ({ insert, ...chain })),
+      storage: { from: vi.fn(() => ({ list, remove, download, upload })) },
+      from: fromTable.mockImplementation(() => ({ insert, select: auditSelect })),
     } as unknown as ReturnType<typeof createSupabaseAdminClient>);
   });
 
@@ -96,44 +106,85 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
     expect(res.status).toBe(200);
   });
 
-  describe('resume cursor', () => {
-    it('feeds the stored nextOffset into the sweep', async () => {
-      maybeSingle.mockResolvedValue({ data: { metadata: { nextOffset: 7 } }, error: null });
+  describe('storage cursor', () => {
+    const cursorBody = (text: string) => ({ data: { text: async () => text }, error: null });
+
+    it('feeds a valid cursor into the sweep and reads it from the cursor object', async () => {
+      download.mockResolvedValue(cursorBody(JSON.stringify({ nextOffset: 7 })));
       list.mockImplementation(async (prefix: string, o: { offset: number }) => ({
         data: prefix === '' && o.offset === 7 ? [{ name: 'junk', id: null }] : [],
         error: null,
       }));
       const res = await GET(authed());
       expect(res.status).toBe(200);
+      expect(download).toHaveBeenCalledWith(UHP_SWEEP_CURSOR_PATH);
       expect(rootOffsets()[0]).toBe(7);
     });
 
     it.each([
-      ['negative', -1],
-      ['string', '5'],
-      ['float', 1.5],
-      ['null', null],
-    ])('uses 0 for %s metadata', async (_l, v) => {
-      maybeSingle.mockResolvedValue({ data: { metadata: { nextOffset: v } }, error: null });
-      await GET(authed());
-      expect(rootOffsets().every((o) => o === 0)).toBe(true);
-      expect(rootOffsets().length).toBeGreaterThan(0);
-    });
-
-    it('uses 0 when the cursor read errors', async () => {
-      maybeSingle.mockResolvedValue({ data: null, error: { message: 'boom' } });
+      ['invalid JSON', '{nope'],
+      ['negative', JSON.stringify({ nextOffset: -1 })],
+      ['float', JSON.stringify({ nextOffset: 1.5 })],
+      ['string', JSON.stringify({ nextOffset: '5' })],
+      ['null', JSON.stringify({ nextOffset: null })],
+      ['missing key', JSON.stringify({})],
+      ['unsafe integer', '{"nextOffset":1e400}'],
+    ])('uses 0 for %s', async (_l, text) => {
+      download.mockResolvedValue(cursorBody(text));
       const res = await GET(authed());
       expect(res.status).toBe(200);
+      expect(rootOffsets().length).toBeGreaterThan(0);
       expect(rootOffsets().every((o) => o === 0)).toBe(true);
     });
 
-    it('records nextOffset in the audit metadata and the response', async () => {
+    it('uses 0 for a missing object and for a download error', async () => {
+      download.mockResolvedValue({ data: null, error: { message: 'Object not found' } });
+      expect((await GET(authed())).status).toBe(200);
+      download.mockRejectedValue(new Error('boom'));
+      expect((await GET(authed())).status).toBe(200);
+      expect(rootOffsets().every((o) => o === 0)).toBe(true);
+    });
+
+    it('uploads the nextOffset the sweep returned, with upsert, and records it in the audit', async () => {
       const res = await GET(authed());
-      const body = JSON.stringify(await res.json());
-      expect(body).toContain('nextOffset');
+      const body = (await res.json()) as { nextOffset: number };
+      expect(upload).toHaveBeenCalledTimes(1);
+      const [path, blob, opts] = upload.mock.calls[0] as [string, Blob, { upsert: boolean }];
+      expect(path).toBe(UHP_SWEEP_CURSOR_PATH);
+      expect(opts.upsert).toBe(true);
+      expect(JSON.parse(await readBlob(blob))).toEqual({ nextOffset: body.nextOffset });
       const row = insert.mock.calls[0]?.[0];
       const r = Array.isArray(row) ? row[0] : row;
-      expect(r.metadata).toHaveProperty('nextOffset');
+      expect(r.metadata).toHaveProperty('nextOffset', body.nextOffset);
+      expect(r.metadata).toHaveProperty('indeterminate');
+      expect(body).toHaveProperty('indeterminate');
+    });
+
+    it('persists a non-zero cursor when the run is cut off by the deadline', async () => {
+      vi.useFakeTimers();
+      try {
+        const junk = Array.from({ length: 100 }, (_, i) => ({ name: `junk-${i}`, id: null }));
+        list.mockImplementation((_p: string, o: { offset: number }) =>
+          o.offset === 0 ? Promise.resolve({ data: junk, error: null }) : never()
+        );
+        const p = GET(authed());
+        await vi.advanceTimersByTimeAsync(41_000);
+        await vi.advanceTimersByTimeAsync(6_000);
+        const res = await p;
+        vi.useRealTimers();
+        expect(res.status).toBe(200);
+        const [, blob] = upload.mock.calls[0] as [string, Blob];
+        expect(JSON.parse(await readBlob(blob))).toEqual({ nextOffset: 100 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('never selects from audit_logs', async () => {
+      download.mockResolvedValue(cursorBody(JSON.stringify({ nextOffset: 3 })));
+      await GET(authed());
+      expect(auditSelect).not.toHaveBeenCalled();
+      for (const call of fromTable.mock.calls) expect(call[0]).toBe('audit_logs');
     });
   });
 
@@ -150,10 +201,22 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
       }
     });
 
-    it('does not hang on a hung cursor read and falls back to 0', async () => {
+    it('does not hang on a hung cursor upload', async () => {
       vi.useFakeTimers();
       try {
-        maybeSingle.mockImplementation(never);
+        upload.mockImplementation(never);
+        const p = GET(authed());
+        await vi.advanceTimersByTimeAsync(6000);
+        expect((await p).status).toBe(200);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not hang on a hung cursor download and falls back to 0', async () => {
+      vi.useFakeTimers();
+      try {
+        download.mockImplementation(never);
         const p = GET(authed());
         await vi.advanceTimersByTimeAsync(6000);
         expect((await p).status).toBe(200);
