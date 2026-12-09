@@ -90,6 +90,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **UHP Outreach Tracker: read-only workspace users could write clients** — Read-only UHP workspace users can no longer create or edit clients, activities, notes or screenshots; the eight write routes return `403` and the Outreach Tracker hides or disables Add client, edit, note, activity and screenshot controls for them. Workspace sessions were already blocked by middleware, so this is a second layer of defense. No migration
+
 - **Finance conflict errors could expose database internals** — Expense decisions and matching, finance report snapshots, finance review, and Wise batch creation returned any database error message as `409`. Only rules raised by the finance functions (`RAISE EXCEPTION`, SQLSTATE `P0001`) keep their message now; other database errors return a generic message and are logged server-side (`rpcErrorResponse` in `apps/web/src/lib/api/responses.ts`)
 - **Malformed request bodies returned 500** — Every API handler now answers a body that is not valid JSON with `400`: 126 handlers that validate with Zod return their normal validation error, and the rest (profile change requests, reports, KPI entries, user metadata, leaderboard preferences, resource rejection and folders, and the Mux and Telegram webhooks) return `Invalid JSON body`. An empty body sent to leaderboard preferences previously cleared the saved preference
 - **Document records accepted any column** — `POST /api/documents` copied the request body into the insert. It now accepts only the document metadata, and the file path must be inside the employee's own storage folder
