@@ -133,7 +133,19 @@ export type UhpImportReviewRow = UhpImportDraftRow & {
   choiceBasis: UhpImportChoiceBasis | null;
   /** Set by the last commit when the server refused the row. */
   conflict: UhpImportConflict | null;
+  /**
+   * Why the user must pick the action again, e.g. the client they chose to update is gone.
+   * While set, the row blocks Confirm and is never sent; only an explicit choice clears it.
+   */
+  decisionNeeded: string | null;
 };
+
+export const UHP_IMPORT_TARGET_GONE =
+  'The client you chose to update is no longer available, so choose again.';
+export const UHP_IMPORT_TARGET_CHANGED =
+  'The matches for this contact changed, so choose the action again.';
+export const UHP_IMPORT_TARGET_NOT_MATCHED =
+  'The client you chose no longer matches these details, so choose again.';
 
 export type UhpImportFieldEdit = Partial<Pick<UhpImportDraftRow, UhpImportField>>;
 
@@ -143,6 +155,7 @@ export type UhpImportFieldEdit = Partial<Pick<UhpImportDraftRow, UhpImportField>
  * was most recently checked with.
  */
 export function isUhpImportChoiceCurrent(row: UhpImportReviewRow): boolean {
+  if (row.decisionNeeded) return false;
   if (row.choice !== 'update' && row.choice !== 'add_as_new') return true;
   const basis = row.choiceBasis;
   return (
@@ -165,7 +178,8 @@ export function editUhpImportRow<T extends UhpImportReviewRow>(
     ...edit,
     version: row.version + 1,
     checkState: row.checkState === 'pending' ? 'pending' : 'stale',
-    choice: defaultUhpImportChoice(row.match),
+    // A pending decision stays pending: an edit is not a choice.
+    choice: row.decisionNeeded ? row.choice : defaultUhpImportChoice(row.match),
     choiceBasis: null,
     targetClientId: null,
     // The user has now looked at the edited field.
@@ -190,6 +204,7 @@ export function chooseUhpImportRowAction<T extends UhpImportReviewRow>(
     targetClientId: choice === 'update' ? onlyMatch : null,
     choiceBasis: { version: row.version, match: uhpImportMatchSignature(row.match) },
     conflict: null,
+    decisionNeeded: null,
   };
 }
 
@@ -209,9 +224,9 @@ export function chooseUhpImportRowTarget<T extends UhpImportReviewRow>(
 /**
  * Applies one row's duplicate-check answer. `sentVersion` is the row's version when the
  * request went out (undefined: the row was not in it). An answer for an older version is
- * ignored. An explicit choice survives only when the match is unchanged; otherwise the row
- * returns to the default action with no target, so a vanished client is never replaced by
- * another one silently.
+ * ignored. An explicit choice survives only when the match is unchanged. Otherwise an explicit
+ * Update needs a new decision, and any other row returns to the default action; a vanished
+ * client is never replaced by another one, or by Create or Skip, silently.
  */
 export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
   row: T,
@@ -227,11 +242,27 @@ export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
       }
     : null;
   const checkState: UhpImportCheckState = result ? 'checked' : 'stale';
+  // A pending decision waits for the user, whatever the check now says.
+  if (row.decisionNeeded) return { ...row, match, checkState };
   const keep =
     row.choiceBasis !== null &&
     row.choiceBasis.match === uhpImportMatchSignature(match) &&
     uhpImportChoiceOptions(match).includes(row.choice);
   if (keep) return { ...row, match, checkState };
+  // An explicit Update is never turned into Create or Skip: the user decides again.
+  if (row.choice === 'update' && row.choiceBasis !== null) {
+    const targetGone =
+      row.targetClientId !== null &&
+      !match?.matches.some((client) => client.id === row.targetClientId);
+    return {
+      ...row,
+      match,
+      checkState,
+      choiceBasis: null,
+      targetClientId: null,
+      decisionNeeded: targetGone ? UHP_IMPORT_TARGET_GONE : UHP_IMPORT_TARGET_CHANGED,
+    };
+  }
   return {
     ...row,
     match,
@@ -240,6 +271,29 @@ export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
     choiceBasis: null,
     targetClientId: null,
   };
+}
+
+/**
+ * Records a commit refusal and queues the row for re-check. A refused Update target means
+ * the user must choose again; the row is not converted to another action.
+ */
+export function applyUhpImportConflictToRow<T extends UhpImportReviewRow>(
+  row: T,
+  conflict: UhpImportConflict | null
+): T {
+  const queued = { ...row, conflict, checkState: 'pending' as const };
+  if (conflict?.reason === 'target_missing' || conflict?.reason === 'target_not_matched') {
+    return {
+      ...queued,
+      choiceBasis: null,
+      targetClientId: null,
+      decisionNeeded:
+        conflict.reason === 'target_missing'
+          ? UHP_IMPORT_TARGET_GONE
+          : UHP_IMPORT_TARGET_NOT_MATCHED,
+    };
+  }
+  return queued;
 }
 
 /** A failed or impossible check leaves the rows it covered waiting for Re-check. */
@@ -286,6 +340,7 @@ function validPhone(value: string): boolean {
 
 /** Why a row can't be saved as chosen, in plain words, or null when it can. Skip rows always can. */
 export function uhpImportRowProblem(row: UhpImportReviewRow): string | null {
+  if (row.decisionNeeded) return row.decisionNeeded;
   if (row.choice === 'skip') return null;
   if (!row.name.trim()) return 'Add a name';
   if (!validName(row.name)) return 'Name is too long';
@@ -331,6 +386,8 @@ export function toUhpImportCommitDefaults(
 }
 
 function commitRow(row: UhpImportReviewRow): CommitRow | null {
+  // Never sent while the user still has to choose; Confirm is blocked anyway.
+  if (row.decisionNeeded) return null;
   const name = validName(row.name);
   const email = blankToNull(row.email);
   const phone = blankToNull(row.phone);

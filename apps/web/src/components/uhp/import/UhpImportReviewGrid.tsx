@@ -112,6 +112,7 @@ function ReviewRow({
     <li
       data-testid="uhp-import-row"
       data-choice={row.choice}
+      data-decision-needed={row.decisionNeeded ? 'true' : undefined}
       data-check-state={row.checkState}
       className="space-y-3 rounded-lg border p-3 md:space-y-0 md:rounded-none md:border-0 md:border-b md:last:border-b-0"
       aria-label={`Contact ${number}`}
@@ -121,16 +122,17 @@ function ReviewRow({
           <Label htmlFor={`${idPrefix}-action`} className="md:sr-only">
             Action<span className="sr-only"> for contact {number}</span>
           </Label>
+          {/* An empty value shows the placeholder until the user decides again. */}
           <Select
-            value={row.choice}
-            disabled={disabled || options.length < 2}
+            value={row.decisionNeeded ? '' : row.choice}
+            disabled={disabled || (options.length < 2 && !row.decisionNeeded)}
             onValueChange={(next) => {
               const choice = options.find((option) => option === next);
               if (choice) onChoice(row.clientKey, choice);
             }}
           >
             <SelectTrigger id={`${idPrefix}-action`} data-testid="uhp-import-row-action">
-              <SelectValue />
+              <SelectValue placeholder="Choose an action" />
             </SelectTrigger>
             <SelectContent>
               {options.map((option) => (
@@ -141,7 +143,7 @@ function ReviewRow({
             </SelectContent>
           </Select>
           {/* Always shown for Update, so the client being written is visible and never implied. */}
-          {row.choice === 'update' && matches.length > 0 && (
+          {row.choice === 'update' && !row.decisionNeeded && matches.length > 0 && (
             <>
               <Label htmlFor={`${idPrefix}-target`} className="text-xs text-muted-foreground">
                 Client to update

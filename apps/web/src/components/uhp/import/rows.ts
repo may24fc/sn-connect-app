@@ -26,5 +26,6 @@ export function newUhpImportRow(
     version: 0,
     choiceBasis: null,
     conflict: null,
+    decisionNeeded: null,
   };
 }

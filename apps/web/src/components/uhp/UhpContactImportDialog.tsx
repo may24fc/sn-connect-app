@@ -14,6 +14,7 @@ import {
   addUhpImportCounts,
   applyUhpImportCheckToRow,
   applyUhpImportCommitResult,
+  applyUhpImportConflictToRow,
   buildUhpImportCheckBody,
   buildUhpImportCommitBody,
   chooseUhpImportRowAction,
@@ -137,14 +138,14 @@ function toUploadWork(
   });
 }
 
-/** Rows left after a commit: conflicts carry their reason and are re-checked. */
+/**
+ * Rows left after a commit: conflicts carry their reason, and all are re-checked so their
+ * options reflect what is on file now.
+ */
 function rowsAfterCommit(outcome: UhpImportCommitOutcome<UhpImportRow>): Array<UhpImportRow> {
-  return outcome.remaining.map((row) => ({
-    ...row,
-    conflict: outcome.conflictsByKey.get(row.clientKey) ?? null,
-    // Re-checked so their options reflect what is on file now.
-    checkState: 'pending',
-  }));
+  return outcome.remaining.map((row) =>
+    applyUhpImportConflictToRow(row, outcome.conflictsByKey.get(row.clientKey) ?? null)
+  );
 }
 
 /** Sorts new files into accepted (queued) and rejected, with the reason. */

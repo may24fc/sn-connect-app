@@ -1,6 +1,8 @@
 import { uhpClientImportCheckSchema, uhpClientImportSchema } from '@/lib/schemas/uhp.schema';
 import {
   EMPTY_UHP_IMPORT_NOTES,
+  UHP_IMPORT_TARGET_GONE,
+  UHP_IMPORT_TARGET_NOT_MATCHED,
   type UhpImportCommitResult,
   type UhpImportDefaults,
   type UhpImportMatchInfo,
@@ -8,6 +10,7 @@ import {
   addUhpImportCounts,
   applyUhpImportCheckToRow,
   applyUhpImportCommitResult,
+  applyUhpImportConflictToRow,
   buildUhpImportCheckBody,
   buildUhpImportCommitBody,
   chooseUhpImportRowAction,
@@ -61,6 +64,7 @@ function row(overrides: Partial<UhpImportReviewRow> = {}): UhpImportReviewRow {
     version: 0,
     choiceBasis: null,
     conflict: null,
+    decisionNeeded: null,
     ...overrides,
   };
 }
@@ -201,20 +205,134 @@ describe('update targets (blocker 3)', () => {
     expect(uhpImportRowProblem(update)).toBeNull();
   });
 
-  it('never moves an update to another client when the chosen one disappears', () => {
+  /** Confirm is enabled only when no row has a problem; the commit plan is what it sends. */
+  function confirmable(rows: Array<UhpImportReviewRow>) {
+    return {
+      enabled: rows.every((entry) => uhpImportRowProblem(entry) === null),
+      plan: buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows }),
+    };
+  }
+
+  it('(a) target gone, no matches left: needs a decision, never becomes Create', () => {
+    const update = picked({}, { ...strong, matches: [contact] }, 'update');
+    const rechecked = applyUhpImportCheckToRow(update, update.version, {
+      strength: null,
+      matches: [],
+      batchDuplicateOf: null,
+    });
+    expect(rechecked).toMatchObject({
+      choice: 'update',
+      targetClientId: null,
+      choiceBasis: null,
+      decisionNeeded: UHP_IMPORT_TARGET_GONE,
+    });
+    expect(uhpImportRowProblem(rechecked)).toBe(UHP_IMPORT_TARGET_GONE);
+    const { enabled, plan } = confirmable([rechecked]);
+    expect(enabled).toBe(false);
+    expect(plan.body).toBeNull();
+    expect(plan.omittedSkipKeys).toEqual([]);
+  });
+
+  it('(b) target gone, other matches left: needs a decision, never becomes Skip or another target', () => {
     const targeted = chooseUhpImportRowTarget(picked({}, strong, 'update'), TARGET_ID);
     // TARGET_ID was archived: the re-check returns only the other client.
     const rechecked = applyUhpImportCheckToRow(targeted, targeted.version, {
       ...strong,
       matches: [other],
     });
-    expect(rechecked).toMatchObject({ choice: 'skip', targetClientId: null, choiceBasis: null });
+    expect(rechecked).toMatchObject({
+      choice: 'update',
+      targetClientId: null,
+      decisionNeeded: UHP_IMPORT_TARGET_GONE,
+    });
+    const { enabled, plan } = confirmable([rechecked]);
+    expect(enabled).toBe(false);
+    expect(plan.body).toBeNull();
+    expect(plan.omittedSkipKeys).toEqual([]);
+    // Even if a commit ran, the row would stay in the grid rather than count as skipped.
+    const outcome = applyUhpImportCommitResult([rechecked], {
+      batchId: BATCH_ID,
+      created: [],
+      updated: [],
+      unchanged: [],
+      skipped: 0,
+      alreadyImported: [],
+      conflicts: [],
+      outreachLogged: false,
+    });
+    expect(outcome.remaining).toEqual([rechecked]);
+    // A later re-check or an edit does not settle the decision either.
+    const again = applyUhpImportCheckToRow(rechecked, rechecked.version, {
+      ...strong,
+      matches: [other],
+    });
+    expect(again.decisionNeeded).toBe(UHP_IMPORT_TARGET_GONE);
+    const edited = editUhpImportRow(again, { phone: '0499 999 999' });
+    expect(edited).toMatchObject({ choice: 'update', decisionNeeded: UHP_IMPORT_TARGET_GONE });
+  });
 
-    // Choosing Update again needs the user's action; nothing was sent for the old target.
-    const again = chooseUhpImportRowAction(rechecked, 'update');
-    expect(again.targetClientId).toBe(OTHER_ID);
-    const { body } = buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows: [targeted] });
-    expect(body?.rows[0]).toMatchObject({ targetClientId: TARGET_ID });
+  it('a refused update target from the commit needs a decision too', () => {
+    const targeted = chooseUhpImportRowTarget(picked({}, strong, 'update'), TARGET_ID);
+    const missing = applyUhpImportConflictToRow(targeted, {
+      clientKey: 'k1',
+      reason: 'target_missing',
+      matches: [],
+    });
+    expect(missing).toMatchObject({
+      checkState: 'pending',
+      targetClientId: null,
+      decisionNeeded: UHP_IMPORT_TARGET_GONE,
+    });
+    const notMatched = applyUhpImportConflictToRow(targeted, {
+      clientKey: 'k1',
+      reason: 'target_not_matched',
+      matches: [],
+    });
+    expect(notMatched.decisionNeeded).toBe(UHP_IMPORT_TARGET_NOT_MATCHED);
+    // The re-check that follows keeps the decision open, even with the same matches.
+    const rechecked = applyUhpImportCheckToRow(notMatched, notMatched.version, strong);
+    expect(confirmable([rechecked]).enabled).toBe(false);
+    // Other refusals keep the user's choice.
+    const failed = applyUhpImportConflictToRow(targeted, {
+      clientKey: 'k1',
+      reason: 'update_failed',
+      matches: [],
+    });
+    expect(failed).toMatchObject({
+      choice: 'update',
+      targetClientId: TARGET_ID,
+      decisionNeeded: null,
+    });
+  });
+
+  it('an explicit re-choice unblocks Confirm', () => {
+    const targeted = chooseUhpImportRowTarget(picked({}, strong, 'update'), TARGET_ID);
+    const gone = applyUhpImportCheckToRow(targeted, targeted.version, {
+      ...strong,
+      matches: [other],
+    });
+
+    const asUpdate = chooseUhpImportRowAction(gone, 'update');
+    expect(asUpdate.decisionNeeded).toBeNull();
+    // With one client left, it is shown in the picker and is the explicit target.
+    expect(asUpdate.targetClientId).toBe(OTHER_ID);
+    expect(confirmable([asUpdate]).enabled).toBe(true);
+    expect(confirmable([asUpdate]).plan.body?.rows[0]).toMatchObject({
+      action: 'update',
+      targetClientId: OTHER_ID,
+    });
+
+    const asSkip = chooseUhpImportRowAction(gone, 'skip');
+    expect(confirmable([asSkip]).enabled).toBe(true);
+
+    const empty = applyUhpImportCheckToRow(targeted, targeted.version, {
+      strength: null,
+      matches: [],
+      batchDuplicateOf: null,
+    });
+    const asCreate = chooseUhpImportRowAction(empty, 'create');
+    expect(confirmable([asCreate]).enabled).toBe(true);
+    expect(confirmable([asCreate]).plan.body?.rows[0]).toMatchObject({ action: 'create' });
   });
 
   it('does not send an update whose choice is no longer current', () => {
