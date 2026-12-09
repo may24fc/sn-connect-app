@@ -1,6 +1,8 @@
 import { uhpClientImportCheckSchema, uhpClientImportSchema } from '@/lib/schemas/uhp.schema';
 import {
   EMPTY_UHP_IMPORT_NOTES,
+  UHP_IMPORT_EDITED_DECISION,
+  UHP_IMPORT_TARGET_CHANGED,
   UHP_IMPORT_TARGET_GONE,
   UHP_IMPORT_TARGET_NOT_MATCHED,
   type UhpImportCommitResult,
@@ -86,6 +88,16 @@ function picked(
   return chooseUhpImportRowAction(row({ ...overrides, match, checkState: 'checked' }), choice);
 }
 
+/** Confirm is enabled only when no row has a problem; the commit plan is what it sends. */
+function confirmable(rows: Array<UhpImportReviewRow>) {
+  return {
+    enabled: rows.every((entry) => uhpImportRowProblem(entry) === null),
+    plan: buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows }),
+  };
+}
+
+const noMatch: UhpImportMatchInfo = { strength: null, matches: [], batchDuplicateOf: null };
+
 describe('row choices', () => {
   it('offers the §12.3 options per match, default first', () => {
     expect(uhpImportChoiceOptions(null)).toEqual(['create', 'skip']);
@@ -123,21 +135,23 @@ describe('row choices', () => {
 });
 
 describe('stale Add as new (blocker 2)', () => {
-  it('an identity edit clears the choice, so a direct Confirm cannot send confirmNameMatch', () => {
+  it('an identity edit puts the choice on hold, so a direct Confirm cannot send confirmNameMatch', () => {
     const alice = picked({ name: 'Alice Smith' }, nameMatch, 'add_as_new');
     expect(isUhpImportChoiceCurrent(alice)).toBe(true);
 
     const bob = editUhpImportRow(alice, { name: 'Bob Jones' });
     expect(bob).toMatchObject({
-      choice: 'skip',
+      choice: 'add_as_new',
       choiceBasis: null,
       targetClientId: null,
       checkState: 'stale',
       version: 1,
+      decisionNeeded: UHP_IMPORT_EDITED_DECISION,
     });
-    const { body } = buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows: [bob] });
-    expect(body?.rows[0]).toMatchObject({ action: 'skip' });
-    expect(JSON.stringify(body)).not.toContain('"confirmNameMatch":true');
+    const { enabled, plan } = confirmable([bob]);
+    expect(enabled).toBe(false);
+    expect(plan.body).toBeNull();
+    expect(JSON.stringify(plan)).not.toContain('"confirmNameMatch":true');
   });
 
   it('Add as new picked against a stale match is blocked and never confirmed', () => {
@@ -161,23 +175,132 @@ describe('stale Add as new (blocker 2)', () => {
     expect(answered).toBe(bob);
     expect(answered.checkState).toBe('stale');
 
-    // The re-check for Bob's version applies, and the choice is the default again.
+    // The re-check for Bob's version applies; the user still has to decide again.
     const rechecked = applyUhpImportCheckToRow(bob, bob.version, {
       strength: 'name',
       matches: [other],
       batchDuplicateOf: null,
     });
-    expect(rechecked).toMatchObject({ checkState: 'checked', choice: 'skip', choiceBasis: null });
+    expect(rechecked).toMatchObject({
+      checkState: 'checked',
+      choiceBasis: null,
+      decisionNeeded: UHP_IMPORT_EDITED_DECISION,
+    });
   });
 
-  it('resets an explicit choice when the re-check returns a different match', () => {
+  it('asks again, rather than falling back, when the re-check returns a different match', () => {
     const chosen = picked({}, nameMatch, 'add_as_new');
     const changed = applyUhpImportCheckToRow(chosen, chosen.version, {
       strength: 'name',
       matches: [other],
       batchDuplicateOf: null,
     });
-    expect(changed).toMatchObject({ choice: 'skip', choiceBasis: null });
+    expect(changed).toMatchObject({
+      choice: 'add_as_new',
+      choiceBasis: null,
+      decisionNeeded: UHP_IMPORT_TARGET_CHANGED,
+    });
+    expect(confirmable([changed]).enabled).toBe(false);
+  });
+});
+
+describe('edits to an explicit choice (blocker 3)', () => {
+  const strongOne: UhpImportMatchInfo = {
+    strength: 'strong',
+    matches: [contact],
+    batchDuplicateOf: null,
+  };
+
+  /** Choose, start a re-check, edit before it answers, then let the late answer arrive. */
+  function editDuringRecheck(chosen: UhpImportReviewRow, lateAnswer: UhpImportMatchInfo) {
+    const sentVersion = chosen.version;
+    const edited = editUhpImportRow(chosen, { phone: '0499 999 999' });
+    const answered = applyUhpImportCheckToRow(edited, sentVersion, lateAnswer);
+    expect(answered).toBe(edited);
+    return answered;
+  }
+
+  function expectHeld(row: UhpImportReviewRow, choice: UhpImportReviewRow['choice']) {
+    expect(row).toMatchObject({ choice, decisionNeeded: UHP_IMPORT_EDITED_DECISION });
+    const { enabled, plan } = confirmable([row]);
+    expect(enabled).toBe(false);
+    expect(plan.body).toBeNull();
+    expect(plan.omittedSkipKeys).toEqual([]);
+    const outcome = applyUhpImportCommitResult([row], {
+      batchId: BATCH_ID,
+      created: [],
+      updated: [],
+      unchanged: [],
+      skipped: 0,
+      alreadyImported: [],
+      conflicts: [],
+      outreachLogged: false,
+    });
+    expect(outcome.remaining).toEqual([row]);
+    expect(outcome.counts.skipped).toBe(0);
+  }
+
+  it('Update, re-check in flight, edit: the late answer is ignored and the row waits', () => {
+    const held = editDuringRecheck(picked({}, strongOne, 'update'), noMatch);
+    expectHeld(held, 'update');
+    // A later re-check with no matches does not turn it into Create.
+    const rechecked = applyUhpImportCheckToRow(held, held.version, noMatch);
+    expectHeld(rechecked, 'update');
+  });
+
+  it('Add as new, re-check in flight, edit: the late answer is ignored and the row waits', () => {
+    const held = editDuringRecheck(picked({}, nameMatch, 'add_as_new'), noMatch);
+    expectHeld(held, 'add_as_new');
+    expect(JSON.stringify(confirmable([held]).plan)).not.toContain('confirmNameMatch');
+    const rechecked = applyUhpImportCheckToRow(held, held.version, nameMatch);
+    expectHeld(rechecked, 'add_as_new');
+  });
+
+  it('an edit with no check in flight holds an explicit choice, but resets a default one', () => {
+    expectHeld(editUhpImportRow(picked({}, strongOne, 'update'), { name: 'Jane D' }), 'update');
+    expectHeld(
+      editUhpImportRow(picked({}, nameMatch, 'add_as_new'), { email: 'j@example.com' }),
+      'add_as_new'
+    );
+    // A row that only followed the default keeps today's behaviour.
+    const following = row({ match: strongOne, choice: 'skip' });
+    expect(editUhpImportRow(following, { name: 'Jane D' })).toMatchObject({
+      choice: 'skip',
+      decisionNeeded: null,
+    });
+  });
+
+  it('a re-choice clears it; Add as new still needs a current check before confirmNameMatch', () => {
+    const held = editUhpImportRow(picked({}, nameMatch, 'add_as_new'), { name: 'Jane D' });
+
+    const skipped = chooseUhpImportRowAction(held, 'skip');
+    expect(skipped.decisionNeeded).toBeNull();
+    expect(confirmable([skipped]).enabled).toBe(true);
+
+    // Picked before re-checking the edited row: blocked, and never confirmNameMatch.
+    const early = chooseUhpImportRowAction(held, 'add_as_new');
+    expect(early.decisionNeeded).toBeNull();
+    expect(confirmable([early]).enabled).toBe(false);
+    expect(confirmable([early]).plan.body?.rows[0]).toMatchObject({ confirmNameMatch: false });
+
+    // Re-checked, then chosen: sent with confirmNameMatch.
+    const rechecked = applyUhpImportCheckToRow(held, held.version, nameMatch);
+    const chosen = chooseUhpImportRowAction(rechecked, 'add_as_new');
+    expect(confirmable([chosen]).enabled).toBe(true);
+    expect(confirmable([chosen]).plan.body?.rows[0]).toMatchObject({
+      action: 'create',
+      confirmNameMatch: true,
+    });
+
+    const update = chooseUhpImportRowAction(
+      applyUhpImportCheckToRow(held, held.version, strongOne),
+      'update'
+    );
+    expect(confirmable([update]).enabled).toBe(true);
+    expect(confirmable([update]).plan.body?.rows[0]).toMatchObject({
+      action: 'update',
+      targetClientId: TARGET_ID,
+    });
   });
 });
 
@@ -204,14 +327,6 @@ describe('update targets (blocker 3)', () => {
     expect(update.targetClientId).toBe(TARGET_ID);
     expect(uhpImportRowProblem(update)).toBeNull();
   });
-
-  /** Confirm is enabled only when no row has a problem; the commit plan is what it sends. */
-  function confirmable(rows: Array<UhpImportReviewRow>) {
-    return {
-      enabled: rows.every((entry) => uhpImportRowProblem(entry) === null),
-      plan: buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows }),
-    };
-  }
 
   it('(a) target gone, no matches left: needs a decision, never becomes Create', () => {
     const update = picked({}, { ...strong, matches: [contact] }, 'update');

@@ -146,6 +146,12 @@ export const UHP_IMPORT_TARGET_CHANGED =
   'The matches for this contact changed, so choose the action again.';
 export const UHP_IMPORT_TARGET_NOT_MATCHED =
   'The client you chose no longer matches these details, so choose again.';
+export const UHP_IMPORT_EDITED_DECISION = 'You edited this contact, so choose the action again.';
+
+/** Update existing or Add as new that the user picked (not a default). */
+function isExplicitWriteChoice(row: UhpImportReviewRow): boolean {
+  return (row.choice === 'update' || row.choice === 'add_as_new') && row.choiceBasis !== null;
+}
 
 export type UhpImportFieldEdit = Partial<Pick<UhpImportDraftRow, UhpImportField>>;
 
@@ -167,21 +173,27 @@ export function isUhpImportChoiceCurrent(row: UhpImportReviewRow): boolean {
   );
 }
 
-/** An edit to name, phone or email clears the action, the target and the conflict. */
+/**
+ * An edit to name, phone or email clears the target and the conflict. An explicit Update or
+ * Add as new (or a decision already pending) then needs the user's decision again; any other
+ * row returns to the default action.
+ */
 export function editUhpImportRow<T extends UhpImportReviewRow>(
   row: T,
   edit: UhpImportFieldEdit
 ): T {
   const edited = Object.keys(edit);
+  const decide = row.decisionNeeded !== null || isExplicitWriteChoice(row);
   return {
     ...row,
     ...edit,
     version: row.version + 1,
     checkState: row.checkState === 'pending' ? 'pending' : 'stale',
-    // A pending decision stays pending: an edit is not a choice.
-    choice: row.decisionNeeded ? row.choice : defaultUhpImportChoice(row.match),
+    // An edit is not a choice: an explicit one is kept on hold, never swapped for the default.
+    choice: decide ? row.choice : defaultUhpImportChoice(row.match),
     choiceBasis: null,
     targetClientId: null,
+    decisionNeeded: decide ? (row.decisionNeeded ?? UHP_IMPORT_EDITED_DECISION) : null,
     // The user has now looked at the edited field.
     lowConfidence: row.lowConfidence.filter((field) => !edited.includes(field)),
     conflict: null,
@@ -224,9 +236,9 @@ export function chooseUhpImportRowTarget<T extends UhpImportReviewRow>(
 /**
  * Applies one row's duplicate-check answer. `sentVersion` is the row's version when the
  * request went out (undefined: the row was not in it). An answer for an older version is
- * ignored. An explicit choice survives only when the match is unchanged. Otherwise an explicit
- * Update needs a new decision, and any other row returns to the default action; a vanished
- * client is never replaced by another one, or by Create or Skip, silently.
+ * ignored. An explicit choice survives only when the match is unchanged. Otherwise an
+ * explicit Update or Add as new needs a new decision, and any other row returns to the default
+ * action; a vanished client is never replaced by another one, or by Create or Skip, silently.
  */
 export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
   row: T,
@@ -249,8 +261,8 @@ export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
     row.choiceBasis.match === uhpImportMatchSignature(match) &&
     uhpImportChoiceOptions(match).includes(row.choice);
   if (keep) return { ...row, match, checkState };
-  // An explicit Update is never turned into Create or Skip: the user decides again.
-  if (row.choice === 'update' && row.choiceBasis !== null) {
+  // An explicit Update or Add as new is never turned into Create or Skip: the user decides again.
+  if (isExplicitWriteChoice(row)) {
     const targetGone =
       row.targetClientId !== null &&
       !match?.matches.some((client) => client.id === row.targetClientId);
