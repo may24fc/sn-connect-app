@@ -1,10 +1,14 @@
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
-import { buildEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { logActivity } from '@/lib/audit';
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
-import { FINANCE_CATEGORIES, categoryToLegacyType, type FinanceCategoryCode } from '@/lib/finance/categories';
+import {
+  FINANCE_CATEGORIES,
+  type FinanceCategoryCode,
+  categoryToLegacyType,
+} from '@/lib/finance/categories';
 import { inngest } from '@/lib/inngest/client';
+import { buildEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
+import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -48,8 +52,14 @@ function parseExpenseUploadFormData(formData: FormData): {
     throw new Error('Business purpose is required');
   }
 
-  const categoryCode = FINANCE_CATEGORIES.some((category) => category.code === categoryRaw) ? categoryRaw as FinanceCategoryCode : 'other';
-  const paymentSource = ['unknown','personal_card','company_card','bank_transfer'].includes(String(sourceRaw)) ? sourceRaw as 'unknown' | 'personal_card' | 'company_card' | 'bank_transfer' : 'unknown';
+  const categoryCode = FINANCE_CATEGORIES.some((category) => category.code === categoryRaw)
+    ? (categoryRaw as FinanceCategoryCode)
+    : 'other';
+  const paymentSource = ['unknown', 'personal_card', 'company_card', 'bank_transfer'].includes(
+    String(sourceRaw)
+  )
+    ? (sourceRaw as 'unknown' | 'personal_card' | 'company_card' | 'bank_transfer')
+    : 'unknown';
   return { file, businessJustification, categoryCode, paymentSource };
 }
 
@@ -160,7 +170,9 @@ function getErrorStatusCode(message: string): number {
   return 500;
 }
 
-function inferExpenseType(vendorName: string):
+function inferExpenseType(
+  vendorName: string
+):
   | 'office_supplies'
   | 'travel'
   | 'meals'
@@ -279,10 +291,15 @@ async function extractFromPdf(fileBuffer: ArrayBuffer): Promise<{
 
   // Fallback for scanned/image-based PDFs that do not expose selectable text.
   try {
-    return await extractReceiptFromImage(Buffer.from(fileBuffer).toString('base64'), 'application/pdf');
+    return await extractReceiptFromImage(
+      Buffer.from(fileBuffer).toString('base64'),
+      'application/pdf'
+    );
   } catch (imageFallbackError) {
     const message =
-      imageFallbackError instanceof Error ? imageFallbackError.message : 'Unknown PDF image extraction error';
+      imageFallbackError instanceof Error
+        ? imageFallbackError.message
+        : 'Unknown PDF image extraction error';
     throw new Error(`PDF has no extractable text and image fallback failed: ${message}`);
   }
 }
@@ -406,7 +423,8 @@ export async function POST(request: NextRequest) {
     if (limited) return limited;
 
     const formData = await resolveStagedFormData(await request.formData());
-    const { file, businessJustification, categoryCode, paymentSource } = parseExpenseUploadFormData(formData);
+    const { file, businessJustification, categoryCode, paymentSource } =
+      parseExpenseUploadFormData(formData);
     const { employeeId, departmentId } = await resolveEmployeeProfile(adminClient, user.id);
 
     const fileBuffer = await file.arrayBuffer();
@@ -487,7 +505,9 @@ export async function POST(request: NextRequest) {
     } catch (dispatchError) {
       queueDispatchFailed = true;
       queueDispatchErrorMessage =
-        dispatchError instanceof Error ? dispatchError.message : 'Failed to dispatch OCR queue event';
+        dispatchError instanceof Error
+          ? dispatchError.message
+          : 'Failed to dispatch OCR queue event';
 
       // Degrade gracefully so upload succeeds even if the background event bus is unavailable.
       await adminClient
@@ -502,7 +522,9 @@ export async function POST(request: NextRequest) {
 
     logActivity(supabase, {
       userId: user.id,
-      action: queueDispatchFailed ? 'queue_expense_receipt_ingestion_degraded' : 'queue_expense_receipt_ingestion',
+      action: queueDispatchFailed
+        ? 'queue_expense_receipt_ingestion_degraded'
+        : 'queue_expense_receipt_ingestion',
       tableName: 'expense_entries',
       recordId: expenseEntry.id,
       metadata: {

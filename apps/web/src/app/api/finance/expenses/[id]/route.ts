@@ -35,7 +35,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   const db = context.admin as any;
   const current = await db
     .from('expense_entries')
-    .select('id,currency,category_code,payment_source,payment_status,total_amount_aud,aud_amount_basis')
+    .select(
+      'id,currency,category_code,payment_source,payment_status,total_amount_aud,aud_amount_basis'
+    )
     .eq('id', id)
     .is('deleted_at', null)
     .maybeSingle();
@@ -94,34 +96,78 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   if (!z.string().uuid().safeParse(id).success)
     return NextResponse.json({ error: 'Invalid expense ID' }, { status: 400 });
   const file = (await request.formData()).get('file');
-  if (!(file instanceof File) || file.size === 0 || file.size > 10 * 1024 * 1024 || !ALLOWED_RECEIPTS.has(file.type))
-    return NextResponse.json({ error: 'Choose a PDF, JPG, PNG, or WEBP receipt up to 10MB' }, { status: 400 });
+  if (
+    !(file instanceof File) ||
+    file.size === 0 ||
+    file.size > 10 * 1024 * 1024 ||
+    !ALLOWED_RECEIPTS.has(file.type)
+  )
+    return NextResponse.json(
+      { error: 'Choose a PDF, JPG, PNG, or WEBP receipt up to 10MB' },
+      { status: 400 }
+    );
   const db = context.admin as any;
-  const current = await db.from('expense_entries').select('id,employee_id,receipt_document_id').eq('id', id).is('deleted_at', null).maybeSingle();
+  const current = await db
+    .from('expense_entries')
+    .select('id,employee_id,receipt_document_id')
+    .eq('id', id)
+    .is('deleted_at', null)
+    .maybeSingle();
   if (current.error || !current.data)
     return NextResponse.json({ error: 'Expense not found' }, { status: 404 });
   if (!current.data.employee_id)
-    return NextResponse.json({ error: 'Assign this legacy expense to an employee before attaching a receipt' }, { status: 409 });
+    return NextResponse.json(
+      { error: 'Assign this legacy expense to an employee before attaching a receipt' },
+      { status: 409 }
+    );
   const filePath = buildEmployeeDocumentKey(current.data.employee_id, 'other', file.name);
-  const upload = await db.storage.from(RECEIPT_BUCKET).upload(filePath, await file.arrayBuffer(), { contentType: file.type, upsert: false });
-  if (upload.error) return NextResponse.json({ error: 'Could not upload receipt' }, { status: 500 });
-  const document = await db.from('documents').insert({
-    employee_id: current.data.employee_id,
-    document_type: 'other', file_path: upload.data.path, file_name: file.name,
-    file_size: file.size, mime_type: file.type, is_confidential: false,
-    notes: 'expense_receipt', uploaded_by: context.user.id, created_by: context.user.id,
-  }).select('id').single();
+  const upload = await db.storage
+    .from(RECEIPT_BUCKET)
+    .upload(filePath, await file.arrayBuffer(), { contentType: file.type, upsert: false });
+  if (upload.error)
+    return NextResponse.json({ error: 'Could not upload receipt' }, { status: 500 });
+  const document = await db
+    .from('documents')
+    .insert({
+      employee_id: current.data.employee_id,
+      document_type: 'other',
+      file_path: upload.data.path,
+      file_name: file.name,
+      file_size: file.size,
+      mime_type: file.type,
+      is_confidential: false,
+      notes: 'expense_receipt',
+      uploaded_by: context.user.id,
+      created_by: context.user.id,
+    })
+    .select('id')
+    .single();
   if (document.error || !document.data?.id) {
     await db.storage.from(RECEIPT_BUCKET).remove([filePath]);
     return NextResponse.json({ error: 'Could not save receipt record' }, { status: 500 });
   }
-  const updated = await db.from('expense_entries').update({ receipt_document_id: document.data.id, updated_at: new Date().toISOString() }).eq('id', id).is('deleted_at', null).select('id,receipt_document_id').single();
+  const updated = await db
+    .from('expense_entries')
+    .update({ receipt_document_id: document.data.id, updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .is('deleted_at', null)
+    .select('id,receipt_document_id')
+    .single();
   if (updated.error) {
     await db.from('documents').delete().eq('id', document.data.id);
     await db.storage.from(RECEIPT_BUCKET).remove([filePath]);
     return NextResponse.json({ error: 'Could not attach receipt' }, { status: 500 });
   }
-  logActivity(context.admin, { userId: context.user.id, action: 'finance_expense_receipt_attach', tableName: 'expense_entries', recordId: id, metadata: { previousDocumentId: current.data.receipt_document_id, documentId: document.data.id } });
+  logActivity(context.admin, {
+    userId: context.user.id,
+    action: 'finance_expense_receipt_attach',
+    tableName: 'expense_entries',
+    recordId: id,
+    metadata: {
+      previousDocumentId: current.data.receipt_document_id,
+      documentId: document.data.id,
+    },
+  });
   return NextResponse.json({ data: updated.data });
 }
 
@@ -129,7 +175,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
  * Soft-deletes an expense for Finance reviewers. Matched pairs are refused because matching
  * updates both records and may open a variance sign-off.
  */
-export async function DELETE(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
   const context = await getFinanceContext();
   if (!context.ok) return NextResponse.json({ error: context.error }, { status: context.status });
   if (!canReviewFinance(context.capabilities))
@@ -159,7 +208,8 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     .is('deleted_at', null)
     .select('id')
     .maybeSingle();
-  if (deleted.error) return NextResponse.json({ error: 'Could not delete expense' }, { status: 500 });
+  if (deleted.error)
+    return NextResponse.json({ error: 'Could not delete expense' }, { status: 500 });
   if (!deleted.data)
     return NextResponse.json({ error: 'Expense changed; refresh and try again' }, { status: 409 });
   logActivity(context.admin, {

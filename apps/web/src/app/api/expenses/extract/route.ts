@@ -1,8 +1,8 @@
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
-import { buildEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { logActivity } from '@/lib/audit';
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
+import { buildEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
+import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -22,7 +22,9 @@ type DraftAccountSuggestion = {
   source: 'historical_vendor_match' | 'fallback_default';
 };
 
-function inferExpenseType(vendorName: string):
+function inferExpenseType(
+  vendorName: string
+):
   | 'office_supplies'
   | 'travel'
   | 'meals'
@@ -283,10 +285,15 @@ async function extractFromPdf(fileBuffer: ArrayBuffer): Promise<{
 
   // Fallback for scanned/image-based PDFs that do not expose selectable text.
   try {
-    return await extractReceiptFromImage(Buffer.from(fileBuffer).toString('base64'), 'application/pdf');
+    return await extractReceiptFromImage(
+      Buffer.from(fileBuffer).toString('base64'),
+      'application/pdf'
+    );
   } catch (imageFallbackError) {
     const message =
-      imageFallbackError instanceof Error ? imageFallbackError.message : 'Unknown PDF image extraction error';
+      imageFallbackError instanceof Error
+        ? imageFallbackError.message
+        : 'Unknown PDF image extraction error';
     throw new Error(`PDF has no extractable text and image fallback failed: ${message}`);
   }
 }
