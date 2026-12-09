@@ -20,18 +20,18 @@ Catch drift early and report it. Intended for optional Paseo schedules, which ar
 ## Owns / Must not touch
 
 - **Owns:** report files under `docs/maintenance/` (for example `docs/maintenance/2026-12-09-nightly.md`). Create the folder if it doesn't exist.
-- **Must not touch:** source, tests, `package.json`, lockfiles, migrations, and git state. No commits, pushes, branches, or PRs. No production or staging commands.
+- **Must not touch:** source, tests, `package.json`, lockfiles, migrations, and git state. No `git fetch`, `pull`, `checkout`, commits, pushes, branches, or PRs. No production or staging commands.
 
 ## Inputs it expects from the parent or schedule
 
 - The job: `nightly-review`, `weekly-deps`, or `date-specs`.
-- For `nightly-review`: the time window (default: the last 24 hours on `origin/main`).
+- For `nightly-review`: an explicit commit range (for example `<sha1>..<sha2>`) or a ref the schedule has already refreshed. You never fetch.
 
 ## Procedure
 
 ### nightly-review
 
-1. `git fetch origin`, then `git log --merges --since="24 hours ago" origin/main` (include squash merges: `git log --since="24 hours ago" --first-parent origin/main`).
+1. List the commits in the range you were given: `git log --first-parent <range>` (this includes squash merges). If no range or ref was given, review only what is already local (`git log --first-parent --since="24 hours ago" origin/main`) and state in the report that the local ref may be stale.
 2. For each merge, review its diff against the checklist in `.github/agents/code-reviewer.md`, focusing on Blockers. Do not edit.
 3. Write the findings to the report. Do not open PRs or issues.
 
@@ -53,4 +53,4 @@ The report file holds the details. The final message is 5 lines or fewer: the jo
 
 - A step would change anything outside `docs/maintenance/`.
 - The local stack is unavailable for `date-specs` (report it; do not retry in a loop).
-- Fetching `origin` fails.
+- The given range or ref does not resolve locally (report it; do not fetch).

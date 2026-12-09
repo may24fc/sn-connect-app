@@ -10,9 +10,15 @@ disable-model-invocation: false
 
 Decide the agent split yourself; do not ask the user to choose it.
 
+## 0. Provider rule (before sizing)
+
+- Implementation always runs on Claude. Codex is review-only (`code-reviewer`).
+- If you, the parent, are running on Codex, do not implement anything, even a small change. Start a Claude `implementer` agent (step 3 profiles) and act as the parent from there.
+- Quota details are in step 4.
+
 ## 1. Size the work first
 
-- **Small and localized** (one area, no API, database, migration, or auth change): implement it as a single agent in the current workspace, then run `code-reviewer` (step 4) on the diff and pass the step 6 gates before the PR. No new workspace; skip steps 2, 3, 5, and 7.
+- **Small and localized** (one area, no API, database, migration, or auth change): one Claude agent implements it in the current workspace, following [`implementer.md`](../../agents/implementer.md). If the change alters rendered UI, that agent runs the focused browser check itself, scaled by `AGENTS.md` "UI Verification With Playwright" (the affected route, one screenshot it actually looks at, no new console errors). It commits, then `code-reviewer` reviews that commit (step 4), and the step 6 gates run before the PR. No new workspace; skip steps 2, 3, 5, and 7.
 - **Otherwise**: continue with the steps below.
 
 ## 2. Kickoff checklist
@@ -33,7 +39,8 @@ Roles live in `.github/agents/` (team, sizes, and Paseo profile settings: [`.git
 
 `planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if risky) → fixes → releaser`
 
-- [`planner`](../../agents/planner.md) writes `plan.md`; [`implementer`](../../agents/implementer.md) owns the source files; [`verifier`](../../agents/verifier.md) owns specs, tests, and tracker validation entries; [`code-reviewer`](../../agents/code-reviewer.md) and [`security-reviewer`](../../agents/security-reviewer.md) are read-only; [`releaser`](../../agents/releaser.md) runs the gates in step 6.
+- [`planner`](../../agents/planner.md) runs in Plan mode and returns the full plan in its final message; the parent writes it to `docs/features/<slug>/plan.md`. [`implementer`](../../agents/implementer.md) owns the source files; [`verifier`](../../agents/verifier.md) owns specs, tests, and tracker validation entries; [`code-reviewer`](../../agents/code-reviewer.md) and [`security-reviewer`](../../agents/security-reviewer.md) are read-only; [`releaser`](../../agents/releaser.md) runs the gates in step 6.
+- **Review snapshot:** the implementer commits its work (and each round's fixes) before handoff. For each review round, the parent gives the reviewers the exact base ref (the PR base, which is not always `origin/main` for stacked branches) and the candidate commit SHA; they review `git diff <base>...<sha>`.
 - There is one implementer. Parallelism comes from the verifier, planner, and reviewer lanes running alongside it.
 
 Team size by change type:
@@ -47,12 +54,13 @@ Team size by change type:
 
 - Codex is review-only (`code-reviewer`). Claude does all planning, implementation, testing, and release work.
 - Before launching, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, prefer Sonnet profiles for non-critical lanes and tell the user.
-- If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus.
+- If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode).
 - Profiles cap thinking at medium. Raise it only for one run on an unusually risky PR.
 
 **Review gate:**
 
-- No PR opens until code-reviewer reports no Blockers, or after 2 rounds with the remaining Should-fix items listed in the PR as follow-ups.
+- A PR never opens with an unresolved Blocker from any required reviewer (code-reviewer, and security-reviewer when required).
+- At most 2 review rounds. After round 2, remaining Blockers stop the pipeline and go to the user. Only Should-fix items may move into the PR description as follow-ups.
 - security-reviewer is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
 
 ## 5. Rules for every lane
@@ -60,7 +68,7 @@ Team size by change type:
 - Each agent's prompt lists the files it **owns** and the files it **must not touch**.
 - Only one agent writes any given file, including the tracker.
 - Read-only agents write nothing until the parent authorizes specific new files.
-- Ask for short final reports. Long plans go to `docs/features/<slug>/plan.md`, not back into the chat.
+- Ask for short final reports. The planner's plan is the exception: the parent saves it to `docs/features/<slug>/plan.md`.
 - Give each agent the validation it owns, scaled by `AGENTS.md` "Proportional Validation" and "UI Verification With Playwright".
 - The parent integrates results, does the final review, and never redoes a delegated task.
 

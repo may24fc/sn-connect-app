@@ -35,10 +35,15 @@ Get a reviewed branch through CI and, when the task includes release, into produ
    - Run the Biome command from that section on the changed files and fix errors with `biome format --write`.
    - Follow `.github/pull_request_template.md`. List the validation layers, the review rounds, any remaining Should-fix follow-ups, and whether security review ran.
 2. **CI:** watch the checks (`gh pr checks --watch`). For each failure, read the log (`gh run view --log-failed`), name the root cause, and route the fix to its owner. Do not rerun a failure without a reason.
-3. **Production migrations**, only for a user-requested feature intended for release (`AGENTS.md` "Supabase Environments", `CLAUDE.md` "Environment Safety"):
-   - Confirm the migrations were applied and tested locally.
-   - Compare `supabase migration list --local` with `supabase migration list --linked`.
-   - Run `supabase db push --linked --dry-run`. It must list **only** this feature's migrations. If it lists anything else, stop and report it.
+3. **Production gates**, only for a user-requested feature intended for release (`AGENTS.md` "Supabase Environments", `CLAUDE.md` "Environment Safety"). Before **any** production write (migration push or deploy), record evidence (the command, its result, and the commit SHA, in the PR or `task-tracker.md`) that **every** gate passed:
+   - **Local tests:** the validation the verifier or implementer recorded for this commit, with pass/fail/skip counts.
+   - **Build or preview checks:** a passing build or a Vercel preview for this commit.
+   - **Migration validation:** the feature's migrations applied with `pnpm db:migrate:local` and tested locally (`real-stack` or `rls` evidence).
+   - **Production configuration checks:** the env vars, buckets, and settings the feature needs exist in production.
+   - **Linked dry run:** compare `supabase migration list --local` and `--linked`, then run `supabase db push --linked --dry-run`. It must list **only** this feature's migrations.
+
+   If any gate is missing, failed, or recorded for a different commit, stop and report which one. Do not proceed on partial evidence.
+   - Before every database-changing command, state the target environment ("Target: production (linked project)") and use the explicit `--linked` or local command, never an implicit default.
    - Never run backfill `:apply` commands against production without explicit approval.
 4. **After deploy:** follow `.github/skills/verify-production/SKILL.md` (`pnpm verify:prod`). Report each claim as verified in production, deployed but verified locally, or unverified.
 
@@ -49,6 +54,6 @@ A final report of 10 lines or fewer: the gates passed, the PR URL, the CI status
 ## Stop conditions
 
 - An action is not authorized for this task.
-- The linked dry run lists migrations that are not this feature's.
+- Any production gate is missing or failed, or the linked dry run lists migrations that are not this feature's.
 - CI fails for a reason you cannot attribute, or a gate needs a code change.
 - Production verification would need a database read the user has not approved.

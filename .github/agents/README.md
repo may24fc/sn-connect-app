@@ -8,11 +8,11 @@ The older `*.agent.md` files in this folder (`ai-orchestrator`, `security-audit`
 
 | Role file | Model | Mode | Responsibility |
 |---|---|---|---|
-| [`planner.md`](planner.md) | Claude Opus | Plan (read-only) | Request to `docs/features/<slug>/plan.md`: acceptance criteria, affected files, migrations, risks, open questions, recommended team |
+| [`planner.md`](planner.md) | Claude Opus | Plan (read-only) | Returns a plan in its final message (the parent saves it to `docs/features/<slug>/plan.md`): acceptance criteria, affected files, migrations, risks, open questions, recommended team |
 | [`researcher.md`](researcher.md) | Claude Sonnet | Plan (read-only) | Cheap lookups; uses the planner role with research scope |
 | [`implementer.md`](implementer.md) | Claude Opus | Auto | The only implementer. Owns the listed source files, fixes reviewer Blockers |
 | [`verifier.md`](verifier.md) | Claude Sonnet | Auto | Specs and tests, test infrastructure, screenshots, validation layers, tracker validation entries |
-| [`code-reviewer.md`](code-reviewer.md) | Codex `gpt-6.2-sol` | auto, read-only by prompt | Reviews `git diff origin/main...HEAD` before the PR. No edits |
+| [`code-reviewer.md`](code-reviewer.md) | Codex `gpt-6.2-sol` | auto, read-only by prompt | Reviews `git diff <base>...<sha>` (base ref and commit from the parent) before the PR. No edits |
 | [`security-reviewer.md`](security-reviewer.md) | Claude Opus | Plan (read-only) | Security review when the diff touches auth, RLS, migrations, API routes, uploads, or sensitive data |
 | [`releaser.md`](releaser.md) | Claude Sonnet | Auto | Pre-PR gates, CI, production migration gates, post-deploy verification |
 | [`maintainer.md`](maintainer.md) | Claude Haiku | Auto | Optional scheduled reports: nightly merge review, weekly dependency audit, date-sensitive specs |
@@ -23,9 +23,11 @@ The older `*.agent.md` files in this folder (`ai-orchestrator`, `security-audit`
 planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if risky) → fixes → releaser
 ```
 
+- The planner never writes files; the parent saves its plan to `docs/features/<slug>/plan.md`.
 - The verifier writes specs from the plan's acceptance criteria while the implementer builds.
 - There is always exactly one implementer. Parallelism comes from the verifier, planner, and reviewer lanes, not from extra implementers.
-- **Review gate:** no PR opens until `code-reviewer` reports no Blockers. After 2 rounds, remaining Should-fix items go into the PR description as follow-ups; remaining Blockers go to the user.
+- **Review snapshot:** the implementer commits its work (and each round's fixes) before handoff. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate commit SHA.
+- **Review gate:** a PR never opens with an unresolved Blocker from any required reviewer (`code-reviewer`, and `security-reviewer` when required). At most 2 rounds; after round 2, remaining Blockers stop the pipeline and go to the user. Only Should-fix items may move into the PR description as follow-ups.
 - `security-reviewer` is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
 
 ## Team size by change type
@@ -42,7 +44,7 @@ Add `security-reviewer` to any of these when its triggers apply. See `.github/sk
 ## Quota rule
 
 - **Claude** (Team Premium seat) does all planning, implementation, testing, and release work.
-- **Codex** (Standard seat, much lower limits) is for code review only. Never assign it implementation or maintenance.
+- **Codex** (Standard seat, much lower limits) is for code review only. Never assign it implementation or maintenance. A parent running on Codex starts a Claude `implementer` instead of implementing, even for small changes.
 - Before launching agents, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, use Sonnet profiles for non-critical lanes and tell the user.
 - If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode, medium thinking).
 - **Thinking is capped at medium** in every profile to protect quota. For an unusually risky PR, the parent may raise thinking for that one run; the profiles stay at medium.
@@ -53,11 +55,11 @@ Enter these in the Paseo UI. Every system prompt is `Follow .github/agents/<prof
 
 | Profile | Status | Provider | Model | Mode | Thinking | When to use (notes) |
 |---|---|---|---|---|---|---|
-| `planner` | **New** | claude | `claude-opus-5-5` | Plan | medium | Feature plans: request to `plan.md` with criteria, files, risks, team |
+| `planner` | **New** | claude | `claude-opus-5-5` | Plan | medium | Feature plans: returns the plan (criteria, files, risks, team); the parent saves `plan.md` |
 | `implementer` | Unchanged | claude | `claude-opus-5-5` | Auto | medium | The only implementer; owns the listed source files; fixes review Blockers |
 | `verifier` | Unchanged | claude | `claude-sonnet-5-5` | Auto | medium | Playwright and tests, test-infra fixes, screenshots, tracker validation entries |
 | `researcher` | **Changed:** mode Auto to Plan | claude | `claude-sonnet-5-5` | Plan | medium | Cheap read-only lookups; never edits |
-| `code-reviewer` | **New** | codex | `gpt-6.2-sol` | auto | medium | Pre-PR review of `origin/main...HEAD`; review only, no edits |
+| `code-reviewer` | **New** | codex | `gpt-6.2-sol` | auto | medium | Pre-PR review of `<base>...<sha>` given by the parent; review only, no edits |
 | `security-reviewer` | **New** | claude | `claude-opus-5-5` | Plan | medium | Diff touches auth, RLS, migrations, API routes, uploads, or sensitive data |
 | `releaser` | **New** | claude | `claude-sonnet-5-5` | Auto | medium | Changelog, PR title, Biome, CI, production migration gates, post-deploy checks |
 | `maintainer` | **New** (optional) | claude | `claude-haiku-5-5` | Auto | medium | Scheduled report-only jobs; set up when schedules are wanted |

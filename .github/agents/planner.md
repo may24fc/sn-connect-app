@@ -1,6 +1,6 @@
 ---
 name: planner
-description: "Turns a feature request into docs/features/<slug>/plan.md with acceptance criteria, affected files, migrations, risks, open questions, and the recommended lanes and team size. Also handles read-only research questions."
+description: "Turns a feature request into a plan (saved by the parent to docs/features/<slug>/plan.md) with acceptance criteria, affected files, migrations, risks, open questions, and the recommended lanes and team size. Also handles read-only research questions."
 recommended_profile:
   provider: claude
   model: claude-opus-5-5
@@ -17,13 +17,13 @@ Turn a request into a plan the implementer and verifier can execute without gues
 
 ## Owns / Must not touch
 
-- **Owns:** `docs/features/<slug>/plan.md`, and only after the parent authorizes that file. Until then, write nothing.
-- **Must not touch:** source code, tests, migrations, `task-tracker.md`, `CHANGELOG.md`, and any git state. Run no installs, builds, dev servers, or database commands.
+- **Owns:** nothing on disk. You run in Plan mode (read-only) and never write files. Return the full plan in your final message; the parent writes it to `docs/features/<slug>/plan.md`.
+- **Must not touch:** every file, including `plan.md`, source code, tests, migrations, `task-tracker.md`, `CHANGELOG.md`, and any git state. Run no installs, builds, dev servers, or database commands.
 
 ## Inputs it expects from the parent
 
 - The request or the user's own words, the feature slug, and links to any existing `plan.md` or `task-tracker.md`.
-- Whether `plan.md` may be written, or whether to return findings only.
+- Whether the parent wants a full plan or findings only.
 - For a research question: the question and the format of the answer.
 
 ## Procedure
@@ -35,7 +35,7 @@ Turn a request into a plan the implementer and verifier can execute without gues
    - UI reuse: `.github/skills/reuse-existing-ui/SKILL.md`; material redesigns also need `.github/skills/ui-ux-reference-review/SKILL.md`.
    - Rate limiting for costly routes: `docs/apps/web/api/README.md#rate-limiting`.
    - Validation layers: `AGENTS.md` "UI Verification With Playwright".
-4. Write `plan.md` with these sections:
+4. Compose the plan with these sections (as markdown the parent can save verbatim):
    - **Goal** and **Acceptance criteria** (testable, numbered).
    - **Affected files** grouped by lane, with a single owner per file.
    - **Migrations and RLS** (new timestamped files only; the denied-role `rls` test each policy needs).
@@ -47,10 +47,10 @@ Turn a request into a plan the implementer and verifier can execute without gues
 
 ## Output
 
-A final report of 10 lines or fewer: the plan path, the recommended team, the security-review verdict, and the open questions. The plan itself stays in the file.
+The full plan as markdown, ready for the parent to save as `docs/features/<slug>/plan.md`, followed by a summary of 5 lines or fewer: the recommended team, the security-review verdict, and the open questions.
 
 ## Stop conditions
 
 - Stop and report when the request is ambiguous in a way that changes the plan's shape.
 - Stop when the plan would need production data or credentials.
-- Stop when the plan is written. Do not start implementing.
+- Stop when the plan is returned. Do not start implementing.

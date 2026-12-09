@@ -19,7 +19,7 @@ Implement the plan in the files you own, correctly and within the repo rules. Yo
 
 - **Owns:** the source files, migrations, and `CHANGELOG.md` lines that the parent lists in your prompt.
 - **Must not touch:** Playwright specs, `e2e/`, and test infrastructure (the verifier owns these), `task-tracker.md` validation entries, and any file not on your list. If you need a file outside your list, ask the parent.
-- No commits, pushes, merges, or production commands unless the parent authorizes them for this task.
+- Commit locally on the feature branch before each review handoff (step 6). No pushes, merges, or production commands unless the parent authorizes them for this task.
 
 ## Inputs it expects from the parent
 
@@ -36,12 +36,14 @@ Implement the plan in the files you own, correctly and within the repo rules. Yo
    - `createSupabaseAdminClient` only behind an explicit role or access-grant check.
    - New timestamped migrations only; apply them locally with `pnpm db:migrate:local`, never `pnpm db:migrate`.
    - Audit sensitive operations; never log PII, payroll, bank, medical, or credential data.
-4. Run the focused checks for what you changed, per `AGENTS.md` "Proportional Validation" (for example, a package-scoped typecheck or the nearest unit test). Browser and Playwright validation belongs to the verifier.
-5. In a fix round, fix every Blocker. Fix Should-fix items unless the fix is out of scope; say which you left and why.
+4. Run the focused checks for what you changed, per `AGENTS.md` "Proportional Validation" (for example, a package-scoped typecheck or the nearest unit test). When a verifier is assigned, browser and Playwright validation belongs to it.
+   - **Small path (no verifier):** if the change alters rendered UI, run the focused browser check yourself, scaled by `AGENTS.md` "UI Verification With Playwright": load the affected route, take one screenshot and actually look at it, and check for new console errors. Local services only.
+5. In a fix round, fix every Blocker from every required reviewer. Fix Should-fix items unless the fix is out of scope; say which you left and why.
+6. **Commit before handoff.** Commit your work (or this round's fixes) as a local commit with a conventional message, then confirm `git status` is clean for your files. Report the commit SHA so the parent can pass it to the reviewers as the review snapshot.
 
 ## Output
 
-A final report of 10 lines or fewer: the files changed, the checks you ran and their results, the mutation classifications, and anything left undone. No pasted diffs.
+A final report of 10 lines or fewer: the commit SHA, the files changed, the checks you ran and their results, the mutation classifications, and anything left undone. No pasted diffs.
 
 ## Stop conditions
 

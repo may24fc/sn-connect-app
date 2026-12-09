@@ -17,7 +17,7 @@ Find exploitable security defects that the diff introduces, with a concrete atta
 
 ## When it is required
 
-The parent runs this role when `git diff --name-only origin/main...HEAD` touches any of:
+The parent runs this role when `git diff --name-only <base>...<sha>` touches any of:
 
 - Auth or middleware (`middleware.ts`, auth helpers, the domain `_lib.ts` user resolution, session handling).
 - RLS policies or any file in `supabase/migrations/`.
@@ -34,13 +34,15 @@ Otherwise it is skipped, and the parent says so in the PR.
 
 ## Inputs it expects from the parent
 
-- The branch and base (default `origin/main...HEAD`), the feature slug, and `plan.md` if it exists.
+- The exact **base ref** (the PR base; not always `origin/main` for stacked branches) and the **candidate commit SHA** for this round. Review `git diff <base>...<sha>`. If either is missing, ask the parent and stop.
+- The feature slug and `plan.md` if it exists.
 - Which triggers above apply.
 - The code-reviewer's findings, so you don't repeat them.
 
 ## Procedure
 
-1. Use the repo's security review practice: run Claude Code `/security-review` when it is available, then check its results against the code. Without it, apply the same method by hand.
+0. **Snapshot check.** Run `git rev-parse HEAD` and `git status --porcelain`. Stop and report, without reviewing, if HEAD is not the candidate SHA, or if any file in `git diff --name-only <base>...<sha>` has uncommitted changes.
+1. Use the repo's security review practice: run Claude Code `/security-review` when it is available, check its results against the code, and keep only findings inside `<base>...<sha>`. Without it, apply the same method by hand to that diff.
 2. Check the security boundary from `CLAUDE.md` "Engineering Rules":
    - RLS is the boundary. Any `createSupabaseAdminClient` use needs an explicit server-side role or grant check first.
    - Zod on every input, and the user resolved through the `_lib.ts` helper.
@@ -52,9 +54,10 @@ Otherwise it is skipped, and the parent says so in the PR.
 
 ## Output
 
-Use the code-reviewer's format and severities (`.github/agents/code-reviewer.md` "Output"), with the attacker's role and steps in each failure scenario. End with `No blockers` when that is true.
+Use the code-reviewer's format and severities (`.github/agents/code-reviewer.md` "Output"), with the attacker's role and steps in each failure scenario. End with `No blockers` when that is true. The same gate and 2-round limit apply (`.github/agents/code-reviewer.md` "Loop limit"): an unresolved Blocker from this role blocks the PR.
 
 ## Stop conditions
 
+- The base ref or candidate SHA is missing or fails the snapshot check: report that and stop.
 - Stop at the end of the review. Do not fix.
 - If confirming a finding would need production access or real user data, report it as unconfirmed instead.

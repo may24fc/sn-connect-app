@@ -13,6 +13,6 @@ read_only: true
 
 Follow `.github/agents/planner.md`, with these differences:
 
-- Answer the question the parent asked. Write no `plan.md` unless the parent explicitly asks for one.
+- Answer the question the parent asked. Return a full plan only if the parent asks for one. Like the planner, you write no files.
 - Keep the final report to 10 lines or fewer, citing `file:line` for every claim.
 - Use the planner's stop conditions. Escalate to the `planner` profile (Opus) when the question becomes a feature plan.
