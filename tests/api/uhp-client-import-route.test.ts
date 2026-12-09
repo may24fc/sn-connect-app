@@ -28,7 +28,16 @@ import { POST as commit } from '../../apps/web/src/app/api/uhp/clients/import/ro
 
 type Row = Record<string, unknown>;
 type Tables = Record<string, Array<Row>>;
-type Failure = { table: string; op: 'select' | 'insert' | 'update'; error: Row };
+type Failure = {
+  table: string;
+  op: 'select' | 'insert' | 'update';
+  error: Row;
+  /** Fails only the writes whose payload matches (e.g. one client's fill). */
+  match?: (payload: unknown) => boolean;
+};
+
+/** PostgREST returns at most this many rows per response, whatever `limit` asks for. */
+const SERVER_MAX_ROWS = 1000;
 
 let idCounter = 0;
 function uuid(): string {
@@ -52,6 +61,7 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
     let selectAfterWrite = false;
     let head = false;
     let limit: number | null = null;
+    let offset = 0;
     const order: Array<{ column: string; ascending: boolean }> = [];
     const predicates: Array<(row: Row) => boolean> = [];
 
@@ -63,9 +73,10 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
       }
       return picked;
     };
+    const isoDate = /^\d{4}-\d{2}-\d{2}T/;
     const compare = (a: unknown, b: unknown) => {
-      const left = typeof a === 'string' && !Number.isNaN(Date.parse(a)) ? Date.parse(a) : a;
-      const right = typeof b === 'string' && !Number.isNaN(Date.parse(b)) ? Date.parse(b) : b;
+      const left = typeof a === 'string' && isoDate.test(a) ? Date.parse(a) : a;
+      const right = typeof b === 'string' && isoDate.test(b) ? Date.parse(b) : b;
       return (left as number) < (right as number)
         ? -1
         : (left as number) > (right as number)
@@ -75,7 +86,9 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
 
     function execute(): { data: unknown; error: Row | null; count?: number } {
       calls.push({ table, op, payload });
-      const failure = failures.find((f) => f.table === table && f.op === op);
+      const failure = failures.find(
+        (f) => f.table === table && f.op === op && (!f.match || f.match(payload))
+      );
       if (failure) return { data: null, error: failure.error };
 
       if (op === 'insert') {
@@ -122,7 +135,7 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
       for (const { column, ascending } of [...order].reverse()) {
         result.sort((a, b) => compare(a[column], b[column]) * (ascending ? 1 : -1));
       }
-      if (limit !== null) result = result.slice(0, limit);
+      result = result.slice(offset, offset + Math.min(limit ?? SERVER_MAX_ROWS, SERVER_MAX_ROWS));
       if (head) return { data: null, error: null, count: matched.length };
       return { data: result.map(project), error: null };
     }
@@ -190,8 +203,8 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
         return builder;
       },
       range(from: number, to: number) {
-        limit = to + 1;
-        void from;
+        offset = from;
+        limit = to - from + 1;
         return builder;
       },
       maybeSingle: async () => {
@@ -216,8 +229,18 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
     return builder;
   }
 
+  const rpcCalls: Array<{ name: string; args: unknown }> = [];
+  let rpcResult: { data: unknown; error: Row | null } = {
+    data: { deleted: 0, kept: 0, attachments: [] },
+    error: null,
+  };
+
   const admin = {
     from: vi.fn((table: string) => makeBuilder(table)),
+    rpc: vi.fn(async (name: string, args: unknown) => {
+      rpcCalls.push({ name, args });
+      return rpcResult;
+    }),
     storage: {
       from: vi.fn(() => ({
         remove: vi.fn(async (paths: Array<string>) => {
@@ -232,6 +255,10 @@ function createFakeAdmin(tables: Tables, failures: Array<Failure> = []) {
     admin,
     calls,
     removedPaths,
+    rpcCalls,
+    setRpcResult(result: { data: unknown; error: Row | null }) {
+      rpcResult = result;
+    },
     failStorage(error: Row) {
       storageFailure = error;
     },
@@ -913,6 +940,7 @@ describe('POST /api/uhp/clients/import: idempotent replay', () => {
       liveClient({
         id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         name: 'Done Earlier',
+        created_by: USER_ID,
         import_batch_id: BATCH_ID,
         import_source: 'spreadsheet',
         import_row_key: 'k1',
@@ -920,6 +948,7 @@ describe('POST /api/uhp/clients/import: idempotent replay', () => {
       liveClient({
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
         name: 'Undone Earlier',
+        created_by: USER_ID,
         import_batch_id: BATCH_ID,
         import_source: 'spreadsheet',
         import_row_key: 'k2',
@@ -1077,6 +1106,307 @@ describe('POST /api/uhp/clients/import: update (fill blanks only)', () => {
       ])
     );
     expect(tables.uhp_clients.find((r) => r.id === EXISTING_FILL_ID)?.phone).toBe('0477 000 000');
+  });
+});
+
+describe('POST /api/uhp/clients/import: batch ownership', () => {
+  function tablesWithPriorRow(createdBy: string | null): Tables {
+    const tables = seedTables();
+    tables.uhp_clients.push(
+      liveClient({
+        id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        name: 'Earlier Row',
+        created_by: createdBy,
+        import_batch_id: BATCH_ID,
+        import_source: 'spreadsheet',
+        import_row_key: 'earlier',
+      })
+    );
+    return tables;
+  }
+  const body = commitBody([{ clientKey: 'new', action: 'create', name: 'Fresh Arrival' }]);
+
+  it.each(['employee', 'admin'])(
+    'returns 409 when the batchId already belongs to another user (%s caller)',
+    async (role) => {
+      const tables = tablesWithPriorRow(OTHER_USER_ID);
+      const fake = createFakeAdmin(tables);
+      authAs(fake, { role });
+      const response = await callCommit(body);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'This import belongs to another user.' });
+      expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+      expect(tables.uhp_clients.some((r) => r.name === 'Fresh Arrival')).toBe(false);
+      expect(logActivity).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects a batch of another user even for a soft-deleted prior row', async () => {
+    const tables = tablesWithPriorRow(OTHER_USER_ID);
+    (tables.uhp_clients.at(-1) as Row).deleted_at = new Date().toISOString();
+    authAs(createFakeAdmin(tables));
+    expect((await callCommit(body)).status).toBe(409);
+  });
+
+  it('lets the same user continue their own batch', async () => {
+    authAs(createFakeAdmin(tablesWithPriorRow(USER_ID)));
+    expect((await callCommit(body)).status).toBe(201);
+  });
+});
+
+describe('POST /api/uhp/clients/import: insert-then-fill ordering', () => {
+  const FILL_TWO_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  function tablesWithTwoFillTargets(): Tables {
+    const tables = seedTables();
+    tables.uhp_clients.push(
+      liveClient({ id: FILL_TWO_ID, name: 'Second Fill', email: null, phone: '0466 000 111' })
+    );
+    return tables;
+  }
+  const rows: Array<CommitRow> = [
+    {
+      clientKey: 'fill1',
+      action: 'update',
+      name: 'Fill Target',
+      phone: '0412 345 678',
+      targetClientId: EXISTING_FILL_ID,
+    },
+    {
+      clientKey: 'fill2',
+      action: 'update',
+      name: 'Second Fill',
+      email: 'second.fill@example.com',
+      targetClientId: FILL_TWO_ID,
+    },
+    { clientKey: 'new', action: 'create', name: 'Fresh Arrival' },
+  ];
+
+  it('runs the bulk insert before any fill-blank update', async () => {
+    const fake = createFakeAdmin(tablesWithTwoFillTargets());
+    authAs(fake);
+    const response = await callCommit(commitBody(rows));
+    expect(response.status).toBe(201);
+    const writes = fake.calls.filter((c) => c.table === 'uhp_clients' && c.op !== 'select');
+    expect(writes.map((c) => c.op)).toEqual(['insert', 'update', 'update']);
+  });
+
+  it('turns a failed fill into an update_failed conflict and keeps going', async () => {
+    const tables = tablesWithTwoFillTargets();
+    authAs(
+      createFakeAdmin(tables, [
+        {
+          table: 'uhp_clients',
+          op: 'update',
+          match: (payload) => (payload as Row).phone === '0412 345 678',
+          error: {
+            code: 'XX000',
+            message: 'update failed',
+            details: 'Failing row contains (Zelda Fitzgerald, 0411 222 333)',
+          },
+        },
+      ])
+    );
+    const response = await callCommit(commitBody(rows));
+    expect(response.status).toBe(207);
+    const { data } = await response.json();
+    expect(data.conflicts).toEqual([
+      expect.objectContaining({ clientKey: 'fill1', reason: 'update_failed' }),
+    ]);
+    expect(data.updated.map((r: Row) => r.clientKey)).toEqual(['fill2']);
+    expect(data.created.map((r: Row) => r.clientKey)).toEqual(['new']);
+
+    expect(tables.uhp_clients.find((r) => r.id === EXISTING_FILL_ID)?.phone).toBeNull();
+    expect(tables.uhp_clients.find((r) => r.id === FILL_TWO_ID)?.email).toBe(
+      'second.fill@example.com'
+    );
+    expect(tables.uhp_clients.some((r) => r.name === 'Fresh Arrival')).toBe(true);
+
+    // Audit records cover what succeeded only; the summary counts the conflict.
+    const audits = vi.mocked(logActivity).mock.calls.map(([, params]) => params);
+    expect(audits.filter((a) => a.action === 'update_uhp_client').map((a) => a.recordId)).toEqual([
+      FILL_TWO_ID,
+    ]);
+    expect(audits.filter((a) => a.action === 'create_uhp_client')).toHaveLength(1);
+    expect(audits.find((a) => a.action === 'import_uhp_clients')?.metadata).toMatchObject({
+      created: 1,
+      updated: 1,
+      conflicts: 1,
+    });
+    for (const term of PII) expect(loggedText()).not.toContain(term);
+  });
+
+  it('stops before any update is written when the insert fails', async () => {
+    const tables = tablesWithTwoFillTargets();
+    const fake = createFakeAdmin(tables, [
+      {
+        table: 'uhp_clients',
+        op: 'insert',
+        error: { code: 'XX000', message: 'insert failed' },
+      },
+    ]);
+    authAs(fake);
+    const response = await callCommit(commitBody(rows));
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(fake.calls.filter((c) => c.table === 'uhp_clients' && c.op === 'update')).toEqual([]);
+    expect(tables.uhp_clients.find((r) => r.id === EXISTING_FILL_ID)?.phone).toBeNull();
+    expect(tables.uhp_client_activities).toEqual([]);
+  });
+});
+
+describe('POST /api/uhp/clients/import: batch_duplicate only against eligible rows', () => {
+  it('flags a create that shares a key with an earlier eligible update', async () => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(
+      commitBody([
+        {
+          clientKey: 'u',
+          action: 'update',
+          name: 'Fill Target',
+          phone: '0412 345 678',
+          targetClientId: EXISTING_FILL_ID,
+        },
+        { clientKey: 'c', action: 'create', name: 'Someone Brand New', phone: '+61 412 345 678' },
+      ])
+    );
+    expect(response.status).toBe(207);
+    const { data } = await response.json();
+    expect(data.updated.map((r: Row) => r.clientKey)).toEqual(['u']);
+    expect(data.conflicts).toEqual([
+      expect.objectContaining({ clientKey: 'c', reason: 'batch_duplicate' }),
+    ]);
+    expect(tables.uhp_clients.some((r) => r.name === 'Someone Brand New')).toBe(false);
+  });
+
+  it.each([
+    ['target_missing', MISSING_ID],
+    ['target_not_matched', EXISTING_FULL_ID],
+  ])('is not blocked by an earlier update that is a %s conflict', async (reason, target) => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(
+      commitBody([
+        {
+          clientKey: 'u',
+          action: 'update',
+          name: 'Ghost Person',
+          phone: '0412 345 678',
+          targetClientId: target,
+        },
+        { clientKey: 'c', action: 'create', name: 'Ghost Person', phone: '0412 345 678' },
+      ])
+    );
+    expect(response.status).toBe(207);
+    const { data } = await response.json();
+    expect(data.conflicts).toEqual([expect.objectContaining({ clientKey: 'u', reason })]);
+    expect(data.created.map((r: Row) => r.clientKey)).toEqual(['c']);
+  });
+
+  it('is not blocked by an earlier create that was itself a conflict', async () => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(
+      commitBody([
+        { clientKey: 'a', action: 'create', name: 'Shared Name' },
+        { clientKey: 'b', action: 'create', name: 'shared name', confirmNameMatch: true },
+      ])
+    );
+    expect(response.status).toBe(207);
+    const { data } = await response.json();
+    expect(data.conflicts).toEqual([
+      expect.objectContaining({ clientKey: 'a', reason: 'name_match_unconfirmed' }),
+    ]);
+    expect(data.created.map((r: Row) => r.clientKey)).toEqual(['b']);
+  });
+
+  it('flags a create that shares a key with an earlier accepted create', async () => {
+    authAs(createFakeAdmin(seedTables()));
+    const response = await callCommit(
+      commitBody([
+        { clientKey: 'a', action: 'create', name: 'Pair Person', email: 'pair@example.com' },
+        { clientKey: 'b', action: 'create', name: 'Other Name', email: 'PAIR@example.com' },
+      ])
+    );
+    const { data } = await response.json();
+    expect(data.created.map((r: Row) => r.clientKey)).toEqual(['a']);
+    expect(data.conflicts).toEqual([
+      expect.objectContaining({ clientKey: 'b', reason: 'batch_duplicate' }),
+    ]);
+  });
+});
+
+describe('paged duplicate lookup (more than 1,000 clients)', () => {
+  const FAR_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const FAR_PHONE = '0488 765 432';
+
+  function tablesWithManyClients(): Tables {
+    const tables = seedTables();
+    for (let i = 0; i < 1500; i += 1) {
+      tables.uhp_clients.push(
+        liveClient({
+          id: `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+          name: `Filler Person ${i}`,
+        })
+      );
+    }
+    // Sorts after every filler, so it sits beyond the first 1,000-row page.
+    tables.uhp_clients.push(
+      liveClient({
+        id: FAR_ID,
+        name: 'Far Away Client',
+        email: 'far@example.com',
+        phone: FAR_PHONE,
+      })
+    );
+    return tables;
+  }
+
+  it('check finds a strong match beyond the first 1,000 rows', async () => {
+    authAs(createFakeAdmin(tablesWithManyClients()));
+    const response = await callCheck({
+      rows: [{ clientKey: 'k', name: 'Different Name', phone: '+61 488 765 432' }],
+    });
+    expect(response.status).toBe(200);
+    const [row] = (await response.json()).data;
+    expect(row.strength).toBe('strong');
+    expect(row.matches.map((m: Row) => m.id)).toEqual([FAR_ID]);
+  });
+
+  it('commit reports the same match as an existing_match conflict instead of creating a duplicate', async () => {
+    const tables = tablesWithManyClients();
+    const before = tables.uhp_clients.length;
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(
+      commitBody([
+        { clientKey: 'k', action: 'create', name: 'Different Name', email: 'FAR@example.com' },
+      ])
+    );
+    expect(response.status).toBe(207);
+    expect((await response.json()).data.conflicts).toEqual([
+      expect.objectContaining({ clientKey: 'k', reason: 'existing_match' }),
+    ]);
+    expect(tables.uhp_clients).toHaveLength(before);
+  });
+
+  it('commit can update a target that sits beyond the first page', async () => {
+    const tables = tablesWithManyClients();
+    (tables.uhp_clients.find((r) => r.id === FAR_ID) as Row).phone = null;
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(
+      commitBody([
+        {
+          clientKey: 'k',
+          action: 'update',
+          name: 'Far Away Client',
+          phone: '0412 345 678',
+          targetClientId: FAR_ID,
+        },
+      ])
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.updated).toEqual([
+      expect.objectContaining({ clientKey: 'k', id: FAR_ID, filledFields: ['phone'] }),
+    ]);
   });
 });
 
@@ -1251,72 +1581,108 @@ function undoTables(): Tables {
 }
 
 describe('DELETE /api/uhp/clients/import/[batchId]', () => {
-  it('rejects a non-uuid batchId', async () => {
-    authAs(createFakeAdmin(undoTables()));
-    expect([400, 404]).toContain((await callUndo('not-a-uuid')).status);
+  const undoResult = (extra: Row = {}) => ({
+    data: {
+      deleted: 2,
+      kept: 3,
+      attachments: [
+        { id: 'att-1', storage_path: 'clients/a/shot.png' },
+        { id: 'att-2', storage_path: 'clients/b/shot.png' },
+      ],
+      ...extra,
+    },
+    error: null,
   });
 
-  it('deletes untouched clients (with outreach and screenshots) and keeps edited ones', async () => {
-    const tables = undoTables();
-    const fake = createFakeAdmin(tables);
+  it('rejects a non-uuid batchId without calling the database', async () => {
+    const fake = createFakeAdmin(undoTables());
+    authAs(fake);
+    const response = await callUndo('not-a-uuid');
+    expect(response.status).toBe(404);
+    expect(fake.rpcCalls).toEqual([]);
+  });
+
+  it('calls the undo RPC as the batch owner and returns its counts', async () => {
+    const fake = createFakeAdmin(undoTables());
+    fake.setRpcResult(undoResult());
     authAs(fake, { role: 'employee' });
 
     const response = await callUndo();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ data: { deleted: 2, kept: 3 } });
-
-    const byId = (id: string) => tables.uhp_clients.find((r) => r.id === id);
-    expect(byId(UNTOUCHED_A)?.deleted_at).toEqual(expect.any(String));
-    expect(byId(UNTOUCHED_A)?.updated_by).toBe(USER_ID);
-    expect(byId(UNTOUCHED_B)?.deleted_at).toEqual(expect.any(String));
-    for (const kept of [TOUCHED_NOTE, TOUCHED_EDIT, TOUCHED_ACTIVITY]) {
-      expect(byId(kept)?.deleted_at).toBeNull();
-    }
-    // Pre-existing clients are never touched.
-    expect(byId(EXISTING_FULL_ID)?.deleted_at).toBeNull();
-
-    const activity = (clientId: string) =>
-      tables.uhp_client_activities.filter((a) => a.client_id === clientId);
-    expect(activity(UNTOUCHED_A).every((a) => a.deleted_at)).toBe(true);
-    expect(activity(TOUCHED_NOTE).every((a) => !a.deleted_at)).toBe(true);
-    expect(activity(TOUCHED_ACTIVITY).every((a) => !a.deleted_at)).toBe(true);
-
-    const attachment = (id: string) => tables.uhp_client_attachments.find((a) => a.id === id);
-    expect(attachment('att-1')?.deleted_at).toEqual(expect.any(String));
-    expect(attachment('att-2')?.deleted_at).toBeNull();
-    expect(fake.removedPaths).toEqual(['clients/a/shot.png']);
-
-    expect(vi.mocked(logActivity).mock.calls.map(([, p]) => p)).toEqual([
-      expect.objectContaining({
-        action: 'delete_uhp_client_import',
-        recordId: BATCH_ID,
-        metadata: { deleted: 2, kept: 3 },
-      }),
+    expect(fake.rpcCalls).toEqual([
+      {
+        name: 'uhp_undo_client_import',
+        args: { p_batch_id: BATCH_ID, p_actor_id: USER_ID, p_is_admin: false },
+      },
     ]);
+    // The route no longer soft-deletes anything itself; the RPC owns every write.
+    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
   });
 
-  it('keeps a client whose initial outreach was not created by the importer', async () => {
-    const tables = undoTables();
-    const stranger = tables.uhp_client_activities.find((a) => a.client_id === UNTOUCHED_B) as Row;
-    stranger.created_by = OTHER_USER_ID;
-    authAs(createFakeAdmin(tables));
-    const response = await callUndo();
-    expect((await response.json()).data).toEqual({ deleted: 1, kept: 4 });
-  });
-
-  it('lets an admin undo a batch another user created', async () => {
+  it('passes p_is_admin true for an admin, who may undo another user batch', async () => {
     const tables = undoTables();
     for (const row of tables.uhp_clients) {
       if (row.import_batch_id === BATCH_ID) row.created_by = OTHER_USER_ID;
     }
-    for (const a of tables.uhp_client_activities) a.created_by = OTHER_USER_ID;
-    authAs(createFakeAdmin(tables), { role: 'admin' });
+    const fake = createFakeAdmin(tables);
+    fake.setRpcResult(undoResult());
+    authAs(fake, { role: 'admin' });
     const response = await callUndo();
     expect(response.status).toBe(200);
-    expect((await response.json()).data).toEqual({ deleted: 2, kept: 3 });
+    expect(fake.rpcCalls[0]?.args).toEqual({
+      p_batch_id: BATCH_ID,
+      p_actor_id: USER_ID,
+      p_is_admin: true,
+    });
   });
 
-  it('answers 404 for a user who is neither admin nor the batch owner', async () => {
+  it('removes the returned storage paths and audits each removed attachment before the import', async () => {
+    const fake = createFakeAdmin(undoTables());
+    fake.setRpcResult(undoResult());
+    authAs(fake);
+    await callUndo();
+
+    expect(fake.removedPaths).toEqual(['clients/a/shot.png', 'clients/b/shot.png']);
+    const audits = vi.mocked(logActivity).mock.calls.map(([, params]) => params);
+    expect(audits).toEqual([
+      expect.objectContaining({
+        userId: USER_ID,
+        action: 'delete_uhp_client_attachment',
+        tableName: 'uhp_client_attachments',
+        recordId: 'att-1',
+        metadata: { importBatchId: BATCH_ID },
+      }),
+      expect.objectContaining({
+        action: 'delete_uhp_client_attachment',
+        recordId: 'att-2',
+        metadata: { importBatchId: BATCH_ID },
+      }),
+      expect.objectContaining({
+        action: 'delete_uhp_client_import',
+        tableName: 'uhp_clients',
+        recordId: BATCH_ID,
+        metadata: { deleted: 2, kept: 3 },
+      }),
+    ]);
+    const auditText = JSON.stringify(audits);
+    expect(auditText).not.toContain('shot.png');
+    for (const term of PII) expect(auditText).not.toContain(term);
+  });
+
+  it('removes no storage objects and writes only the import audit when nothing was attached', async () => {
+    const fake = createFakeAdmin(undoTables());
+    fake.setRpcResult(undoResult({ attachments: [] }));
+    authAs(fake);
+    expect((await callUndo()).status).toBe(200);
+    expect(fake.removedPaths).toEqual([]);
+    expect(fake.admin.storage.from).not.toHaveBeenCalled();
+    expect(vi.mocked(logActivity).mock.calls.map(([, p]) => p.action)).toEqual([
+      'delete_uhp_client_import',
+    ]);
+  });
+
+  it('answers 404 for a user who is neither admin nor the batch owner, without calling the RPC', async () => {
     const tables = undoTables();
     for (const row of tables.uhp_clients) {
       if (row.import_batch_id === BATCH_ID) row.created_by = OTHER_USER_ID;
@@ -1326,20 +1692,20 @@ describe('DELETE /api/uhp/clients/import/[batchId]', () => {
     const response = await callUndo();
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'Import not found' });
-    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
-    expect(
-      tables.uhp_clients.filter((r) => r.import_batch_id === BATCH_ID && r.deleted_at)
-    ).toEqual([]);
+    expect(fake.rpcCalls).toEqual([]);
+    expect(logActivity).not.toHaveBeenCalled();
   });
 
   it('answers 404 for an unknown batch', async () => {
-    authAs(createFakeAdmin(seedTables()), { role: 'admin' });
+    const fake = createFakeAdmin(seedTables());
+    authAs(fake, { role: 'admin' });
     const response = await callUndo('12345678-1234-4234-8234-123456789012');
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'Import not found' });
+    expect(fake.rpcCalls).toEqual([]);
   });
 
-  it('answers 409 once the batch is more than 24 hours old, and changes nothing', async () => {
+  it('answers 409 once the batch is more than 24 hours old, without calling the RPC', async () => {
     const tables = undoTables();
     const [oldest] = tables.uhp_clients.filter((r) => r.import_batch_id === BATCH_ID);
     if (oldest) oldest.created_at = iso(-25 * HOURS);
@@ -1348,25 +1714,47 @@ describe('DELETE /api/uhp/clients/import/[batchId]', () => {
     const response = await callUndo();
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'The undo window has passed' });
-    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+    expect(fake.rpcCalls).toEqual([]);
     expect(logActivity).not.toHaveBeenCalled();
   });
 
   it('allows undo just inside the 24 hour window', async () => {
     const tables = undoTables();
     for (const row of tables.uhp_clients) {
-      if (row.import_batch_id === BATCH_ID) {
-        row.created_at = iso(-23 * HOURS);
-        row.updated_at = iso(-23 * HOURS);
-      }
+      if (row.import_batch_id === BATCH_ID) row.created_at = iso(-23 * HOURS);
     }
-    authAs(createFakeAdmin(tables));
+    const fake = createFakeAdmin(tables);
+    fake.setRpcResult(undoResult({ attachments: [] }));
+    authAs(fake);
     expect((await callUndo()).status).toBe(200);
   });
 
-  it('logs only the error message when screenshot removal fails', async () => {
-    const tables = undoTables();
-    const fake = createFakeAdmin(tables);
+  it.each([
+    [
+      'an RPC error',
+      {
+        data: null,
+        error: { message: 'rpc failed', details: 'Zelda Fitzgerald zelda.pii@example.com' },
+      },
+    ],
+    ['a malformed RPC result', { data: { deleted: 'two' }, error: null }],
+    ['an RPC result without attachments', { data: { deleted: 1, kept: 0 }, error: null }],
+  ])('returns 500 and logs only a message for %s', async (_name, result) => {
+    const fake = createFakeAdmin(undoTables());
+    fake.setRpcResult(result);
+    authAs(fake);
+    const response = await callUndo();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Failed to undo import' });
+    expect(fake.removedPaths).toEqual([]);
+    expect(logActivity).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalled();
+    for (const term of PII) expect(loggedText()).not.toContain(term);
+  });
+
+  it('still succeeds and audits when storage removal fails, logging only the message', async () => {
+    const fake = createFakeAdmin(undoTables());
+    fake.setRpcResult(undoResult());
     fake.failStorage({
       message: 'storage remove failed',
       details: 'path clients/a/shot.png for Zelda Fitzgerald zelda.pii@example.com',
@@ -1376,5 +1764,6 @@ describe('DELETE /api/uhp/clients/import/[batchId]', () => {
     expect(response.status).toBe(200);
     expect(errorSpy).toHaveBeenCalled();
     for (const term of PII) expect(loggedText()).not.toContain(term);
+    expect(vi.mocked(logActivity).mock.calls).toHaveLength(3);
   });
 });

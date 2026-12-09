@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { type SupabaseClient, createClient } from '@supabase/supabase-js';
 import { loadLocalSupabaseEnv } from '../../scripts/e2e/local-supabase-env.mjs';
-import { expect, test } from '../fixtures';
+import { E2E_ACCOUNTS, expect, test } from '../fixtures';
 
 /**
  * Real-stack checks for the Outreach Tracker bulk import API (`/api/uhp/clients/import*`):
@@ -19,6 +19,7 @@ const service: SupabaseClient = createClient(local.url, local.serviceRoleKey, {
 const RUN = randomUUID().slice(0, 8);
 const BATCH_ID = randomUUID();
 const DENIED_BATCH_ID = randomUUID();
+const SHOT_BATCH_ID = randomUUID();
 const NEW_NAME = `E2E Import New ${RUN}`;
 const UPDATE_NAME = `E2E Import Update ${RUN}`;
 const NAME_ONLY = `E2E Import NameOnly ${RUN}`;
@@ -45,10 +46,15 @@ test.describe('UHP contact import API', { tag: '@real-stack' }, () => {
   });
 
   test.afterAll(async () => {
-    await service.from('audit_logs').delete().in('record_id', [BATCH_ID, DENIED_BATCH_ID]);
+    await service
+      .from('audit_logs')
+      .delete()
+      .in('record_id', [BATCH_ID, DENIED_BATCH_ID, SHOT_BATCH_ID]);
     // Activities cascade with the client.
     await service.from('uhp_clients').delete().eq('import_batch_id', BATCH_ID);
     await service.from('uhp_clients').delete().eq('import_batch_id', DENIED_BATCH_ID);
+    // Attachments cascade with the client.
+    await service.from('uhp_clients').delete().eq('import_batch_id', SHOT_BATCH_ID);
     await service.from('uhp_clients').delete().in('name', [UPDATE_NAME, NAME_ONLY, NEW_NAME]);
   });
 
@@ -246,6 +252,81 @@ test.describe('UHP contact import API', { tag: '@real-stack' }, () => {
     expect((await afterUndoReplay.json()).data.alreadyImported).toEqual([
       { clientKey: 'row-create', id: createdId },
     ]);
+  });
+
+  test('admin: undo keeps a client that another user attached a screenshot to', async ({
+    page,
+    loginAs,
+  }) => {
+    const { data: users, error: usersError } = await service.auth.admin.listUsers({
+      perPage: 1000,
+    });
+    if (usersError) throw usersError;
+    const employee = users.users.find((user) => user.email === E2E_ACCOUNTS.employee);
+    if (!employee) throw new Error('Seeded employee account not found; run `pnpm e2e:seed`');
+
+    await loginAs('admin');
+    const keptName = `E2E Import Shot ${RUN}`;
+    const goneName = `E2E Import Plain ${RUN}`;
+    const committed = await page.request.post('/api/uhp/clients/import', {
+      data: {
+        batchId: SHOT_BATCH_ID,
+        importSource: 'screenshot',
+        defaults: {},
+        rows: [
+          { clientKey: 'shot', action: 'create', name: keptName },
+          { clientKey: 'plain', action: 'create', name: goneName },
+        ],
+      },
+    });
+    expect(committed.status()).toBe(201);
+    const created = (await committed.json()).data.created as Array<{
+      clientKey: string;
+      id: string;
+    }>;
+    const keptId = created.find((row) => row.clientKey === 'shot')?.id as string;
+    const goneId = created.find((row) => row.clientKey === 'plain')?.id as string;
+    expect(keptId).toBeTruthy();
+    expect(goneId).toBeTruthy();
+
+    // A different user attached a screenshot to one client. No storage object is needed:
+    // the kept client's files are never removed, and the other client has none.
+    const { data: shot, error: shotError } = await service
+      .from('uhp_client_attachments')
+      .insert({
+        client_id: keptId,
+        storage_path: `e2e-import/${RUN}/foreign.png`,
+        file_name: 'foreign.png',
+        mime_type: 'image/png',
+        file_size: 10,
+        created_by: employee.id,
+      })
+      .select('id')
+      .single();
+    if (shotError) throw shotError;
+
+    const undone = await page.request.delete(`/api/uhp/clients/import/${SHOT_BATCH_ID}`);
+    expect(undone.status()).toBe(200);
+    expect(await undone.json()).toEqual({ data: { deleted: 1, kept: 1 } });
+
+    const { data: keptRow } = await service
+      .from('uhp_clients')
+      .select('deleted_at')
+      .eq('id', keptId)
+      .single();
+    expect(keptRow?.deleted_at).toBeNull();
+    const { data: goneRow } = await service
+      .from('uhp_clients')
+      .select('deleted_at')
+      .eq('id', goneId)
+      .single();
+    expect(goneRow?.deleted_at).toBeTruthy();
+    const { data: keptShot } = await service
+      .from('uhp_client_attachments')
+      .select('deleted_at')
+      .eq('id', shot.id as string)
+      .single();
+    expect(keptShot?.deleted_at).toBeNull();
   });
 
   test('denied: an employee without a UHP grant gets 403 from check, import and undo', async ({

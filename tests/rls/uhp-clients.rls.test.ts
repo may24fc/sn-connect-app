@@ -17,6 +17,7 @@ let associate: Awaited<ReturnType<typeof signInAs>>;
 let employee: Awaited<ReturnType<typeof signInAs>>;
 let grantId: string | null = null;
 let seededClientId = '';
+let grantedClientId = '';
 
 async function activeGrants(userId: string) {
   const { data, error } = await service
@@ -58,6 +59,7 @@ beforeAll(async () => {
       name: `${NAME_PREFIX}-seeded`,
       import_batch_id: randomUUID(),
       import_row_key: 'seed',
+      created_by: associate.userId,
     })
     .select('id')
     .single();
@@ -71,41 +73,169 @@ afterAll(async () => {
   if (grantId) await service.from('uhp_access_grants').delete().eq('id', grantId);
 });
 
-describe('uhp_clients import columns: granted associate', () => {
-  it('can insert and select a client with the import columns', async () => {
+describe('uhp_clients: granted associate (ordinary rows)', () => {
+  it('can insert, select and update an ordinary client, including created_by on insert', async () => {
     const { data: inserted, error } = await associate.client
       .from('uhp_clients')
-      .insert({
-        name: `${NAME_PREFIX}-granted`,
-        import_batch_id: BATCH,
-        import_source: 'spreadsheet',
-        import_row_key: 'granted-1',
-        created_by: associate.userId,
-      })
+      .insert({ name: `${NAME_PREFIX}-granted`, created_by: associate.userId })
       .select('id, import_batch_id, import_source, import_row_key')
       .single();
     expect(error).toBeNull();
     expect(inserted).toMatchObject({
-      import_batch_id: BATCH,
-      import_source: 'spreadsheet',
-      import_row_key: 'granted-1',
+      import_batch_id: null,
+      import_source: null,
+      import_row_key: null,
     });
+    grantedClientId = inserted?.id as string;
 
     const { data: read, error: readError } = await associate.client
       .from('uhp_clients')
-      .select('id, import_batch_id, import_source, import_row_key')
-      .eq('import_batch_id', BATCH);
+      .select('id')
+      .eq('id', grantedClientId);
     expect(readError).toBeNull();
-    expect(read?.map((row) => row.id)).toContain(inserted?.id);
+    expect(read).toHaveLength(1);
+
+    const { error: updateError } = await associate.client
+      .from('uhp_clients')
+      .update({ name: `${NAME_PREFIX}-granted-renamed`, phone: '0400 000 000' })
+      .eq('id', grantedClientId);
+    expect(updateError).toBeNull();
   });
 
-  it('can still read clients that were not imported (new columns default to null)', async () => {
+  it('can read clients created by an import (provenance columns are readable)', async () => {
     const { data, error } = await associate.client
       .from('uhp_clients')
-      .select('id, import_batch_id, import_source, import_row_key')
+      .select('id, import_batch_id, import_row_key')
       .eq('id', seededClientId);
     expect(error).toBeNull();
     expect(data).toHaveLength(1);
+    expect(data?.[0]?.import_row_key).toBe('seed');
+  });
+});
+
+describe('uhp_clients: import provenance is service-only', () => {
+  it.each([
+    ['import_batch_id', { import_batch_id: randomUUID() }],
+    ['import_source', { import_source: 'spreadsheet' }],
+    ['import_row_key', { import_row_key: 'forged' }],
+  ])('rejects a direct INSERT by a granted associate that sets %s', async (_column, extra) => {
+    const name = `${NAME_PREFIX}-forged-${_column}`;
+    const { data, error } = await associate.client
+      .from('uhp_clients')
+      .insert({ name, ...extra })
+      .select('id');
+    expect(error).not.toBeNull();
+    expect(data ?? []).toEqual([]);
+    const { data: leaked } = await service.from('uhp_clients').select('id').eq('name', name);
+    expect(leaked ?? []).toEqual([]);
+  });
+
+  it.each([
+    ['import_batch_id', { import_batch_id: randomUUID() }],
+    ['import_source', { import_source: 'screenshot' }],
+    ['import_row_key', { import_row_key: 'changed' }],
+    ['created_by', { created_by: null }],
+  ])('rejects a direct UPDATE by a granted associate that changes %s', async (column, patch) => {
+    // On an ordinary row (provenance null) and on an imported row.
+    for (const id of [grantedClientId, seededClientId]) {
+      const { error } = await associate.client.from('uhp_clients').update(patch).eq('id', id);
+      expect(error, `${column} update on ${id}`).not.toBeNull();
+    }
+    const { data } = await service
+      .from('uhp_clients')
+      .select('id, import_batch_id, import_source, import_row_key, created_by')
+      .in('id', [grantedClientId, seededClientId]);
+    for (const row of data ?? []) {
+      expect(row.import_source).toBeNull();
+      expect(row.import_row_key).toBe(row.id === seededClientId ? 'seed' : null);
+      expect(row.created_by).toBe(associate.userId);
+    }
+  });
+
+  it('lets a granted associate leave provenance columns unchanged in an update', async () => {
+    const { error } = await associate.client
+      .from('uhp_clients')
+      .update({ name: `${NAME_PREFIX}-granted-again` })
+      .eq('id', grantedClientId);
+    expect(error).toBeNull();
+  });
+
+  it('keeps the service role able to write provenance and created_by', async () => {
+    const batch = randomUUID();
+    const { data, error } = await service
+      .from('uhp_clients')
+      .insert({
+        name: `${NAME_PREFIX}-service`,
+        import_batch_id: batch,
+        import_source: 'screenshot',
+        import_row_key: 'svc-1',
+        created_by: associate.userId,
+      })
+      .select('id')
+      .single();
+    expect(error).toBeNull();
+    const { error: updateError } = await service
+      .from('uhp_clients')
+      .update({
+        import_source: 'spreadsheet',
+        import_row_key: 'svc-2',
+        created_by: employee.userId,
+      })
+      .eq('id', data?.id as string);
+    expect(updateError).toBeNull();
+    const { data: after } = await service
+      .from('uhp_clients')
+      .select('import_source, import_row_key, created_by')
+      .eq('id', data?.id as string)
+      .single();
+    expect(after).toEqual({
+      import_source: 'spreadsheet',
+      import_row_key: 'svc-2',
+      created_by: employee.userId,
+    });
+  });
+});
+
+describe('uhp_undo_client_import execute privilege', () => {
+  const args = () => ({ p_batch_id: randomUUID(), p_actor_id: associate.userId, p_is_admin: true });
+
+  it('is not callable by a granted associate, an employee or anon', async () => {
+    // Aim at a real batch so a privilege bug would visibly delete something.
+    const batch = randomUUID();
+    const { data: victim } = await service
+      .from('uhp_clients')
+      .insert({
+        name: `${NAME_PREFIX}-undo-victim`,
+        import_batch_id: batch,
+        import_source: 'spreadsheet',
+        import_row_key: 'v1',
+        created_by: associate.userId,
+      })
+      .select('id')
+      .single();
+    for (const client of [associate.client, employee.client, anonClient()]) {
+      const { error } = await client.rpc('uhp_undo_client_import', {
+        p_batch_id: batch,
+        p_actor_id: associate.userId,
+        p_is_admin: true,
+      });
+      expect(error).not.toBeNull();
+    }
+    const { data: after } = await service
+      .from('uhp_clients')
+      .select('deleted_at')
+      .eq('id', victim?.id as string)
+      .single();
+    expect(after?.deleted_at).toBeNull();
+    await service
+      .from('uhp_clients')
+      .delete()
+      .eq('id', victim?.id as string);
+  });
+
+  it('is callable by the service role', async () => {
+    const { error } = await service.rpc('uhp_undo_client_import', args());
+    expect(error).toBeNull();
   });
 });
 
@@ -189,7 +319,141 @@ describe('uhp_clients import columns: constraints', () => {
   });
 });
 
-describe('uhp_clients import columns: denied roles', () => {
+describe('uhp_undo_client_import semantics (service role)', () => {
+  const batch = randomUUID();
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const ids: Record<string, string> = {};
+
+  async function addClient(label: string, extra: Record<string, unknown> = {}) {
+    const { data, error } = await service
+      .from('uhp_clients')
+      .insert({
+        name: `${NAME_PREFIX}-undo-${label}`,
+        import_batch_id: batch,
+        import_source: 'spreadsheet',
+        import_row_key: label,
+        created_by: associate.userId,
+        created_at: hourAgo,
+        updated_at: hourAgo,
+        ...extra,
+      })
+      .select('id')
+      .single();
+    if (error) throw error;
+    ids[label] = data.id as string;
+    return ids[label] as string;
+  }
+  const outreach = (clientId: string, createdBy: string, title = 'Initial outreach') =>
+    service.from('uhp_client_activities').insert({
+      client_id: clientId,
+      title,
+      direction: 'outbound',
+      created_by: createdBy,
+    });
+  const attachment = (clientId: string, label: string, createdBy: string) =>
+    service.from('uhp_client_attachments').insert({
+      client_id: clientId,
+      storage_path: `rls-undo/${RUN}/${label}.png`,
+      file_name: `${label}.png`,
+      mime_type: 'image/png',
+      file_size: 10,
+      created_by: createdBy,
+    });
+
+  beforeAll(async () => {
+    const untouched = await addClient('untouched');
+    await outreach(untouched, associate.userId);
+    await attachment(untouched, 'untouched', associate.userId);
+
+    const noted = await addClient('noted');
+    await service
+      .from('uhp_client_notes')
+      .insert({ client_id: noted, title: 'n', created_by: associate.userId });
+
+    const worked = await addClient('worked');
+    await outreach(worked, associate.userId);
+    await outreach(worked, associate.userId, 'Follow-up call');
+
+    const foreignOutreach = await addClient('foreignOutreach');
+    await outreach(foreignOutreach, employee.userId);
+
+    const foreignShot = await addClient('foreignShot');
+    await attachment(foreignShot, 'foreignShot', employee.userId);
+
+    // updated_at is the default (now), an hour after created_at: edited since import.
+    await addClient('edited', { updated_at: undefined });
+
+    // Another user's untouched client in the same batch.
+    const other = await addClient('other', { created_by: employee.userId });
+    await outreach(other, employee.userId);
+  });
+
+  afterAll(async () => {
+    await service.from('uhp_clients').delete().eq('import_batch_id', batch);
+  });
+
+  const live = async (label: string) => {
+    const { data } = await service
+      .from('uhp_clients')
+      .select('deleted_at')
+      .eq('id', ids[label] as string)
+      .single();
+    return data?.deleted_at == null;
+  };
+
+  it('deletes only untouched clients of the actor and returns the removed attachments', async () => {
+    const { data, error } = await service.rpc('uhp_undo_client_import', {
+      p_batch_id: batch,
+      p_actor_id: associate.userId,
+      p_is_admin: false,
+    });
+    expect(error).toBeNull();
+    expect(data).toEqual({
+      deleted: 1,
+      kept: 5,
+      attachments: [{ id: expect.any(String), storage_path: `rls-undo/${RUN}/untouched.png` }],
+    });
+
+    expect(await live('untouched')).toBe(false);
+    for (const kept of ['noted', 'worked', 'foreignOutreach', 'foreignShot', 'edited', 'other']) {
+      expect(await live(kept), kept).toBe(true);
+    }
+
+    const { data: activities } = await service
+      .from('uhp_client_activities')
+      .select('deleted_at')
+      .eq('client_id', ids.untouched as string);
+    expect(activities?.every((a) => a.deleted_at)).toBe(true);
+    const { data: kept } = await service
+      .from('uhp_client_attachments')
+      .select('deleted_at')
+      .eq('client_id', ids.foreignShot as string);
+    expect(kept?.every((a) => a.deleted_at === null)).toBe(true);
+  });
+
+  it('lets an admin actor undo another user untouched client but still keeps worked ones', async () => {
+    const { data, error } = await service.rpc('uhp_undo_client_import', {
+      p_batch_id: batch,
+      p_actor_id: employee.userId,
+      p_is_admin: true,
+    });
+    expect(error).toBeNull();
+    expect(data).toMatchObject({ deleted: 1, kept: 5, attachments: [] });
+    expect(await live('other')).toBe(false);
+    expect(await live('foreignShot')).toBe(true);
+  });
+
+  it('is a no-op for an unknown batch', async () => {
+    const { data } = await service.rpc('uhp_undo_client_import', {
+      p_batch_id: randomUUID(),
+      p_actor_id: associate.userId,
+      p_is_admin: true,
+    });
+    expect(data).toEqual({ deleted: 0, kept: 0, attachments: [] });
+  });
+});
+
+describe('uhp_clients: denied roles', () => {
   it('hides every client from an employee without a client_tracker grant', async () => {
     const { data, error } = await employee.client
       .from('uhp_clients')
