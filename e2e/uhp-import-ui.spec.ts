@@ -1527,13 +1527,38 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
   test.describe('result panel position (390x844)', () => {
     test.use({ viewport: { width: 390, height: 844 } });
 
-    /** Panel and heading are on screen, and the heading has the focus. */
+    /**
+     * Panel and heading are on screen, and the heading has the focus. Only the dialog body
+     * scrolls: the frame keeps its title in view, and the footer stays at the frame's bottom.
+     */
     async function expectResultInView(page: Page) {
+      const dialog = page.getByTestId('uhp-import-dialog');
       const panel = page.getByTestId('uhp-import-result');
       const heading = panel.getByRole('heading');
       await expect(panel).toBeVisible();
       await expect(heading).toBeInViewport({ ratio: 1 });
       await expect(heading).toBeFocused();
+
+      // The frame itself never scrolls (an overflow-hidden container can, programmatically).
+      await expect.poll(() => dialog.evaluate((el) => el.scrollTop)).toBe(0);
+      await expect(
+        dialog.getByRole('heading', { name: 'Import contacts', exact: true })
+      ).toBeInViewport({
+        ratio: 1,
+      });
+      // No gap under the footer: its bottom edge is the frame's bottom edge less the frame's padding.
+      const footer = dialog.getByTestId('uhp-import-confirm').locator('xpath=..');
+      const edges = await Promise.all([
+        footer.boundingBox(),
+        dialog.boundingBox(),
+        dialog.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingBottom)),
+      ]);
+      const [footerBox, frameBox, framePadding] = edges;
+      if (!(footerBox && frameBox)) throw new Error('Dialog geometry unavailable');
+      expect(
+        Math.abs(frameBox.y + frameBox.height - framePadding - (footerBox.y + footerBox.height)),
+        'footer bottom edge sits at the dialog bottom edge'
+      ).toBeLessThanOrEqual(1);
       return { panel, heading };
     }
 
