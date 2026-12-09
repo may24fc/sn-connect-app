@@ -1,23 +1,31 @@
 import { uhpClientImportCheckSchema, uhpClientImportSchema } from '@/lib/schemas/uhp.schema';
 import {
+  EMPTY_UHP_IMPORT_NOTES,
   type UhpImportCommitResult,
   type UhpImportDefaults,
-  type UhpImportDraftRow,
+  type UhpImportMatchInfo,
+  type UhpImportReviewRow,
   addUhpImportCounts,
+  applyUhpImportCheckToRow,
   applyUhpImportCommitResult,
   buildUhpImportCheckBody,
   buildUhpImportCommitBody,
+  chooseUhpImportRowAction,
+  chooseUhpImportRowTarget,
+  collectUhpImportNotes,
   createConcurrencyLimiter,
+  createUhpImportMutationLock,
   defaultUhpImportChoice,
+  editUhpImportRow,
   isEmptyUhpExtraction,
+  isUhpImportChoiceCurrent,
   lowConfidenceUhpFields,
+  mergeUhpImportNotes,
   readUhpExtractionConfidence,
   readUhpImportCheckResult,
   readUhpImportCommitResult,
   readUhpImportError,
   readUhpImportUndoResult,
-  reconcileUhpImportChoice,
-  reconcileUhpImportTarget,
   runWithConcurrency,
   uhpImportChoiceOptions,
   uhpImportConflictMessage,
@@ -39,7 +47,7 @@ const defaults: UhpImportDefaults = {
   logInitialOutreach: true,
 };
 
-function row(overrides: Partial<UhpImportDraftRow> = {}): UhpImportDraftRow {
+function row(overrides: Partial<UhpImportReviewRow> = {}): UhpImportReviewRow {
   return {
     clientKey: 'k1',
     name: 'Jane Doe',
@@ -47,11 +55,32 @@ function row(overrides: Partial<UhpImportDraftRow> = {}): UhpImportDraftRow {
     email: 'jane@example.com',
     choice: 'create',
     targetClientId: null,
+    lowConfidence: [],
+    match: null,
+    checkState: 'checked',
+    version: 0,
+    choiceBasis: null,
+    conflict: null,
     ...overrides,
   };
 }
 
 const contact = { id: TARGET_ID, name: 'Jane Doe', email: null, phone: '0412345678' };
+const other = { id: OTHER_ID, name: 'Jane Doe', email: 'jd@example.com', phone: null };
+const nameMatch: UhpImportMatchInfo = {
+  strength: 'name',
+  matches: [contact],
+  batchDuplicateOf: null,
+};
+
+/** A checked row with the user's explicit choice against `match`. */
+function picked(
+  overrides: Partial<UhpImportReviewRow>,
+  match: UhpImportMatchInfo,
+  choice: UhpImportReviewRow['choice']
+): UhpImportReviewRow {
+  return chooseUhpImportRowAction(row({ ...overrides, match, checkState: 'checked' }), choice);
+}
 
 describe('row choices', () => {
   it('offers the §12.3 options per match, default first', () => {
@@ -77,26 +106,143 @@ describe('row choices', () => {
     ).toBe('skip');
   });
 
-  it('keeps a touched choice that is still offered, otherwise resets to the default', () => {
-    const name = { strength: 'name' as const, matches: [contact], batchDuplicateOf: null };
-    const none = { strength: null, matches: [], batchDuplicateOf: null };
-    expect(reconcileUhpImportChoice('add_as_new', true, name)).toBe('add_as_new');
-    expect(reconcileUhpImportChoice('add_as_new', true, none)).toBe('create');
-    // An untouched row always follows the latest check.
-    expect(reconcileUhpImportChoice('skip', false, none)).toBe('create');
-    expect(reconcileUhpImportChoice('create', false, name)).toBe('skip');
+  it('takes the default on a first check and keeps an explicit choice while the match is unchanged', () => {
+    const pending = row({ checkState: 'pending' });
+    const first = applyUhpImportCheckToRow(pending, 0, nameMatch);
+    expect(first).toMatchObject({ checkState: 'checked', choice: 'skip', choiceBasis: null });
+
+    const chosen = chooseUhpImportRowAction(first, 'add_as_new');
+    const again = applyUhpImportCheckToRow(chosen, 0, { ...nameMatch, matches: [contact] });
+    expect(again.choice).toBe('add_as_new');
+    expect(isUhpImportChoiceCurrent(again)).toBe(true);
+  });
+});
+
+describe('stale Add as new (blocker 2)', () => {
+  it('an identity edit clears the choice, so a direct Confirm cannot send confirmNameMatch', () => {
+    const alice = picked({ name: 'Alice Smith' }, nameMatch, 'add_as_new');
+    expect(isUhpImportChoiceCurrent(alice)).toBe(true);
+
+    const bob = editUhpImportRow(alice, { name: 'Bob Jones' });
+    expect(bob).toMatchObject({
+      choice: 'skip',
+      choiceBasis: null,
+      targetClientId: null,
+      checkState: 'stale',
+      version: 1,
+    });
+    const { body } = buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows: [bob] });
+    expect(body?.rows[0]).toMatchObject({ action: 'skip' });
+    expect(JSON.stringify(body)).not.toContain('"confirmNameMatch":true');
   });
 
-  it('keeps the update target while it still matches, else picks the first match', () => {
-    const other = { ...contact, id: OTHER_ID };
-    const match = {
-      strength: 'strong' as const,
-      matches: [other, contact],
+  it('Add as new picked against a stale match is blocked and never confirmed', () => {
+    const bob = editUhpImportRow(picked({ name: 'Alice Smith' }, nameMatch, 'add_as_new'), {
+      name: 'Bob Jones',
+    });
+    // Still showing Alice's (stale) match, the user picks Add as new again.
+    const repicked = chooseUhpImportRowAction(bob, 'add_as_new');
+    expect(isUhpImportChoiceCurrent(repicked)).toBe(false);
+    expect(uhpImportRowProblem(repicked)).toBe('Re-check, then choose Add as new again');
+    const { body } = buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows: [repicked] });
+    expect(body?.rows[0]).toMatchObject({ action: 'create', confirmNameMatch: false });
+  });
+
+  it('ignores a check answer for a version edited while the check was in flight', () => {
+    const alice = picked({ name: 'Alice Smith' }, nameMatch, 'add_as_new');
+    const sentVersion = alice.version;
+    // The check for Alice is in flight; the user renames the row to Bob.
+    const bob = editUhpImportRow(alice, { name: 'Bob Jones' });
+    const answered = applyUhpImportCheckToRow(bob, sentVersion, nameMatch);
+    expect(answered).toBe(bob);
+    expect(answered.checkState).toBe('stale');
+
+    // The re-check for Bob's version applies, and the choice is the default again.
+    const rechecked = applyUhpImportCheckToRow(bob, bob.version, {
+      strength: 'name',
+      matches: [other],
       batchDuplicateOf: null,
-    };
-    expect(reconcileUhpImportTarget(TARGET_ID, match)).toBe(TARGET_ID);
-    expect(reconcileUhpImportTarget('gone', match)).toBe(OTHER_ID);
-    expect(reconcileUhpImportTarget(TARGET_ID, null)).toBeNull();
+    });
+    expect(rechecked).toMatchObject({ checkState: 'checked', choice: 'skip', choiceBasis: null });
+  });
+
+  it('resets an explicit choice when the re-check returns a different match', () => {
+    const chosen = picked({}, nameMatch, 'add_as_new');
+    const changed = applyUhpImportCheckToRow(chosen, chosen.version, {
+      strength: 'name',
+      matches: [other],
+      batchDuplicateOf: null,
+    });
+    expect(changed).toMatchObject({ choice: 'skip', choiceBasis: null });
+  });
+});
+
+describe('update targets (blocker 3)', () => {
+  const strong: UhpImportMatchInfo = {
+    strength: 'strong',
+    matches: [contact, other],
+    batchDuplicateOf: null,
+  };
+
+  it('requires an explicit target when several clients match', () => {
+    const update = picked({}, strong, 'update');
+    expect(update.targetClientId).toBeNull();
+    expect(uhpImportRowProblem(update)).toBe('Choose the client to update');
+    const targeted = chooseUhpImportRowTarget(update, OTHER_ID);
+    expect(targeted.targetClientId).toBe(OTHER_ID);
+    expect(uhpImportRowProblem(targeted)).toBeNull();
+    // A client outside the matches is never accepted as a target.
+    expect(chooseUhpImportRowTarget(update, 'someone-else')).toBe(update);
+  });
+
+  it('uses the single visible match as the target of an explicit Update', () => {
+    const update = picked({}, { ...strong, matches: [contact] }, 'update');
+    expect(update.targetClientId).toBe(TARGET_ID);
+    expect(uhpImportRowProblem(update)).toBeNull();
+  });
+
+  it('never moves an update to another client when the chosen one disappears', () => {
+    const targeted = chooseUhpImportRowTarget(picked({}, strong, 'update'), TARGET_ID);
+    // TARGET_ID was archived: the re-check returns only the other client.
+    const rechecked = applyUhpImportCheckToRow(targeted, targeted.version, {
+      ...strong,
+      matches: [other],
+    });
+    expect(rechecked).toMatchObject({ choice: 'skip', targetClientId: null, choiceBasis: null });
+
+    // Choosing Update again needs the user's action; nothing was sent for the old target.
+    const again = chooseUhpImportRowAction(rechecked, 'update');
+    expect(again.targetClientId).toBe(OTHER_ID);
+    const { body } = buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows: [targeted] });
+    expect(body?.rows[0]).toMatchObject({ targetClientId: TARGET_ID });
+  });
+
+  it('does not send an update whose choice is no longer current', () => {
+    const targeted = chooseUhpImportRowTarget(picked({}, strong, 'update'), TARGET_ID);
+    const stale = { ...targeted, checkState: 'stale' as const };
+    expect(uhpImportRowProblem(stale)).toBe('Re-check, then choose Update existing again');
+    expect(
+      buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows: [stale] }).body
+    ).toBeNull();
+  });
+});
+
+describe('createUhpImportMutationLock (blocker 1)', () => {
+  it('lets only one of Confirm and Undo run at a time', () => {
+    const lock = createUhpImportMutationLock();
+    expect(lock.acquire('commit')).toBe(true);
+    // Undo pressed while the commit (or its screenshot attach) is running.
+    expect(lock.acquire('undo')).toBe(false);
+    // A second Confirm is refused too.
+    expect(lock.acquire('commit')).toBe(false);
+    // Releasing the wrong kind is a no-op.
+    lock.release('undo');
+    expect(lock.current()).toBe('commit');
+    lock.release('commit');
+    expect(lock.acquire('undo')).toBe(true);
+    expect(lock.acquire('commit')).toBe(false);
+    lock.release('undo');
+    expect(lock.current()).toBeNull();
   });
 });
 
@@ -131,7 +277,9 @@ describe('uhpImportRowProblem', () => {
     expect(uhpImportRowProblem(row({ name: '  ' }))).toBe('Add a name');
     expect(uhpImportRowProblem(row({ email: 'jane@' }))).toBe('Check the email address');
     expect(uhpImportRowProblem(row({ phone: '1'.repeat(31) }))).toBe('Phone number is too long');
-    expect(uhpImportRowProblem(row({ choice: 'update' }))).toBe('Choose the client to update');
+    expect(
+      uhpImportRowProblem(picked({}, { ...nameMatch, matches: [contact, other] }, 'update'))
+    ).toBe('Choose the client to update');
     expect(uhpImportRowProblem(row({ choice: 'skip', name: '', email: 'bad' }))).toBeNull();
   });
 });
@@ -161,8 +309,8 @@ describe('buildUhpImportCommitBody', () => {
       defaults: { ...defaults, leadOwner: '  ', sourceName: ' 24FC ' },
       rows: [
         row({ clientKey: 'create', phone: '' }),
-        row({ clientKey: 'new', choice: 'add_as_new' }),
-        row({ clientKey: 'update', choice: 'update', targetClientId: TARGET_ID }),
+        picked({ clientKey: 'new' }, nameMatch, 'add_as_new'),
+        picked({ clientKey: 'update' }, nameMatch, 'update'),
         row({ clientKey: 'skip', choice: 'skip', email: 'not-an-email' }),
         row({ clientKey: 'skip-nameless', choice: 'skip', name: ' ' }),
       ],
@@ -288,14 +436,13 @@ describe('response readers', () => {
     const outcome = applyUhpImportCommitResult(rows, result);
     expect(outcome.remaining.map((entry) => entry.clientKey)).toEqual(['e', 'h']);
     expect(outcome.conflictsByKey.get('e')?.reason).toBe('existing_match');
-    // Already-imported rows still in the grid never had their screenshot attached.
+    // Created and updated rows attach now; unchanged ones never do.
     expect(outcome.uploads).toEqual([
       { clientKey: 'a', clientId: 'id-a' },
       { clientKey: 'b', clientId: 'id-b' },
-      { clientKey: 'd', clientId: 'id-d' },
     ]);
-    // An update with nothing to fill leaves the client untouched: no screenshot.
-    expect(outcome.notAttached).toEqual(['c']);
+    // Rows an earlier attempt saved are attached only after a liveness check.
+    expect(outcome.alreadyImported).toEqual([{ clientKey: 'd', clientId: 'id-d' }]);
     expect(outcome.counts).toEqual({
       created: 1,
       updated: 1,
@@ -304,6 +451,47 @@ describe('response readers', () => {
       alreadyImported: 1,
       conflicts: 1,
     });
+  });
+
+  it('collects result notes: kept values, unchanged rows and missing outreach', () => {
+    const names = ['a', 'b', 'c', 'd'].map((clientKey) => ({
+      clientKey,
+      name: `Name ${clientKey}`,
+    }));
+    const notes = collectUhpImportNotes(names, result, {
+      logInitialOutreach: true,
+      afterUncertainAttempt: false,
+    });
+    expect(notes).toEqual({
+      unchanged: ['Name c'],
+      unchangedAfterRetry: [],
+      archived: [],
+      keptExisting: [{ name: 'Name b', fields: ['phone'] }],
+      outreachNotLogged: 0,
+    });
+
+    const lostOutreach = collectUhpImportNotes(
+      names,
+      { ...result, outreachLogged: false },
+      { logInitialOutreach: true, afterUncertainAttempt: true }
+    );
+    expect(lostOutreach.outreachNotLogged).toBe(1);
+    // After an interrupted attempt, "unchanged" is worded without claiming certainty.
+    expect(lostOutreach.unchanged).toEqual([]);
+    expect(lostOutreach.unchangedAfterRetry).toEqual(['Name c']);
+
+    // Outreach that was never requested is not reported missing.
+    expect(
+      collectUhpImportNotes(
+        names,
+        { ...result, outreachLogged: false },
+        { logInitialOutreach: false, afterUncertainAttempt: false }
+      ).outreachNotLogged
+    ).toBe(0);
+
+    expect(mergeUhpImportNotes(EMPTY_UHP_IMPORT_NOTES, { archived: ['Name d'] }).archived).toEqual([
+      'Name d',
+    ]);
   });
 
   it('adds counts across confirms, keeping only the latest conflicts', () => {

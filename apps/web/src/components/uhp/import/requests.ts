@@ -11,7 +11,13 @@ import {
 
 /** Calls to the shipped PR1 import routes. Errors carry the server's own `{ error }` text. */
 
-export type UhpImportResponse<T> = { ok: true; data: T } | { ok: false; error: string };
+/**
+ * `uncertain`: the server may have acted even though no usable answer came back (network
+ * failure, 5xx, or an unreadable success). A 4xx is a definite refusal.
+ */
+export type UhpImportResponse<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; uncertain: boolean };
 
 export const UHP_IMPORT_CHECK_FAILED = 'Could not check for existing clients. Try Re-check.';
 // Retrying is safe: the batch id makes the server skip rows it already saved.
@@ -25,16 +31,20 @@ async function requestJson<T>(
   read: (payload: unknown) => T | null,
   fallback: string
 ): Promise<UhpImportResponse<T>> {
+  let response: Response;
   try {
-    const response = await fetch(url, init);
-    const payload: unknown = await response.json().catch(() => null);
-    const data = response.ok ? read(payload) : null;
-    return data === null
-      ? { ok: false, error: readUhpImportError(payload, fallback) }
-      : { ok: true, data };
+    response = await fetch(url, init);
   } catch {
-    return { ok: false, error: fallback };
+    return { ok: false, error: fallback, uncertain: true };
   }
+  const payload: unknown = await response.json().catch(() => null);
+  const data = response.ok ? read(payload) : null;
+  if (data !== null) return { ok: true, data };
+  return {
+    ok: false,
+    error: readUhpImportError(payload, fallback),
+    uncertain: response.ok || response.status >= 500,
+  };
 }
 
 function postJson(body: unknown): RequestInit {
@@ -90,4 +100,20 @@ export function emptyUhpImportResult(batchId: string): UhpImportCommitResult {
     conflicts: [],
     outreachLogged: false,
   };
+}
+
+/**
+ * Whether a client is still live: true, false when archived (404), or null when unknown.
+ * Used before attaching a screenshot to a row an earlier attempt saved.
+ */
+export async function isUhpClientLive(clientId: string): Promise<boolean | null> {
+  try {
+    const response = await fetch(`/api/uhp/clients/${encodeURIComponent(clientId)}`, {
+      cache: 'no-store',
+    });
+    if (response.ok) return true;
+    return response.status === 404 ? false : null;
+  } catch {
+    return null;
+  }
 }

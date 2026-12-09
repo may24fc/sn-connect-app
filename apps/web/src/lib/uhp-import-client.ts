@@ -46,26 +46,13 @@ export function defaultUhpImportChoice(match: UhpImportMatchInfo | null): UhpImp
 }
 
 /**
- * After a (re-)check: an untouched row takes the new default; a row the user changed keeps
- * its choice while that choice is still offered.
+ * Identifies the match a user looked at: strength, batch duplicate and the matched client
+ * ids. A choice made against one signature is not carried over to a different one.
  */
-export function reconcileUhpImportChoice(
-  current: UhpImportRowChoice,
-  touched: boolean,
-  match: UhpImportMatchInfo | null
-): UhpImportRowChoice {
-  if (touched && uhpImportChoiceOptions(match).includes(current)) return current;
-  return defaultUhpImportChoice(match);
-}
-
-/** Keeps the chosen update target while it still matches, else the first (strongest) match. */
-export function reconcileUhpImportTarget(
-  current: string | null,
-  match: UhpImportMatchInfo | null
-): string | null {
-  const matches = match?.matches ?? [];
-  if (current && matches.some((client) => client.id === current)) return current;
-  return matches[0]?.id ?? null;
+export function uhpImportMatchSignature(match: UhpImportMatchInfo | null): string {
+  if (!match) return 'none';
+  const ids = match.matches.map((client) => client.id).sort();
+  return JSON.stringify([match.strength, match.batchDuplicateOf, ids]);
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +112,146 @@ export type UhpImportDraftRow = {
   targetClientId: string | null;
 };
 
+/**
+ * - `pending`: never checked; the next settled extraction wave checks it.
+ * - `checked`: `match` was answered for the row's current version.
+ * - `stale`: edited since the last check, or the check could not run; Re-check refreshes it.
+ */
+export type UhpImportCheckState = 'pending' | 'checked' | 'stale';
+
+/** What an explicit choice was made against: the row version and the match signature. */
+export type UhpImportChoiceBasis = { version: number; match: string };
+
+/** A review row's full state. The dialog adds only its file and thumbnail. */
+export type UhpImportReviewRow = UhpImportDraftRow & {
+  lowConfidence: Array<UhpImportField>;
+  match: UhpImportMatchInfo | null;
+  checkState: UhpImportCheckState;
+  /** Bumped on every edit; check answers for an older version are ignored. */
+  version: number;
+  /** Set when the user picks the action or target; null means the row follows the default. */
+  choiceBasis: UhpImportChoiceBasis | null;
+  /** Set by the last commit when the server refused the row. */
+  conflict: UhpImportConflict | null;
+};
+
+export type UhpImportFieldEdit = Partial<Pick<UhpImportDraftRow, UhpImportField>>;
+
+/**
+ * Update existing and Add as new write to, or knowingly duplicate, a specific existing client.
+ * They count only when the user picked them after the last edit, against the match the row
+ * was most recently checked with.
+ */
+export function isUhpImportChoiceCurrent(row: UhpImportReviewRow): boolean {
+  if (row.choice !== 'update' && row.choice !== 'add_as_new') return true;
+  const basis = row.choiceBasis;
+  return (
+    row.checkState === 'checked' &&
+    basis !== null &&
+    basis.version === row.version &&
+    basis.match === uhpImportMatchSignature(row.match) &&
+    uhpImportChoiceOptions(row.match).includes(row.choice)
+  );
+}
+
+/** An edit to name, phone or email clears the action, the target and the conflict. */
+export function editUhpImportRow<T extends UhpImportReviewRow>(
+  row: T,
+  edit: UhpImportFieldEdit
+): T {
+  const edited = Object.keys(edit);
+  return {
+    ...row,
+    ...edit,
+    version: row.version + 1,
+    checkState: row.checkState === 'pending' ? 'pending' : 'stale',
+    choice: defaultUhpImportChoice(row.match),
+    choiceBasis: null,
+    targetClientId: null,
+    // The user has now looked at the edited field.
+    lowConfidence: row.lowConfidence.filter((field) => !edited.includes(field)),
+    conflict: null,
+  };
+}
+
+/**
+ * An explicit action choice. Update gets a target only when exactly one client matches, and
+ * that client is shown in the target picker; with several, the user must pick one.
+ */
+export function chooseUhpImportRowAction<T extends UhpImportReviewRow>(
+  row: T,
+  choice: UhpImportRowChoice
+): T {
+  const matches = row.match?.matches ?? [];
+  const onlyMatch = matches.length === 1 ? (matches[0]?.id ?? null) : null;
+  return {
+    ...row,
+    choice,
+    targetClientId: choice === 'update' ? onlyMatch : null,
+    choiceBasis: { version: row.version, match: uhpImportMatchSignature(row.match) },
+    conflict: null,
+  };
+}
+
+export function chooseUhpImportRowTarget<T extends UhpImportReviewRow>(
+  row: T,
+  targetClientId: string
+): T {
+  if (!row.match?.matches.some((client) => client.id === targetClientId)) return row;
+  return {
+    ...row,
+    targetClientId,
+    choiceBasis: { version: row.version, match: uhpImportMatchSignature(row.match) },
+    conflict: null,
+  };
+}
+
+/**
+ * Applies one row's duplicate-check answer. `sentVersion` is the row's version when the
+ * request went out (undefined: the row was not in it). An answer for an older version is
+ * ignored. An explicit choice survives only when the match is unchanged; otherwise the row
+ * returns to the default action with no target, so a vanished client is never replaced by
+ * another one silently.
+ */
+export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
+  row: T,
+  sentVersion: number | undefined,
+  result: UhpImportMatchInfo | undefined
+): T {
+  if (sentVersion === undefined || sentVersion !== row.version) return row;
+  const match = result
+    ? {
+        strength: result.strength,
+        matches: result.matches,
+        batchDuplicateOf: result.batchDuplicateOf,
+      }
+    : null;
+  const checkState: UhpImportCheckState = result ? 'checked' : 'stale';
+  const keep =
+    row.choiceBasis !== null &&
+    row.choiceBasis.match === uhpImportMatchSignature(match) &&
+    uhpImportChoiceOptions(match).includes(row.choice);
+  if (keep) return { ...row, match, checkState };
+  return {
+    ...row,
+    match,
+    checkState,
+    choice: defaultUhpImportChoice(match),
+    choiceBasis: null,
+    targetClientId: null,
+  };
+}
+
+/** A failed or impossible check leaves the rows it covered waiting for Re-check. */
+export function markUhpImportRowUnchecked<T extends UhpImportReviewRow>(
+  row: T,
+  sentVersion: number | undefined
+): T {
+  return sentVersion !== undefined && row.checkState === 'pending'
+    ? { ...row, checkState: 'stale' }
+    : row;
+}
+
 export type UhpImportDefaults = {
   status: (typeof UHP_CLIENT_STATUS_VALUES)[number];
   clientType: (typeof UHP_CLIENT_TYPE_VALUES)[number] | null;
@@ -158,14 +285,19 @@ function validPhone(value: string): boolean {
 }
 
 /** Why a row can't be saved as chosen, in plain words, or null when it can. Skip rows always can. */
-export function uhpImportRowProblem(row: UhpImportDraftRow): string | null {
+export function uhpImportRowProblem(row: UhpImportReviewRow): string | null {
   if (row.choice === 'skip') return null;
   if (!row.name.trim()) return 'Add a name';
   if (!validName(row.name)) return 'Name is too long';
   if (!validEmail(row.email)) return 'Check the email address';
   if (!validPhone(row.phone)) return 'Phone number is too long';
-  if (row.choice === 'update' && !row.targetClientId) return 'Choose the client to update';
-  return null;
+  if (isUhpImportChoiceCurrent(row)) {
+    return row.choice === 'update' && !row.targetClientId ? 'Choose the client to update' : null;
+  }
+  const label = UHP_IMPORT_CHOICE_LABELS[row.choice];
+  return row.checkState === 'checked'
+    ? `Choose ${label} again: the matches changed`
+    : `Re-check, then choose ${label} again`;
 }
 
 /**
@@ -198,7 +330,7 @@ export function toUhpImportCommitDefaults(
   };
 }
 
-function commitRow(row: UhpImportDraftRow): CommitRow | null {
+function commitRow(row: UhpImportReviewRow): CommitRow | null {
   const name = validName(row.name);
   const email = blankToNull(row.email);
   const phone = blankToNull(row.phone);
@@ -216,12 +348,15 @@ function commitRow(row: UhpImportDraftRow): CommitRow | null {
   }
   if (!name) return null;
   const base = { clientKey: row.clientKey, name, email, phone };
+  const current = isUhpImportChoiceCurrent(row);
   if (row.choice === 'update') {
-    return row.targetClientId
+    // Never sent without a current, explicit target; the row stays in the grid instead.
+    return current && row.targetClientId
       ? { ...base, action: 'update', targetClientId: row.targetClientId }
       : null;
   }
-  return { ...base, action: 'create', confirmNameMatch: row.choice === 'add_as_new' };
+  // `confirmNameMatch` only for an Add as new picked against the current match.
+  return { ...base, action: 'create', confirmNameMatch: row.choice === 'add_as_new' && current };
 }
 
 export type UhpImportCommitPlan = {
@@ -235,7 +370,7 @@ export type UhpImportCommitPlan = {
 export function buildUhpImportCommitBody(input: {
   batchId: string;
   defaults: UhpImportDefaults;
-  rows: ReadonlyArray<UhpImportDraftRow>;
+  rows: ReadonlyArray<UhpImportReviewRow>;
 }): UhpImportCommitPlan {
   const rows: Array<CommitRow> = [];
   const omittedSkipKeys: Array<string> = [];
@@ -410,16 +545,19 @@ export type UhpImportCommitOutcome<T> = {
   /** Rows that stay in the grid: conflicts, plus anything the server did not account for. */
   remaining: Array<T>;
   conflictsByKey: Map<string, UhpImportConflict>;
-  /**
-   * Rows whose screenshot is attached next: created, updated, and already-imported rows.
-   * An already-imported row still in the grid was saved by an earlier attempt whose response
-   * never arrived, so its screenshot was never attached.
-   */
+  /** Created and updated rows: their screenshot is attached next. */
   uploads: Array<{ clientKey: string; clientId: string }>;
-  /** "Update existing" rows with nothing to fill: the client is untouched, so no screenshot. */
-  notAttached: Array<string>;
+  /**
+   * Rows an earlier attempt saved before its response was lost, so their screenshot was never
+   * attached. The client may since have been archived (e.g. by Undo); check before attaching.
+   */
+  alreadyImported: Array<{ clientKey: string; clientId: string }>;
   counts: UhpImportCommitCounts;
 };
+
+function toUpload(ref: RowRef): { clientKey: string; clientId: string } {
+  return { clientKey: ref.clientKey, clientId: ref.id };
+}
 
 /**
  * Created, updated, unchanged and already-imported rows leave the grid, and so do skip
@@ -447,11 +585,8 @@ export function applyUhpImportCommitResult<
   return {
     remaining,
     conflictsByKey,
-    uploads: [...result.created, ...result.updated, ...result.alreadyImported].map((ref) => ({
-      clientKey: ref.clientKey,
-      clientId: ref.id,
-    })),
-    notAttached: result.unchanged.map((ref) => ref.clientKey),
+    uploads: [...result.created, ...result.updated].map(toUpload),
+    alreadyImported: result.alreadyImported.map(toUpload),
     counts: {
       created: result.created.length,
       updated: result.updated.length,
@@ -493,6 +628,85 @@ export function uhpImportResultHeading(counts: UhpImportCommitCounts): {
   if (saved) return { tone: 'saved', title: 'Import saved' };
   if (counts.conflicts) return { tone: 'attention', title: 'Nothing saved yet' };
   return { tone: 'none', title: 'No clients changed' };
+}
+
+/** Details the result panel lists beneath the counts. Names live in memory only. */
+export type UhpImportResultNotes = {
+  /** Update rows with nothing to fill: no screenshot attached. */
+  unchanged: Array<string>;
+  /** The same, but after an attempt whose outcome was unknown, which may have filled them. */
+  unchangedAfterRetry: Array<string>;
+  /** Rows an earlier attempt saved whose client has since been archived: no screenshot. */
+  archived: Array<string>;
+  /** Updated rows where a different phone or email on file was kept, not overwritten. */
+  keptExisting: Array<{ name: string; fields: Array<UhpFillBlankField> }>;
+  /** New clients saved without their Initial outreach activity. */
+  outreachNotLogged: number;
+};
+
+export const EMPTY_UHP_IMPORT_NOTES: UhpImportResultNotes = {
+  unchanged: [],
+  unchangedAfterRetry: [],
+  archived: [],
+  keptExisting: [],
+  outreachNotLogged: 0,
+};
+
+export function collectUhpImportNotes(
+  rows: ReadonlyArray<{ clientKey: string; name: string }>,
+  result: UhpImportCommitResult,
+  options: { logInitialOutreach: boolean; afterUncertainAttempt: boolean }
+): UhpImportResultNotes {
+  const nameByKey = new Map(rows.map((row) => [row.clientKey, row.name.trim() || 'Contact']));
+  const nameOf = (ref: { clientKey: string }) => nameByKey.get(ref.clientKey) ?? 'Contact';
+  const unchanged = result.unchanged.map(nameOf);
+  return {
+    unchanged: options.afterUncertainAttempt ? [] : unchanged,
+    unchangedAfterRetry: options.afterUncertainAttempt ? unchanged : [],
+    archived: [],
+    keptExisting: result.updated
+      .filter((entry) => entry.keptExisting.length > 0)
+      .map((entry) => ({ name: nameOf(entry), fields: entry.keptExisting })),
+    outreachNotLogged:
+      options.logInitialOutreach && !result.outreachLogged ? result.created.length : 0,
+  };
+}
+
+export function mergeUhpImportNotes(
+  left: UhpImportResultNotes,
+  right: Partial<UhpImportResultNotes>
+): UhpImportResultNotes {
+  return {
+    unchanged: [...left.unchanged, ...(right.unchanged ?? [])],
+    unchangedAfterRetry: [...left.unchangedAfterRetry, ...(right.unchangedAfterRetry ?? [])],
+    archived: [...left.archived, ...(right.archived ?? [])],
+    keptExisting: [...left.keptExisting, ...(right.keptExisting ?? [])],
+    outreachNotLogged: left.outreachNotLogged + (right.outreachNotLogged ?? 0),
+  };
+}
+
+export type UhpImportMutation = 'commit' | 'undo';
+
+/**
+ * One in-flight mutation per dialog session. Confirm (including the screenshot attach that
+ * follows it) and Undo both write the same batch, so neither may start while the other runs.
+ * Synchronous, so a double click cannot slip past a not-yet-rendered disabled state.
+ */
+export function createUhpImportMutationLock() {
+  let held: UhpImportMutation | null = null;
+  return {
+    acquire(kind: UhpImportMutation): boolean {
+      if (held) return false;
+      held = kind;
+      return true;
+    },
+    release(kind: UhpImportMutation): void {
+      if (held === kind) held = null;
+    },
+    current(): UhpImportMutation | null {
+      return held;
+    },
+  };
 }
 
 function plural(count: number, noun: string): string {

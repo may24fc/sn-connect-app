@@ -38,6 +38,8 @@ import {
   Card,
   CardContent,
   Checkbox,
+  Dialog,
+  DialogTrigger,
   Input,
   Label,
   Select,
@@ -85,7 +87,11 @@ function preloadImportDialog() {
   void loadImportDialog();
 }
 
-/** The Import contacts button and its dialog; the dialog mounts only while open. */
+/**
+ * The Import contacts button and its dialog. The Dialog root and trigger stay mounted, so
+ * Radix returns focus to the trigger on close; the lazy session content mounts only while
+ * open, so every open starts a fresh batch.
+ */
 function UhpImportContactsButton({
   sourceOptions,
   onImported,
@@ -96,45 +102,38 @@ function UhpImportContactsButton({
   onOpenClient: (clientId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const wasOpenRef = useRef(false);
-
-  // The dialog has no Radix Trigger and unmounts on close, so Radix has no live element to
-  // restore focus to. Its unmount focus restore runs on a timer scheduled during unmount;
-  // this timer is scheduled after it, so the trigger wins.
-  useEffect(() => {
-    if (open) {
-      wasOpenRef.current = true;
-      return;
-    }
-    if (!wasOpenRef.current) return;
-    wasOpenRef.current = false;
-    const timer = window.setTimeout(() => triggerRef.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
-  }, [open]);
+  // The session registers here so Escape, outside clicks and the X can ask before discarding.
+  const closeRequestRef = useRef<(() => void) | null>(null);
 
   return (
-    <>
-      <Button
-        ref={triggerRef}
-        variant="outline"
-        data-testid="uhp-import-open"
-        onPointerEnter={preloadImportDialog}
-        onFocus={preloadImportDialog}
-        onClick={() => setOpen(true)}
-      >
-        <Upload className="mr-2 h-4 w-4" /> Import contacts
-      </Button>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setOpen(true);
+        else if (closeRequestRef.current) closeRequestRef.current();
+        else setOpen(false);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button
+          variant="outline"
+          data-testid="uhp-import-open"
+          onPointerEnter={preloadImportDialog}
+          onFocus={preloadImportDialog}
+        >
+          <Upload className="mr-2 h-4 w-4" /> Import contacts
+        </Button>
+      </DialogTrigger>
       {open && (
         <UhpContactImportDialog
-          open
-          onOpenChange={setOpen}
+          closeRequestRef={closeRequestRef}
+          onClose={() => setOpen(false)}
           sourceOptions={sourceOptions}
           onImported={onImported}
           onOpenClient={onOpenClient}
         />
       )}
-    </>
+    </Dialog>
   );
 }
 
@@ -307,6 +306,20 @@ export function UhpClientTrackerPage({
   const [saving, setSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  // Set only when the import dialog opens a client, so closing the detail returns there.
+  const detailReturnFocusRef = useRef<HTMLElement | null>(null);
+  const openClientFromImport = useCallback((clientId: string) => {
+    const focused = document.activeElement;
+    detailReturnFocusRef.current = focused instanceof HTMLElement ? focused : null;
+    setSelectedClientId(clientId);
+  }, []);
+  const returnFocusFromDetail = useCallback((event: Event) => {
+    const target = detailReturnFocusRef.current;
+    detailReturnFocusRef.current = null;
+    if (!target?.isConnected) return;
+    event.preventDefault();
+    target.focus();
+  }, []);
   const [duplicateCheck, setDuplicateCheck] = useState<{
     payload: CreateClientPayload;
     matches: Array<UhpClientContact>;
@@ -685,7 +698,7 @@ export function UhpClientTrackerPage({
                 <UhpImportContactsButton
                   sourceOptions={sourceOptions}
                   onImported={() => void Promise.all([loadClients(), refreshMetrics()])}
-                  onOpenClient={setSelectedClientId}
+                  onOpenClient={openClientFromImport}
                 />
                 <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
                   <Plus className="mr-2 h-4 w-4" /> Add client
@@ -1197,6 +1210,7 @@ export function UhpClientTrackerPage({
         sourceOptions={sourceOptions}
         canWrite={canWrite}
         onChanged={() => void Promise.all([loadClients(), refreshMetrics()])}
+        onCloseAutoFocus={returnFocusFromDetail}
         onDelete={(client) => {
           setSelectedClientId(null);
           setDeleteTarget(client);

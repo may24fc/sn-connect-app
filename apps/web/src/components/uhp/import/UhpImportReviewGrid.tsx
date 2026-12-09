@@ -3,6 +3,7 @@
 import {
   UHP_IMPORT_CHOICE_LABELS,
   type UhpImportField,
+  type UhpImportFieldEdit,
   type UhpImportRowChoice,
   uhpImportChoiceOptions,
   uhpImportConflictMessage,
@@ -34,8 +35,6 @@ const FIELD_LABELS: Record<UhpImportField, string> = {
   phone: 'Phone',
   email: 'Email',
 };
-
-export type UhpImportFieldEdit = Partial<Pick<UhpImportRow, UhpImportField>>;
 
 type RowHandlers = {
   onEdit: (clientKey: string, edit: UhpImportFieldEdit) => void;
@@ -141,7 +140,8 @@ function ReviewRow({
               ))}
             </SelectContent>
           </Select>
-          {row.choice === 'update' && matches.length > 1 && (
+          {/* Always shown for Update, so the client being written is visible and never implied. */}
+          {row.choice === 'update' && matches.length > 0 && (
             <>
               <Label htmlFor={`${idPrefix}-target`} className="text-xs text-muted-foreground">
                 Client to update

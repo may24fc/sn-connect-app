@@ -3,6 +3,7 @@
 import {
   type UhpImportCommitCounts,
   type UhpImportOutcomeTone,
+  type UhpImportResultNotes,
   uhpImportResultHeading,
 } from '@/lib/uhp-import-client';
 import { Button } from '@hr-portal/ui';
@@ -37,7 +38,6 @@ const TONE: Record<UhpImportOutcomeTone, { panel: string; icon: ReactNode }> = {
 
 export type UhpImportUndoState =
   | { status: 'idle' }
-  | { status: 'pending' }
   | { status: 'done'; message: string }
   | { status: 'error'; message: string };
 
@@ -47,19 +47,23 @@ export type UhpImportUndoState =
  */
 export function UhpImportResultPanel({
   counts,
+  notes,
   uploading,
   undo,
+  undoing,
   canUndo,
+  mutationBusy,
   onUndo,
-  notAttached,
 }: {
   counts: UhpImportCommitCounts;
+  notes: UhpImportResultNotes;
   uploading: boolean;
   undo: UhpImportUndoState;
+  undoing: boolean;
   canUndo: boolean;
+  /** A commit, its screenshot attach, or an undo is running; Undo waits for it. */
+  mutationBusy: boolean;
   onUndo: () => void;
-  /** Names of "Update existing" rows that had nothing to fill, so got no screenshot. */
-  notAttached: ReadonlyArray<string>;
 }) {
   const items: Array<[string, number]> = [
     ['Created', counts.created],
@@ -90,10 +94,10 @@ export function UhpImportResultPanel({
             size="sm"
             variant="outline"
             data-testid="uhp-import-undo"
-            disabled={undo.status === 'pending' || uploading}
+            disabled={mutationBusy}
             onClick={onUndo}
           >
-            {undo.status === 'pending' ? (
+            {undoing ? (
               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
               <Undo2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -111,27 +115,7 @@ export function UhpImportResultPanel({
         ))}
       </dl>
       <div className="space-y-1 text-sm" aria-live="polite">
-        {notAttached.length > 0 && (
-          <div
-            data-testid="uhp-import-not-attached"
-            className="flex items-start gap-1.5 text-muted-foreground"
-          >
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <div>
-              <p>
-                Screenshot not attached for {notAttached.length} contact
-                {notAttached.length === 1 ? '' : 's'}: Update existing found no blank phone or email
-                to fill, so the existing client was left unchanged.
-              </p>
-              <ul className="list-disc pl-5">
-                {notAttached.map((name, index) => (
-                  // Names can repeat, so the position is part of the key.
-                  <li key={`${index}-${name}`}>{name}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        )}
+        <UhpImportResultNotesList notes={notes} />
         {uploading && (
           <p className="flex items-center gap-1.5 text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -145,7 +129,7 @@ export function UhpImportResultPanel({
             details.
           </p>
         )}
-        {(undo.status === 'done' || undo.status === 'error') && (
+        {undo.status !== 'idle' && (
           <p
             className={
               undo.status === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-foreground'
@@ -157,5 +141,100 @@ export function UhpImportResultPanel({
         )}
       </div>
     </section>
+  );
+}
+
+function contacts(count: number): string {
+  return `${count} contact${count === 1 ? '' : 's'}`;
+}
+
+function fieldList(fields: ReadonlyArray<string>): string {
+  return fields.join(' and ');
+}
+
+function NoteBlock({
+  testId,
+  tone,
+  message,
+  names,
+}: {
+  testId: string;
+  tone: 'info' | 'warning';
+  message: string;
+  names?: ReadonlyArray<string>;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className={`flex items-start gap-1.5 ${
+        tone === 'warning' ? 'text-amber-800 dark:text-amber-300' : 'text-muted-foreground'
+      }`}
+    >
+      {tone === 'warning' ? (
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      ) : (
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      )}
+      <div>
+        <p>{message}</p>
+        {names && names.length > 0 && (
+          <ul className="list-disc pl-5">
+            {names.map((name, index) => (
+              // Names can repeat, so the position is part of the key.
+              <li key={`${index}-${name}`}>{name}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** What the counts alone don't say: kept values, missing screenshots, missing outreach. */
+function UhpImportResultNotesList({ notes }: { notes: UhpImportResultNotes }) {
+  return (
+    <>
+      {notes.outreachNotLogged > 0 && (
+        <NoteBlock
+          testId="uhp-import-outreach-not-logged"
+          tone="warning"
+          message={`${contacts(notes.outreachNotLogged)} saved without an Initial outreach activity, so they are not counted as reached out. Log the outreach from each client if needed.`}
+        />
+      )}
+      {notes.keptExisting.length > 0 && (
+        <NoteBlock
+          testId="uhp-import-kept-existing"
+          tone="info"
+          message="A different value is already on file, so it was kept and not overwritten:"
+          names={notes.keptExisting.map(
+            (entry) => `${entry.name}: kept the existing ${fieldList(entry.fields)}`
+          )}
+        />
+      )}
+      {notes.unchanged.length > 0 && (
+        <NoteBlock
+          testId="uhp-import-not-attached"
+          tone="info"
+          message={`Screenshot not attached for ${contacts(notes.unchanged.length)}: Update existing found no blank phone or email to fill, so the existing client was left unchanged.`}
+          names={notes.unchanged}
+        />
+      )}
+      {notes.unchangedAfterRetry.length > 0 && (
+        <NoteBlock
+          testId="uhp-import-not-attached-retry"
+          tone="info"
+          message={`Screenshot not attached for ${contacts(notes.unchangedAfterRetry.length)}: Update existing found no blank phone or email to fill this time. An earlier attempt was interrupted and may already have filled them; open the client to check.`}
+          names={notes.unchangedAfterRetry}
+        />
+      )}
+      {notes.archived.length > 0 && (
+        <NoteBlock
+          testId="uhp-import-archived"
+          tone="warning"
+          message={`Screenshot not attached for ${contacts(notes.archived.length)}: an earlier attempt saved them, but the client has since been removed (for example by Undo).`}
+          names={notes.archived}
+        />
+      )}
+    </>
   );
 }

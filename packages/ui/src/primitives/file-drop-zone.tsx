@@ -7,9 +7,21 @@ import { cn } from '../utils/cn';
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
 
+/** A file the drop zone did not pass on, and why. */
+export interface FileDropZoneRejection {
+  file: File;
+  reason: string;
+}
+
 export interface FileDropZoneProps {
   /** Callback when files are selected via drag-drop or browse */
   onFilesSelected: (files: Array<File>) => void;
+  /**
+   * Optional: called with every file the zone drops (over the size limit, over the file
+   * count, or, only when this callback is set, not matching `accept`), so the caller can
+   * list them with a reason. Without it, behaviour is unchanged.
+   */
+  onFilesRejected?: ((rejections: Array<FileDropZoneRejection>) => void) | undefined;
   /** Comma-separated accepted MIME types / extensions */
   accept?: string | undefined;
   /** Allow selecting multiple files */
@@ -273,6 +285,75 @@ function getFileTypeIcon(file: File): React.ReactNode {
   return <FileGenericIcon className="h-4 w-4 text-muted-foreground" />;
 }
 
+/** Matches `accept` tokens: `.ext`, `type/*` and exact MIME types. */
+function matchesAccept(file: File, accept: string): boolean {
+  const tokens = accept
+    .split(',')
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean);
+  if (!tokens.length) return true;
+  const name = file.name.toLowerCase();
+  const type = file.type.toLowerCase();
+  return tokens.some((token) => {
+    if (token.startsWith('.')) return name.endsWith(token);
+    if (token.endsWith('/*')) return type.startsWith(token.slice(0, -1));
+    return type === token;
+  });
+}
+
+/** Files still accepted, files turned away (with why), and the zone's inline message. */
+interface FileScreen {
+  valid: Array<File>;
+  rejections: Array<FileDropZoneRejection>;
+  error: string | null;
+}
+
+function fileCountText(count: number): string {
+  return count === 1 ? 'File' : `${count} files`;
+}
+
+function rejectWhere(
+  screen: FileScreen,
+  isRejected: (file: File) => boolean,
+  reason: string,
+  error: (count: number) => string
+): FileScreen {
+  const rejected = screen.valid.filter(isRejected);
+  if (rejected.length === 0) return screen;
+  return {
+    valid: screen.valid.filter((file) => !isRejected(file)),
+    rejections: [...screen.rejections, ...rejected.map((file) => ({ file, reason }))],
+    error: error(rejected.length),
+  };
+}
+
+function limitFileCount(screen: FileScreen, allowedCount: number, maxFiles: number): FileScreen {
+  if (screen.valid.length <= allowedCount) return screen;
+  const reason = `Only ${maxFiles} files can be added`;
+  const keep = Math.max(allowedCount, 0);
+  return {
+    valid: screen.valid.slice(0, keep),
+    rejections: [
+      ...screen.rejections,
+      ...screen.valid.slice(keep).map((file) => ({ file, reason })),
+    ],
+    error:
+      allowedCount <= 0
+        ? `Maximum ${maxFiles} files allowed`
+        : `Only ${allowedCount} more file${allowedCount === 1 ? '' : 's'} allowed (max ${maxFiles})`,
+  };
+}
+
+/** A single-file zone keeps the first valid file; the rest are reported when asked for. */
+function reportSingleFileExtras(
+  valid: Array<File>,
+  multiple: boolean,
+  onFilesRejected: FileDropZoneProps['onFilesRejected']
+): void {
+  if (multiple || valid.length < 2) return;
+  onFilesRejected?.(valid.slice(1).map((file) => ({ file, reason: 'Only one file can be added' })));
+}
+
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -285,6 +366,7 @@ function formatFileSize(bytes: number): string {
 
 export function FileDropZone({
   onFilesSelected,
+  onFilesRejected,
   accept,
   multiple = false,
   maxFiles,
@@ -313,39 +395,34 @@ export function FileDropZone({
   /* -- Validation -------------------------------------------------- */
   const validateFiles = React.useCallback(
     (files: Array<File>): Array<File> => {
-      setValidationError(null);
-      let validFiles = files;
-
-      // Check file size
+      let screen: FileScreen = { valid: files, rejections: [], error: null };
+      // File type is checked only for callers that list rejections, so existing callers
+      // (which validate type themselves) see no change.
+      if (onFilesRejected && accept) {
+        screen = rejectWhere(
+          screen,
+          (file) => !matchesAccept(file, accept),
+          'This file type is not supported',
+          (count) => `${fileCountText(count)} not a supported type`
+        );
+      }
       if (maxSizeMB) {
-        const oversized = validFiles.filter((f) => f.size > maxSizeMB * 1024 * 1024);
-        if (oversized.length > 0) {
-          setValidationError(
-            `${oversized.length === 1 ? 'File' : `${oversized.length} files`} exceeded the ${maxSizeMB} MB limit`
-          );
-          validFiles = validFiles.filter((f) => f.size <= maxSizeMB * 1024 * 1024);
-        }
+        const limit = maxSizeMB * 1024 * 1024;
+        screen = rejectWhere(
+          screen,
+          (file) => file.size > limit,
+          `Larger than ${maxSizeMB} MB`,
+          (count) => `${fileCountText(count)} exceeded the ${maxSizeMB} MB limit`
+        );
       }
-
-      // Check max files limit
       if (maxFiles && multiple) {
-        const currentCount = selectedFiles?.length ?? 0;
-        const allowedCount = maxFiles - currentCount;
-        if (validFiles.length > allowedCount) {
-          if (allowedCount <= 0) {
-            setValidationError(`Maximum ${maxFiles} files allowed`);
-            return [];
-          }
-          setValidationError(
-            `Only ${allowedCount} more file${allowedCount === 1 ? '' : 's'} allowed (max ${maxFiles})`
-          );
-          validFiles = validFiles.slice(0, allowedCount);
-        }
+        screen = limitFileCount(screen, maxFiles - (selectedFiles?.length ?? 0), maxFiles);
       }
-
-      return validFiles;
+      setValidationError(screen.error);
+      if (screen.rejections.length > 0) onFilesRejected?.(screen.rejections);
+      return screen.valid;
     },
-    [maxSizeMB, maxFiles, multiple, selectedFiles]
+    [accept, maxSizeMB, maxFiles, multiple, onFilesRejected, selectedFiles]
   );
 
   /* -- Handlers ---------------------------------------------------- */
@@ -377,6 +454,7 @@ export function FileDropZone({
 
     const dropped = Array.from(e.dataTransfer.files);
     const valid = validateFiles(dropped);
+    reportSingleFileExtras(valid, multiple, onFilesRejected);
     if (valid.length > 0) {
       const result = multiple ? valid : valid[0];
       if (result) {
@@ -609,7 +687,8 @@ export function FileDropZone({
           </div>
           {maxFiles && multiple && (
             <p className="mt-2 text-[11px] text-zinc-400 dark:text-zinc-500">
-              {selectedFiles.length} {selectedFiles.length === 1 ? 'file' : 'files'} selected (max {maxFiles})
+              {selectedFiles.length} {selectedFiles.length === 1 ? 'file' : 'files'} selected (max{' '}
+              {maxFiles})
             </p>
           )}
         </div>
