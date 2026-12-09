@@ -79,6 +79,8 @@ Team size by change type:
 - security-reviewer is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
 - **Impact research on a table covers its writers through shared helpers.** First find every function that writes the table (e.g. `logActivity` for `audit_logs`), then split the research across the callers of each helper as well as the files that name the table. A grep for the table name alone misses most of them. (#45: the first pass missed 199 `logActivity` calls; code review caught it, and a second research pass cost about 7 min.)
 - **A policy change is proven red, then green.** The verifier runs the new RLS spec against the old policy first, and the implementer holds its local `db:migrate:local` until then: the local database is shared. (#45: 4 cases failed before and passed after, at no extra wall-clock cost.)
+- **A write you repair is a new write.** When a fix makes a silently failing write start succeeding, the plan reviews every field of that payload as if it were new data: PII, model or user free text, and secrets. The plan's sites table records the kept fields. (#47: model text derived from résumés in the repaired `evaluate-resume` audit row became a round-1 Blocker from both reviewers, costing an 8-min fix loop.)
+- **Lanes test only committed code.** The verifier runs its final tests against the implementer's commit, not the shared worktree's uncommitted files, and each lane runs `pnpm precheck --fix` only after committing its own files. (#47: two reports misattributed precheck failures across lanes and claimed files were uncommitted when they weren't, costing about 3 min of parent triage.)
 
 ## 5. Rules for every lane
 

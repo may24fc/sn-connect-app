@@ -2,6 +2,20 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: silent audit writes and the www applications rate limit (#47), lead retro
+
+- **Phase times:** about 36 min from kickoff to green CI (head `88614e81`); merged as `115e8d78`. Setup and research 8, plan 2, implement ∥ verify 6, review round 1 about 5 (estimate), fix loop 1 8, review round 2 about 2 (estimate), fix loop 2 3, waiting on the user for the narrow round under 2 (estimate), round 3 and releaser and CI 5 (min). No phase took over 10 min.
+- **Team:** Sonnet `implementer-2`, verifier and releaser. Codex `code-reviewer` ran 2 rounds. `security-reviewer-2` ran 2 rounds plus a narrow, user-approved round 3 and hit no limit. Each round ran in a detached worktree pinned to its candidate SHA.
+- **Implementer pick: Sonnet held.** It needed no escalation across 3 commits and 2 fix loops. Every Blocker was mechanical: a PII field choice, `??` versus `||`, and moving a client into a try block. It also applied rule-stated briefs well beyond the cited lines, moving 24 `apps/web` sites onto `insertAuditRow` and fixing 5 same-pattern fallbacks. That was the right call for schema-alignment fixes.
+- **Research to Codex: 3 researchers** at kickoff (web writers, `logActivity` callers, www and edge), 0 limits, 223 web write sites checked. Researcher 1 finished after the plan was written. Its `uhp-staging-sweep` precedent changed the job-row convention mid-implementation (nil UUID to a per-run UUID) for about 1 min of rework.
+- **Extra narrow round:** the round-2 security Blocker (an empty audit error `code` skipped the failure branch in the reclassify ops script) came after the 2-round limit. The user approved a round 3 limited to that delta, which found no new Blocker.
+- **Avoidable:**
+  - **Repaired-write payload not reviewed, about 8 min.** Plan decision 6 removed names from the edge writes but missed the model's résumé-derived text in `evaluate-resume`, which both reviewers raised as a round-1 Blocker.
+  - **Shared-tree test runs, about 3 min.** The verifier tested uncommitted implementer files, and `precheck --fix` touched other lanes' files, so precheck failures were misattributed.
+- **Gap: edge functions had no type check anywhere.** `deno` isn't installed in the worktree, and CI has no `deno check` job. 14 functions shipped checked only by Biome and a vitest import of `_shared/audit.ts`. The parent's post-merge `deno check` found only pre-existing errors.
+- **Changes (made in this PR):** two kickoff working rules: "A write you repair is a new write" and "Lanes test only committed code".
+- **Proposed to the parent:** add `deno` to the worktree setup and a CI `deno check supabase/functions/**/index.ts` job, with the current pre-existing errors recorded as a baseline so that only new errors fail.
+
 ## 2026-12-09: audit_logs insert policy (#45), lead retro
 
 - **Phase times:** about 36 min from kickoff to green CI (`a33088b0`). The parent then did the production push and the merge (`97a9b232`); that wait wasn't measured. Research 6, plan 1, implement ∥ verify 4 (including the pre-migration red run), code review round 1 about 2 (estimate), research-gap pass and test fixes 6, security round 1 about 2 (estimate), fix loop 3, narrow security round 2 about 2 (estimate), PR 1, CI 4 (min). No phase took over 10 min, and there was no user wait.
