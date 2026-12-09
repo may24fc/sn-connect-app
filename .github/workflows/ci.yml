@@ -70,6 +70,10 @@ jobs:
 
       - name: Type checking
         run: pnpm typecheck
+        env:
+          # `tsc --noEmit` for apps/web ran out of heap at Node's default limit (PR #29).
+          # Same cap as the web build: V8 old space only, headroom on an 8 GB runner.
+          NODE_OPTIONS: --max-old-space-size=4096
 
   # Job 2: Unit tests (reported; gating controlled by UNIT_TESTS_REQUIRED)
   test:
