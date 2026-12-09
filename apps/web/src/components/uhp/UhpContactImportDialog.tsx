@@ -528,7 +528,7 @@ export function UhpContactImportDialog({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="-mx-1 flex-1 space-y-4 overflow-y-auto px-1">
+      <div className="-mx-1 flex-1 space-y-4 overflow-y-auto px-1" data-uhp-import-body="">
         <div data-testid="uhp-import-dropzone">
           <FileDropZone
             compact

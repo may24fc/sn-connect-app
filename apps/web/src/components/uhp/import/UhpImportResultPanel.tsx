@@ -84,13 +84,16 @@ export function UhpImportResultPanel({
   // Rows left after a commit can keep the outcome above the fold on a phone: bring the panel
   // into view and move focus to its heading so screen readers read the outcome. Only on a new
   // result, never on undo or upload updates; the dialog's close focus return is unaffected.
+  // Only the dialog body scrolls: scrollIntoView would also shift the dialog's own frame.
   useEffect(() => {
     if (revision === 0) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    sectionRef.current?.scrollIntoView({
-      block: 'start',
-      behavior: reduceMotion ? 'auto' : 'smooth',
-    });
+    const section = sectionRef.current;
+    const body = section?.closest<HTMLElement>('[data-uhp-import-body]');
+    if (section && body) {
+      const offset = section.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      body.scrollTo({ top: body.scrollTop + offset, behavior: reduceMotion ? 'auto' : 'smooth' });
+    }
     headingRef.current?.focus({ preventScroll: true });
   }, [revision]);
 
