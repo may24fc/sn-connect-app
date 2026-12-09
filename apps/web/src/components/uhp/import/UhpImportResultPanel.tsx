@@ -54,6 +54,7 @@ export function UhpImportResultPanel({
   undoing,
   canUndo,
   mutationBusy,
+  mayHaveSaved,
   onUndo,
 }: {
   counts: UhpImportCommitCounts;
@@ -66,6 +67,8 @@ export function UhpImportResultPanel({
   canUndo: boolean;
   /** A commit, its screenshot attach, or an undo is running; Undo waits for it. */
   mutationBusy: boolean;
+  /** An attempt this session had an unknown outcome: never claim that nothing was saved. */
+  mayHaveSaved: boolean;
   onUndo: () => void;
 }) {
   const items: Array<[string, number]> = [
@@ -76,7 +79,7 @@ export function UhpImportResultPanel({
   ];
   if (counts.unchanged) items.splice(2, 0, ['Already up to date', counts.unchanged]);
   if (counts.alreadyImported) items.push(['Saved earlier', counts.alreadyImported]);
-  const heading = uhpImportResultHeading(counts);
+  const heading = uhpImportResultHeading(counts, { mayHaveSaved });
   const tone = TONE[heading.tone];
   const sectionRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);

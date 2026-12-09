@@ -1,4 +1,9 @@
-import { lowConfidenceUhpFields, readUhpExtractionConfidence } from '@/lib/uhp-import-client';
+import type { UhpImportSheetRow } from '@/lib/uhp-import';
+import {
+  type UhpImportReviewRow,
+  lowConfidenceUhpFields,
+  readUhpExtractionConfidence,
+} from '@/lib/uhp-import-client';
 import type { ExtractedUhpContact } from '@/lib/uhp-screenshots';
 import type { UhpImportFile, UhpImportRow } from './types';
 
@@ -19,13 +24,36 @@ export function newUhpImportRow(
     email: contact.email?.trim() ?? '',
     // The route also returns per-field confidence, which the shared type does not declare.
     lowConfidence: lowConfidenceUhpFields(contact, readUhpExtractionConfidence(contact)),
-    choice: 'create',
-    targetClientId: null,
-    match: null,
-    checkState: 'pending',
-    version: 0,
-    choiceBasis: null,
-    conflict: null,
-    decisionNeeded: null,
+    ...UNCHECKED,
   };
+}
+
+/** A new row's review state: the next settled wave checks it for duplicates. */
+const UNCHECKED: Omit<
+  UhpImportReviewRow,
+  'clientKey' | 'name' | 'phone' | 'email' | 'lowConfidence'
+> = {
+  choice: 'create',
+  targetClientId: null,
+  match: null,
+  checkState: 'pending',
+  version: 0,
+  choiceBasis: null,
+  conflict: null,
+  decisionNeeded: null,
+};
+
+/** Review rows from a parsed spreadsheet: no screenshot and no confidence hints. */
+export function newUhpImportSheetRows(rows: ReadonlyArray<UhpImportSheetRow>): Array<UhpImportRow> {
+  return rows.map((row, order) => ({
+    clientKey: crypto.randomUUID(),
+    fileId: null,
+    order,
+    previewUrl: null,
+    name: row.name,
+    phone: row.phone,
+    email: row.email,
+    lowConfidence: [],
+    ...UNCHECKED,
+  }));
 }

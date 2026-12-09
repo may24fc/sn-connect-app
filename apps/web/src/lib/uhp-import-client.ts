@@ -1,11 +1,20 @@
 import { uhpClientSchema } from '@/lib/schemas/uhp.schema';
 import type { uhpClientImportCheckSchema, uhpClientImportSchema } from '@/lib/schemas/uhp.schema';
 import type { UHP_CLIENT_STATUS_VALUES, UHP_CLIENT_TYPE_VALUES, UhpClientContact } from '@/lib/uhp';
-import type { UhpFillBlankField, UhpImportMatchStrength } from '@/lib/uhp-import';
+import {
+  UHP_IMPORT_MAX_ROWS,
+  UHP_IMPORT_SHEET_ERRORS,
+  UHP_IMPORT_SHEET_MAX_BYTES,
+  type UhpFillBlankField,
+  type UhpImportMatchStrength,
+  type UhpImportSheetData,
+  type UhpImportSheetRow,
+  uhpImportSheetKind,
+} from '@/lib/uhp-import';
 import type { z } from 'zod';
 
 /**
- * Pure browser-side logic for the screenshot import dialog: row actions, request bodies,
+ * Pure browser-side logic for the contact import dialog (screenshots and spreadsheets): row actions, request bodies,
  * mapping commit results back onto the grid, and a small concurrency limiter.
  * No React, no fetch, so every rule here is unit tested.
  */
@@ -16,6 +25,9 @@ export const UHP_IMPORT_CONCURRENCY = 3;
 export const UHP_IMPORT_LOW_CONFIDENCE = 0.6;
 
 export type UhpImportRowChoice = 'create' | 'skip' | 'update' | 'add_as_new';
+
+/** Fixed for a whole dialog session: one batch has one source (plan §13.3). */
+export type UhpImportSource = 'screenshot' | 'spreadsheet';
 
 export const UHP_IMPORT_CHOICE_LABELS: Record<UhpImportRowChoice, string> = {
   create: 'Create',
@@ -446,6 +458,8 @@ export type UhpImportCommitPlan = {
 /** Callers must block Confirm while any non-skip row has a `uhpImportRowProblem`. */
 export function buildUhpImportCommitBody(input: {
   batchId: string;
+  /** Defaults to `screenshot`, the PR2 source. */
+  importSource?: UhpImportSource;
   defaults: UhpImportDefaults;
   rows: ReadonlyArray<UhpImportReviewRow>;
 }): UhpImportCommitPlan {
@@ -460,7 +474,7 @@ export function buildUhpImportCommitBody(input: {
     body: rows.length
       ? {
           batchId: input.batchId,
-          importSource: 'screenshot',
+          importSource: input.importSource ?? 'screenshot',
           defaults: toUhpImportCommitDefaults(input.defaults),
           rows,
         }
@@ -692,17 +706,26 @@ export function addUhpImportCounts(
 
 export type UhpImportOutcomeTone = 'saved' | 'partial' | 'attention' | 'none';
 
+export const UHP_IMPORT_SAVED_OR_ON_FILE = 'Contacts saved or already on file';
+
 /**
  * The result panel heading. "Saved" counts clients this batch wrote, including rows an
- * earlier attempt saved; conflicts are the latest attempt's.
+ * earlier attempt saved; conflicts are the latest attempt's. `mayHaveSaved`: an attempt in this
+ * session had an unknown outcome, so rows that now read as unchanged may have been written by
+ * it; the heading then never claims that nothing was saved.
  */
-export function uhpImportResultHeading(counts: UhpImportCommitCounts): {
+export function uhpImportResultHeading(
+  counts: UhpImportCommitCounts,
+  options: { mayHaveSaved?: boolean } = {}
+): {
   tone: UhpImportOutcomeTone;
   title: string;
 } {
   const saved = counts.created + counts.updated + counts.alreadyImported;
-  if (saved && counts.conflicts) return { tone: 'partial', title: 'Import partly saved' };
+  const savedOrOnFile = saved > 0 || Boolean(options.mayHaveSaved);
+  if (savedOrOnFile && counts.conflicts) return { tone: 'partial', title: 'Import partly saved' };
   if (saved) return { tone: 'saved', title: 'Import saved' };
+  if (savedOrOnFile) return { tone: 'saved', title: UHP_IMPORT_SAVED_OR_ON_FILE };
   if (counts.conflicts) return { tone: 'attention', title: 'Nothing saved yet' };
   return { tone: 'none', title: 'No clients changed' };
 }
@@ -794,6 +817,53 @@ export function uhpImportUndoMessage(result: { deleted: number; kept: number }):
   const removed = `Removed ${plural(result.deleted, 'client')}`;
   if (!result.kept) return `${removed}.`;
   return `${removed}; kept ${result.kept} that ${result.kept === 1 ? 'was' : 'were'} already changed.`;
+}
+
+// ---------------------------------------------------------------------------
+// Spreadsheets
+// ---------------------------------------------------------------------------
+
+/** The browser's check before uploading: extension and size only; the server checks content. */
+export function validateUhpSpreadsheet(file: { name: string; size: number }): string | null {
+  if (!uhpImportSheetKind(file.name)) return UHP_IMPORT_SHEET_ERRORS.wrongType;
+  if (file.size === 0) return UHP_IMPORT_SHEET_ERRORS.empty;
+  if (file.size > UHP_IMPORT_SHEET_MAX_BYTES) return UHP_IMPORT_SHEET_ERRORS.tooLarge;
+  return null;
+}
+
+function isSheetRow(value: unknown): value is UhpImportSheetRow {
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' &&
+    typeof value.phone === 'string' &&
+    typeof value.email === 'string'
+  );
+}
+
+const isNullableString = (value: unknown) => value === null || typeof value === 'string';
+
+function isSheetColumns(value: unknown): value is UhpImportSheetData['columns'] {
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' &&
+    isNullableString(value.phone) &&
+    isNullableString(value.email)
+  );
+}
+
+/** Reads `{ data }` from parse-sheet; null when the shape is not what the route returns. */
+export function readUhpImportSheetResult(payload: unknown): UhpImportSheetData | null {
+  if (!(isRecord(payload) && isRecord(payload.data))) return null;
+  const { rows, columns, ignoredColumns, skippedBlankRows } = payload.data;
+  if (!(Array.isArray(rows) && rows.length <= UHP_IMPORT_MAX_ROWS && rows.every(isSheetRow))) {
+    return null;
+  }
+  const ignoredOk =
+    Array.isArray(ignoredColumns) && ignoredColumns.every((entry) => typeof entry === 'string');
+  if (!(isSheetColumns(columns) && ignoredOk && typeof skippedBlankRows === 'number')) {
+    return null;
+  }
+  return { rows, columns, ignoredColumns, skippedBlankRows };
 }
 
 // ---------------------------------------------------------------------------

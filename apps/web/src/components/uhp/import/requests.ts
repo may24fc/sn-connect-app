@@ -1,3 +1,5 @@
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import type { UhpImportSheetData } from '@/lib/uhp-import';
 import {
   type UhpImportCheckBody,
   type UhpImportCommitBody,
@@ -6,6 +8,7 @@ import {
   readUhpImportCheckResult,
   readUhpImportCommitResult,
   readUhpImportError,
+  readUhpImportSheetResult,
   readUhpImportUndoResult,
 } from '@/lib/uhp-import-client';
 
@@ -24,6 +27,7 @@ export const UHP_IMPORT_CHECK_FAILED = 'Could not check for existing clients. Tr
 export const UHP_IMPORT_COMMIT_FAILED =
   'Could not save the import. Try again; no contact will be saved twice.';
 const UNDO_FAILED = 'Could not undo the import.';
+export const UHP_IMPORT_SHEET_FAILED = 'Could not read the file. Try again.';
 
 async function requestJson<T>(
   url: string,
@@ -116,4 +120,30 @@ export async function isUhpClientLive(clientId: string): Promise<boolean | null>
   } catch {
     return null;
   }
+}
+
+/**
+ * Stages one spreadsheet and sends it to parse-sheet. Reads only: nothing is saved. The error
+ * is the server's text (400 reasons, 429 "try again in N minutes"), else a fallback.
+ */
+export async function parseUhpImportSheet(
+  file: File
+): Promise<UhpImportResponse<UhpImportSheetData>> {
+  let body: FormData;
+  try {
+    const formData = new FormData();
+    formData.append('file', file);
+    body = await stageFormDataFiles(formData);
+  } catch (error) {
+    // Staging's own 429 or failure text.
+    const message =
+      error instanceof Error && error.message ? error.message : UHP_IMPORT_SHEET_FAILED;
+    return { ok: false, error: message, uncertain: false };
+  }
+  return requestJson(
+    '/api/uhp/clients/import/parse-sheet',
+    { method: 'POST', body },
+    readUhpImportSheetResult,
+    UHP_IMPORT_SHEET_FAILED
+  );
 }
