@@ -650,3 +650,21 @@ This migration only adds things. It is backward compatible with the live code: t
 
 - It pages with `.order('id').range()` in 1,000-row pages, like `fetchUhpOutreachRows`, until a page comes back short.
 - It stops at 10,000 rows. If it hits that limit, it logs a count-only warning.
+
+### 11.10 Round-2 Blocker fix: child rows written to an archived client (2026-12-09)
+
+**Problem.** Code review round 2 found that a note, activity or attachment insert which waits on undo's row lock can still succeed after undo soft-deletes the client. The foreign key still finds the row, because undo only sets `deleted_at`. The existing client-archive route has the same race.
+
+**Fix: add a migration**, `supabase/migrations/20261209000003_require_live_uhp_client_for_child_rows.sql`. It only adds things; earlier migrations are not edited.
+
+- `public.uhp_require_live_client()`: a trigger function with `SET search_path = public`. It runs `PERFORM 1 FROM public.uhp_clients WHERE id = NEW.client_id AND deleted_at IS NULL FOR SHARE`, and if no row is found it raises `RAISE EXCEPTION 'UHP client is not active' USING ERRCODE = 'P0002'`.
+  - Under READ COMMITTED, a `FOR SHARE` that waited on undo's `FOR UPDATE` re-checks the updated row, so an insert queued behind undo fails instead of attaching to the archived client.
+  - In the other order, a child insert that commits first makes undo's under-lock check see the new child and keep the client.
+- `BEFORE INSERT` triggers on `uhp_client_activities`, `uhp_client_notes` and `uhp_client_attachments` call that function.
+- `uhp_undo_client_import` must lock clients in a deterministic order (`ORDER BY id`). If `20261209000002` doesn't already do this, apply it with `CREATE OR REPLACE` in this migration.
+
+**Effect on existing routes.** All existing writers are the UHP API routes, and they check that the client is live before inserting, so the trigger only fires inside the race. In that case the existing routes return their generic 500, and PR1 doesn't change them. The live code is unaffected, so the migration is backward compatible.
+
+**Test.** A deterministic two-session regression test on local Supabase, run in both lock orders:
+- undo first, then a child insert: the insert fails and no child row is written
+- a child insert first, then undo: undo keeps the client
