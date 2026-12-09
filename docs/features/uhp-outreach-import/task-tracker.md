@@ -158,6 +158,21 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - If the metrics period changes during an import refresh, the dialog can briefly say "could not be refreshed".
     - e2e console-error identification: one unidentified console error was allowed in the error-state tests.
 
+- [ ] PR4: daily cron that deletes **only UHP's** abandoned `upload-staging` objects older than 24 hours. New UHP screenshot uploads are staged under a `<user id>/uhp/` marker; other features' staged files are never touched. No migration. Started 2026-12-09 on branch `feat/uhp-staging-sweep-pr4` from `origin/main` `96a78788`; approved by the user 2026-12-09; contract in plan.md §14
+  - Validation (verifier, code SHA `0e54ad22`): `pnpm exec vitest run tests/lib/uhp-staging-sweep.test.ts tests/api/uhp-staging-sweep-route.test.ts tests/api/uploads-staging-route.test.ts tests/lib/upload-staging.test.ts` passed, 4 files and 81 tests, 0 failed, 0 skipped.
+  - Validation (verifier, `rls` layer, local Supabase at 127.0.0.1): `pnpm test:rls` passed, 7 files and 49 tests, 0 skipped, including `tests/rls/uhp-staging-sweep.rls.test.ts`. With `now` +25 h the UHP object is deleted and the unscoped object remains; with the real `now` nothing is deleted.
+  - Validation (verifier): the new test files pass `biome check`. No source defects found. Round-1 fix tests cover resume across capped runs, the per-folder cap, deadline during pagination, hung list/remove/audit calls, the cursor read, and a local-stack test whose root listing is scoped to the test's own uid (absence asserted by listing `<uid>/uhp`). Round-2 tests add the storage cursor (invalid, missing, hung, never read from `audit_logs`), the `maxPagesPerFolder` cap, a slow folder that doesn't pin the cursor, `indeterminate` vs `failed` removes, and a local-stack test that an ordinary authenticated user can't write `_uhp-sweep/cursor.json`.
+  - Reviews (Codex for both; clean worktrees pinned to each candidate):
+    - Round 1 on `b7aa45ee`: security found no Blockers and 2 Should-fix (deadline per page, fairness). Code review found 2 Blockers (capped runs starving later folders, the deadline not bounding paging or in-flight calls) and 2 Should-fix (scope binding, declined in plan.md §14.6; local-stack test isolation). Fixes in `d54c5158` and `c88d2d80`.
+    - Round 2 on `c88d2d80`: both reviewers found the resume cursor forgeable, because it was read from `audit_logs` and any signed-in user can insert there. Code review also found that a slow folder could pin the cursor. Fixes in `0e54ad22` and `1ce16b24` (plan.md §14.7): the cursor moved to service-role-only Storage, with a per-folder budget and `indeterminate` removes.
+    - Narrow re-check of the Blocker-fix delta `c88d2d80..1ce16b24`: both reviewers confirmed the fixes, with **no new Blockers**. **The review gate passed.**
+  - Follow-ups for the PR description:
+    - declined: binding `scope: 'uhp'` to UHP destinations (a caller can only mark its own staged file);
+    - code-review round 2 Should-fix: a timed-out remove isn't cancelled server-side, so it is reported as `indeterminate`;
+    - pre-existing: `audit_logs_insert_policy` lets any authenticated user insert audit rows;
+    - UHP objects staged before PR4 deploys have no marker and are never swept.
+  - Production config: no new env var. `CRON_SECRET` is required by `packages/config/src/env.ts` and already used by the live portal crons; the parent confirms it in Vercel at release.
+
 ### Deferred
 - [ ] PR2 follow-ups, from code review and the verifier (non-blocking): resume condition, the user prioritises them. The first three are being folded into PR3 (plan.md §13.4); the last two stay deferred: the existence endpoint is screenshot-only and adds an API, and the spec password defaults are test infrastructure outside this feature.
   - After a lost commit response, a retry that returns only `unchanged` should refresh the tracker and use a heading that admits it can't be sure.
@@ -169,7 +184,6 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
 - [ ] `volume-points` write routes also lack `canWriteUhp`. This predates PR0, isn't client data, and middleware blocks real workspace sessions; found by the PR0 security review. Resume condition: user approves extending the read-only block
 - [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
-- [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
 - [ ] Later: background extraction and staging table, indexed `phone_key`, batched attachment endpoint - not needed at 20-50 contacts a day (plan.md §7); resume condition: batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429
 
 ### Skipped

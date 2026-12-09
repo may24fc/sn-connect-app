@@ -38,7 +38,7 @@ Get a reviewed branch through CI and, when the task includes release, into produ
 1. **Pre-PR gates** (`.github/skills/feature-kickoff/SKILL.md` "Before opening the PR"):
    - A `CHANGELOG.md` entry if `apps/`, `packages/`, or `supabase/migrations/` changed.
    - A PR title in the exact format from that section: an allowed type (no `ci`; use `chore(ci)`), a required scope, and a lowercase subject, for example `feat(uhp): add email column`.
-   - Run the Biome command from that section on the changed files and fix errors with `biome format --write`.
+   - Run `pnpm precheck` (the same script CI runs). If it fails, run `pnpm precheck --fix`, commit the fixes and rerun it until the last line reads `precheck: PASSED`.
    - Follow `.github/pull_request_template.md`. List the validation layers, the review rounds, any remaining Should-fix follow-ups, and whether security review ran.
 2. **CI:** watch the checks (`gh pr checks --watch`). For each failure, read the log (`gh run view --log-failed`), name the root cause, and route the fix to its owner. Do not rerun a failure without a reason.
 3. **Production gates**, for any merge into `main` and any production migration (`AGENTS.md` "Supabase Environments", `CLAUDE.md` "Environment Safety"). Before **any** production write, including the merge itself, record evidence (the command, its result, and the commit SHA, in the PR or `task-tracker.md`) that **every** gate passed:
@@ -51,15 +51,16 @@ Get a reviewed branch through CI and, when the task includes release, into produ
    If any gate is missing, failed, or recorded for a different commit, stop and report which one. Do not proceed on partial evidence.
    - Before every database-changing command, state the target environment ("Target: production (linked project)") and use the explicit `--linked` or local command, never an implicit default.
    - Never run backfill `:apply` commands against production without explicit approval.
-4. **Release order** (only after every step-3 gate has evidence). If you run as a Paseo agent rather than the top-level session, stop here and report the head SHA and gate evidence. The top-level session runs (b) to (d) from the main checkout, because worktrees are not linked to production (feature-kickoff skill, section 6).
+4. **Release order** (only after every step-3 gate has evidence). If you run as a Paseo agent rather than the top-level session, stop here and report the head SHA and gate evidence. The top-level session runs (b) to (e) from the main checkout, because worktrees are not linked to production (feature-kickoff skill, section 6).
    - (a) Migrations must be backward compatible with the currently deployed code (expand/contract): add columns, tables, or policies; never drop or rename anything the live code uses in the same release. If a migration is destructive, stop: the contract step ships in a later release, after the code no longer uses the old shape.
    - (b) Apply the production migration with the gated `supabase db push --linked` **before** merging the code that depends on it.
    - (c) Merge the PR under the merge conditions in "Owns / Must not touch".
-   - (d) Follow `.github/skills/verify-production/SKILL.md` (`pnpm verify:prod`). Report each claim as verified in production, deployed but verified locally, or unverified.
+   - (d) If the merged diff touches `supabase/functions/**`, deploy the edge functions. Nothing else deploys them: merging does not, and CI only type-checks them. From the main checkout, on the merged commit, run `pnpm check:edge -- --all` first (it must pass at the baseline), then deploy exactly the changed functions, or every function if `supabase/functions/_shared/**` or the root `supabase/functions/deno.json` changed: `pnpm exec supabase functions deploy <name> --project-ref <ref> --no-verify-jwt` (see `docs/deployment/EDGE_FUNCTIONS.md`; `--no-verify-jwt` is required for n8n callers). Skip this step when no function changed. Record the deployed list for the report.
+   - (e) Follow `.github/skills/verify-production/SKILL.md` (`pnpm verify:prod`). Report each claim as verified in production, deployed but verified locally, or unverified.
 
 ## Output
 
-A final report of 10 lines or fewer: the gates passed, the PR URL, the CI status, the migrations applied (if any), and the production verification result with its evidence level.
+A final report of 10 lines or fewer: the gates passed, the PR URL, the CI status, the migrations applied (if any), the edge functions deployed (if any, by name), and the production verification result with its evidence level.
 
 ## Stop conditions
 

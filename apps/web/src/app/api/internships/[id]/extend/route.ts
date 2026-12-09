@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -84,7 +85,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
 
     // Create audit log entry
-    const { error: auditError } = await supabase.from('audit_logs').insert({
+    await insertAuditRow(supabase, {
       performed_by: user.id,
       action: 'internship_extended',
       table_name: 'internships',
@@ -97,7 +98,6 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         employee_id: internship.employee_id,
       },
     });
-    if (auditError) console.error('Failed to audit internship extension:', auditError);
 
     return NextResponse.json({
       data: updated,

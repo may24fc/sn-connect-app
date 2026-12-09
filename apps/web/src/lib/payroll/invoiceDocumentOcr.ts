@@ -1,9 +1,15 @@
-import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { EMPLOYEE_DOCUMENTS_BUCKET } from '@/lib/storage/employee-document-key';
+import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
+import type { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
 import { extractText, getDocumentProxy } from 'unpdf';
 
-const EMPLOYEE_DOCUMENTS_BUCKET = 'employee-documents';
-const OCR_SUPPORTED_MIME_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+const OCR_SUPPORTED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
 
 type InvoiceDocumentExtractionRaw = {
   invoiceNumber: string | null;
@@ -68,36 +74,25 @@ export async function extractAmountFromInvoiceDocument(params: {
 }): Promise<InvoiceDocumentAmounts> {
   const { adminClient, documentId, employeeId } = params;
 
-  const { data: document, error: documentError } = await adminClient
-    .from('documents')
-    .select('id, employee_id, file_path, mime_type')
-    .eq('id', documentId)
-    .is('deleted_at', null)
-    .maybeSingle();
+  const resolved = await resolveOwnedEmployeeDocument(adminClient, documentId, employeeId);
 
-  if (documentError || !document) {
+  if (!resolved.ok) {
     return {
       invoiceNumber: null,
       amount: null,
       currency: null,
       phpAmount: null,
       audAmount: null,
-      reason: 'Document not found for OCR extraction',
+      reason:
+        resolved.reason === 'not_owned'
+          ? 'Document does not belong to invoice employee'
+          : 'Document not found for OCR extraction',
     };
   }
 
-  if (document.employee_id !== employeeId) {
-    return {
-      invoiceNumber: null,
-      amount: null,
-      currency: null,
-      phpAmount: null,
-      audAmount: null,
-      reason: 'Document does not belong to invoice employee',
-    };
-  }
+  const document = resolved.document;
 
-  if (!document.mime_type || !OCR_SUPPORTED_MIME_TYPES.has(document.mime_type)) {
+  if (!document.mimeType || !OCR_SUPPORTED_MIME_TYPES.has(document.mimeType)) {
     return {
       invoiceNumber: null,
       amount: null,
@@ -110,7 +105,7 @@ export async function extractAmountFromInvoiceDocument(params: {
 
   const { data: fileBlob, error: downloadError } = await adminClient.storage
     .from(EMPLOYEE_DOCUMENTS_BUCKET)
-    .download(document.file_path);
+    .download(document.filePath);
 
   if (downloadError || !fileBlob) {
     return {
@@ -137,11 +132,11 @@ export async function extractAmountFromInvoiceDocument(params: {
 
   try {
     const extracted =
-      document.mime_type === 'application/pdf'
+      document.mimeType === 'application/pdf'
         ? await extractFromPdf(fileBuffer)
         : await extractReceiptFromImage(
             Buffer.from(fileBuffer).toString('base64'),
-            document.mime_type
+            document.mimeType
           );
 
     const parsedAmount = Number(extracted.totalAmount);

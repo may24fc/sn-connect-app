@@ -1,7 +1,16 @@
+import {
+  createOKRTargetEvidenceJsonSchema,
+  createOKRTargetEvidenceSchema,
+} from '@/lib/schemas/performance.schema';
+import {
+  removeRecordFile,
+  signRecordFile,
+  uploadRecordFile,
+} from '@/lib/storage/record-storage.server';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
-import { createOKRTargetEvidenceSchema } from '@/lib/schemas/performance.schema';
 import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   getAuthedPerformanceContext,
   isPerformanceAdmin,
@@ -24,8 +33,14 @@ const ALLOWED_MIME_TYPES = [
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ];
 
-function sanitizeFileName(fileName: string): string {
-  return fileName.replace(/[^a-zA-Z0-9.-]/g, '_');
+const deleteEvidenceSchema = z.object({
+  okrTargetId: z.string().uuid(),
+  evidenceId: z.string().uuid(),
+});
+
+/** Evidence files live under `<submitter user id>/<okr target id>/`. */
+function evidenceKeyPrefix(submittedBy: string, okrTargetId: string): string[] {
+  return [submittedBy, okrTargetId];
 }
 
 type SupabaseAdminClient = Awaited<ReturnType<typeof getAuthedPerformanceContext>>['supabaseAdmin'];
@@ -124,19 +139,14 @@ async function createMultipartEvidencePayload(params: {
     return fileResult;
   }
 
-  const timestamp = Date.now();
-  const filePath = `${params.userId}/${params.okrTargetId}/${timestamp}_${sanitizeFileName(fileResult.file.name)}`;
-  const fileBuffer = await fileResult.file.arrayBuffer();
+  const filePath = await uploadRecordFile(
+    params.supabaseAdmin.storage.from(OKR_TARGET_EVIDENCE_BUCKET),
+    evidenceKeyPrefix(params.userId, params.okrTargetId),
+    fileResult.file
+  );
 
-  const { error: uploadError } = await params.supabaseAdmin.storage
-    .from(OKR_TARGET_EVIDENCE_BUCKET)
-    .upload(filePath, fileBuffer, {
-      contentType: fileResult.file.type,
-      upsert: false,
-    });
-
-  if (uploadError) {
-    console.error('Failed to upload OKR target evidence file:', uploadError);
+  if (!filePath) {
+    console.error('Failed to upload OKR target evidence file');
     return {
       response: NextResponse.json({ error: 'Failed to upload evidence file' }, { status: 500 }),
     };
@@ -177,8 +187,8 @@ async function createJsonEvidencePayload(params: {
   okrTargetId: string;
   userId: string;
 }): Promise<CreateEvidencePayloadResult> {
-  const body = await params.request.json();
-  const parsed = createOKRTargetEvidenceSchema.safeParse(body);
+  const body: unknown = await params.request.json().catch(() => null);
+  const parsed = createOKRTargetEvidenceJsonSchema.safeParse(body);
 
   if (!parsed.success) {
     return {
@@ -195,13 +205,6 @@ async function createJsonEvidencePayload(params: {
       evidence_type: parsed.data.evidenceType,
       content: parsed.data.content,
       label: parsed.data.label || null,
-      ...(parsed.data.evidenceType === 'file'
-        ? {
-            file_name: typeof body.fileName === 'string' ? body.fileName : null,
-            file_size: typeof body.fileSize === 'number' ? body.fileSize : null,
-            mime_type: typeof body.mimeType === 'string' ? body.mimeType : null,
-          }
-        : {}),
     },
     uploadedFilePath: null,
   };
@@ -276,15 +279,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
     const enriched = await Promise.all(
       (evidence || []).map(async (item) => {
-        let downloadUrl: string | null = null;
-
-        if (item.evidence_type === 'file' && item.content) {
-          const { data: signedUrlData } = await supabaseAdmin.storage
-            .from(OKR_TARGET_EVIDENCE_BUCKET)
-            .createSignedUrl(item.content, 60 * 10);
-
-          downloadUrl = signedUrlData?.signedUrl ?? null;
-        }
+        const downloadUrl =
+          item.evidence_type === 'file'
+            ? await signRecordFile(
+                supabaseAdmin.storage.from(OKR_TARGET_EVIDENCE_BUCKET),
+                item.content,
+                evidenceKeyPrefix(item.submitted_by, target.id),
+                60 * 10
+              )
+            : null;
 
         return {
           ...item,
@@ -331,7 +334,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const preparedPayload = await createEvidencePayload({
       request,
       supabaseAdmin,
-      okrTargetId,
+      // The stored id (canonical form) is what storage keys are built from.
+      okrTargetId: target.id,
       userId: user.id,
     });
     if ('response' in preparedPayload) {
@@ -367,22 +371,27 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await params;
+    const { id } = await params;
     const { supabaseAdmin, user, error } = await getAuthedPerformanceContext();
 
     if (error || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const evidenceId = request.nextUrl.searchParams.get('evidenceId');
-    if (!evidenceId) {
-      return NextResponse.json({ error: 'evidenceId is required' }, { status: 400 });
+    const ids = deleteEvidenceSchema.safeParse({
+      okrTargetId: id,
+      evidenceId: request.nextUrl.searchParams.get('evidenceId'),
+    });
+    if (!ids.success) {
+      return NextResponse.json({ error: 'A valid evidenceId is required' }, { status: 400 });
     }
+    const { okrTargetId, evidenceId } = ids.data;
 
     const { data: evidence, error: fetchError } = await supabaseAdmin
       .from('okr_target_evidence')
-      .select('id, submitted_by, content, evidence_type')
+      .select('id, okr_target_id, submitted_by, content, evidence_type')
       .eq('id', evidenceId)
+      .eq('okr_target_id', okrTargetId)
       .is('deleted_at', null)
       .maybeSingle();
 
@@ -406,8 +415,18 @@ export async function DELETE(
       return NextResponse.json({ error: 'Failed to delete evidence' }, { status: 500 });
     }
 
-    if (evidence.evidence_type === 'file' && evidence.content) {
-      await supabaseAdmin.storage.from(OKR_TARGET_EVIDENCE_BUCKET).remove([evidence.content]);
+    // Only a key under this target's own evidence folder, referenced by no other row, is removed.
+    if (evidence.evidence_type === 'file') {
+      const { error: removeError } = await removeRecordFile({
+        admin: supabaseAdmin,
+        bucket: OKR_TARGET_EVIDENCE_BUCKET,
+        table: 'okr_target_evidence',
+        keyColumn: 'content',
+        rowId: evidence.id,
+        key: evidence.content,
+        prefix: evidenceKeyPrefix(evidence.submitted_by, evidence.okr_target_id),
+      });
+      if (removeError) console.error('Failed to remove OKR target evidence file:', removeError);
     }
 
     return NextResponse.json({ success: true });

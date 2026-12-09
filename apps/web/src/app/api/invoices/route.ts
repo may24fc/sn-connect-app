@@ -3,6 +3,7 @@ import { logActivity } from '@/lib/audit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { extractAmountFromInvoiceDocument } from '@/lib/payroll/invoiceDocumentOcr';
 import { invoiceCreateSchema } from '@/lib/schemas/invoice.schema';
+import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -321,6 +322,21 @@ export async function POST(request: NextRequest) {
     let targetCurrency = parsed.data.targetCurrency;
 
     if (parsed.data.documentId) {
+      const ownedDocument = await resolveOwnedEmployeeDocument(
+        supabaseAdmin,
+        parsed.data.documentId,
+        resolvedEmployeeId
+      );
+      if (!ownedDocument.ok) {
+        if (ownedDocument.reason === 'lookup_failed') {
+          return NextResponse.json({ error: 'Failed to load invoice document' }, { status: 500 });
+        }
+        return NextResponse.json(
+          { error: "Invoice document must be one of the employee's own documents" },
+          { status: 400 }
+        );
+      }
+
       const extraction = await extractAmountFromInvoiceDocument({
         adminClient: supabaseAdmin,
         documentId: parsed.data.documentId,

@@ -47,7 +47,7 @@ All API routes live under `apps/web/src/app/api/`. Every endpoint requires authe
 | [Offboarding](#offboarding) | 5 | `/api/offboarding/` | — |
 | [Admin](#admin) | 2 | `/api/admin/` | — |
 | [Webhooks](#webhooks) | 2 | `/api/webhooks/` | — |
-| [Cron](#cron) | 3 | `/api/cron/` | — |
+| [Cron](#cron) | 4 | `/api/cron/` | — |
 | [Health](#health) | 1 | `/api/health` | — |
 | [Inngest](#inngest) | 1 | `/api/inngest` | — |
 
@@ -579,6 +579,7 @@ Query parameters:
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/api/cron/probation-check` | Service / admin | Run scheduled probation status check |
+| `GET` | `/api/cron/uhp-staging-sweep` | `Authorization: Bearer $CRON_SECRET` | Daily (03:30 UTC): delete UHP screenshot uploads staged under `<user id>/uhp/` in `upload-staging` that are older than 24 h. Unscoped staged objects are never touched. Returns counts only (`foldersScanned`, `candidates`, `deleted`, `failed`, `capped`); writes one `audit_logs` row per run |
 
 > Internal cron endpoint triggered by scheduled jobs.
 

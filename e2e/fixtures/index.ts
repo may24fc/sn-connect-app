@@ -25,6 +25,9 @@ import { type Page, type Response, test as base, expect } from '@playwright/test
 export type E2ERole = 'employee' | 'associate' | 'admin' | 'super_admin';
 export type ValidationLayer = 'ui-mocked' | 'real-stack';
 
+// Shared with e2e/warm-up.ts; the literal default below is a tracked follow-up (docs/agents/retros.md).
+export { E2E_PASSWORD };
+
 export const E2E_ACCOUNTS: Record<E2ERole, string> = {
   employee: 'employee@example.com',
   associate: 'associate@example.com',

@@ -1,6 +1,11 @@
 import { getActiveUserRole } from '@/lib/auth/active-role';
+import { EMPLOYEE_DOCUMENTS_BUCKET } from '@/lib/storage/employee-document-key';
+import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const paramsSchema = z.object({ id: z.string().uuid() });
 
 export const runtime = 'nodejs';
 
@@ -12,12 +17,13 @@ export const runtime = 'nodejs';
  *   - admin / super_admin: may view any invoice's document.
  *   - employee: may only view documents attached to their own invoices.
  */
-export async function GET(
-  _request: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const { id } = await params;
+    const parsedParams = paramsSchema.safeParse(await params);
+    if (!parsedParams.success) {
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
+    }
+    const { id } = parsedParams.data;
     const supabase = await createSupabaseServerClient();
 
     const {
@@ -34,7 +40,7 @@ export async function GET(
     // Fetch the invoice and its owner using the admin client (bypasses RLS).
     const { data: invoice, error: invoiceError } = await supabaseAdmin
       .from('invoices')
-      .select('id, document_id, employees(user_id)')
+      .select('id, employee_id, document_id, employees(user_id)')
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle();
@@ -63,23 +69,26 @@ export async function GET(
       }
     }
 
-    // Fetch document metadata.
-    const { data: document, error: docError } = await supabaseAdmin
-      .from('documents')
-      .select('file_path, file_name, mime_type')
-      .eq('id', invoice.document_id)
-      .is('deleted_at', null)
-      .maybeSingle();
+    // The document must belong to the invoice's employee, whoever is asking.
+    const resolved = await resolveOwnedEmployeeDocument(
+      supabaseAdmin,
+      invoice.document_id,
+      invoice.employee_id
+    );
 
-    if (docError || !document) {
+    if (!resolved.ok) {
+      if (resolved.reason === 'lookup_failed') {
+        return NextResponse.json({ error: 'Failed to load document' }, { status: 500 });
+      }
       return NextResponse.json({ error: 'Document not found' }, { status: 404 });
     }
+    const document = resolved.document;
 
     // Generate a signed URL valid for 10 minutes — long enough for the browser to
     // start loading the inline preview without a race condition.
     const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin.storage
-      .from('employee-documents')
-      .createSignedUrl(document.file_path, 600);
+      .from(EMPLOYEE_DOCUMENTS_BUCKET)
+      .createSignedUrl(document.filePath, 600);
 
     if (signedUrlError || !signedUrlData) {
       console.error('Error generating invoice document signed URL:', signedUrlError);
@@ -88,8 +97,8 @@ export async function GET(
 
     return NextResponse.json({
       url: signedUrlData.signedUrl,
-      fileName: document.file_name,
-      mimeType: document.mime_type,
+      fileName: document.fileName,
+      mimeType: document.mimeType,
     });
   } catch (error) {
     console.error('Unexpected error in GET /api/invoices/[id]/document:', error);

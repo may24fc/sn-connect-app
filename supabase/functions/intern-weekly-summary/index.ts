@@ -212,13 +212,13 @@ serve(async (req: Request): Promise<Response> => {
     if (summaries.length > 0) {
       await writeAuditLog(supabase, {
         tableName: 'intern_daily_logs',
-        recordId: `weekly-summary-${weekEnd}`,
+        recordId: crypto.randomUUID(),
         action: 'intern_weekly_summary_sent',
         metadata: {
+          run_key: `weekly-summary-${weekEnd}`,
           weekStart: weekStartStr,
           weekEnd,
           summariesSent: summaries.length,
-          internNames: summaries.map((s) => `${s.firstName} ${s.lastName}`),
         },
       });
     }

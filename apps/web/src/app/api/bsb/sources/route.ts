@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
 import { hasCurrentDirectAccess, listDirectUserEmails, readDocVersion, readExactDoc } from '@/lib/bsb/drive';
 import { isOkfV02, isPublishable, isSameInstant, normalizePrincipal, parseGoogleDocId, parseOkfV02 } from '@/lib/bsb/okf';
@@ -100,11 +101,10 @@ export async function POST(request: NextRequest) {
     const { data, error } = await mutation.select('id,title,decision,created_at').single();
     if (error) return NextResponse.json({ error: 'Unable to save draft' }, { status: 500 });
     if (existing && existing.decision !== 'draft') {
-      const { error: auditError } = await admin.from('audit_logs').insert({
+      await insertAuditRow(admin, {
         performed_by: user.id, action: 'bsb_source_reimported_to_draft', table_name: 'bsb_okf_sources',
         record_id: existing.id, operation: 'UPDATE', metadata: { previous_decision: existing.decision },
       });
-      if (auditError) console.error('Failed to audit BSB source re-import');
     }
     return NextResponse.json({ data }, { status: existing ? 200 : 201 });
   } catch {

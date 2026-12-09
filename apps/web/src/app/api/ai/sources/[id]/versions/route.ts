@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getPersonDisplayName, loadDirectoryPeople } from '@/lib/people/directory-people';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../../../_lib';
@@ -151,7 +152,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     // Audit log
-    const { error: auditError } = await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       performed_by: user.id,
       action: 'restore_knowledge_source_version',
       table_name: 'knowledge_sources',
@@ -162,7 +163,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
         new_version: updated.current_version,
       },
     });
-    if (auditError) console.error('Failed to audit knowledge source restoration:', auditError);
 
     // Clear stale embeddings since content changed
     await adminClient.from('knowledge_embeddings').delete().eq('source_id', id);

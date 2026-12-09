@@ -3,6 +3,8 @@ import {
   UPLOAD_STAGING_BUCKET,
   UPLOAD_STAGING_MAX_FILES,
   UPLOAD_STAGING_MAX_FILE_SIZE,
+  UPLOAD_STAGING_SCOPES,
+  buildStagedKey,
 } from '@/lib/storage/upload-staging';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -18,11 +20,8 @@ const stagingRequestSchema = z.object({
     )
     .min(1)
     .max(UPLOAD_STAGING_MAX_FILES),
+  scope: z.enum(UPLOAD_STAGING_SCOPES).optional(),
 });
-
-function sanitizeFileName(fileName: string): string {
-  return fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120);
-}
 
 /**
  * Issues signed upload URLs into the private staging bucket so the browser can
@@ -59,7 +58,7 @@ export async function POST(request: NextRequest) {
     const storage = createSupabaseAdminClient().storage.from(UPLOAD_STAGING_BUCKET);
     const targets = await Promise.all(
       parsed.data.files.map(async (file) => {
-        const path = `${user.id}/${crypto.randomUUID()}-${sanitizeFileName(file.name)}`;
+        const path = buildStagedKey(user.id, parsed.data.scope, crypto.randomUUID(), file.name);
         const { data, error } = await storage.createSignedUploadUrl(path);
         if (error || !data) {
           throw new Error('Failed to create signed upload URL');

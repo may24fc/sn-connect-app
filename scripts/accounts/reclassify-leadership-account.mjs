@@ -176,16 +176,30 @@ if (authError) {
   throw new Error(`Auth metadata update failed; database update rolled back: ${authError.message}`);
 }
 
-const { error: auditError } = await admin.from('audit_logs').insert({
-  table_name: 'users',
-  record_id: target.id,
-  operation: 'UPDATE',
-  performed_by: actor.id,
-  action: 'classify_account',
-  old_values: { account_kind: target.account_kind, account_purpose: target.account_purpose },
-  new_values: { account_kind: 'privileged', account_purpose: purpose },
-  metadata: { source: 'guarded_ops_script', target_email: targetEmail },
-});
-if (auditError) throw new Error(`Classification changed but audit insert failed: ${auditError.message}`);
+let auditCode = null;
+try {
+  const { error: auditError } = await admin.from('audit_logs').insert({
+    table_name: 'users',
+    record_id: target.id,
+    operation: 'UPDATE',
+    performed_by: actor.id,
+    action: 'classify_account',
+    old_values: { account_kind: target.account_kind, account_purpose: target.account_purpose },
+    new_values: { account_kind: 'privileged', account_purpose: purpose },
+    metadata: { source: 'guarded_ops_script', target_email: targetEmail },
+  });
+  auditCode = auditError ? auditError.code || 'unknown' : null;
+} catch {
+  auditCode = 'unexpected';
+}
+// This guarded ops script fails loudly by design; the code is logged, never the message or values.
+if (auditCode) {
+  console.error('[audit] write failed', {
+    action: 'classify_account',
+    tableName: 'users',
+    code: auditCode,
+  });
+  throw new Error('Classification changed but the audit insert failed');
+}
 
 console.info(`Reclassified ${targetEmail} as privileged and recorded the audit event.`);

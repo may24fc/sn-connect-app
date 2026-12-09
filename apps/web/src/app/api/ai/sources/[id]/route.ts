@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { updateKnowledgeSourceSchema } from '@/lib/schemas/ai.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../../_lib';
@@ -123,7 +124,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Failed to update knowledge source' }, { status: 500 });
     }
 
-    const { error: auditError } = await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       performed_by: user.id,
       action: 'update_knowledge_source',
       table_name: 'knowledge_sources',
@@ -131,7 +132,6 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       operation: 'UPDATE',
       metadata: { updated_fields: Object.keys(payload) },
     });
-    if (auditError) console.error('Failed to audit knowledge source update:', auditError);
 
     // If content was updated, mark embeddings as stale so they get regenerated
     if (payload.content !== undefined) {
@@ -183,7 +183,7 @@ export async function DELETE(_: NextRequest, context: RouteContext) {
       .delete()
       .contains('source_citations', JSON.stringify([{ sourceId: id }]));
 
-    const { error: auditError } = await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       performed_by: user.id,
       action: 'delete_knowledge_source',
       table_name: 'knowledge_sources',
@@ -191,7 +191,6 @@ export async function DELETE(_: NextRequest, context: RouteContext) {
       operation: 'DELETE',
       metadata: {},
     });
-    if (auditError) console.error('Failed to audit knowledge source deletion:', auditError);
 
     return NextResponse.json({ success: true });
   } catch (error) {

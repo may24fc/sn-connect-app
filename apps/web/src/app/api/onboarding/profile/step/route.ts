@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import {
   paymentInfoSchema,
   personalInfoSchema,
@@ -88,8 +89,7 @@ export async function PATCH(request: NextRequest) {
       });
       updatePayload.emergency_contact_name = payload.emergencyContactName ?? null;
       updatePayload.emergency_contact_number = payload.emergencyContactNumber ?? null;
-      updatePayload.emergency_contact_country_code =
-        payload.emergencyContactCountryCode ?? 'PH';
+      updatePayload.emergency_contact_country_code = payload.emergencyContactCountryCode ?? 'PH';
       updatePayload.emergency_contact_email = payload.emergencyContactEmail ?? null;
       updatePayload.emergency_contact_relationship = payload.emergencyContactRelationship ?? null;
       updatePayload.linkedin_profile_url = payload.linkedinProfileUrl ?? null;
@@ -190,7 +190,7 @@ export async function PATCH(request: NextRequest) {
       typeof updatePayload.payment_bank_name === 'string' &&
       updatePayload.payment_bank_name.trim().length > 0
     ) {
-      await supabase.from('audit_logs').insert({
+      await insertAuditRow(supabase, {
         table_name: 'onboarding_profiles',
         record_id: saved.id,
         operation: 'UPDATE',

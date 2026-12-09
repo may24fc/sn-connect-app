@@ -31,37 +31,6 @@ export function useKPIEvidence(kpiId: string | null | undefined) {
   });
 }
 
-export function useCreateKPIEvidence(kpiId: string) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async (payload: {
-      evidenceType: KPIEvidenceType;
-      content: string;
-      label?: string | null;
-      fileName?: string;
-      fileSize?: number;
-      mimeType?: string;
-    }): Promise<{ data: KPIEvidenceRow }> => {
-      const response = await fetch(`/api/performance/kpis/${kpiId}/evidence`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Failed to submit evidence');
-      }
-      return response.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.kpiEvidence(kpiId),
-      });
-    },
-  });
-}
-
 export function useDeleteKPIEvidence(kpiId: string) {
   const queryClient = useQueryClient();
 
@@ -81,7 +50,9 @@ export function useDeleteKPIEvidence(kpiId: string) {
       await queryClient.cancelQueries({ queryKey });
       const previousEvidence = queryClient.getQueryData<{ data: KPIEvidenceRow[] }>(queryKey);
       queryClient.setQueryData<{ data: KPIEvidenceRow[] }>(queryKey, (current) =>
-        current ? { ...current, data: current.data.filter((evidence) => evidence.id !== evidenceId) } : current
+        current
+          ? { ...current, data: current.data.filter((evidence) => evidence.id !== evidenceId) }
+          : current
       );
       return { previousEvidence };
     },

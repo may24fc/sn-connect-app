@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { createKnowledgeSourceSchema, knowledgeSourceFiltersSchema } from '@/lib/schemas/ai.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../_lib';
@@ -146,7 +147,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to create knowledge source' }, { status: 500 });
     }
 
-    const { error: auditError } = await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       performed_by: user.id,
       action: 'create_knowledge_source',
       table_name: 'knowledge_sources',
@@ -154,7 +155,6 @@ export async function POST(request: NextRequest) {
       operation: 'INSERT',
       metadata: { title: payload.title, source_type: payload.sourceType },
     });
-    if (auditError) console.error('Failed to audit knowledge source creation:', auditError);
 
     return NextResponse.json({ data: toKnowledgeSource(data as Record<string, unknown>) }, { status: 201 });
   } catch (error) {

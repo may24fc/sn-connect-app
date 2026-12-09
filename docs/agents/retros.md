@@ -2,6 +2,68 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: silent audit writes and the www applications rate limit (#47), lead retro
+
+- **Phase times:** about 36 min from kickoff to green CI (head `88614e81`); merged as `115e8d78`. Setup and research 8, plan 2, implement ∥ verify 6, review round 1 about 5 (estimate), fix loop 1 8, review round 2 about 2 (estimate), fix loop 2 3, waiting on the user for the narrow round under 2 (estimate), round 3 and releaser and CI 5 (min). No phase took over 10 min.
+- **Team:** Sonnet `implementer-2`, verifier and releaser. Codex `code-reviewer` ran 2 rounds. `security-reviewer-2` ran 2 rounds plus a narrow, user-approved round 3 and hit no limit. Each round ran in a detached worktree pinned to its candidate SHA.
+- **Implementer pick: Sonnet held.** It needed no escalation across 3 commits and 2 fix loops. Every Blocker was mechanical: a PII field choice, `??` versus `||`, and moving a client into a try block. It also applied rule-stated briefs well beyond the cited lines, moving 24 `apps/web` sites onto `insertAuditRow` and fixing 5 same-pattern fallbacks. That was the right call for schema-alignment fixes.
+- **Research to Codex: 3 researchers** at kickoff (web writers, `logActivity` callers, www and edge), 0 limits, 223 web write sites checked. Researcher 1 finished after the plan was written. Its `uhp-staging-sweep` precedent changed the job-row convention mid-implementation (nil UUID to a per-run UUID) for about 1 min of rework.
+- **Extra narrow round:** the round-2 security Blocker (an empty audit error `code` skipped the failure branch in the reclassify ops script) came after the 2-round limit. The user approved a round 3 limited to that delta, which found no new Blocker.
+- **Avoidable:**
+  - **Repaired-write payload not reviewed, about 8 min.** Plan decision 6 removed names from the edge writes but missed the model's résumé-derived text in `evaluate-resume`, which both reviewers raised as a round-1 Blocker.
+  - **Shared-tree test runs, about 3 min.** The verifier tested uncommitted implementer files, and `precheck --fix` touched other lanes' files, so precheck failures were misattributed.
+- **Gap: edge functions had no type check anywhere.** `deno` isn't installed in the worktree, and CI has no `deno check` job. 14 functions shipped checked only by Biome and a vitest import of `_shared/audit.ts`. The parent's post-merge `deno check` found only pre-existing errors.
+- **Changes (made in this PR):** two kickoff working rules: "A write you repair is a new write" and "Lanes test only committed code".
+- **Proposed to the parent:** add `deno` to the worktree setup and a CI `deno check supabase/functions/**/index.ts` job, with the current pre-existing errors recorded as a baseline so that only new errors fail.
+
+## 2026-12-09: staged-upload key validation hotfix (#50), lead retro
+
+- **Phase times:** about 21 min from kickoff (10:46Z) to the merge (11:07Z, `8d51e1bf`). Setup 1, implement ∥ verify (local repro red, then the fix) 8, integrate and commit 1, review round 1 about 4 (estimate), Should-fix loop about 3 (estimate), narrow round 2 about 1 (estimate), PR and CI 5 (min). No phase took over 10 min, and there was no user wait. The parent did the merge.
+- **Team:** Opus `implementer`, Sonnet verifier. Codex `code-reviewer` ran 2 rounds (the second re-checked only the change) and `security-reviewer-2` ran 1, each on a clean pinned worktree. Codex ran out of credits just after both rounds finished, so no Opus fallback was needed.
+- **Implementer pick:** Opus was right. It was a service-role storage boundary, and the implementer also put the issuer and the resolver on one shared key format, so they can't drift.
+- **Research to Codex: 2.** The path-handling question was cancelled midway, because the verifier's local repro answered it first. The key-exposure audit finished and gave the parent the production checks.
+- **Necessary:** the red-first local repro. It turned a static report into a confirmed issue within about 8 min, early enough to escalate before the fix landed. Round 1 tightened the format to the issuer's exact UUID version and made the tests build their keys with the issuer.
+- **Avoidable:**
+  - **Disclosure, about 1 min plus exposure.** The first PR body listed attack inputs and out-of-scope findings for a public repo, and the classifier denied it. One commit message had already published an example.
+  - **A relay gap.** My chat summaries never reached the parent agent, which had to ask for the findings in full.
+  - **A partial researcher run.** Spent on a question the repro was about to answer.
+  - **Graphify use.** Two Codex agents ran Graphify despite their read-only rules (ignored cache only).
+- **Changes (made in this PR):** kickoff §6 now limits security-fix disclosure in a public repo, and §5 says a lead sends its reports to its parent with `send_agent_prompt`.
+- **Proposed to the parent:** for a reported exploit, start the local repro before the mechanism research, and send research only for what the repro can't answer.
+
+## 2026-12-09: audit_logs insert policy (#45), lead retro
+
+- **Phase times:** about 36 min from kickoff to green CI (`a33088b0`). The parent then did the production push and the merge (`97a9b232`); that wait wasn't measured. Research 6, plan 1, implement ∥ verify 4 (including the pre-migration red run), code review round 1 about 2 (estimate), research-gap pass and test fixes 6, security round 1 about 2 (estimate), fix loop 3, narrow security round 2 about 2 (estimate), PR 1, CI 4 (min). No phase took over 10 min, and there was no user wait.
+- **Team:** Opus `implementer`, Sonnet verifier. Codex `code-reviewer` ran 1 round; `security-reviewer-2` ran 2 rounds and hit no limit. Each reviewer worked in a detached worktree pinned to the candidate SHA, deleted after its round.
+- **Implementer pick:** Opus by the rule (RLS and a migration). But the plan pinned the exact SQL, so the lane was mechanical (4 min, no judgement calls), and `implementer-2` would likely have done. The hard decisions (actor pin, time window, revokes, the BYPASSRLS check on the definer owner) were made by the lead before handoff.
+- **Research to Codex: 8 researchers** (4 at kickoff, 4 for the gap), 0 limits, about 240 write sites traced.
+  - It paid off: zero call sites needed to move.
+  - It surfaced FORCE RLS plus the definer-owned writers, which I settled with one inline catalog query (`rolbypassrls = t`), and the default `TRUNCATE` grant.
+  - It found 4 pre-existing silent audit losses and a probable fail-open rate limit, all listed in the PR.
+- **Avoidable:**
+  - **A research gap, about 7 min.** I built the researchers' file lists from a grep for `audit_logs`. That missed the 199 `logActivity` calls in 119 files, and code review round 1 caught it.
+  - **A false verifier claim, about 2 min.** A `performed_by` null assertion was reported but never written. Security review caught it.
+- **Necessary:** security round 1. It tightened the future-dated upper bound and added `lock_timeout` for the production push.
+- **Changes (made in this PR):**
+  - Kickoff working rules: impact research covers writers through shared helpers, and a policy change is proven red, then green.
+  - `verifier.md` step 9: every claim in a report maps to an assertion in the committed diff.
+- **Proposed to the parent:** when the plan pins the exact SQL, allow `implementer-2` for an RLS or migration lane.
+
+## 2026-12-09: UHP import PR4 (#42), lead retro
+
+- **Phase times:** about 41 min from start to merge (`ab3885a6`). Design and §14 contract about 5 (estimate), implement ∥ verify 7, review round 1 4, fix loop 1 4, review round 2 2, fix loop 2 4, narrow re-check 1, releaser and CI 7, waiting for the merge 4 (min). No phase took over 10 min, and there was no user wait.
+- **Team:** Opus `implementer`, Sonnet verifier and releaser, Codex code-reviewer and `security-reviewer-2` (Codex first, no limit hit), with each reviewer on its own clean worktree pinned to the candidate SHA.
+- **Implementer pick:** Opus was right, but only just. The first commit followed a fully specified interface and is Sonnet `implementer-2` work. The fix loops needed judgement: offset-paging semantics, per-folder budgets versus a global deadline, and where to keep a forge-proof cursor. Rule of thumb: Sonnet for a fully specified S change; Opus when a privileged deletion job also carries concurrency or time-budget logic.
+- **Research to Codex: 0.** The rule arrived mid-PR (during the round-2 fixes), and every lookup was a single known file: the staging helpers, the cron routes, and the `audit_logs` policy line. The rule allows those inline.
+- **Avoidable:**
+  - **Cursor in `audit_logs`, about 7 min** (round 2 plus fix loop 2). In round 1 I chose it without checking its insert policy (`WITH CHECK (true)`), and both reviewers flagged it as forgeable.
+  - **An incomplete batch-job contract, about 6 min** (fix loop 1 and part of loop 2). §14 left out progress across runs, timeouts on every call, and per-user work caps. I caught the coarse time gap in my own review, and the reviewers found the rest.
+  - **A secret literal in tests, about 1 min,** caught before review. #39's credential check now covers it.
+  - **Process slip:** I wrote rule notes to the parent's memory directory, and the parent had to merge duplicates. Durable rules go in repo docs or the report.
+- **Necessary:** both review rounds. They caught 4 real Blockers (starvation, an unbounded deadline, a forgeable cursor, a slow folder pinning the cursor), all fixed with no migration.
+- **Changes (made in this PR):** `planner.md` step 3 now carries a batch-job contract checklist and the rule that privileged-job state goes only where the service role alone can write.
+- **Proposed to the parent:** harden `audit_logs_insert_policy` (pre-existing: any authenticated user can insert audit rows).
+
 ## 2026-12-09: UHP import PR2 (#38), lead retro
 
 - **Phase times:** 170.9 min from start to shipped (05:07 to 07:58Z). Contract 4.4, implement 15.5 (verify phase A ran alongside), verify phase B 36.7, audit fix 2.7, code review round 1 8.4, fix loop round 1 17.5, round 2 2.6, Blocker 3 loops (rounds 3 and 4, 3 fixes) 10.4, verify phase C 31.7 (ran alongside the rounds), post-review UI fixes 36.9, releaser 6.6 (CI 3.1), parent merge and verify 8.1 (min).

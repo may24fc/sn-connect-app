@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { initializeInternshipSchema } from '@/lib/schemas/internship.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedInternshipContext } from '../_lib';
@@ -41,7 +42,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     try {
-      const { error: auditError } = await supabase.from('audit_logs').insert({
+      await insertAuditRow(supabase, {
         action: 'intern_self_initialize_blocked',
         table_name: 'internships',
         record_id: user.id,
@@ -51,7 +52,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           reason: 'Associate self-initialization disabled',
         },
       });
-      if (auditError) console.warn('Failed to write audit log for associate initialization:', auditError);
     } catch (auditError) {
       console.warn('Failed to write audit log for associate initialization:', auditError);
     }

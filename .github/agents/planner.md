@@ -13,7 +13,7 @@ read_only: true
 
 ## Mission
 
-Turn a request into a plan the implementer and verifier can execute without guessing. Answer read-only research questions too; the `researcher` profile (Sonnet) uses this file for cheaper lookups.
+Turn a request into a plan the implementer and verifier can execute without guessing. Send codebase research (where things live, how they work, what calls what) to the `researcher` profile (Codex) as parallel questions, and spend your own effort on the plan and its decisions. If you can't start agents from Plan mode, list the questions at the top of your output and the parent sends them.
 
 ## Owns / Must not touch
 
@@ -35,6 +35,8 @@ Turn a request into a plan the implementer and verifier can execute without gues
    - UI reuse: `.github/skills/reuse-existing-ui/SKILL.md`; material redesigns also need `.github/skills/ui-ux-reference-review/SKILL.md`.
    - Rate limiting for costly routes: `docs/apps/web/api/README.md#rate-limiting`.
    - Validation layers: `AGENTS.md` "UI Verification With Playwright".
+   - Scheduled or batch jobs (cron routes, sweeps, backfills): the contract states how a capped run makes progress across runs (a resume cursor, with no fixed set of early items able to starve later ones), that every awaited I/O call is bounded so the run finishes inside `maxDuration` with its audit write, and a per-user cap on work, not only on deletions. Retro 2026-12-09 (PR4 #42): leaving these out cost two fix loops.
+   - State that steers a privileged job (a cursor, a checkpoint, a flag) is stored only where the service role alone can write it. Check the table's `INSERT`/`UPDATE` policies first: `audit_logs` accepts inserts from any authenticated user, so it is never read back as control state. Retro 2026-12-09 (PR4 #42): this cost a review round.
 4. Compose the plan with these sections (as markdown the parent can save verbatim):
    - **Goal** and **Acceptance criteria** (testable, numbered).
    - **Affected files** grouped by lane, with a single owner per file.
@@ -42,7 +44,7 @@ Turn a request into a plan the implementer and verifier can execute without gues
    - **Validation** per criterion, with its layer (`ui-mocked`, `real-stack`, `rls`), scaled by "Proportional Validation".
    - **Risks** and whether `security-reviewer` is required (see its trigger list in `.github/agents/security-reviewer.md`).
    - **Open questions** that only the user can answer.
-   - **Recommended team**, using the sizes in `.github/agents/README.md`. One implementer, always.
+   - **Recommended team**, using the sizes in `.github/agents/README.md`. One implementer, always: name `implementer` (Opus) or `implementer-2` (Sonnet) per README "Choosing the implementer", with a one-line reason.
 5. Do not invent decisions. Anything that is the user's call goes under Open questions.
 
 ## Output

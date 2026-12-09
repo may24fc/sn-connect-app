@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { internshipActionSchema } from '@/lib/schemas/internship.schema';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -150,7 +151,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json({ error: 'Failed to revoke user access' }, { status: 500 });
       }
 
-      await adminClient.from('audit_logs').insert({
+      await insertAuditRow(adminClient, {
         table_name: 'internships',
         record_id: id,
         operation: 'UPDATE',
@@ -267,7 +268,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         { onConflict: 'user_id,role_type' }
       );
 
-    await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       table_name: 'internships',
       record_id: id,
       operation: 'UPDATE',

@@ -1,5 +1,10 @@
 import { logActivity } from '@/lib/audit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
+import {
+  EMPLOYEE_DOCUMENTS_BUCKET,
+  buildEmployeeDocumentKey,
+  isEmployeeDocumentType,
+} from '@/lib/storage/employee-document-key';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -21,19 +26,6 @@ const ALLOWED_MIME_TYPES = [
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ];
 
-const ALLOWED_DOCUMENT_TYPES = [
-  'contract',
-  'id',
-  'certificate',
-  'performance_review',
-  'resume',
-  'medical_record',
-  'tax_document',
-  'nda',
-  'handbook_acknowledgment',
-  'other',
-];
-
 function validateUploadInput(
   file: File | null,
   employeeId: string | null,
@@ -51,7 +43,7 @@ function validateUploadInput(
   if (!(employeeId && documentType)) {
     return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
   }
-  if (!ALLOWED_DOCUMENT_TYPES.includes(documentType)) {
+  if (!isEmployeeDocumentType(documentType)) {
     return NextResponse.json({ error: 'Invalid document type' }, { status: 400 });
   }
   return null;
@@ -105,7 +97,10 @@ export async function POST(request: NextRequest) {
     // explicit for the database and path contracts below.
     const validatedFile = file as File;
     const validatedEmployeeId = employeeId as string;
-    const validatedDocumentType = documentType as string;
+    if (!isEmployeeDocumentType(documentType)) {
+      return NextResponse.json({ error: 'Invalid document type' }, { status: 400 });
+    }
+    const validatedDocumentType = documentType;
 
     // Authorize the target explicitly before using the service-role client below.
     // Privileged admin accounts are intentionally not workforce identities, but
@@ -140,15 +135,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Generate unique file path
-    const timestamp = Date.now();
-    const sanitizedFileName = validatedFile.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-    const filePath = `${validatedEmployeeId}/${validatedDocumentType}/${timestamp}_${sanitizedFileName}`;
+    // The key is built from the resolved employee row, not the request field.
+    const filePath = buildEmployeeDocumentKey(
+      targetEmployee.id,
+      validatedDocumentType,
+      validatedFile.name
+    );
 
     // Upload file to Supabase Storage
     const fileBuffer = await validatedFile.arrayBuffer();
     const { data: uploadData, error: uploadError } = await supabaseAdmin.storage
-      .from('employee-documents')
+      .from(EMPLOYEE_DOCUMENTS_BUCKET)
       .upload(filePath, fileBuffer, {
         contentType: validatedFile.type,
         upsert: false,
@@ -163,7 +160,7 @@ export async function POST(request: NextRequest) {
     const { data: documentData, error: documentError } = await supabaseAdmin
       .from('documents')
       .insert({
-        employee_id: validatedEmployeeId,
+        employee_id: targetEmployee.id,
         document_type: validatedDocumentType,
         file_path: uploadData.path,
         file_name: validatedFile.name,
@@ -179,7 +176,7 @@ export async function POST(request: NextRequest) {
 
     if (documentError) {
       // Rollback: delete uploaded file
-      await supabaseAdmin.storage.from('employee-documents').remove([filePath]);
+      await supabaseAdmin.storage.from(EMPLOYEE_DOCUMENTS_BUCKET).remove([filePath]);
 
       console.error('Error creating document record:', documentError);
       return NextResponse.json({ error: 'Failed to create document record' }, { status: 500 });

@@ -846,9 +846,10 @@ serve(async (req: Request): Promise<Response> => {
 
     await writeAuditLog(supabase, {
       tableName: 'notifications',
-      recordId: `evaluation-cadence-${today.toISOString().slice(0, 10)}`,
+      recordId: crypto.randomUUID(),
       action: 'cron_evaluation_cadence_reminders',
       metadata: {
+        run_key: `evaluation-cadence-${today.toISOString().slice(0, 10)}`,
         date: today.toISOString().slice(0, 10),
         monthKey: monthlyKey,
         quarterKey: quarterlyKey,

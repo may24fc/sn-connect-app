@@ -1,27 +1,18 @@
 import { parsePagination } from '@/lib/api/pagination';
 import { logActivity } from '@/lib/audit';
+import {
+  EMPLOYEE_DOCUMENT_TYPES,
+  isEmployeeDocumentKey,
+} from '@/lib/storage/employee-document-key';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
-const DOCUMENT_TYPES = [
-  'contract',
-  'id',
-  'certificate',
-  'performance_review',
-  'resume',
-  'medical_record',
-  'tax_document',
-  'nda',
-  'handbook_acknowledgment',
-  'other',
-] as const;
-
-/** Metadata for a file already uploaded under `employee-documents/<employee_id>/...`. */
+/** Metadata for a file already uploaded as `employee-documents/<employee_id>/<document_type>/<file name>`. */
 const createDocumentSchema = z
   .object({
     employee_id: z.string().uuid(),
-    document_type: z.enum(DOCUMENT_TYPES),
+    document_type: z.enum(EMPLOYEE_DOCUMENT_TYPES),
     file_name: z.string().trim().min(1).max(255),
     file_path: z.string().trim().min(1).max(1024),
     file_size: z.number().int().nonnegative().nullable().optional(),
@@ -30,9 +21,8 @@ const createDocumentSchema = z
   })
   .strict()
   .refine(
-    (input) =>
-      input.file_path.startsWith(`${input.employee_id}/`) && !input.file_path.includes('..'),
-    { message: "file_path must be inside the employee's folder", path: ['file_path'] }
+    (input) => isEmployeeDocumentKey(input.file_path, input.employee_id, input.document_type),
+    { message: "file_path must be inside the employee's document folder", path: ['file_path'] }
   );
 
 /**
