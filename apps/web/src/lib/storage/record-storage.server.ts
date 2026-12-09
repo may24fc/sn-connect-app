@@ -35,6 +35,10 @@ type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
  * Removes the object behind a row's stored key, only when the server can show the
  * row owns it: the key sits under the record's prefix and no other row in `table`
  * references the same key. Any other case leaves the object in place.
+ *
+ * When `keyColumn` is a jsonb array of objects (for example attachment lists), pass
+ * `jsonArrayField` with the property that holds the key; the reference check then
+ * matches any element whose property equals the key.
  */
 export async function removeRecordFile(params: {
   admin: AdminClient;
@@ -44,15 +48,17 @@ export async function removeRecordFile(params: {
   rowId: string;
   key: unknown;
   prefix: ReadonlyArray<string>;
+  jsonArrayField?: string;
 }): Promise<{ removed: boolean; error: string | null }> {
-  const { admin, bucket, table, keyColumn, rowId, key, prefix } = params;
+  const { admin, bucket, table, keyColumn, rowId, key, prefix, jsonArrayField } = params;
   if (!isRecordStorageKey(key, prefix)) return { removed: false, error: null };
 
-  const { count, error: countError } = await admin
-    .from(table)
-    .select('id', { count: 'exact', head: true })
-    .eq(keyColumn, key)
-    .neq('id', rowId);
+  const references = admin.from(table).select('id', { count: 'exact', head: true });
+  const { count, error: countError } = await (
+    jsonArrayField
+      ? references.contains(keyColumn, JSON.stringify([{ [jsonArrayField]: key }]))
+      : references.eq(keyColumn, key)
+  ).neq('id', rowId);
   if (countError) return { removed: false, error: countError.message };
   if ((count ?? 0) > 0) return { removed: false, error: null };
 

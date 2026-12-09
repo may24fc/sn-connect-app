@@ -46,7 +46,8 @@ export async function GET(
 
     const attachments = await signDailyLogAttachments(
       createSupabaseAdminClient(),
-      normalizeAttachmentRecords(log.attachments)
+      normalizeAttachmentRecords(log.attachments),
+      internshipId
     );
 
     return NextResponse.json({ data: attachments });
