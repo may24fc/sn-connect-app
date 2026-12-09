@@ -35,6 +35,8 @@ Turn a request into a plan the implementer and verifier can execute without gues
    - UI reuse: `.github/skills/reuse-existing-ui/SKILL.md`; material redesigns also need `.github/skills/ui-ux-reference-review/SKILL.md`.
    - Rate limiting for costly routes: `docs/apps/web/api/README.md#rate-limiting`.
    - Validation layers: `AGENTS.md` "UI Verification With Playwright".
+   - Scheduled or batch jobs (cron routes, sweeps, backfills): the contract states how a capped run makes progress across runs (a resume cursor, with no fixed set of early items able to starve later ones), that every awaited I/O call is bounded so the run finishes inside `maxDuration` with its audit write, and a per-user cap on work, not only on deletions. Retro 2026-12-09 (PR4 #42): leaving these out cost two fix loops.
+   - State that steers a privileged job (a cursor, a checkpoint, a flag) is stored only where the service role alone can write it. Check the table's `INSERT`/`UPDATE` policies first: `audit_logs` accepts inserts from any authenticated user, so it is never read back as control state. Retro 2026-12-09 (PR4 #42): this cost a review round.
 4. Compose the plan with these sections (as markdown the parent can save verbatim):
    - **Goal** and **Acceptance criteria** (testable, numbered).
    - **Affected files** grouped by lane, with a single owner per file.
