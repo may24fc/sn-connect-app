@@ -248,12 +248,19 @@ export const updateKPISchema = z.object({
   evaluatedAt: z.string().datetime().optional(),
 });
 
-export const createKPIEvidenceSchema = z.object({
-  evidenceType: z.enum(['link', 'note', 'file']),
+// JSON bodies carry links and notes only. File evidence is uploaded as multipart
+// form data and stored under a server-generated key.
+const evidenceJsonBodySchema = z.object({
+  evidenceType: z.enum(['link', 'note']),
   content: z.string().min(1).max(5000),
   label: z.string().max(1000).optional().nullable(),
 });
 
+export const createKPIEvidenceSchema = evidenceJsonBodySchema;
+
+export const createOKRTargetEvidenceJsonSchema = evidenceJsonBodySchema;
+
+/** A stored OKR target evidence row; `file` content is always a server-generated key. */
 export const createOKRTargetEvidenceSchema = z.object({
   evidenceType: z.enum(['link', 'note', 'file']),
   content: z.string().min(1).max(5000),
@@ -331,11 +338,7 @@ export const monthlyCallFeedbackValuablePartSchema = z.enum([
   'Announcements',
 ]);
 
-export const monthlyCallFeedbackCallLengthSchema = z.enum([
-  'too_long',
-  'just_right',
-  'too_short',
-]);
+export const monthlyCallFeedbackCallLengthSchema = z.enum(['too_long', 'just_right', 'too_short']);
 
 export const monthlyCallFeedbackClaritySchema = z.enum([
   'very_clear',
@@ -425,8 +428,7 @@ export const fivePercentReflectionFiltersSchema = z.object({
   search: z.string().trim().max(200).optional(),
 });
 
-export const submitFivePercentReflectionDraftSchema =
-  submitFivePercentReflectionSchema.partial();
+export const submitFivePercentReflectionDraftSchema = submitFivePercentReflectionSchema.partial();
 
 export const fivePercentCommitmentAreaSchema = z.enum(['work', 'family', 'personal']);
 
@@ -443,7 +445,11 @@ const missedReasonSchema = z
 export const updateFivePercentCommitmentSchema = z.union([
   z.object({ ...commitmentTargetShape, completed: z.boolean() }),
   z.discriminatedUnion('action', [
-    z.object({ ...commitmentTargetShape, action: z.literal('archive'), reason: missedReasonSchema }),
+    z.object({
+      ...commitmentTargetShape,
+      action: z.literal('archive'),
+      reason: missedReasonSchema,
+    }),
     z.object({
       ...commitmentTargetShape,
       action: z.literal('update_reason'),
