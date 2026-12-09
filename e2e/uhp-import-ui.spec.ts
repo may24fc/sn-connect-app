@@ -433,6 +433,8 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     await expectCount(panel, 'Updated', 1);
     await expectCount(panel, 'Skipped', 1);
     await expectCount(panel, 'Conflicts', 0);
+    await expect(panel).toHaveAttribute('data-outcome', 'saved');
+    await expect(panel.getByRole('heading')).toHaveText('Import saved');
 
     // The commit carried every row with its action, one batch id and the screenshot source.
     expect(harness.commits).toHaveLength(1);
@@ -530,6 +532,11 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     // The conflicted row stays in the grid, with a plain-words reason.
     await expect(row).toBeVisible();
     await expect(row).toContainText(/already|existing|match|duplicate/i);
+    // Conflict only: nothing was written, so the panel must not claim a save.
+    const panel = page.getByTestId('uhp-import-result');
+    await expect(panel).toHaveAttribute('data-outcome', 'attention');
+    await expect(panel.getByRole('heading')).toHaveText('Nothing saved yet');
+    await expectCount(panel, 'Conflicts', 1);
     await capture('import-conflict-desktop');
 
     // Fix it (skip) and confirm again: same batch id, and the row leaves the grid.
@@ -540,6 +547,10 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     expect(harness.commits[1]?.batchId).toBe(harness.commits[0]?.batchId);
     expect(harness.commits[1]?.rows[0]).toMatchObject({ action: 'skip' });
     await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+    // The fix-up only skipped a row: still nothing saved, but no longer a conflict.
+    await expect(panel).toHaveAttribute('data-outcome', 'none');
+    await expect(panel.getByRole('heading')).toHaveText('No clients changed');
+    await capture('import-conflict-resolved-desktop');
   });
 
   test.describe('failed extraction', () => {
@@ -579,6 +590,12 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       await expect(status(SHOTS.flaky)).toContainText(/could not read the screenshot/i);
       const retry = status(SHOTS.flaky).getByRole('button', { name: /retry/i });
       await expect(retry).toBeVisible();
+      // Both Retry buttons are fully visible, and the file list does not scroll internally.
+      const retryAll = dialog.getByRole('button', { name: /^retry/i });
+      await expect(retryAll).toHaveCount(2);
+      for (const button of await retryAll.all()) await expect(button).toBeInViewport({ ratio: 1 });
+      const list = dialog.getByRole('list', { name: 'Screenshots' });
+      expect(await list.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
       await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
       await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
       await capture('import-extraction-errors');
@@ -625,6 +642,91 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     await expect(page.getByTestId('uhp-import-dialog')).toHaveCount(0);
     expect(harness.commits).toEqual([]);
   });
+
+  test('footer label follows the rows, and the Screenshot column header is not clipped', async ({
+    page,
+    capture,
+  }) => {
+    await stubTracker(page, { extract: threeShots });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    const confirm = dialog.getByTestId('uhp-import-confirm');
+    // No rows yet: a neutral label, disabled.
+    await expect(confirm).toHaveText('Import contacts');
+    await expect(confirm).toBeDisabled();
+
+    // Only skip rows (strong and name-only default to Skip): the label says what Confirm does.
+    await upload(page, [SHOTS.strong, SHOTS.nameOnly]);
+    await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+    await expect(rowFor(page, STRONG.name).getByTestId('uhp-import-row-action')).toContainText(
+      /skip/i
+    );
+    await expect(rowFor(page, NAME_ONLY.name).getByTestId('uhp-import-row-action')).toContainText(
+      /skip/i
+    );
+    await expect(confirm).toHaveText('Skip 2 contacts');
+    await expect(confirm).toBeEnabled();
+
+    // Adding a clean row switches back to an import count.
+    await upload(page, [SHOTS.isNew]);
+    await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(3);
+    await expect(confirm).toHaveText('Import 1 contact');
+
+    // 1440px: the last header cell sits fully inside the grid and its text is not cut off.
+    const header = dialog.getByText('Screenshot', { exact: true });
+    await expect(header).toBeVisible();
+    const box = await header.boundingBox();
+    const parentBox = await header.locator('..').boundingBox();
+    if (!(box && parentBox)) throw new Error('Header geometry unavailable');
+    expect(box.x + box.width).toBeLessThanOrEqual(parentBox.x + parentBox.width + 0.5);
+    expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await capture('import-footer-and-header-desktop');
+  });
+
+  for (const viewport of [
+    { name: 'desktop', width: 1440, height: 900 },
+    { name: 'mobile', width: 390, height: 844 },
+  ]) {
+    test(`focus returns to Import contacts after Escape, Close and Discard (${viewport.name})`, async ({
+      page,
+    }) => {
+      await stubTracker(page, {
+        extract: { [SHOTS.discard]: okContact({ name: 'Mock Focus', phone: null, email: null }) },
+      });
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/uhp/clients');
+      const open = page.getByTestId('uhp-import-open');
+      const dialog = page.getByTestId('uhp-import-dialog');
+
+      await open.click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(open).toBeFocused();
+
+      await open.click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
+      await expect(dialog).toHaveCount(0);
+      await expect(open).toBeFocused();
+
+      // Keyboard-only open, then discard unconfirmed rows.
+      await open.focus();
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeVisible();
+      await upload(page, [SHOTS.discard]);
+      await expect(rowFor(page, 'Mock Focus')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog')
+        .filter({ hasText: /discard/i })
+        .last()
+        .getByRole('button', { name: 'Discard', exact: true })
+        .click();
+      await expect(dialog).toHaveCount(0);
+      await expect(open).toBeFocused();
+    });
+  }
 
   test('mobile 390x844 shows stacked cards, without horizontal overflow', async ({
     page,

@@ -183,6 +183,8 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
       // Nothing was added, so the dialog closes without a discard prompt.
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
+      // Focus goes back to the button that opened the dialog, not to the page body.
+      await expect(open).toBeFocused();
     });
   }
 });
