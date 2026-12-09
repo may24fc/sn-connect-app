@@ -62,10 +62,17 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - race SQL with `PGPASSWORD`: 6 of 6 passed
     - web typecheck and `pnpm ui:guard` passed
     - Every touched control uses its standard primitive's `disabled` state. The legacy `Input type="file"` pickers were only wrapped in a `canWrite` check and not refactored
-  - Review: round 1 pending
+  - Review round 1 on `65437c19`:
+    - security-reviewer found no Blockers. Two optional Nits: the `canWrite` prop defaults to `true` (the server still enforces), and the race-script password appeared on the command line.
+    - code-reviewer found that the UI matches the standards table. Its Blocker was the missing CHANGELOG entry, which the releaser adds before the PR opens. It also raised 2 Should-fix: the race-script `PGPASSWORD` expansion, and real-stack coverage of 5 of the 8 handlers.
+  - Round 1 fixes (`8fa29e50`, tests only):
+    - The race script reads `PGPASSWORD` with `\getenv` and backslash-escapes it for libpq: 6 of 6 passed.
+    - Real-stack `uhp-read-only-writes.spec.ts` covers all 8 handlers: 9 passed, 0 skipped.
+  - Review round 2: pending
 
 ### Deferred
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
+- [ ] `volume-points` write routes also lack `canWriteUhp`. This predates PR0, isn't client data, and middleware blocks real workspace sessions; found by the PR0 security review. Resume condition: user approves extending the read-only block
 - [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
 - [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
