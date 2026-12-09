@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { type SupabaseClient, createClient } from '@supabase/supabase-js';
 import { loadLocalSupabaseEnv } from '../../scripts/e2e/local-supabase-env.mjs';
-import { buildXlsx } from '../../tests/helpers/uhp-sheet-fixtures';
 import { expect, test } from '../fixtures';
 
 /**
@@ -31,11 +30,7 @@ const PASSWORD = `e2e-${randomUUID()}`;
 const RUN = randomUUID().slice(0, 8);
 const SEED_NAME = `E2E ImportUI Seed ${RUN}`;
 const PROBE_NAME = `E2E ImportUI Probe ${RUN}`;
-const SHEET_NAMES = {
-  csv: [`E2E Sheet Csv Ada ${RUN}`, `E2E Sheet Csv Bo ${RUN}`],
-  xlsx: [`E2E Sheet Xlsx Cy ${RUN}`, `E2E Sheet Xlsx Di ${RUN}`],
-} as const;
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const SHEET_NAMES = [`E2E Sheet Csv Ada ${RUN}`, `E2E Sheet Csv Bo ${RUN}`] as const;
 // Dev-only Radix generated-id hydration warning; see e2e/uhp-call-toggle.spec.ts.
 const RADIX_ID_HYDRATION =
   /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
@@ -122,7 +117,7 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
     await service
       .from('uhp_clients')
       .delete()
-      .in('name', [SEED_NAME, PROBE_NAME, ...SHEET_NAMES.csv, ...SHEET_NAMES.xlsx]);
+      .in('name', [SEED_NAME, PROBE_NAME, ...SHEET_NAMES]);
     for (const id of Object.values(userIds)) {
       if (!id) continue;
       // audit_logs.performed_by has no ON DELETE action, so a user's audit rows block deleteUser.
@@ -210,13 +205,13 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
         file: {
           name: 'contacts.csv',
           mimeType: 'text/csv',
-          buffer: Buffer.from(`Name\n${SHEET_NAMES.csv[0]}\n`),
+          buffer: Buffer.from(`Name\n${SHEET_NAMES[0]}\n`),
         },
       },
     });
     expect(denied.status()).toBe(403);
     expect(await denied.json()).toEqual({ error: 'Forbidden' });
-    expect(await countClientsNamed(SHEET_NAMES.csv[0])).toBe(0);
+    expect(await countClientsNamed(SHEET_NAMES[0])).toBe(0);
   });
 
   const sheetCases = [
@@ -224,25 +219,13 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
       kind: 'CSV' as const,
       file: 'contacts.csv',
       mimeType: 'text/csv',
-      names: SHEET_NAMES.csv,
+      names: SHEET_NAMES,
       bytes: () =>
         Promise.resolve(
           Buffer.from(
-            `Full Name,Mobile,Email,Notes\n${SHEET_NAMES.csv[0]},0400 111 222,sheet-ada-${RUN}@example.com,vip\n${SHEET_NAMES.csv[1]},,,\n`
+            `Full Name,Mobile,Email,Notes\n${SHEET_NAMES[0]},0400 111 222,sheet-ada-${RUN}@example.com,vip\n${SHEET_NAMES[1]},,,\n`
           )
         ),
-    },
-    {
-      kind: 'XLSX' as const,
-      file: 'contacts.xlsx',
-      mimeType: XLSX_MIME,
-      names: SHEET_NAMES.xlsx,
-      bytes: () =>
-        buildXlsx([
-          ['Name', 'Phone', 'Email', 'Notes'],
-          [SHEET_NAMES.xlsx[0], 412345678, `sheet-cy-${RUN}@example.com`, 'vip'],
-          [SHEET_NAMES.xlsx[1], '', '', ''],
-        ]),
     },
   ];
 
@@ -300,9 +283,7 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
       expect(saved?.every((row) => row.import_source === 'spreadsheet')).toBe(true);
       expect(saved?.every((row) => row.deleted_at === null)).toBe(true);
       expect(new Set(saved?.map((row) => row.import_batch_id)).size).toBe(1);
-      expect(saved?.find((row) => row.name === scenario.names[0])?.phone).toMatch(
-        scenario.kind === 'CSV' ? /^0400 111 222$/ : /^0?412345678$/
-      );
+      expect(saved?.find((row) => row.name === scenario.names[0])?.phone).toMatch(/^0400 111 222$/);
       // The tracker behind the dialog shows the new clients.
       // The dialog marks the page behind it aria-hidden, so match the markup, not the role.
       await expect(page.locator('tbody tr').filter({ hasText: scenario.names[0] })).toBeVisible();

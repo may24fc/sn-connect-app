@@ -27,7 +27,13 @@ import { logActivity } from '@/lib/audit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { requireUhpModule } from '../../apps/web/src/app/api/uhp/_lib';
 import { POST } from '../../apps/web/src/app/api/uhp/clients/import/parse-sheet/route';
-import { buildXlsx, csvBytes, zipWith } from '../helpers/uhp-sheet-fixtures';
+import { UHP_IMPORT_SHEET_ERRORS } from '../../apps/web/src/lib/uhp-import';
+
+const csvBytes = (text: string, options: { bom?: boolean } = {}): Buffer =>
+  Buffer.concat([
+    options.bom ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0),
+    Buffer.from(text),
+  ]);
 
 /**
  * Route tests for `POST /api/uhp/clients/import/parse-sheet` (plan.md section 13.2 and 13.5).
@@ -37,6 +43,7 @@ import { buildXlsx, csvBytes, zipWith } from '../helpers/uhp-sheet-fixtures';
  */
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const ZIP_BYTES = Buffer.from('PK\x03\x04rest-of-a-zip');
 const SIZE_LIMIT = 5 * 1024 * 1024;
 
 type Persona = {
@@ -108,7 +115,9 @@ async function expectBadRequest(response: Response, message?: RegExp) {
   if (message) expect(body.error).toMatch(message);
 }
 
-const USE_CSV_OR_XLSX = /Use a CSV or XLSX file/;
+const WRONG_TYPE = new RegExp(
+  UHP_IMPORT_SHEET_ERRORS.wrongType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+);
 
 let consoleSpies: Array<ReturnType<typeof vi.spyOn>> = [];
 function loggedText(): string {
@@ -283,28 +292,40 @@ describe('POST /api/uhp/clients/import/parse-sheet: type checks', () => {
     ['a double extension', 'contacts.csv.exe', 'text/csv', Buffer.from('Name\nAda\n')],
     ['a CSV with an image MIME type', 'contacts.csv', 'image/png', Buffer.from('Name\nAda\n')],
     ['a CSV with the XLSX MIME type', 'contacts.csv', XLSX_MIME, Buffer.from('Name\nAda\n')],
-    ['an XLSX with a CSV MIME type', 'contacts.xlsx', 'text/csv', Buffer.from('PK\x03\x04')],
-    ['an XLSX with a PDF MIME type', 'contacts.xlsx', 'application/pdf', Buffer.from('PK\x03\x04')],
   ])('rejects %s', async (_label, name, type, bytes) => {
-    await expectBadRequest(await call({ name, type, bytes }), USE_CSV_OR_XLSX);
+    await expectBadRequest(await call({ name, type, bytes }), WRONG_TYPE);
   });
 
-  it('rejects an .xlsx whose content is not a zip', async () => {
+  it.each([
+    ['an .xlsx with the XLSX MIME type', 'contacts.xlsx', XLSX_MIME],
+    ['an .xlsx with an empty MIME type', 'contacts.xlsx', ''],
+    ['an upper-case .XLSX', 'Contacts.XLSX', XLSX_MIME],
+    ['an .xlsx with a CSV MIME type', 'contacts.xlsx', 'text/csv'],
+    ['an .xlsx with a PDF MIME type', 'contacts.xlsx', 'application/pdf'],
+    ['an .xlsm', 'contacts.xlsm', XLSX_MIME],
+  ])('rejects %s with the wrong-type error and never reads it', async (_label, name, type) => {
+    const { req, made } = upload({ name, type, bytes: ZIP_BYTES });
+    const response = await POST(req);
+    await expectBadRequest(response.clone(), WRONG_TYPE);
+    expect(((await response.json()) as { error: string }).error).not.toMatch(/xlsx/i);
+    expect(made[0]?.arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it('rejects an .xlsx whose content is plain text, as the wrong type', async () => {
     await expectBadRequest(
       await call({
         name: 'contacts.xlsx',
         type: XLSX_MIME,
         bytes: Buffer.from('Name,Phone\nAda,1\n'),
       }),
-      USE_CSV_OR_XLSX
+      WRONG_TYPE
     );
   });
 
   it('rejects a .csv whose content is a zip', async () => {
-    const zip = await buildXlsx([['Name'], ['Ada']]);
     await expectBadRequest(
-      await call({ name: 'contacts.csv', type: 'text/csv', bytes: zip }),
-      USE_CSV_OR_XLSX
+      await call({ name: 'contacts.csv', type: 'text/csv', bytes: ZIP_BYTES }),
+      WRONG_TYPE
     );
   });
 
@@ -316,7 +337,7 @@ describe('POST /api/uhp/clients/import/parse-sheet: type checks', () => {
     ]);
     await expectBadRequest(
       await call({ name: 'contacts.csv', type: 'text/csv', bytes: latin1 }),
-      USE_CSV_OR_XLSX
+      WRONG_TYPE
     );
   });
 
@@ -328,11 +349,8 @@ describe('POST /api/uhp/clients/import/parse-sheet: type checks', () => {
     }
   );
 
-  it('picks the parser by extension, case-insensitively', async () => {
+  it('matches the .csv extension case-insensitively', async () => {
     expect((await call(csvFile('Name\nAda\n', 'CONTACTS.CSV'))).status).toBe(200);
-    const bytes = await buildXlsx([['Name'], ['Ada']]);
-    expect((await call({ name: 'Contacts.XLSX', type: XLSX_MIME, bytes })).status).toBe(200);
-    expect((await call({ name: 'contacts.xlsx', type: '', bytes })).status).toBe(200);
   });
 });
 
@@ -389,14 +407,6 @@ describe('POST /api/uhp/clients/import/parse-sheet: contents', () => {
       /This file has more than 50 contacts\. Split it and import each part\./
     );
   });
-
-  it('rejects a hostile zip named .xlsx with the readable-file message', async () => {
-    const bytes = zipWith([{ name: 'xl/workbook.xml', data: Buffer.from('<!DOCTYPE x>') }]);
-    await expectBadRequest(
-      await call({ name: 'contacts.xlsx', type: XLSX_MIME, bytes }),
-      /Could not read this file/
-    );
-  });
 });
 
 describe('POST /api/uhp/clients/import/parse-sheet: happy paths', () => {
@@ -416,23 +426,6 @@ describe('POST /api/uhp/clients/import/parse-sheet: happy paths', () => {
         columns: { name: 'Full Name', phone: 'Mobile', email: 'E-mail' },
         ignoredColumns: ['Region'],
         skippedBlankRows: 1,
-      },
-    });
-  });
-
-  it('parses an XLSX', async () => {
-    const bytes = await buildXlsx([
-      ['First Name', 'Last Name', 'Phone', 'Notes'],
-      ['Grace', 'Hopper', 61412345678, 'vip'],
-    ]);
-    const response = await call({ name: 'contacts.xlsx', type: XLSX_MIME, bytes });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      data: {
-        rows: [{ name: 'Grace Hopper', phone: '61412345678', email: '' }],
-        columns: { name: expect.any(String), phone: 'Phone', email: null },
-        ignoredColumns: ['Notes'],
-        skippedBlankRows: 0,
       },
     });
   });
@@ -474,29 +467,23 @@ describe('POST /api/uhp/clients/import/parse-sheet: logging', () => {
     await expectNothingLeaks(response);
   });
 
-  it('logs no cell value, header or file name when the zip is rejected', async () => {
-    const bytes = zipWith([
-      { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(`<!DOCTYPE ${CELL}>${HEADER}`) },
-    ]);
-    const response = await call({ name: `${FILE}.xlsx`, type: XLSX_MIME, bytes });
+  it('logs no cell value, header or file name when the content is rejected', async () => {
+    const response = await call({
+      name: `${FILE}.csv`,
+      type: 'text/csv',
+      bytes: Buffer.concat([Buffer.from(`${HEADER}\n${CELL}`), Buffer.from([0xe9])]),
+    });
     expect(response.status).toBe(400);
     await expectNothingLeaks(response);
   });
 
-  it('logs only a fixed label when the parser itself throws on a well-formed zip', async () => {
-    // Passes the preflight (no DOCTYPE, small, deflate) but is not a workbook: exceljs throws, and
-    // its message can echo the part's text.
-    const bytes = zipWith([
-      { name: '[Content_Types].xml', data: Buffer.from(`<Types>${CELL}<broken`) },
-      { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(`<worksheet>${HEADER}`) },
-    ]);
-    const response = await call({ name: `${FILE}.xlsx`, type: XLSX_MIME, bytes });
+  it('logs only the error name when reading the file throws, never its message', async () => {
+    const { req, made } = upload(csvFile(`Name\n${CELL}\n`, `${FILE}.csv`));
+    made[0]?.arrayBuffer.mockRejectedValueOnce(new Error(`${CELL} ${HEADER} ${FILE}`));
+    const response = await POST(req);
     expect(response.status).toBe(400);
-    await expectBadRequest(response.clone(), /Could not read this file/);
     await expectNothingLeaks(response);
-    const logged = loggedText();
-    // A failure is logged by label and error name only, never by `error.message`.
-    expect(logged).not.toMatch(/at .*\(.*\.(ts|js)/);
+    expect(loggedText()).not.toMatch(/at .*\(.*\.(ts|js)/);
   });
 
   it('logs nothing at all on a successful parse', async () => {

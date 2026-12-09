@@ -117,6 +117,8 @@ type Harness = {
   trackerLoads: number;
   /** Number of `parse-sheet` requests (spreadsheet tab). */
   parseSheetCalls: number;
+  /** Tracker list loads whose reply has been sent, by load number. */
+  listServed: Array<number>;
 };
 
 type CheckEntry = {
@@ -149,6 +151,10 @@ type HarnessOptions = {
   undoGate?: Gate;
   /** `parse-sheet` replies in order (spreadsheet tab); the last one repeats. */
   parseSheet?: Array<Stub>;
+  /** Holds the first `parse-sheet` reply until opened, so the reading state can be observed. */
+  parseSheetGate?: Gate;
+  /** Held tracker list loads, by load number (0 is the page load); the held reply is a snapshot. */
+  listGates?: Record<number, Gate>;
   /** Held duplicate checks, by check number (0 is the first); a missing entry answers at once. */
   checkGates?: Array<Gate | undefined>;
 };
@@ -243,6 +249,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     clientGets: [],
     trackerLoads: 0,
     parseSheetCalls: 0,
+    listServed: [],
   };
   const createdByBatch = new Map<string, Array<ExistingClient>>();
 
@@ -251,14 +258,15 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     (url) => url.pathname === '/api/uhp/clients',
     async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
+      const load = harness.trackerLoads;
       harness.trackerLoads += 1;
-      return route.fulfill({
-        json: {
-          data: harness.trackerClients.map(clientRow),
-          filterCounts: emptyCounts,
-          sources: ['24FC'],
-        },
+      // The reply is what the server knew when the request arrived, even if it is held.
+      const data = harness.trackerClients.map(clientRow);
+      await options.listGates?.[load]?.wait;
+      await route.fulfill({
+        json: { data, filterCounts: emptyCounts, sources: ['24FC'] },
       });
+      harness.listServed.push(load);
     }
   );
   await page.route(pathIs('/api/uhp/clients/metrics'), (route) =>
@@ -318,6 +326,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
   await page.route(pathIs('/api/uhp/clients/import/parse-sheet'), async (route) => {
     const reply = sheetReplies[Math.min(harness.parseSheetCalls, sheetReplies.length - 1)]?.();
     harness.parseSheetCalls += 1;
+    if (harness.parseSheetCalls === 1) await options.parseSheetGate?.wait;
     if (!reply) {
       await route.fulfill({ status: 400, json: { error: 'Spec has no stub for this file' } });
       return;
@@ -1766,8 +1775,6 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
   // ---- PR3: spreadsheet tab (plan.md 13.3, 13.4) --------------------------------------------
 
   const CSV = 'contacts.csv';
-  const XLSX = 'contacts.xlsx';
-  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const SHEET_ROWS = [
     { name: 'Sheet Ada', phone: '0400 100 200', email: 'sheet.ada@example.com' },
     { name: 'Sheet Bo', phone: '', email: '' },
@@ -1830,11 +1837,15 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       // Empty session: switching either way is allowed, and the copy follows the tab.
       await sourceTab(page, 'Spreadsheet').click();
       await expectTabOn(sourceTab(page, 'Spreadsheet'));
-      await expect(dialog).toContainText(/csv or xlsx/i);
+      await expect(dialog).toContainText(/csv/i);
+      await expect(dialog).not.toContainText(/xlsx/i);
       await expect(dialog).toContainText(/5 MB/);
       await expect(dialog).toContainText(/50 contacts/);
       await expect(dialog.locator('input[type="file"]')).toHaveAttribute('accept', /\.csv/);
-      await expect(dialog.locator('input[type="file"]')).toHaveAttribute('accept', /\.xlsx/);
+      await expect(dialog.locator('input[type="file"]')).not.toHaveAttribute(
+        'accept',
+        /xlsx|spreadsheetml/
+      );
       await expect(dialog.locator('input[type="file"]')).not.toHaveAttribute('multiple', /.*/);
       expect(await description.textContent()).not.toBe(screenshotsDescription);
       await capture('import-sheet-tab-idle');
@@ -1951,7 +1962,7 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       await page.goto('/uhp/clients');
       await expect(trackerRow(page, STRONG.name)).toHaveCount(1);
       const dialog = await openSpreadsheet(page);
-      await sheetUpload(page, XLSX, XLSX_MIME);
+      await sheetUpload(page);
       await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
       const clientGetsBefore = harness.clientGets.length;
 
@@ -2059,6 +2070,37 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
           await expect(status).toHaveAttribute('data-status', 'done');
         });
       }
+    });
+
+    test('the tabs lock while a CSV is being read, and a failed read unlocks them again', async ({
+      page,
+    }) => {
+      const reading = gate();
+      await stubTracker(page, {
+        extract: {},
+        parseSheetGate: reading,
+        parseSheet: [
+          () => ({
+            status: 429,
+            body: { error: 'Too many requests. Please try again in 7 minutes.' },
+          }),
+        ],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      const status = dialog.getByTestId('uhp-import-sheet-status');
+      await expect(status).toHaveAttribute('data-status', 'reading');
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+
+      reading.open();
+      await expect(status).toContainText('try again in 7 minutes');
+      await expect(status).toHaveAttribute('data-status', 'idle');
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
+      // There is no Retry for a CSV: the way forward is to choose another file.
+      await expect(dialog.getByRole('button', { name: /^retry/i })).toHaveCount(0);
     });
 
     test('a wrong file type or a file over 5 MB is refused in the browser, before any upload', async ({
@@ -2358,6 +2400,191 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
           sideBySide: false,
         });
       });
+    });
+  });
+
+  // ---- PR3 round-2 rules (plan 13.8): CSV only, refresh ordering, rejection vs retryable --------
+
+  test.describe('CSV only', () => {
+    test('an .xlsx file is refused in the browser with the wrong-type message, before any upload', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, { extract: {}, parseSheet: [sheetOk(SHEET_ROWS)] });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      const input = dialog.locator('input[type="file"]');
+      for (const file of [
+        {
+          name: 'contacts.xlsx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+        { name: 'legacy.xls', mimeType: 'application/vnd.ms-excel' },
+      ]) {
+        await input.setInputFiles({ ...file, buffer: Buffer.from('PK\x03\x04') });
+        const status = dialog.getByTestId('uhp-import-sheet-status');
+        await expect(status).toContainText(/not supported/i);
+        await expect(status).toHaveAttribute('data-status', 'idle');
+        expect(harness.parseSheetCalls).toBe(0);
+        // Rejected input never locks the tabs, and no row was created.
+        await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      }
+      await capture('import-sheet-xlsx-refused');
+    });
+  });
+
+  test.describe('refresh ordering after an uncertain commit', () => {
+    test.use({ allowedConsoleErrors: [RADIX_ID_HYDRATION, /Failed to load resource|ERR_ABORTED/] });
+    const SAVED = SHEET_ROWS[0] as (typeof SHEET_ROWS)[number];
+
+    /** An uncertain first commit, then a retry that confirms the client was saved earlier. */
+    async function uncertainThenRetry(page: Page, listGates: Record<number, Gate>) {
+      const savedId = randomUUID();
+      const harness: Harness = await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk([SAVED])],
+        listGates,
+        commitReplies: [
+          () => ({ status: 0, body: null }),
+          (body) => {
+            // The server had saved it: the list now holds the client.
+            harness.trackerClients.unshift({
+              id: savedId,
+              name: SAVED.name,
+              email: SAVED.email,
+              phone: SAVED.phone,
+            });
+            return {
+              status: 200,
+              body: {
+                data: {
+                  batchId: body.batchId,
+                  created: [],
+                  updated: [],
+                  unchanged: [],
+                  skipped: 0,
+                  alreadyImported: [{ clientKey: body.rows[0]?.clientKey, id: savedId }],
+                  conflicts: [],
+                  outreachLogged: true,
+                },
+              },
+            };
+          },
+        ],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+      return { harness, dialog };
+    }
+
+    test('an older list response that arrives last does not overwrite the newer one', async ({
+      page,
+      capture,
+    }) => {
+      const older = gate();
+      // Load 0 is the page; load 1 is the refresh after the uncertain commit (held).
+      const { harness, dialog } = await uncertainThenRetry(page, { 1: older });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+
+      // The retry confirms the save, and its refresh (load 2) answers at once, with the client.
+      await confirm.click();
+      await expect.poll(() => harness.commits.length).toBe(2);
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+      await expect.poll(() => harness.listServed).toContain(2);
+
+      // Now the older, stale response arrives last. It must not remove the client.
+      older.open();
+      await expect.poll(() => harness.listServed).toContain(1);
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      );
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+      await expect(trackerRow(page, STRONG.name)).toHaveCount(1);
+      await capture('import-refresh-order');
+    });
+
+    test('completion is shown only after the latest refresh has succeeded', async ({ page }) => {
+      const latest = gate();
+      // Load 1: after the uncertain commit (answers at once). Load 2: after the retry (held).
+      const { harness, dialog } = await uncertainThenRetry(page, { 2: latest });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(3);
+
+      // The retry's refresh is still in flight: the panel says so, and does not claim it is done.
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText('The tracker list is refreshing');
+      await expect(panel).not.toContainText('has been refreshed');
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(0);
+
+      latest.open();
+      await expect.poll(() => harness.listServed).toContain(2);
+      await expect(panel).not.toContainText('The tracker list is refreshing');
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+    });
+  });
+
+  test.describe('a refused file is a rejection; a failed read is retryable', () => {
+    test.use({
+      allowedResponses: [/^(400|429|502) POST \/api\/uhp\/clients\/extract-contact$/],
+    });
+
+    test('a zero-byte PNG answered with a 400 leaves both tabs unlocked', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: {
+          'empty.png': () => ({ status: 400, body: { error: 'No image provided' } }),
+        },
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await dialog
+        .locator('input[type="file"]')
+        .setInputFiles({ name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) });
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+      // Whether the browser or the server refused it, it was never accepted input.
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
+      expect(harness.commits).toEqual([]);
+      await capture('import-empty-png-refused');
+    });
+
+    test('a 429 on a screenshot keeps the file, its Retry and the lock', async ({
+      page,
+      capture,
+    }) => {
+      await stubTracker(page, {
+        extract: {
+          [SHOTS.rateLimited]: () => ({
+            status: 429,
+            body: { error: 'Too many requests. Please try again in 7 minutes.' },
+          }),
+        },
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.rateLimited]);
+      const status = dialog
+        .getByTestId('uhp-import-file-status')
+        .filter({ hasText: SHOTS.rateLimited });
+      await expect(status).toContainText('try again in 7 minutes');
+      await expect(status.getByRole('button', { name: /retry/i })).toBeVisible();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+      await capture('import-429-keeps-lock');
     });
   });
 });
