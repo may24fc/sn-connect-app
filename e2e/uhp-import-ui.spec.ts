@@ -454,6 +454,68 @@ async function fieldLayout(row: Locator) {
 
 const trackerRow = (page: Page, name: string) => page.locator('tbody tr').filter({ hasText: name });
 
+const RACED = { name: 'Mock Raced Contact', phone: null, email: 'raced@example.com' };
+const partlySavedExtract = {
+  [SHOTS.isNew]: okContact(NEW_CONTACT),
+  [SHOTS.nameOnly]: okContact({ name: NAME_ONLY.name, phone: FILL_PHONE, email: 'new@x.com' }),
+  [SHOTS.conflict]: okContact(RACED),
+};
+
+/** 207: one client created (outreach not logged), one filled with a kept phone, one conflict. */
+function partlySavedReply(body: CommitBody): { status: number; body: unknown } {
+  const keyOf = (name: string) => body.rows.find((row) => row.name === name)?.clientKey;
+  return {
+    status: 207,
+    body: {
+      data: {
+        batchId: body.batchId,
+        created: [{ clientKey: keyOf(NEW_CONTACT.name), id: randomUUID() }],
+        updated: [
+          {
+            clientKey: keyOf(NAME_ONLY.name),
+            id: NAME_ONLY.id,
+            filledFields: ['email'],
+            keptExisting: ['phone'],
+          },
+        ],
+        unchanged: [],
+        skipped: 0,
+        alreadyImported: [],
+        conflicts: [
+          { clientKey: keyOf(RACED.name), reason: 'existing_match', matches: [{ ...STRONG }] },
+        ],
+        // The created client's Initial outreach activity could not be written.
+        outreachLogged: false,
+      },
+    },
+  };
+}
+
+/** 207 with nothing written: the only row conflicts. */
+function conflictOnlyReply(body: CommitBody): { status: number; body: unknown } {
+  return {
+    status: 207,
+    body: {
+      data: {
+        batchId: body.batchId,
+        created: [],
+        updated: [],
+        unchanged: [],
+        skipped: 0,
+        alreadyImported: [],
+        conflicts: [
+          {
+            clientKey: body.rows[0]?.clientKey,
+            reason: 'existing_match',
+            matches: [{ ...STRONG }],
+          },
+        ],
+        outreachLogged: true,
+      },
+    },
+  };
+}
+
 const threeShots = {
   [SHOTS.isNew]: okContact(NEW_CONTACT),
   [SHOTS.strong]: okContact({ name: STRONG.name, phone: null, email: STRONG.email }),
@@ -519,6 +581,8 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     await expectCount(panel, 'Conflicts', 0);
     await expect(panel).toHaveAttribute('data-outcome', 'saved');
     await expect(panel.getByRole('heading')).toHaveText('Import saved');
+    // A new result moves focus to its heading, so the outcome is announced.
+    await expect(panel.getByRole('heading')).toBeFocused();
 
     // The commit carried every row with its action, one batch id and the screenshot source.
     expect(harness.commits).toHaveLength(1);
@@ -554,6 +618,11 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     await expect(trackerRow(page, NEW_CONTACT.name)).toHaveCount(0);
     await expect(trackerRow(page, NAME_ONLY.name)).toHaveCount(1);
     await capture('import-undone-desktop');
+
+    // Closing the dialog still hands focus back to the page's Import contacts button.
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId('uhp-import-open')).toBeFocused();
   });
 
   test('a commit conflict keeps the row with its reason, and re-confirms with the same batch', async ({
@@ -1147,7 +1216,9 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
         'The client you chose to update is no longer available, so choose again.'
       );
       await expect(confirm).toBeDisabled();
-      await expect(confirm).toHaveText('Import 1 contact');
+      // The held row is neither saved nor skipped, and the footer says so.
+      await expect(dialog.getByTestId('uhp-import-held')).toHaveText(/1 contact needs a decision/);
+      await expect(confirm).toHaveText('Import contacts');
       await expect(row.getByRole('button', { name: /^Open existing client/ })).toHaveCount(
         scenario.after.length
       );
@@ -1291,51 +1362,10 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     page,
     capture,
   }) => {
-    const raced = { name: 'Mock Raced Contact', phone: null, email: 'raced@example.com' };
+    const raced = RACED;
     const harness = await stubTracker(page, {
-      extract: {
-        [SHOTS.isNew]: okContact(NEW_CONTACT),
-        [SHOTS.nameOnly]: okContact({
-          name: NAME_ONLY.name,
-          phone: FILL_PHONE,
-          email: 'new@x.com',
-        }),
-        [SHOTS.conflict]: okContact(raced),
-      },
-      commitReplies: [
-        (body) => {
-          const keyOf = (name: string) => body.rows.find((row) => row.name === name)?.clientKey;
-          return {
-            status: 207,
-            body: {
-              data: {
-                batchId: body.batchId,
-                created: [{ clientKey: keyOf(NEW_CONTACT.name), id: randomUUID() }],
-                updated: [
-                  {
-                    clientKey: keyOf(NAME_ONLY.name),
-                    id: NAME_ONLY.id,
-                    filledFields: ['email'],
-                    keptExisting: ['phone'],
-                  },
-                ],
-                unchanged: [],
-                skipped: 0,
-                alreadyImported: [],
-                conflicts: [
-                  {
-                    clientKey: keyOf(raced.name),
-                    reason: 'existing_match',
-                    matches: [{ ...STRONG }],
-                  },
-                ],
-                // The created client's Initial outreach activity could not be written.
-                outreachLogged: false,
-              },
-            },
-          };
-        },
-      ],
+      extract: partlySavedExtract,
+      commitReplies: [partlySavedReply],
     });
     await page.goto('/uhp/clients');
     const dialog = await openDialog(page);
@@ -1491,6 +1521,198 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       await expect(dialog).toBeVisible();
       await expect(rowFor(page, STRONG.name)).toBeVisible();
       await expect(opener).toBeFocused();
+    });
+  }
+
+  test.describe('result panel position (390x844)', () => {
+    test.use({ viewport: { width: 390, height: 844 } });
+
+    /** Panel and heading are on screen, and the heading has the focus. */
+    async function expectResultInView(page: Page) {
+      const panel = page.getByTestId('uhp-import-result');
+      const heading = panel.getByRole('heading');
+      await expect(panel).toBeVisible();
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeFocused();
+      return { panel, heading };
+    }
+
+    test('a partly saved Confirm brings the result into view and focuses its heading', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: partlySavedExtract,
+        commitReplies: [partlySavedReply],
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.isNew, SHOTS.nameOnly, SHOTS.conflict]);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(3);
+      await chooseAction(page, rowFor(page, NAME_ONLY.name), /update existing/i);
+      // Confirm sits at the bottom of the card list, so the result starts out of view.
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await expect.poll(() => harness.commits.length).toBe(1);
+
+      const { panel, heading } = await expectResultInView(page);
+      await expect(panel).toHaveAttribute('data-outcome', 'partial');
+      await expect(heading).toHaveText('Import partly saved');
+      // The conflicted row is still there, below the result.
+      await expect(rowFor(page, RACED.name)).toContainText(/not saved/i);
+      await capture('import-partly-saved-mobile-in-view');
+
+      // Closing still returns focus to the opener: Escape, the discard prompt, then Discard.
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog')
+        .filter({ hasText: /discard unconfirmed/i })
+        .getByRole('button', { name: 'Discard', exact: true })
+        .click();
+      await expect(page.getByTestId('uhp-import-dialog')).toHaveCount(0);
+      await expect(page.getByTestId('uhp-import-open')).toBeFocused();
+    });
+
+    test('a conflicts-only Confirm brings the result into view and focuses its heading', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: { [SHOTS.conflict]: okContact(RACED) },
+        commitReplies: [
+          conflictOnlyReply,
+          // The retry only skips the conflicted row.
+          (body) => ({
+            status: 200,
+            body: {
+              data: {
+                batchId: body.batchId,
+                created: [],
+                updated: [],
+                unchanged: [],
+                skipped: 1,
+                alreadyImported: [],
+                conflicts: [],
+                outreachLogged: true,
+              },
+            },
+          }),
+        ],
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.conflict]);
+      await expect(rowFor(page, RACED.name)).toBeVisible();
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await expect.poll(() => harness.commits.length).toBe(1);
+
+      const { panel, heading } = await expectResultInView(page);
+      await expect(panel).toHaveAttribute('data-outcome', 'attention');
+      await expect(heading).toHaveText('Nothing saved yet');
+      await capture('import-conflicts-only-mobile-in-view');
+
+      // A second result (the conflict is skipped) is announced again.
+      await chooseAction(page, rowFor(page, RACED.name), /^skip/i);
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await expect.poll(() => harness.commits.length).toBe(2);
+      await expect(panel).toHaveAttribute('data-outcome', 'none');
+      await expectResultInView(page);
+
+      // No rows left: Escape closes straight away and focus returns to the opener.
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('uhp-import-dialog')).toHaveCount(0);
+      await expect(page.getByTestId('uhp-import-open')).toBeFocused();
+    });
+  });
+
+  for (const viewport of [
+    { name: 'desktop', width: 1440, height: 900 },
+    { name: 'mobile', width: 390, height: 844 },
+  ]) {
+    test(`a held row explains itself in its card and in the footer (${viewport.name})`, async ({
+      page,
+      capture,
+    }) => {
+      await stubTracker(page, {
+        extract: {
+          [SHOTS.isNew]: okContact(NEW_CONTACT),
+          [SHOTS.nameOnly]: okContact({ name: NAME_ONLY.name, phone: FILL_PHONE, email: null }),
+        },
+        check: (rows) => nameMatches([NAME_ONLY])(rows),
+      });
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      const footerCounts = dialog.locator('p', { hasText: /to save/ });
+      await upload(page, [SHOTS.isNew, SHOTS.nameOnly]);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+      const fresh = rowFor(page, NEW_CONTACT.name);
+      const nameOnly = rowFor(page, NAME_ONLY.name);
+      await expect(nameOnly).toHaveAttribute('data-check-state', 'checked');
+      await chooseAction(page, nameOnly, /add as new/i);
+
+      // Nothing is held yet: both rows count, and there is no held notice.
+      await expect(footerCounts).toHaveText('2 to save, 0 to skip');
+      await expect(dialog.getByTestId('uhp-import-held')).toHaveCount(0);
+      await expect(nameOnly.getByTestId('uhp-import-row-decision')).toHaveCount(0);
+      await expect(nameOnly.getByTestId('uhp-import-row-action')).not.toHaveAttribute(
+        'aria-describedby',
+        /.+/
+      );
+
+      // Edit the name: the row is held for a decision.
+      await nameOnly.getByRole('textbox').first().fill(`${NAME_ONLY.name} Jr`);
+      const held = dialog
+        .getByTestId('uhp-import-row')
+        .filter({ has: page.getByTestId('uhp-import-row-decision') });
+      await expect(held).toHaveCount(1);
+      await expect(held).toHaveAttribute('data-decision-needed', 'true');
+
+      // Footer: the held row is in neither count, it is named, and Confirm is blocked.
+      await expect(footerCounts).toHaveText('1 to save, 0 to skip · 1 contact needs a decision');
+      await expect(dialog.getByTestId('uhp-import-held')).toHaveText(/1 contact needs a decision/);
+      await expect(confirm).toBeDisabled();
+      await expect(confirm).toHaveText('Import 1 contact');
+      await expect(fresh).toHaveAttribute('data-choice', 'create');
+
+      // Placement: the reason is inside the row card, under the action, and is not repeated
+      // as a second note at the bottom of the card.
+      const decision = held.getByTestId('uhp-import-row-decision');
+      await expect(decision).toBeVisible();
+      await expect(decision).toContainText(EDITED);
+      await expect(held.getByText(EDITED)).toHaveCount(1);
+      // The held filter stops matching once the row is decided, so keep a stable handle.
+      const label = await held.getAttribute('aria-label');
+      const card = dialog
+        .getByTestId('uhp-import-row')
+        .and(page.locator(`[aria-label="${label}"]`));
+      const action = card.getByTestId('uhp-import-row-action');
+      const [cardBox, actionBox, decisionBox] = await Promise.all([
+        card.boundingBox(),
+        action.boundingBox(),
+        decision.boundingBox(),
+      ]);
+      if (!(cardBox && actionBox && decisionBox)) throw new Error('Row geometry unavailable');
+      expect(decisionBox.y).toBeGreaterThanOrEqual(actionBox.y + actionBox.height - 1);
+      expect(decisionBox.y + decisionBox.height).toBeLessThanOrEqual(
+        cardBox.y + cardBox.height + 1
+      );
+      expect(decisionBox.x).toBeGreaterThanOrEqual(cardBox.x - 1);
+      expect(decisionBox.x + decisionBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+      // The action control is described by that reason, for screen readers.
+      const reasonId = await decision.locator('p').getAttribute('id');
+      expect(reasonId).toMatch(/\S/);
+      await expect(action).toHaveAttribute('aria-describedby', reasonId ?? '');
+      await capture(`import-held-row-${viewport.name}`);
+
+      // Deciding clears the reason, the description and the footer notice.
+      await chooseAction(page, held, /^skip/i);
+      await expect(dialog.getByTestId('uhp-import-held')).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-row-decision')).toHaveCount(0);
+      await expect(action).not.toHaveAttribute('aria-describedby', /.+/);
+      await expect(footerCounts).toHaveText('1 to save, 1 to skip');
     });
   }
 });
