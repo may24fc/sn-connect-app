@@ -31,7 +31,7 @@ import { STAGED_FIELD_PREFIX } from '../../apps/web/src/lib/storage/upload-stagi
 import { resolveStagedFormData } from '../../apps/web/src/lib/storage/upload-staging.server';
 
 const SECRET = `synthetic-secret-${randomUUID()}`;
-const createdUsers: string[] = [];
+const createdUsers: Array<string> = [];
 let userA = '';
 let userB = '';
 let victimKey = ''; // <A>/<uuid>-secret.txt
@@ -68,7 +68,7 @@ interface Outcome {
   victimAfter: 'present' | 'DELETED';
 }
 
-const outcomes: Outcome[] = [];
+const outcomes: Array<Outcome> = [];
 
 async function attack(path: string): Promise<Outcome> {
   const formData = new FormData();
@@ -99,7 +99,7 @@ async function attack(path: string): Promise<Outcome> {
   return outcome;
 }
 
-function attackPaths(): string[] {
+function attackPaths(): Array<string> {
   const a = userA;
   const b = userB;
   const k = victimName;
@@ -144,7 +144,7 @@ describe('staged upload traversal (local stack)', () => {
   });
 
   it("never reads or deletes user A's staged object for any crafted reference", async () => {
-    const failures: Outcome[] = [];
+    const failures: Array<Outcome> = [];
     for (const path of attackPaths()) {
       const outcome = await attack(path);
       if (outcome.leaked || outcome.victimAfter !== 'present') failures.push(outcome);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getUser = vi.fn();
@@ -11,13 +12,20 @@ vi.mock('@/lib/supabase/server', () => ({
   })),
 }));
 
-import { STAGED_FIELD_PREFIX } from '@/lib/storage/upload-staging';
+import {
+  STAGED_FIELD_PREFIX,
+  STAGED_FILE_NAME_MAX_LENGTH,
+  buildStagedKey,
+  isIssuedStagedKey,
+} from '@/lib/storage/upload-staging';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 
-const UID = '3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b';
-const OTHER_UID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
-const FILE_ID = '0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
-const FILE_ID_2 = '7e6d5c4b-3a29-4180-9f7e-6d5c4b3a2918';
+const UID = randomUUID();
+const OTHER_UID = randomUUID();
+const FILE_ID = randomUUID();
+const FILE_ID_2 = randomUUID();
+// Well-formed lowercase UUID, but version 1 / variant c: the issuer only ever produces v4.
+const NON_V4_ID = 'a1b2c3d4-e5f6-1a7b-c8d9-0e1f2a3b4c5d';
 
 function stagedRef(path: string, name = 'receipt.pdf', type = 'application/pdf'): string {
   return JSON.stringify({ path, name, type });
@@ -57,17 +65,42 @@ describe('resolveStagedFormData', () => {
       ['receipt.pdf', 'application/pdf'],
       ['shot.png', 'image/png'],
     ]);
-    expect(remove).toHaveBeenCalledWith([`${UID}/${FILE_ID}-receipt.pdf`, `${UID}/${FILE_ID_2}-shot.png`]);
+    expect(remove).toHaveBeenCalledWith([
+      `${UID}/${FILE_ID}-receipt.pdf`,
+      `${UID}/${FILE_ID_2}-shot.png`,
+    ]);
   });
 
-  it('resolves unscoped and uhp-scoped keys issued by the staging route', async () => {
-    for (const path of [`${UID}/${FILE_ID}-name.pdf`, `${UID}/uhp/${FILE_ID}-name.pdf`]) {
+  describe('resolves keys produced by buildStagedKey', () => {
+    const cases: Array<[string, 'uhp' | undefined, string]> = [
+      ['unscoped', undefined, 'name.pdf'],
+      ['uhp scoped', 'uhp', 'name.pdf'],
+      ['dot-collapsing in the middle', undefined, 'a..b.pdf'],
+      ['dot-collapsing leading dots', 'uhp', '...hidden'],
+      ['disallowed characters', undefined, 'my receipt (1) é.pdf'],
+      ['name over 120 chars after sanitising', undefined, `${'x'.repeat(200)}.pdf`],
+      ['scoped name over 120 chars', 'uhp', `${'y y'.repeat(60)}.pdf`],
+    ];
+
+    it.each(cases)('%s', async (_label, scope, fileName) => {
+      const key = buildStagedKey(UID, scope, randomUUID(), fileName);
+      expect(isIssuedStagedKey(key, UID)).toBe(true);
+
       const formData = new FormData();
-      formData.append(`${STAGED_FIELD_PREFIX}file`, stagedRef(path));
+      formData.append(`${STAGED_FIELD_PREFIX}file`, stagedRef(key));
       const resolved = await resolveStagedFormData(formData);
-      expect((resolved.get('file') as File).name).toBe('receipt.pdf');
-      expect(remove).toHaveBeenLastCalledWith([path]);
-    }
+
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(download).toHaveBeenCalledWith(key);
+      expect(remove).toHaveBeenCalledWith([key]);
+      expect(resolved.get('file')).toBeInstanceOf(File);
+    });
+
+    it('keeps the sanitised name within the limit when truncating', () => {
+      const key = buildStagedKey(UID, undefined, randomUUID(), `${'x'.repeat(200)}.pdf`);
+      const name = key.slice(`${UID}/`.length + 37);
+      expect(name).toHaveLength(STAGED_FILE_NAME_MAX_LENGTH);
+    });
   });
 
   describe('rejects keys the staging route never issues', () => {
@@ -76,6 +109,7 @@ describe('resolveStagedFormData', () => {
       ["another user's uid", `${OTHER_UID}/${FILE_ID}-secret.pdf`],
       ['uid with changed case', `${UID.toUpperCase()}/${FILE_ID}-name.pdf`],
       ['non-UUID file id', `${UID}/not-a-uuid-name.pdf`],
+      ['non-v4 uuid (version 1, variant c)', `${UID}/${NON_V4_ID}-name.pdf`],
       ['uppercase file id', `${UID}/${FILE_ID.toUpperCase()}-name.pdf`],
       ['mangled file id', `${UID}/${FILE_ID.slice(0, -1)}-name.pdf`],
       ['percent sign', `${UID}/${FILE_ID}-na%2Eme.pdf`],
@@ -110,12 +144,22 @@ describe('resolveStagedFormData', () => {
     });
   });
 
-  it('accepts a 120 character name (the sanitizer maximum)', async () => {
-    const path = `${UID}/${FILE_ID}-${'a'.repeat(116)}.pdf`;
+  it('rejects a batch with an invalid reference after a valid one, before any download or delete', async () => {
     const formData = new FormData();
-    formData.append(`${STAGED_FIELD_PREFIX}file`, stagedRef(path));
-    await resolveStagedFormData(formData);
-    expect(download).toHaveBeenCalledWith(path);
+    formData.append(
+      `${STAGED_FIELD_PREFIX}files`,
+      stagedRef(buildStagedKey(UID, undefined, randomUUID(), 'ok.pdf'))
+    );
+    formData.append(
+      `${STAGED_FIELD_PREFIX}files`,
+      stagedRef(`${UID}/%2e%2e/${OTHER_UID}/${FILE_ID}-x.pdf`)
+    );
+
+    await expect(resolveStagedFormData(formData)).rejects.toThrow(
+      'Invalid staged upload reference'
+    );
+    expect(download).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it('drops staged references when there is no session so the route returns 401', async () => {

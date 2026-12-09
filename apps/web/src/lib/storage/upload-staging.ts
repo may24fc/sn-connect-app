@@ -54,9 +54,9 @@ export function buildStagedKey(
   return `${folder}/${uuid}-${sanitizeStagedFileName(fileName)}`;
 }
 
-/** The part of a staged key after `<user id>/`: optional scope, lowercase canonical UUID, `-`, sanitized name. */
+/** The part of a staged key after `<user id>/`: optional scope, lowercase v4 UUID (what `crypto.randomUUID` issues), `-`, sanitized name. */
 const STAGED_KEY_TAIL_PATTERN = new RegExp(
-  `^(?:(?:${UPLOAD_STAGING_SCOPES.join('|')})/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[A-Za-z0-9._-]{1,${STAGED_FILE_NAME_MAX_LENGTH}}$`
+  `^(?:(?:${UPLOAD_STAGING_SCOPES.join('|')})/)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[A-Za-z0-9._-]{1,${STAGED_FILE_NAME_MAX_LENGTH}}$`
 );
 
 /**
