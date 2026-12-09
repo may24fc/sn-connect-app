@@ -47,6 +47,13 @@ const NEW_CONTACT = {
   email: 'mock.new@example.com',
 };
 const FILL_PHONE = '0411 333 444';
+/** A second client that shares NAME_ONLY's name, so a row can have two matches. */
+const TWIN = {
+  id: randomUUID(),
+  name: 'Mock Name Only',
+  email: 'twin@example.com',
+  phone: null as string | null,
+};
 
 const SHOTS = {
   isNew: 'shot-new.png',
@@ -56,6 +63,9 @@ const SHOTS = {
   flaky: 'shot-flaky.png',
   discard: 'shot-discard.png',
   conflict: 'shot-conflict.png',
+  second: 'shot-second.png',
+  third: 'shot-third.png',
+  nameOnlyAgain: 'shot-nameonly-again.png',
 };
 
 type Contact = { name: string | null; phone: string | null; email: string | null };
@@ -99,12 +109,42 @@ type Harness = {
   undoUrls: Array<string>;
   attachmentUploads: Array<string>;
   trackerClients: Array<ExistingClient>;
+  /** Client ids whose `GET /api/uhp/clients/<id>` answers 404, like an archived client. */
+  archivedIds: Set<string>;
+  /** Every `GET /api/uhp/clients/<id>` (the live probe and the detail dialog). */
+  clientGets: Array<string>;
+  /** Times the tracker list was loaded (page load, plus every refresh after an import). */
+  trackerLoads: number;
 };
+
+type CheckEntry = {
+  clientKey: string;
+  strength: 'strong' | 'name' | null;
+  matches: Array<ExistingClient>;
+  batchDuplicateOf: string | null;
+};
+type CheckRow = { clientKey: string; name: string };
+
+/** A request that waits until the test opens the gate, so a mutation can be held in flight. */
+type Gate = { wait: Promise<void>; open: () => void };
+function gate(): Gate {
+  let open = () => {};
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
 
 type HarnessOptions = {
   extract: Record<string, Stub>;
   /** Commit replies in order; the last one repeats. Defaults to a faithful happy-path reply. */
   commitReplies?: Array<(body: CommitBody) => { status: number; body: unknown }>;
+  /** Overrides the duplicate check; `call` counts from 0. Return undefined for the default. */
+  check?: (rows: Array<CheckRow>, call: number) => Array<CheckEntry> | undefined;
+  /** Held commit POSTs, by commit number (0 is the first); a missing entry answers at once. */
+  commitGates?: Array<Gate | undefined>;
+  /** Holds the undo DELETE until opened. */
+  undoGate?: Gate;
 };
 
 const clientRow = (client: ExistingClient) => ({
@@ -162,7 +202,7 @@ function applyCommit(
       if (target) target.phone = row.phone ?? null;
     }
   }
-  createdByBatch.set(body.batchId, newClients);
+  createdByBatch.set(body.batchId, [...(createdByBatch.get(body.batchId) ?? []), ...newClients]);
   harness.trackerClients.unshift(...newClients);
   return {
     status: created.length ? 201 : 200,
@@ -193,6 +233,9 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     undoUrls: [],
     attachmentUploads: [],
     trackerClients: [{ ...STRONG }, { ...NAME_ONLY }],
+    archivedIds: new Set(),
+    clientGets: [],
+    trackerLoads: 0,
   };
   const createdByBatch = new Map<string, Array<ExistingClient>>();
 
@@ -201,6 +244,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     (url) => url.pathname === '/api/uhp/clients',
     async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
+      harness.trackerLoads += 1;
       return route.fulfill({
         json: {
           data: harness.trackerClients.map(clientRow),
@@ -264,22 +308,24 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
 
   // PR1 check shape: `{ data: [{ clientKey, strength, matches, batchDuplicateOf }] }`.
   await page.route(pathIs('/api/uhp/clients/import/check'), async (route) => {
-    const { rows } = route.request().postDataJSON() as {
-      rows: Array<{ clientKey: string; name: string }>;
-    };
+    const { rows } = route.request().postDataJSON() as { rows: Array<CheckRow> };
+    const call = harness.checkBodies.length;
     harness.checkBodies.push(rows);
+    const custom = options.check?.(rows, call);
     const seen = new Map<string, string>();
-    const data = rows.map((row) => {
-      const known = [STRONG, NAME_ONLY].find((client) => client.name === row.name);
-      const batchDuplicateOf = seen.get(row.name) ?? null;
-      seen.set(row.name, seen.get(row.name) ?? row.clientKey);
-      return {
-        clientKey: row.clientKey,
-        strength: known ? (known === STRONG ? 'strong' : 'name') : null,
-        matches: known ? [{ ...known }] : [],
-        batchDuplicateOf,
-      };
-    });
+    const data =
+      custom ??
+      rows.map((row) => {
+        const known = [STRONG, NAME_ONLY].find((client) => client.name === row.name);
+        const batchDuplicateOf = seen.get(row.name) ?? null;
+        seen.set(row.name, seen.get(row.name) ?? row.clientKey);
+        return {
+          clientKey: row.clientKey,
+          strength: known ? (known === STRONG ? 'strong' : 'name') : null,
+          matches: known ? [{ ...known }] : [],
+          batchDuplicateOf,
+        };
+      });
     await route.fulfill({ json: { data } });
   });
 
@@ -287,8 +333,10 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
   const replies = options.commitReplies ?? [];
   await page.route(pathIs('/api/uhp/clients/import'), async (route) => {
     const body = route.request().postDataJSON() as CommitBody;
-    const custom = replies[Math.min(harness.commits.length, replies.length - 1)];
+    const index = harness.commits.length;
+    const custom = replies[Math.min(index, replies.length - 1)];
     harness.commits.push(body);
+    await options.commitGates?.[index]?.wait;
     const reply = custom ? custom(body) : applyCommit(harness, createdByBatch, body);
     await route.fulfill({ status: reply.status, json: reply.body });
   });
@@ -312,11 +360,47 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     });
   });
 
+  // `GET /api/uhp/clients/<id>`: the already-imported liveness probe and the client detail
+  // dialog share it. An archived client answers 404 (the probe's "not live" signal).
+  await page.route(
+    (url) => /^\/api\/uhp\/clients\/[0-9a-f-]{36}$/.test(url.pathname),
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const id = new URL(route.request().url()).pathname.split('/').pop() ?? '';
+      harness.clientGets.push(id);
+      if (harness.archivedIds.has(id)) {
+        return route.fulfill({ status: 404, json: { error: 'Client not found' } });
+      }
+      const known = harness.trackerClients.find((client) => client.id === id);
+      return route.fulfill({
+        json: {
+          data: {
+            client: {
+              id,
+              name: known?.name ?? 'Mock Saved Client',
+              status: 'Prospect',
+              client_type: 'Client',
+              interest_state: 'unknown',
+              source_name: '24FC',
+              source_url: null,
+              email: known?.email ?? null,
+              phone: known?.phone ?? null,
+            },
+            activities: [],
+            notes: [],
+            attachments: [],
+          },
+        },
+      });
+    }
+  );
+
   // PR1 undo shape (plan.md 11.7): `{ data: { deleted, kept } }`.
   await page.route(/\/api\/uhp\/clients\/import\/[0-9a-f-]{36}$/, async (route) => {
     if (route.request().method() !== 'DELETE') return route.fallback();
     const batchId = new URL(route.request().url()).pathname.split('/').pop() ?? '';
     harness.undoUrls.push(batchId);
+    await options.undoGate?.wait;
     const removed = createdByBatch.get(batchId) ?? [];
     const removedIds = new Set(removed.map((client) => client.id));
     harness.trackerClients = harness.trackerClients.filter((client) => !removedIds.has(client.id));
@@ -766,4 +850,647 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     expect(overflow.dialog).toBeLessThanOrEqual(1);
     await capture('import-review-mobile');
   });
+
+  /** The extraction a name-only screenshot yields, plus a check that matches by name prefix. */
+  const nameMatches = (matches: Array<ExistingClient>) => (rows: Array<CheckRow>) =>
+    rows.map((row) => {
+      const hit = matches.length > 0 && row.name.startsWith(NAME_ONLY.name);
+      return {
+        clientKey: row.clientKey,
+        strength: hit ? ('name' as const) : null,
+        matches: hit ? matches : [],
+        batchDuplicateOf: null,
+      };
+    });
+
+  const firstRow = (page: Page) =>
+    page.getByTestId('uhp-import-dialog').getByTestId('uhp-import-row').first();
+  const chooseAction = async (page: Page, row: Locator, option: RegExp) => {
+    await row.getByTestId('uhp-import-row-action').click();
+    await page.getByRole('option', { name: option }).click();
+  };
+
+  test('a second commit holds Undo, and an Undo holds Confirm (one mutation at a time)', async ({
+    page,
+    capture,
+  }) => {
+    const secondCommit = gate();
+    const undoGate = gate();
+    const harness = await stubTracker(page, {
+      extract: {
+        [SHOTS.isNew]: okContact(NEW_CONTACT),
+        [SHOTS.second]: okContact({ name: 'Mock Second New', phone: null, email: null }),
+        [SHOTS.third]: okContact({ name: 'Mock Third New', phone: null, email: null }),
+      },
+      commitGates: [undefined, secondCommit],
+      undoGate,
+    });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    const confirm = dialog.getByTestId('uhp-import-confirm');
+    const undo = page.getByTestId('uhp-import-undo');
+
+    await upload(page, [SHOTS.isNew]);
+    await expect(rowFor(page, NEW_CONTACT.name)).toBeVisible();
+    await confirm.click();
+    await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+    await expect(undo).toBeEnabled();
+
+    // A second commit in the same batch, held in flight: Undo must not start meanwhile.
+    await upload(page, [SHOTS.second]);
+    await expect(rowFor(page, 'Mock Second New')).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect.poll(() => harness.commits.length).toBe(2);
+    await expect(undo).toBeDisabled();
+    await expect(confirm).toBeDisabled();
+    await expect(dialog.getByTestId('uhp-import-recheck')).toBeDisabled();
+    await capture('import-lock-commit-pending');
+    expect(harness.undoUrls).toEqual([]);
+    secondCommit.open();
+    await expect(undo).toBeEnabled();
+    expect(harness.commits[1]?.batchId).toBe(harness.commits[0]?.batchId);
+
+    // Undo in flight (held): a new row's Confirm is blocked until it finishes.
+    await upload(page, [SHOTS.third]);
+    await expect(rowFor(page, 'Mock Third New')).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    await undo.click();
+    await expect.poll(() => harness.undoUrls.length).toBe(1);
+    await expect(confirm).toBeDisabled();
+    await expect(undo).toBeDisabled();
+    await expect(dialog.getByTestId('uhp-import-recheck')).toBeDisabled();
+    expect(harness.commits).toHaveLength(2);
+    await capture('import-lock-undo-pending');
+    undoGate.open();
+    // Both commits of the batch are undone together, and Confirm is usable again.
+    await expect(page.getByText('Removed 2 clients.', { exact: true })).toBeVisible();
+    await expect(confirm).toBeEnabled();
+    expect(harness.undoUrls).toEqual([harness.commits[0]?.batchId]);
+  });
+
+  const EDITED = 'You edited this contact, so choose the action again.';
+
+  test('editing a row after an explicit Update or Add as new holds it for a new decision', async ({
+    page,
+    capture,
+  }) => {
+    const harness = await stubTracker(page, {
+      extract: {
+        [SHOTS.nameOnly]: okContact({ name: NAME_ONLY.name, phone: FILL_PHONE, email: null }),
+        [SHOTS.nameOnlyAgain]: okContact({ name: NAME_ONLY.name, phone: null, email: null }),
+      },
+      check: nameMatches([NAME_ONLY]),
+    });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    const confirm = dialog.getByTestId('uhp-import-confirm');
+    const recheck = dialog.getByTestId('uhp-import-recheck');
+
+    await upload(page, [SHOTS.nameOnly]);
+    const row = firstRow(page);
+    const action = row.getByTestId('uhp-import-row-action');
+    await expect(row).toHaveAttribute('data-check-state', 'checked');
+    await chooseAction(page, row, /add as new/i);
+    await expect(row).toHaveAttribute('data-choice', 'add_as_new');
+    await expect(confirm).toHaveText('Import 1 contact');
+    await expect(confirm).toBeEnabled();
+
+    // Editing the name keeps the choice but puts it on hold: nothing is sent until the user
+    // decides again, so a stale "Add as new" can never carry confirmNameMatch.
+    await row.getByRole('textbox').first().fill(`${NAME_ONLY.name} Jr`);
+    await expect(row).toHaveAttribute('data-choice', 'add_as_new');
+    await expect(row).toHaveAttribute('data-decision-needed', 'true');
+    await expect(row).toContainText(EDITED);
+    await expect(action).toContainText('Choose an action');
+    await expect(confirm).toBeDisabled();
+    await capture('import-edited-needs-decision');
+
+    // A re-check does not decide for the user either.
+    await recheck.click();
+    await expect.poll(() => harness.checkBodies.length).toBeGreaterThanOrEqual(2);
+    await expect(row).toHaveAttribute('data-check-state', 'checked');
+    await expect(row).toHaveAttribute('data-decision-needed', 'true');
+    await expect(confirm).toBeDisabled();
+    expect(harness.commits).toEqual([]);
+
+    // Skip is a decision that never writes: it unblocks Confirm, and goes out as a plain skip.
+    await chooseAction(page, row, /^skip/i);
+    await expect(row).not.toHaveAttribute('data-decision-needed', 'true');
+    await expect(confirm).toHaveText('Skip 1 contact');
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect.poll(() => harness.commits.length).toBe(1);
+    const held = harness.commits[0]?.rows[0];
+    expect(held).toMatchObject({ action: 'skip', name: `${NAME_ONLY.name} Jr` });
+    expect(JSON.stringify(harness.commits[0])).not.toContain('confirmNameMatch');
+
+    // Choosing Add as new again, after the edit and a fresh check, does carry the confirmation.
+    await upload(page, [SHOTS.nameOnlyAgain]);
+    const again = firstRow(page);
+    await expect(again).toHaveAttribute('data-check-state', 'checked');
+    await chooseAction(page, again, /add as new/i);
+    await again.getByRole('textbox').nth(1).fill('0488 123 456');
+    await expect(again).toHaveAttribute('data-decision-needed', 'true');
+    await expect(confirm).toBeDisabled();
+    await recheck.click();
+    await expect(again).toHaveAttribute('data-check-state', 'checked');
+    await expect(confirm).toBeDisabled();
+    await chooseAction(page, again, /add as new/i);
+    await expect(again).not.toHaveAttribute('data-decision-needed', 'true');
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect.poll(() => harness.commits.length).toBe(2);
+    expect(harness.commits[1]?.rows[0]).toMatchObject({
+      action: 'create',
+      confirmNameMatch: true,
+      phone: '0488 123 456',
+    });
+  });
+
+  test('an explicit Skip survives an edit and a re-check, and a defaulted row returns to its default', async ({
+    page,
+    capture,
+  }) => {
+    const harness = await stubTracker(page, {
+      extract: {
+        [SHOTS.isNew]: okContact(NEW_CONTACT),
+        [SHOTS.second]: okContact({ name: 'Mock Second New', phone: null, email: null }),
+      },
+    });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    const confirm = dialog.getByTestId('uhp-import-confirm');
+    await upload(page, [SHOTS.isNew, SHOTS.second]);
+    await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+    const skipped = rowFor(page, NEW_CONTACT.name);
+    const defaulted = rowFor(page, 'Mock Second New');
+    await expect(defaulted).toHaveAttribute('data-check-state', 'checked');
+    await expect(defaulted).toHaveAttribute('data-choice', 'create');
+
+    // Explicit Skip, then an edit, then a re-check that finds no match: still Skip.
+    await chooseAction(page, skipped, /^skip/i);
+    await expect(skipped).toHaveAttribute('data-choice', 'skip');
+    await skipped.getByRole('textbox').first().fill('Mock Brand New Renamed');
+    const renamed = rowFor(page, 'Mock Brand New Renamed');
+    await expect(renamed).toHaveAttribute('data-choice', 'skip');
+    await expect(renamed).not.toHaveAttribute('data-decision-needed', 'true');
+    // A row nobody chose for is back at its default, with no decision to make.
+    await defaulted.getByRole('textbox').first().fill('Mock Second Renamed');
+    const second = rowFor(page, 'Mock Second Renamed');
+    await expect(second).toHaveAttribute('data-choice', 'create');
+    await expect(second).not.toHaveAttribute('data-decision-needed', 'true');
+    await expect(second.getByTestId('uhp-import-row-action')).toContainText(/create/i);
+
+    await dialog.getByTestId('uhp-import-recheck').click();
+    await expect(renamed).toHaveAttribute('data-check-state', 'checked');
+    await expect(second).toHaveAttribute('data-check-state', 'checked');
+    await expect(renamed).toHaveAttribute('data-choice', 'skip');
+    await expect(second).toHaveAttribute('data-choice', 'create');
+    await expect(confirm).toHaveText('Import 1 contact');
+    await expect(confirm).toBeEnabled();
+    await capture('import-explicit-skip-kept');
+
+    await confirm.click();
+    await expect.poll(() => harness.commits.length).toBe(1);
+    const rows = harness.commits[0]?.rows ?? [];
+    expect(rows.find((row) => row.name === 'Mock Brand New Renamed')).toMatchObject({
+      action: 'skip',
+    });
+    expect(rows.find((row) => row.name === 'Mock Second Renamed')).toMatchObject({
+      action: 'create',
+    });
+  });
+
+  test('with two matches Update needs a picked target before Confirm is enabled', async ({
+    page,
+    capture,
+  }) => {
+    const harness = await stubTracker(page, {
+      extract: {
+        [SHOTS.nameOnly]: okContact({ name: NAME_ONLY.name, phone: FILL_PHONE, email: null }),
+      },
+      check: (rows) => nameMatches([NAME_ONLY, TWIN])(rows),
+    });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    const confirm = dialog.getByTestId('uhp-import-confirm');
+
+    await upload(page, [SHOTS.nameOnly]);
+    const row = firstRow(page);
+    await expect(row).toHaveAttribute('data-check-state', 'checked');
+    await expect(row.getByRole('button', { name: /^Open existing client/ })).toHaveCount(2);
+
+    // Update with two matches picks nothing for the user: Confirm waits for an explicit target.
+    await chooseAction(page, row, /update existing/i);
+    const target = row.getByRole('combobox', { name: 'Client to update' });
+    await expect(target).toContainText('Choose a client');
+    await expect(confirm).toBeDisabled();
+    await expect(row).toContainText('Choose the client to update');
+    await capture('import-two-matches-no-target');
+
+    await target.click();
+    await page.getByRole('option', { name: /twin@example\.com/ }).click();
+    await expect(target).toContainText('twin@example.com');
+    await expect(row).not.toContainText('Choose the client to update');
+    await expect(confirm).toBeEnabled();
+    await expect(confirm).toHaveText('Import 1 contact');
+    await confirm.click();
+    await expect.poll(() => harness.commits.length).toBe(1);
+    expect(harness.commits[0]?.rows[0]).toMatchObject({
+      action: 'update',
+      targetClientId: TWIN.id,
+    });
+  });
+
+  // A re-check that no longer lists the chosen client must not turn the row into Create or Skip,
+  // and must not write to another match: the row waits for an explicit new decision.
+  for (const scenario of [
+    { name: 'no matches are left', after: [] as Array<ExistingClient> },
+    { name: 'other matches are left', after: [TWIN] },
+  ]) {
+    test(`a vanished Update target needs a new decision when ${scenario.name}`, async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: {
+          [SHOTS.nameOnly]: okContact({ name: NAME_ONLY.name, phone: FILL_PHONE, email: null }),
+        },
+        // First check: two clients share the name. Every later check: `scenario.after`.
+        check: (rows, call) => nameMatches(call === 0 ? [NAME_ONLY, TWIN] : scenario.after)(rows),
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await upload(page, [SHOTS.nameOnly]);
+      const row = firstRow(page);
+      await expect(row).toHaveAttribute('data-check-state', 'checked');
+      await chooseAction(page, row, /update existing/i);
+      const target = row.getByRole('combobox', { name: 'Client to update' });
+      await target.click();
+      await page.getByRole('option', { name: /Mock Name Only$/ }).click();
+      await expect(confirm).toBeEnabled();
+      await expect(row).not.toHaveAttribute('data-decision-needed', 'true');
+
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect.poll(() => harness.checkBodies.length).toBeGreaterThanOrEqual(2);
+
+      // The choice is kept as Update but pending: placeholder action, no target, Confirm blocked.
+      const action = row.getByTestId('uhp-import-row-action');
+      await expect(row).toHaveAttribute('data-decision-needed', 'true');
+      await expect(row).toHaveAttribute('data-choice', 'update');
+      await expect(action).toContainText('Choose an action');
+      await expect(action).not.toContainText(/skip|create|update existing/i);
+      await expect(row.getByText('Client to update')).toHaveCount(0);
+      await expect(row).toContainText(
+        'The client you chose to update is no longer available, so choose again.'
+      );
+      await expect(confirm).toBeDisabled();
+      await expect(confirm).toHaveText('Import 1 contact');
+      await expect(row.getByRole('button', { name: /^Open existing client/ })).toHaveCount(
+        scenario.after.length
+      );
+      await capture(`import-target-gone-${scenario.after.length ? 'others-left' : 'none-left'}`);
+
+      // An edit is not a choice: the row still waits, and the old target is never written.
+      await row.getByRole('textbox').nth(1).fill('0499 000 111');
+      await expect(row).toHaveAttribute('data-decision-needed', 'true');
+      await expect(confirm).toBeDisabled();
+      expect(harness.commits).toEqual([]);
+
+      // A fresh check (the edit made the row unchecked) and an explicit choice unblock Confirm.
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(row).toHaveAttribute('data-check-state', 'checked');
+      await expect(row).toHaveAttribute('data-decision-needed', 'true');
+      await expect(confirm).toBeDisabled();
+      if (scenario.after.length) {
+        await chooseAction(page, row, /update existing/i);
+        await expect(row).not.toHaveAttribute('data-decision-needed', 'true');
+        await expect(row.getByRole('combobox', { name: 'Client to update' })).toContainText(
+          'twin@example.com'
+        );
+        await expect(confirm).toBeEnabled();
+        await confirm.click();
+        await expect.poll(() => harness.commits.length).toBe(1);
+        expect(harness.commits[0]?.rows[0]).toMatchObject({
+          action: 'update',
+          targetClientId: TWIN.id,
+        });
+        expect(JSON.stringify(harness.commits[0])).not.toContain(NAME_ONLY.id);
+      } else {
+        await chooseAction(page, row, /^skip/i);
+        await expect(row).not.toHaveAttribute('data-decision-needed', 'true');
+        await expect(row).toHaveAttribute('data-choice', 'skip');
+        await expect(confirm).toHaveText('Skip 1 contact');
+        await expect(confirm).toBeEnabled();
+        await confirm.click();
+        await expect.poll(() => harness.commits.length).toBe(1);
+        expect(harness.commits[0]?.rows[0]).toMatchObject({ action: 'skip' });
+        expect(harness.commits[0]?.rows[0]).not.toHaveProperty('targetClientId');
+      }
+    });
+  }
+
+  test('a result with only already-imported rows refreshes the tracker and allows Undo', async ({
+    page,
+    capture,
+  }) => {
+    const savedEarlier = randomUUID();
+    const harness = await stubTracker(page, {
+      extract: { [SHOTS.isNew]: okContact(NEW_CONTACT) },
+      // The reply to an earlier attempt was lost; the server now reports the row as saved.
+      commitReplies: [
+        (body) => ({
+          status: 200,
+          body: {
+            data: {
+              batchId: body.batchId,
+              created: [],
+              updated: [],
+              unchanged: [],
+              skipped: 0,
+              alreadyImported: [{ clientKey: body.rows[0]?.clientKey, id: savedEarlier }],
+              conflicts: [],
+              outreachLogged: true,
+            },
+          },
+        }),
+      ],
+    });
+    await page.goto('/uhp/clients');
+    await expect(trackerRow(page, STRONG.name)).toHaveCount(1);
+    const loadsBefore = harness.trackerLoads;
+    const dialog = await openDialog(page);
+    await upload(page, [SHOTS.isNew]);
+    await expect(rowFor(page, NEW_CONTACT.name)).toBeVisible();
+    await dialog.getByTestId('uhp-import-confirm').click();
+
+    const panel = page.getByTestId('uhp-import-result');
+    await expect(panel).toHaveAttribute('data-outcome', 'saved');
+    await expect(panel.getByRole('heading')).toHaveText('Import saved');
+    await expectCount(panel, 'Saved earlier', 1);
+    await expectCount(panel, 'Created', 0);
+    // The tracker behind the dialog was reloaded, and the live client got its screenshot.
+    await expect.poll(() => harness.trackerLoads).toBeGreaterThan(loadsBefore);
+    await expect.poll(() => harness.clientGets).toContain(savedEarlier);
+    await expect.poll(() => harness.attachmentUploads.join()).toContain(savedEarlier);
+    await expect(page.getByTestId('uhp-import-archived')).toHaveCount(0);
+    // Undo is offered: the batch holds a live client.
+    await expect(page.getByTestId('uhp-import-undo')).toBeEnabled();
+    await capture('import-already-imported-only');
+    await page.getByTestId('uhp-import-undo').click();
+    await expect.poll(() => harness.undoUrls.length).toBe(1);
+  });
+
+  test('an already-imported client that was archived gets no screenshot and is named', async ({
+    page,
+    capture,
+  }) => {
+    const archivedId = randomUUID();
+    const harness = await stubTracker(page, {
+      extract: { [SHOTS.isNew]: okContact(NEW_CONTACT) },
+      commitReplies: [
+        (body) => ({
+          status: 200,
+          body: {
+            data: {
+              batchId: body.batchId,
+              created: [],
+              updated: [],
+              unchanged: [],
+              skipped: 0,
+              alreadyImported: [{ clientKey: body.rows[0]?.clientKey, id: archivedId }],
+              conflicts: [],
+              outreachLogged: true,
+            },
+          },
+        }),
+      ],
+    });
+    // The probe `GET /api/uhp/clients/<id>` finds the client already removed (for example by Undo).
+    harness.archivedIds.add(archivedId);
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    await upload(page, [SHOTS.isNew]);
+    await expect(rowFor(page, NEW_CONTACT.name)).toBeVisible();
+    await dialog.getByTestId('uhp-import-confirm').click();
+
+    const note = page.getByTestId('uhp-import-archived');
+    await expect(note).toBeVisible();
+    await expect(note).toContainText(NEW_CONTACT.name);
+    await expect(note).toContainText(/has since been removed/);
+    expect(harness.clientGets).toContain(archivedId);
+    // Never attached to a removed client, and there is nothing live to undo.
+    expect(harness.attachmentUploads).toEqual([]);
+    await expect(page.getByTestId('uhp-import-undo')).toHaveCount(0);
+    await capture('import-already-imported-archived');
+  });
+
+  test('a partly saved import lists kept values and warns that outreach was not logged', async ({
+    page,
+    capture,
+  }) => {
+    const raced = { name: 'Mock Raced Contact', phone: null, email: 'raced@example.com' };
+    const harness = await stubTracker(page, {
+      extract: {
+        [SHOTS.isNew]: okContact(NEW_CONTACT),
+        [SHOTS.nameOnly]: okContact({
+          name: NAME_ONLY.name,
+          phone: FILL_PHONE,
+          email: 'new@x.com',
+        }),
+        [SHOTS.conflict]: okContact(raced),
+      },
+      commitReplies: [
+        (body) => {
+          const keyOf = (name: string) => body.rows.find((row) => row.name === name)?.clientKey;
+          return {
+            status: 207,
+            body: {
+              data: {
+                batchId: body.batchId,
+                created: [{ clientKey: keyOf(NEW_CONTACT.name), id: randomUUID() }],
+                updated: [
+                  {
+                    clientKey: keyOf(NAME_ONLY.name),
+                    id: NAME_ONLY.id,
+                    filledFields: ['email'],
+                    keptExisting: ['phone'],
+                  },
+                ],
+                unchanged: [],
+                skipped: 0,
+                alreadyImported: [],
+                conflicts: [
+                  {
+                    clientKey: keyOf(raced.name),
+                    reason: 'existing_match',
+                    matches: [{ ...STRONG }],
+                  },
+                ],
+                // The created client's Initial outreach activity could not be written.
+                outreachLogged: false,
+              },
+            },
+          };
+        },
+      ],
+    });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    await upload(page, [SHOTS.isNew, SHOTS.nameOnly, SHOTS.conflict]);
+    await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(3);
+    await chooseAction(page, rowFor(page, NAME_ONLY.name), /update existing/i);
+    await dialog.getByTestId('uhp-import-confirm').click();
+    await expect.poll(() => harness.commits.length).toBe(1);
+
+    const panel = page.getByTestId('uhp-import-result');
+    await expect(panel).toHaveAttribute('data-outcome', 'partial');
+    await expect(panel.getByRole('heading')).toHaveText('Import partly saved');
+    await expectCount(panel, 'Created', 1);
+    await expectCount(panel, 'Updated', 1);
+    await expectCount(panel, 'Conflicts', 1);
+    // keptExisting: the client and the field that was not overwritten.
+    const kept = page.getByTestId('uhp-import-kept-existing');
+    await expect(kept).toContainText('A different value is already on file');
+    await expect(kept).toContainText(`${NAME_ONLY.name}: kept the existing phone`);
+    // The client was created, but without the Initial outreach activity.
+    const warning = page.getByTestId('uhp-import-outreach-not-logged');
+    await expect(warning).toContainText('1 contact saved without an Initial outreach activity');
+    // The conflicted row stays with its reason; the others have left the grid.
+    await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+    await expect(rowFor(page, raced.name)).toContainText(/not saved/i);
+    await capture('import-partly-saved');
+  });
+
+  test.describe('rejected files', () => {
+    const status = (page: Page, name: string) =>
+      page
+        .getByTestId('uhp-import-dialog')
+        .getByTestId('uhp-import-file-status')
+        .filter({ hasText: name });
+
+    test('a file over 10 MB and a .txt file are listed with the reason', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, { extract: {} });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await dialog.locator('input[type="file"]').setInputFiles([
+        { name: 'too-big.png', mimeType: 'image/png', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) },
+        { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not an image') },
+      ]);
+
+      const big = status(page, 'too-big.png');
+      await expect(big).toHaveAttribute('data-status', 'rejected');
+      await expect(big).toContainText('Not added');
+      await expect(big).toContainText('Larger than 10 MB');
+      const text = status(page, 'notes.txt');
+      await expect(text).toHaveAttribute('data-status', 'rejected');
+      await expect(text).toContainText('Not added');
+      await expect(text).toContainText(/not supported/i);
+      // Nothing was read, and there is nothing to import.
+      expect(harness.extractCalls).toEqual([]);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+      await capture('import-rejected-size-and-type');
+    });
+
+    test('the 21st screenshot is not added, and the first 20 are read', async ({
+      page,
+      capture,
+    }) => {
+      test.slow();
+      const names = Array.from(
+        { length: 21 },
+        (_, index) => `bulk-${String(index + 1).padStart(2, '0')}.png`
+      );
+      const extract: Record<string, Stub> = {};
+      for (const [index, name] of names.entries()) {
+        extract[name] = okContact({ name: `Bulk Contact ${index + 1}`, phone: null, email: null });
+      }
+      const harness = await stubTracker(page, { extract });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, names);
+
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(20);
+      await expect(dialog.getByTestId('uhp-import-file-status')).toHaveCount(21);
+      const last = status(page, 'bulk-21.png');
+      await expect(last).toHaveAttribute('data-status', 'rejected');
+      await expect(last).toContainText('Not added');
+      await expect(last).toContainText('Only 20 files can be added');
+      await expect(
+        dialog.locator('[data-testid="uhp-import-file-status"][data-status="rejected"]')
+      ).toHaveCount(1);
+      expect(harness.extractCalls).toHaveLength(20);
+      expect(harness.extractCalls).not.toContain('bulk-21.png');
+      await capture('import-rejected-21st-file');
+    });
+  });
+
+  for (const viewport of [
+    { name: 'desktop', width: 1440, height: 900 },
+    { name: 'mobile', width: 390, height: 844 },
+  ]) {
+    test(`focus returns to where the discard prompt came from (${viewport.name})`, async ({
+      page,
+    }) => {
+      await stubTracker(page, {
+        extract: { [SHOTS.discard]: okContact({ name: 'Mock Focus', phone: null, email: null }) },
+      });
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.discard]);
+      await expect(rowFor(page, 'Mock Focus')).toBeVisible();
+      const prompt = page.getByRole('dialog').filter({ hasText: /discard unconfirmed/i });
+      const keep = prompt.getByRole('button', { name: 'Keep reviewing', exact: true });
+
+      // Opened with Escape while a field has focus: Keep reviewing puts the cursor back there.
+      const name = firstRow(page).getByRole('textbox').first();
+      await name.focus();
+      await page.keyboard.press('Escape');
+      await expect(prompt).toBeVisible();
+      await keep.click();
+      await expect(prompt).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await expect(name).toBeFocused();
+
+      // Opened from the footer Cancel button: focus goes back to that button.
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+      await cancel.scrollIntoViewIfNeeded();
+      await cancel.click();
+      await expect(prompt).toBeVisible();
+      await keep.click();
+      await expect(prompt).toHaveCount(0);
+      await expect(cancel).toBeFocused();
+    });
+
+    test(`closing the client detail opened by Open existing returns focus to it (${viewport.name})`, async ({
+      page,
+    }) => {
+      const harness = await stubTracker(page, { extract: threeShots });
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.strong]);
+      const opener = dialog.getByRole('button', { name: `Open existing client ${STRONG.name}` });
+      await expect(opener).toBeVisible();
+      await opener.focus();
+      await opener.click();
+
+      // The detail opens over the import dialog, which keeps its rows.
+      const detail = page.getByRole('dialog').filter({ hasText: STRONG.name }).last();
+      await expect.poll(() => harness.clientGets).toContain(STRONG.id);
+      await expect(detail.getByRole('heading', { name: STRONG.name })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await expect(dialog).toBeVisible();
+      await expect(rowFor(page, STRONG.name)).toBeVisible();
+      await expect(opener).toBeFocused();
+    });
+  }
 });

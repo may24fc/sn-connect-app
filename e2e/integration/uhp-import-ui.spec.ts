@@ -25,7 +25,8 @@ const local = loadLocalSupabaseEnv();
 const service: SupabaseClient = createClient(local.url, local.serviceRoleKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
-const PASSWORD = process.env.E2E_SAMPLE_PASSWORD ?? 'password';
+// Generated per run for the users this spec creates; no password is stored in the repo.
+const PASSWORD = `e2e-${randomUUID()}`;
 const RUN = randomUUID().slice(0, 8);
 const SEED_NAME = `E2E ImportUI Seed ${RUN}`;
 const PROBE_NAME = `E2E ImportUI Probe ${RUN}`;
