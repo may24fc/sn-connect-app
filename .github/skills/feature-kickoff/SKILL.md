@@ -18,7 +18,7 @@ Decide the agent split yourself; do not ask the user to choose it.
 
 ## 1. Size the work first
 
-- **Small and localized** (one area, no API, database, migration, or auth change): one Claude agent implements it in the current workspace, following [`implementer.md`](../../agents/implementer.md). If the change alters rendered UI, that agent runs the focused browser check itself, scaled by `AGENTS.md` "UI Verification With Playwright" (the affected route, one screenshot it actually looks at, no new console errors). It commits, then `code-reviewer` reviews that commit (step 4), and the step 6 gates run before the PR. No new workspace; skip steps 2, 3, 5, and 7.
+- **Small and localized** (one area, no API, database, migration, or auth change): one Claude agent implements it on its own branch, following [`implementer.md`](../../agents/implementer.md). If the change alters rendered UI, that agent runs the focused browser check itself, scaled by `AGENTS.md` "UI Verification With Playwright" (the affected route, one screenshot it actually looks at, no new console errors). It commits, then `code-reviewer` reviews that commit (step 4), and the step 6 gates run before the PR. Skip steps 2, 5, and 7. Reuse the current workspace only if it is a worktree already on this change's own feature branch. Otherwise (the user's main checkout, `main`, `dev`, a detached HEAD, or another feature's branch), create a worktree workspace per step 3 instead of switching that checkout's branch.
 - **Otherwise**: continue with the steps below.
 
 ## 2. Kickoff checklist
@@ -79,7 +79,11 @@ Team size by change type:
 CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
 
 - Any change under `apps/`, `packages/`, or `supabase/migrations/` needs a curated `CHANGELOG.md` entry under `## [Unreleased]`.
-- The PR title is a conventional commit whose subject starts lowercase: `feat(uhp): add email column`, not `feat(uhp): Email column`.
+- The PR title is `type(scope): subject` (`amannn/action-semantic-pull-request` in `pr-checks.yml`):
+  - `type` is one of `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`. There is no `ci` or `build` type; use `chore(ci): ...`.
+  - A scope is required: `feat(uhp): ...`, not `feat: ...`.
+  - The subject matches `^[a-z].+$`: a lowercase ASCII letter followed by at least one more character. `feat(uhp): add email column` passes; `feat(uhp): Email column` and `fix(ui): a` fail.
+  - The check runs only on `pull_request` events `opened`, `synchronize`, and `reopened` targeting `main` or `dev`, not on title edits. After fixing a title with `gh pr edit`, rerun the PR Checks workflow run: `gh run rerun <run-id> --failed` reruns every failed job in that run, and the action fetches the current title.
 - Code Quality runs Biome on changed files. Before pushing, run `pnpm exec biome ci $(git diff --name-only --diff-filter=AM origin/main...HEAD | grep -E '\.(m?js|tsx?|json)$')` and fix errors with `biome format --write`. Warnings don't fail CI. On Windows, reported CRLF-only differences are normalized by git and are not real failures.
 
 ## 7. When not to parallelize
