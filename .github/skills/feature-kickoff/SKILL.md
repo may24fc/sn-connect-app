@@ -125,7 +125,7 @@ After each PR merges (or is abandoned), the lead agent writes a short retrospect
    - **Avoidable:** rework, a wrong assumption, missing setup, a flaky or slow tool, unclear instructions, a duplicated check, or waiting on something that could have run in parallel.
    - **Blocked on user:** say whether the question could have been asked earlier or batched with another.
 3. **Act:** propose at most three changes, each tied to a measured cost, for example "Add X to the kickoff checklist: it cost 25 min of rework in PR1". Apply small changes yourself in a `docs(agents)` or `chore` PR (`releaser.md` merge rules apply). Changes that affect a user decision go to the parent.
-4. **Record:** add an entry of 15 lines or fewer to `docs/agents/retros.md` (newest first): the PR, the phase times, the avoidable costs, and the changes made or proposed.
+4. **Record:** add an entry of 15 lines or fewer to `docs/agents/retros.md` (newest first): the PR, the phase times, the avoidable costs, and the changes made or proposed. Also note which implementer ran (`implementer` or `implementer-2`), whether it escalated, and whether that was the right pick, plus how many research questions went to Codex.
 5. **Spot repeats:** every fifth entry, or when the same waste appears twice, the parent reads the whole log and fixes the repeated cause at its source (a skill, a role file, a script or CI).
 
 **Never cut for speed:**
