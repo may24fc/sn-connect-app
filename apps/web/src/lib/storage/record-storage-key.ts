@@ -17,7 +17,7 @@ function isSafeSegment(segment: string): boolean {
  * from the authorised record (for example its id), never from client input.
  */
 export function buildRecordStorageKey(
-  prefix: readonly string[],
+  prefix: ReadonlyArray<string>,
   fileName: string,
   uuid: string = crypto.randomUUID()
 ): string {
@@ -32,7 +32,7 @@ export function buildRecordStorageKey(
  * Every stored key is re-checked with this before the server signs, downloads or
  * removes it, so a stored value can only ever address the record's own folder.
  */
-export function isRecordStorageKey(key: unknown, prefix: readonly string[]): key is string {
+export function isRecordStorageKey(key: unknown, prefix: ReadonlyArray<string>): key is string {
   if (typeof key !== 'string' || prefix.length === 0) return false;
   if (key.includes('%') || key.includes('\\')) return false;
 

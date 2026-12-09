@@ -222,7 +222,8 @@ const AREAS: Record<string, () => Area> = {
           url: `http://localhost/api/test?evidenceId=${rowId}`,
         }
       ),
-    postFile: () => Promise.reject(new Error('No route creates KPI file evidence; tests seed it server-side')),
+    postFile: () =>
+      Promise.reject(new Error('No route creates KPI file evidence; tests seed it server-side')),
     postJsonFile: (key) =>
       call(
         kpiEvidence.POST as Handler,

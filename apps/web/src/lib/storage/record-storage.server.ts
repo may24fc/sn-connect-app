@@ -6,7 +6,7 @@ type StorageBucket = ReturnType<ReturnType<typeof createSupabaseAdminClient>['st
 /** Uploads a file under the record's prefix with a server-generated key. Returns the key, or null on failure. */
 export async function uploadRecordFile(
   bucket: StorageBucket,
-  prefix: readonly string[],
+  prefix: ReadonlyArray<string>,
   file: File
 ): Promise<string | null> {
   const key = buildRecordStorageKey(prefix, file.name);
@@ -21,7 +21,7 @@ export async function uploadRecordFile(
 export async function signRecordFile(
   bucket: StorageBucket,
   key: unknown,
-  prefix: readonly string[],
+  prefix: ReadonlyArray<string>,
   expiresInSeconds: number
 ): Promise<string | null> {
   if (!isRecordStorageKey(key, prefix)) return null;
@@ -43,7 +43,7 @@ export async function removeRecordFile(params: {
   keyColumn: string;
   rowId: string;
   key: unknown;
-  prefix: readonly string[];
+  prefix: ReadonlyArray<string>;
 }): Promise<{ removed: boolean; error: string | null }> {
   const { admin, bucket, table, keyColumn, rowId, key, prefix } = params;
   if (!isRecordStorageKey(key, prefix)) return { removed: false, error: null };
