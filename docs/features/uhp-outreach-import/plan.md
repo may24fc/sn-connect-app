@@ -616,3 +616,37 @@ This migration only adds things. It is backward compatible with the live code: t
 - Every new route logs only `error.message`. Never log names, emails, phone numbers or request bodies.
 - `docs/apps/web/api/README.md`: add `POST /api/uhp/clients/import` to the "Bulk imports" rate-limit row.
 - Latency: PR1 adds new routes and changes no existing path, so the before/after measurement moves to PR2, when the UI starts calling these routes.
+
+### 11.9 Round-1 review changes (2026-12-09; these replace the earlier §11 text where they differ)
+
+**Add a second migration:** `supabase/migrations/20261209000002_protect_uhp_import_provenance_and_undo.sql`. It only adds things and does not edit `20261209000001`.
+
+- **Provenance trigger** (code-review Blocker 1). Add `BEFORE INSERT OR UPDATE` on `uhp_clients`. When `auth.role() = 'authenticated'`, which means a direct PostgREST call with a user JWT:
+  - reject an INSERT that sets any of `import_batch_id`, `import_source` or `import_row_key`
+  - reject an UPDATE that changes `import_batch_id`, `import_source`, `import_row_key` or `created_by`
+
+  The service role, which all API routes use, and migrations are unaffected. No browser code writes `uhp_clients`. Use `SET search_path = public` and `RAISE EXCEPTION` with a generic message.
+- **Undo function** (code-review Blocker 2 and security-review Should-fix 1). Add `public.uhp_undo_client_import(p_batch_id uuid, p_actor_id uuid, p_is_admin boolean)`.
+  - `SECURITY INVOKER`, `SET search_path = public`
+  - `REVOKE EXECUTE` from `PUBLIC`, `anon` and `authenticated`; `GRANT` to `service_role`
+  - In a single transaction:
+    1. Lock the batch's live clients `FOR UPDATE`, scoped to `created_by = p_actor_id` unless `p_is_admin`. This lock also blocks concurrent note, activity and attachment inserts, which take a KEY SHARE lock on the client row.
+    2. Re-check "untouched" under the lock. A client is untouched when:
+       - `updated_at` is within 1 second of `created_at`
+       - it has no live notes
+       - its only live activities are `'Initial outreach'` ones created by the client's `created_by`
+       - it has **no live attachment created by anyone other than the client's `created_by`**
+    3. Soft-delete the untouched clients (`deleted_at`, `updated_by = p_actor_id`), their Initial outreach activities and their attachments.
+  - Return `deleted`, `kept`, and the removed attachments' `id` and `storage_path`.
+  - The route keeps its 404 and 409 checks before the call. After the call, it removes the returned storage paths, writes one `delete_uhp_client_attachment` audit entry per removed attachment (`recordId` is the attachment id, metadata `{ importBatchId }`), and then writes `delete_uhp_client_import { deleted, kept }`.
+
+**Commit route (`import/route.ts`)**
+
+- **Batch owner** (security-review Should-fix 2): the prior-row lookup also selects `created_by`. If any prior row for `batchId` belongs to a different user, return `409 { error: 'This import belongs to another user.' }` before doing anything else, admins included.
+- **Order** (code-review Should-fix 1): run the bulk insert of create rows **first**, then the guarded fill-blank updates. If one update fails, that row becomes a conflict with the new reason **`'update_failed'`** and processing continues. Audit records are written for everything that succeeded. An insert failure stops the commit before any update is written.
+- **Batch duplicates** (code-review Should-fix 2): first decide which update rows are eligible (target live and matched). Then mark a create row `batch_duplicate` only when it shares a key with an **earlier eligible update or an earlier accepted create**.
+
+**Paged duplicate lookup** (code-review Blocker 3, security-review Nit). Add `loadUhpClientContacts(admin)` to `_lib.ts`, and use it in both the check and commit routes.
+
+- It pages with `.order('id').range()` in 1,000-row pages, like `fetchUhpOutreachRows`, until a page comes back short.
+- It stops at 10,000 rows. If it hits that limit, it logs a count-only warning.
