@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { aiSuggestionClickSchema } from '@/lib/schemas/ai.schema';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../../_lib';
@@ -27,7 +28,7 @@ export async function POST(request: NextRequest) {
     const payload = parsed.data;
     const adminClient = getAdminClient();
 
-    const { error: insertError } = await adminClient.from('audit_logs').insert({
+    const inserted = await insertAuditRow(adminClient, {
       table_name: 'ai_chat',
       record_id: user.id,
       operation: 'INSERT',
@@ -44,8 +45,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    if (insertError) {
-      console.error('Failed to log AI suggestion click:', insertError);
+    if (!inserted) {
       return NextResponse.json({ error: 'Failed to track suggestion click' }, { status: 500 });
     }
 

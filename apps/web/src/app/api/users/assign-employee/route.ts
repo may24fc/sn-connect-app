@@ -1,4 +1,4 @@
-import { reportAuditWriteFailure } from '@/lib/audit';
+import { insertAuditRow } from '@/lib/audit';
 import { validatePersonAssignment } from '@/lib/people/assignment-validation';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -12,7 +12,10 @@ const assignEmployeeSchema = z.object({
   assignProbation: z.boolean().default(true),
   stage: z.number().min(1).max(3, 'Probation stage must be between 1 and 3').optional(),
   status: z.enum(['on-track', 'at-risk']).optional(),
-  probationEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date format').optional(),
+  probationEndDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date format')
+    .optional(),
   /** Immediate head (manager) user id; null clears it, omitted leaves it unchanged. */
   immediateHeadId: z.string().uuid('Invalid manager').nullable().optional(),
 });
@@ -160,7 +163,7 @@ export async function POST(request: NextRequest) {
     const employmentStatus = assignProbation ? 'probationary' : 'confirmed';
 
     // Log to audit_logs
-    const { error: auditError } = await supabase.from('audit_logs').insert({
+    await insertAuditRow(supabase, {
       table_name: 'employees',
       record_id: employee.id,
       operation: 'UPDATE',
@@ -180,7 +183,6 @@ export async function POST(request: NextRequest) {
       },
       performed_by: user.id,
     });
-    reportAuditWriteFailure(auditError, { action: 'UPDATE', tableName: 'employees' });
 
     return NextResponse.json({
       message: assignProbation

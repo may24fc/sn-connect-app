@@ -235,19 +235,35 @@ async function runDirectIngest(fileId) {
     throw new Error(`Failed to set source as ready: ${readyError.message}`);
   }
 
-  await supabase.from('audit_logs').insert({
-    table_name: 'knowledge_sources',
-    record_id: sourceId,
-    operation: 'UPDATE',
-    action: 'drive_document_sync',
-    metadata: {
-      google_drive_file_id: fileId,
-      title,
-      chunks_count: rows.length,
-      total_tokens_estimate: Math.ceil(text.length / 4),
-      ingest_mode: 'manual_direct',
-    },
-  });
+  // Audit failures must not fail the ingest and must not log the error message.
+  try {
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      table_name: 'knowledge_sources',
+      record_id: sourceId,
+      operation: 'UPDATE',
+      action: 'drive_document_sync',
+      metadata: {
+        google_drive_file_id: fileId,
+        title,
+        chunks_count: rows.length,
+        total_tokens_estimate: Math.ceil(text.length / 4),
+        ingest_mode: 'manual_direct',
+      },
+    });
+    if (auditError) {
+      console.error('[audit] write failed', {
+        action: 'drive_document_sync',
+        tableName: 'knowledge_sources',
+        code: auditError.code,
+      });
+    }
+  } catch {
+    console.error('[audit] write failed', {
+      action: 'drive_document_sync',
+      tableName: 'knowledge_sources',
+      code: 'unexpected',
+    });
+  }
 
   return {
     sourceId,

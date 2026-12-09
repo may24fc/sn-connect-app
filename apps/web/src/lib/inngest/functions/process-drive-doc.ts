@@ -1,4 +1,4 @@
-import { reportAuditWriteFailure } from '@/lib/audit';
+import { insertAuditRow } from '@/lib/audit';
 import { generateBatchEmbeddings } from '@hr-portal/ai';
 import { chunkText } from '@hr-portal/ai/drive-chunking';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
@@ -212,7 +212,7 @@ export const processDriveDoc = inngest.createFunction(
         .update({ processing_status: 'ready' })
         .eq('id', sourceId);
 
-      const { error: auditError } = await supabase.from('audit_logs').insert({
+      await insertAuditRow(supabase, {
         table_name: 'knowledge_sources',
         record_id: sourceId,
         operation: 'UPDATE',
@@ -224,7 +224,6 @@ export const processDriveDoc = inngest.createFunction(
           total_tokens: batchResult.totalTokens,
         },
       });
-      reportAuditWriteFailure(auditError, { action: 'drive_document_sync', tableName: 'knowledge_sources' });
 
       return { sourceId, chunksInserted: rows.length };
     });

@@ -49,35 +49,53 @@ function unavailableResponse(): NextResponse {
   );
 }
 
+function logAuditFailure(code: string | undefined): void {
+  console.error('[audit] write failed', {
+    action: 'public_job_application_submit',
+    tableName: 'job_applications',
+    code,
+  });
+}
+
+type GuardResult<T> = { ok: true; value: T } | { ok: false; response: NextResponse };
+
+function logGuardFailure(stage: string, error: unknown): void {
+  // Log only the error class: messages must not carry request data.
+  console.error(`[Applications] ${stage} unavailable`, {
+    error: error instanceof Error ? error.name : 'Unknown guard error',
+  });
+}
+
 /**
- * Enforces the per-IP and per-email hourly limits. Returns a response to send
- * when the request is limited or the limiter is unavailable (fails closed),
- * or null when the request may proceed.
+ * Creates the admin client and consumes the per-IP hourly limit. Runs before any
+ * body or file work. Any failure (client, trusted IP, secret, RPC) fails closed with 503.
  */
-async function enforceApplicationLimits(
-  request: NextRequest,
+async function enforceIpLimit(request: NextRequest): Promise<GuardResult<AdminClient>> {
+  try {
+    const supabase = createSupabaseAdminClient();
+    const ipLimit = await consumeApplicationIpLimit(supabase, getTrustedInquiryClientIp(request));
+    return ipLimit.allowed
+      ? { ok: true, value: supabase }
+      : { ok: false, response: rateLimitResponse(ipLimit) };
+  } catch (error) {
+    logGuardFailure('IP rate-limit guard', error);
+    return { ok: false, response: unavailableResponse() };
+  }
+}
+
+/** Consumes the per-email hourly limit. Fails closed with 503. */
+async function enforceEmailLimit(
   supabase: AdminClient,
   email: string
-): Promise<NextResponse | null> {
+): Promise<GuardResult<null>> {
   try {
-    const clientIp = getTrustedInquiryClientIp(request);
-    const ipLimit = await consumeApplicationIpLimit(supabase, clientIp);
-    if (!ipLimit.allowed) {
-      return rateLimitResponse(ipLimit);
-    }
-
     const emailLimit = await consumeApplicationEmailLimit(supabase, email.trim().toLowerCase());
-    if (!emailLimit.allowed) {
-      return rateLimitResponse(emailLimit);
-    }
-
-    return null;
+    return emailLimit.allowed
+      ? { ok: true, value: null }
+      : { ok: false, response: rateLimitResponse(emailLimit) };
   } catch (error) {
-    // Log only the error class: messages must not carry request data.
-    console.error('[Applications] Rate-limit guard unavailable', {
-      error: error instanceof Error ? error.name : 'Unknown guard error',
-    });
-    return unavailableResponse();
+    logGuardFailure('Email rate-limit guard', error);
+    return { ok: false, response: unavailableResponse() };
   }
 }
 
@@ -113,6 +131,12 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const ipGuard = await enforceIpLimit(request);
+  if (!ipGuard.ok) {
+    return ipGuard.response;
+  }
+  const supabase = ipGuard.value;
+
   try {
     const contentType = request.headers.get('content-type') ?? '';
 
@@ -144,15 +168,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Validate file
+    // Validate the file first so rejected uploads do not consume the email quota.
     let resumeUrl: string | null = null;
-    const supabase = createSupabaseAdminClient();
-
-    const limitResponse = await enforceApplicationLimits(request, supabase, parsed.data.email);
-    if (limitResponse) {
-      return limitResponse;
-    }
-
     if (resumeFile) {
       if (resumeFile.size > MAX_FILE_SIZE) {
         return NextResponse.json({ error: 'File too large (max 4MB)' }, { status: 413 });
@@ -163,7 +180,14 @@ export async function POST(request: NextRequest) {
           { status: 400 },
         );
       }
+    }
 
+    const emailGuard = await enforceEmailLimit(supabase, parsed.data.email);
+    if (!emailGuard.ok) {
+      return emailGuard.response;
+    }
+
+    if (resumeFile) {
       const timestamp = Date.now();
       const sanitizedName = resumeFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
       const filePath = `resumes/${timestamp}_${sanitizedName}`;
@@ -226,22 +250,22 @@ export async function POST(request: NextRequest) {
     }
 
     // Audit failures must not change the response; log only non-PII fields.
-    const { error: auditError } = await supabase.from('audit_logs').insert({
-      action: 'public_job_application_submit',
-      table_name: 'job_applications',
-      record_id: insertedApp.id,
-      operation: 'INSERT',
-      metadata: {
-        jobPostingId: parsed.data.job_posting_id,
-        hasResume: Boolean(resumeUrl),
-      },
-    });
-    if (auditError) {
-      console.error('[audit] write failed', {
+    try {
+      const { error: auditError } = await supabase.from('audit_logs').insert({
         action: 'public_job_application_submit',
-        tableName: 'job_applications',
-        code: auditError.code,
+        table_name: 'job_applications',
+        record_id: insertedApp.id,
+        operation: 'INSERT',
+        metadata: {
+          jobPostingId: parsed.data.job_posting_id,
+          hasResume: Boolean(resumeUrl),
+        },
       });
+      if (auditError) {
+        logAuditFailure(auditError.code);
+      }
+    } catch {
+      logAuditFailure('unexpected');
     }
 
     // Send confirmation email (non-blocking — failure won't affect the response)

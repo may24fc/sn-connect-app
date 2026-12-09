@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { NextResponse } from 'next/server';
 import { Resend } from 'resend';
 import { z } from 'zod';
@@ -140,14 +141,13 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ success: true });
   }
 
-  const { error: auditError } = await adminClient.from('audit_logs').insert({
+  const audited = await insertAuditRow(adminClient, {
     table_name: 'auth',
     record_id: auditRecordId,
     operation: 'INSERT',
     action: 'password_reset_request',
   });
-  if (auditError) {
-    console.error('[forgot-password] Audit write failed:', auditError);
+  if (!audited) {
     return NextResponse.json({ success: true });
   }
 

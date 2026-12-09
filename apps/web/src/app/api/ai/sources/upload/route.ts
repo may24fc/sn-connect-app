@@ -1,4 +1,4 @@
-import { reportAuditWriteFailure } from '@/lib/audit';
+import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, generateBatchEmbeddings } from '@hr-portal/ai';
@@ -248,7 +248,7 @@ export async function POST(request: NextRequest) {
     await embedTask;
 
     // Log to audit_logs
-    const { error: auditError } = await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       table_name: 'knowledge_sources',
       record_id: sourceData.id,
       operation: 'INSERT',
@@ -261,7 +261,6 @@ export async function POST(request: NextRequest) {
         file_size: file.size,
       },
     });
-    reportAuditWriteFailure(auditError, { action: 'upload_knowledge_source', tableName: 'knowledge_sources' });
 
     // Re-fetch to get the final processing_status (updated by embed task above)
     const { data: finalData } = await adminClient

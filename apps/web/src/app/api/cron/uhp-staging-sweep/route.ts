@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import {
   type StagingSweepStorage,
   UHP_SWEEP_CURSOR_PATH,
@@ -116,7 +117,7 @@ async function insertAudit(
 ): Promise<void> {
   try {
     const audit = await withTimeout(
-      admin.from('audit_logs').insert({
+      insertAuditRow(admin, {
         action: 'sweep_uhp_staged_uploads',
         operation: 'DELETE',
         table_name: 'storage.objects',
@@ -126,7 +127,7 @@ async function insertAudit(
       }),
       IO_TIMEOUT_MS
     );
-    if (!audit.ok || audit.value.error) console.error('Failed to audit UHP staging sweep');
+    if (!(audit.ok && audit.value)) console.error('Failed to audit UHP staging sweep');
   } catch {
     console.error('Failed to audit UHP staging sweep');
   }

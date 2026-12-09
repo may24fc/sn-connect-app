@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { listPerformanceAudience } from '@/app/api/performance/_lib';
 import { sendHrReportEmail } from '@/lib/email';
 import type { EvaluationWindowStatus } from '@/lib/performance/evaluation-cadence';
@@ -301,7 +302,7 @@ export async function sendFivePercentSummaryEmail(
   }
 
   if (claimedId) {
-    const { error: auditError } = await supabaseAdmin.from('audit_logs').insert({
+    await insertAuditRow(supabaseAdmin, {
       table_name: SUMMARY_TABLE,
       record_id: claimedId,
       operation: 'UPDATE',
@@ -315,10 +316,6 @@ export async function sendFivePercentSummaryEmail(
         expectedCount: params.completion.expectedCount,
       },
     });
-
-    if (auditError) {
-      console.error('[Audit] Failed to log 5% reflection summary email:', auditError.message);
-    }
   }
 
   return true;

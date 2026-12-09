@@ -44,15 +44,20 @@ async function consumeLimit(
     throw new Error(`Application rate-limit RPC failed (${error.code ?? 'unknown'})`);
   }
 
-  const row = Array.isArray(data) ? data[0] : data;
-  if (!row || typeof row.allowed !== 'boolean') {
+  // Valid = exactly one row, a boolean `allowed`, a non-negative integer `retry_after_seconds`.
+  const row: unknown = Array.isArray(data) && data.length === 1 ? data[0] : null;
+  if (
+    typeof row !== 'object' ||
+    row === null ||
+    typeof (row as { allowed?: unknown }).allowed !== 'boolean' ||
+    !Number.isInteger((row as { retry_after_seconds?: unknown }).retry_after_seconds) ||
+    (row as { retry_after_seconds: number }).retry_after_seconds < 0
+  ) {
     throw new Error('Application rate-limit RPC returned an invalid response');
   }
 
-  return {
-    allowed: row.allowed,
-    retryAfterSeconds: typeof row.retry_after_seconds === 'number' ? row.retry_after_seconds : 0,
-  };
+  const valid = row as { allowed: boolean; retry_after_seconds: number };
+  return { allowed: valid.allowed, retryAfterSeconds: valid.retry_after_seconds };
 }
 
 export function consumeApplicationIpLimit(
