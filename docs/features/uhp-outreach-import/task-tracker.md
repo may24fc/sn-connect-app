@@ -36,7 +36,12 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
       - unit and mocked API: vitest, 94 passed, 0 failed, 0 skipped
       - rls: `pnpm test:rls`, 46 passed, 0 failed, 0 skipped
       - real-stack: `pnpm test:e2e:integration e2e/integration/uhp-contact-import.spec.ts`, 3 passed, 0 failed, 0 skipped
-    - Review: confirmation pass on the round-2 fix pending (a third review pass, authorized under the parent's "fix it" instruction)
+    - Confirmation pass on `be66dc9f` (fix delta `b832aa6e..be66dc9f`), a third review pass authorized under the parent's "fix it" instruction: code-reviewer and security-reviewer both found **no Blockers**. The review gate passed.
+    - Follow-ups for the PR description (not blocking):
+      - code-review round 2 Should-fix: two users submitting a fresh `batchId` at the same moment can produce a batch with mixed owners. Batch ids are random and unseen before the first commit.
+      - code-review confirmation Should-fix: `tests/sql/uhp-child-row-race.sql` cleans up by the `sql-race-%` name pattern instead of tracking the ids it created.
+      - security confirmation Nit: the child-row trigger covers INSERT only. A direct `UPDATE` of `client_id` onto an archived client is possible, but the same user could already un-archive the client.
+      - security round 2 Nit (pre-existing): `uhp_client_attachments` provenance can be rewritten directly through PostgREST. A protection trigger like the one on `uhp_clients` is the fix.
 
 ### Deferred
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
