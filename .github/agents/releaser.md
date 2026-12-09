@@ -36,11 +36,12 @@ Get a reviewed branch through CI and, when the task includes release, into produ
 ## Procedure
 
 1. **Pre-PR gates** (`.github/skills/feature-kickoff/SKILL.md` "Before opening the PR"):
+   - **Edit hygiene:** keep each file's line endings (never convert LF to CRLF), format only the files you changed, and stage them by path. Before committing, `git diff --cached --numstat` must show only the lines you meant to add. (UHP PR3 #55: a CRLF conversion rewrote all 287 lines of `CHANGELOG.md`.)
    - A `CHANGELOG.md` entry if `apps/`, `packages/`, or `supabase/migrations/` changed.
    - A PR title in the exact format from that section: an allowed type (no `ci`; use `chore(ci)`), a required scope, and a lowercase subject, for example `feat(uhp): add email column`.
    - Run `pnpm precheck` (the same script CI runs). If it fails, run `pnpm precheck --fix`, commit the fixes and rerun it until the last line reads `precheck: PASSED`.
    - Follow `.github/pull_request_template.md`. List the validation layers, the review rounds, any remaining Should-fix follow-ups, and whether security review ran.
-2. **CI:** watch the checks (`gh pr checks --watch`). For each failure, read the log (`gh run view --log-failed`), name the root cause, and route the fix to its owner. Do not rerun a failure without a reason.
+2. **CI:** first confirm the PR can merge: `gh pr view --json mergeable,headRefOid` must show `MERGEABLE` (if `UNKNOWN`, query again). If it is `CONFLICTING`, stop and report: the parent merges `origin/main` and re-validates, because GitHub runs no `pull_request` workflow on a conflicting PR. Then confirm a PR Checks run exists for the head SHA (`gh run list --workflow pr-checks.yml --commit <sha>`). Report green only when that run passed, and put its run ID and the `mergeable` value in the report. Then watch the checks (`gh pr checks --watch`). For each failure, read the log (`gh run view --log-failed`), name the root cause, and route the fix to its owner. Do not rerun a failure without a reason.
 3. **Production gates**, for any merge into `main` and any production migration (`AGENTS.md` "Supabase Environments", `CLAUDE.md` "Environment Safety"). Before **any** production write, including the merge itself, record evidence (the command, its result, and the commit SHA, in the PR or `task-tracker.md`) that **every** gate passed:
    - **Local tests:** the validation the verifier or implementer recorded for this commit, with pass/fail/skip counts.
    - **Build or preview checks:** a passing local build (`pnpm build:web`) of this commit, or a passing Vercel preview for this commit. CI's `Build Web App` and `E2E and RLS` jobs do not run on PRs; they run only on push to `main` or `dev` and on manual `workflow_dispatch`.

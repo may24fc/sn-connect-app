@@ -2,6 +2,20 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: UHP import PR3 (#55), lead retro
+
+Full retro: [`docs/features/uhp-outreach-import/retro-pr3.md`](../features/uhp-outreach-import/retro-pr3.md). It runs longer than 15 lines because the parent asked for a full one.
+
+- **Phase times:** 4 h 53 min from kickoff (08:14Z) to the merge (13:07Z, `eb5ab7aa`). Contract 4, implement v1 17, verify phase B **66**, round 1 6, research 3, redesign 3, implement v2 23 (verify 36), round 2 5, user decision 3, XLSX removal 7 (verify 24), narrow re-check 8, final browser pass **87**, release 6, conflict fix and real-stack rerun 12, CI 5 (min).
+- **Team:** Opus `implementer`, Sonnet verifier and releaser. Codex `code-reviewer` and `security-reviewer-2` ran rounds 1 and 2, then both ran out of credits at the narrow round, which was rerun on Opus with the same base and SHA. An Opus design check ran before implementation.
+- **Implementer pick: Opus held.** It found an extra memory-growth path itself and wrote the v2 reader in 23 min. The cost was in the contract, not the lane.
+- **Research to Codex: 1 agent, 3 questions, at about 09:50**, after round 1. None ran before the contract; the one question that mattered took 3 min and came about 90 min late.
+- **Biggest sink: XLSX, about 115 min.** The contract put a preflight in front of `exceljs`; both reviewers found the same 4 parser-difference Blockers. A single-parser rewrite then failed on real producer files. The user dropped XLSX (CSV only). Settling the format at kickoff would have cost one research question and about 5 min of user time.
+- **Other sinks:** pre-gate full spec runs (verifier on the critical path, implementer idle 78 min); a page-guard fixture crash met twice; a release report of "green" on a **CONFLICTING** PR (no PR Checks run existed), which cost a merge, a staging-scope fix and a rerun; a CRLF conversion of `CHANGELOG.md`; a shared git index cross-commit.
+- **Scope:** PR3 should have been split by risk class: CSV plus UI and follow-ups, with XLSX separate.
+- **Changes (made in this PR):** untrusted-format research and a scope decision before the contract, with one parser that validates and extracts (`planner.md`, kickoff); a release gate of `mergeable == MERGEABLE` plus a PR Checks run for the head SHA (`releaser.md`, kickoff §6); changed-tests-only spec runs before the gate (`verifier.md`, kickoff); shared-index and line-ending hygiene (kickoff §5, `releaser.md`, `verifier.md`); a Codex usage check before each review round (kickoff, `README.md`).
+- **Proposed to the parent:** a user decision on splitting PRs by risk class, and a `chore(e2e)` fix for the page guard's multi-element arrays.
+
 ## 2026-12-09: storage key binding follow-up (#52, #54, #56, with the parent's #53), lead retro
 
 - **Phase times:** about 116 min from kickoff (11:09Z) to the last merge (13:05Z). Reproduction of all findings 20 (estimate). #52: implement 6, review round 1 about 6, fix loop 13, round 2 about 6, PR and CI 14; merged 11:57Z. #54: implement about 15 (estimate), round 1 about 10, Should-fix loop and a rebase onto the #52 squash about 15 (estimate), round 2 about 6, CI 17; merged 12:45Z. #56: implement about 17 (estimate), round 1 about 9, fix loop about 10, red/green trigger proof and fresh local reset 5, round 2 about 8, CI 11; merged 13:05Z. PRs B and C overlapped A's release, and only one implementer ran at a time.

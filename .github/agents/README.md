@@ -75,7 +75,7 @@ When unsure: Opus for Feature-size work, Sonnet for Small. One lane can switch: 
 - **Codex** (Standard seat, much lower limits) is for code review only. Never assign it implementation or maintenance. A parent running on Codex starts a Claude `implementer` instead of implementing, even for small changes.
 - Before launching agents, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, use Sonnet profiles for non-critical lanes (including `implementer-2` where the selection rule allows it) and tell the user.
 - **Security review runs on Codex first** (`security-reviewer-2`, user decision 2026-12-09). When Codex reports a usage limit, rerun the same round, with the same base and SHA, on the Claude Opus `security-reviewer` profile.
-- If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode, medium thinking).
+- If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode, medium thinking). Check the Codex `usage` before each review round too: above about 95% of its 5-hour window, start the round on the Opus fallbacks directly.
 - **Thinking is capped at medium** in every profile to protect quota, except `implementer-2`, which runs Sonnet at high thinking (user decision 2026-12-09). For an unusually risky PR, the parent may raise thinking for that one run; the profiles stay as set.
 
 ## Paseo profile settings
