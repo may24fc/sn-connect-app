@@ -50,6 +50,7 @@ CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
 
 - Any change under `apps/`, `packages/`, or `supabase/migrations/` needs a curated `CHANGELOG.md` entry under `## [Unreleased]`.
 - The PR title is a conventional commit whose subject starts lowercase: `feat(uhp): add email column`, not `feat(uhp): Email column`.
+- Code Quality runs Biome on changed files. Before pushing, run `pnpm exec biome ci $(git diff --name-only --diff-filter=AM origin/main...HEAD | grep -E '\.(m?js|tsx?|json)$')` and fix errors with `biome format --write`. Warnings don't fail CI. On Windows, reported CRLF-only differences are normalized by git and are not real failures.
 
 ## 7. When not to parallelize
 
