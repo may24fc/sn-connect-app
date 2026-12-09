@@ -60,6 +60,16 @@
       "layers": ["integration"]
     },
     {
+      "paths": [
+        "apps/web/src/app/api/uhp/**",
+        "apps/web/src/app/(app)/uhp/clients/**",
+        "apps/web/src/components/uhp/UhpClientTrackerPage.tsx",
+        "apps/web/src/components/uhp/UhpClientDetailDialog.tsx"
+      ],
+      "specs": ["e2e/integration/uhp-read-only-writes.spec.ts"],
+      "layers": ["integration"]
+    },
+    {
       "paths": ["apps/web/src/app/api/**", "apps/web/src/lib/supabase/**"],
       "specs": [],
       "layers": ["integration"]
