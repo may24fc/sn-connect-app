@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend) is in progress on `feat/uhp-outreach-import-pr1`; see plan.md §11 for its contract.
+Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend import API) shipped to production on 2026-12-09 (PR #34). PR0 (block writes by read-only workspace users) is in progress on `fix/uhp-read-only-writes`. PR2 (import UI) is next after PR0.
 
 - Implementation plan: [plan.md](plan.md). The decisions are in §0.1 and the phases in §7.
 - Related: the Outreach Tracker Email column task is tracked in [../ultimate-health-project/task-tracker.md](../ultimate-health-project/task-tracker.md), not here.
@@ -12,9 +12,7 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 ### Done
 - [x] Read-only research and implementation plan - 2026-12-09; docs/features/uhp-outreach-import/plan.md; validation: n/a (docs only)
 - [x] Record the product owner's answers and revise the plan - 2026-12-09; docs/features/uhp-outreach-import/plan.md, docs/features/uhp-outreach-import/task-tracker.md; validation: n/a (docs only)
-
-### In Progress
-- [ ] PR1: migration (`import_batch_id`, `import_source`, `import_row_key`), `apps/web/src/lib/uhp-import.ts` helpers, and the check, commit (create / update / skip) and undo routes, plus regenerated types - started 2026-12-09 on branch `feat/uhp-outreach-import-pr1` with the agent team; contract in plan.md §11. `24FC` in the source dropdown moved to PR2 because it changes UI
+- [x] PR1: migration (`import_batch_id`, `import_source`, `import_row_key`), `apps/web/src/lib/uhp-import.ts` helpers, and the check, commit (create / update / skip) and undo routes, plus regenerated types - shipped 2026-12-09 (PR #34, squash `f4aa0d97`, pinned to head `bc0acd90`); built on branch `feat/uhp-outreach-import-pr1` with the agent team; contract in plan.md §11. `24FC` in the source dropdown moved to PR2 because it changes UI
   - Validation 2026-12-09 on `1c87629b` (code `ede52419`), all against local Supabase:
     - unit and mocked API: `pnpm exec vitest run tests/lib/uhp-import.test.ts tests/lib/uhp-duplicates.test.ts tests/api/uhp-client-import-route.test.ts`, 75 passed, 0 failed, 0 skipped
     - rls: `pnpm test:rls`, 32 passed, 0 failed, 0 skipped (`tests/rls/uhp-clients.rls.test.ts` is 12 of them)
@@ -42,12 +40,27 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
       - code-review confirmation Should-fix: `tests/sql/uhp-child-row-race.sql` cleans up by the `sql-race-%` name pattern instead of tracking the ids it created.
       - security confirmation Nit: the child-row trigger covers INSERT only. A direct `UPDATE` of `client_id` onto an archived client is possible, but the same user could already un-archive the client.
       - security round 2 Nit (pre-existing): `uhp_client_attachments` provenance can be rewritten directly through PostgREST. A protection trigger like the one on `uhp_clients` is the fix.
+  - Production release, 2026-12-09, run from the parent session:
+    - The linked dry run listed only `20261209000001`, `000002` and `000003`. Those migrations were applied to production before the merge, and the linked migration list shows them in both columns.
+    - Portal deployment `dpl_2GbnfY92C9UpoakfVNtncWX4nFR6` is LIVE.
+    - Production probe: an unauthenticated GET to `/api/uhp/clients/import`, `/import/check` and `/import/<uuid>` returns 405, so the routes are deployed.
+    - GitGuardian flagged the published local-stack default login in `tests/sql/uhp-child-row-race.sql`; the user accepted it as a false positive. Gate evidence is in the PR #34 comment.
+    - Evidence level: deployed, with the routes probed in production. The import flow itself is verified locally only, because there is no UI yet (PR2).
+
+### In Progress
+- [ ] PR0: block read-only `workspace_user` grants from creating or editing UHP clients, activities, notes and attachments (8 write handlers return 403 through `canWriteUhp`), and hide or disable the write controls in the tracker and detail dialog - approved by the user 2026-12-09, started on branch `fix/uhp-read-only-writes` from `origin/main`; merged `origin/main` at `e1c41dce` (PR1 and ui:guard #35), and the duplicate `canWriteUhp` resolved itself. Real workspace JWTs were already blocked by middleware ("This workspace is read-only"), so this adds a second layer of defense. Also covers the follow-up: `tests/sql/uhp-child-row-race.sql` reads the password from `PGPASSWORD` and limits cleanup to the clients it created
+  - Validation before the merge (implementer `5540aa84`, verifier `13021998`), local:
+    - vitest `tests/api/uhp-*`: 101 passed, 0 failed, 0 skipped
+    - real-stack `e2e/integration/uhp-read-only-writes.spec.ts`: 9 passed, 0 failed, 0 skipped (read-only, write-level and admin users, at 1440x900 and 390x844, with inspected screenshots and no console errors)
+    - `pnpm test:rls`: 20 passed
+    - `pnpm ui:guard` passed after the merge
 
 ### Deferred
+- [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
+- [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
 - [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
 - [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
-- [ ] PR0 (optional): block read-only `workspace_user` grants from writing to UHP clients - the product owner chose to follow the existing Manage access model, so this pre-existing gap is out of the import's scope (plan.md §1.10, §3.5); resume condition: owner approves fixing the read-only write gap
 - [ ] Later: background extraction and staging table, indexed `phone_key`, batched attachment endpoint - not needed at 20-50 contacts a day (plan.md §7); resume condition: batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429
 
 ### Skipped
@@ -78,3 +91,4 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
   - Phases renumbered to PR0-PR4.
 
   Validation n/a (docs only). Risks: default-on outreach adds imported new rows to today's metrics and digest; read-only workspace users can still write through Add client and import until PR0; the `uploads` and shared extraction budgets are near capacity at 50 screenshots in one hour.
+- 2026-12-09 (PR1 shipped, PR0 started): PR1 passed two review rounds plus a narrow, user-approved confirmation pass on the round-2 Blocker fix (no Blockers remained). The parent session applied the three migrations to production after a clean linked dry run, then merged #34 and probed the routes. PR0 is branched from `origin/main` with the identical `canWriteUhp` helper; implementation and real-stack and browser verification passed before merging main in. Remaining: PR0 standards check against the new UI table, re-runs, review, release; then PR2. Risks: the Send Telegram button for read-only users (deferred); the PR1 hardening follow-ups.
