@@ -68,7 +68,11 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
   - Round 1 fixes (`8fa29e50`, tests only):
     - The race script reads `PGPASSWORD` with `\getenv` and backslash-escapes it for libpq: 6 of 6 passed.
     - Real-stack `uhp-read-only-writes.spec.ts` covers all 8 handlers: 9 passed, 0 skipped.
-  - Review round 2: pending
+  - Review round 2 on `6eaa4d95`: code-reviewer found **no Blockers** and confirmed both fixes. Security review needed no round 2, since round 1 had no Blockers and the delta is tests only. **The review gate passed.**
+  - Follow-ups for the PR description:
+    - code-review round 2 Should-fix: the spec teardown doesn't remove Storage objects if an upload unexpectedly succeeds
+    - security Nits: `canWrite` defaults to `true`; the race-script password appears on the command line (now fixed by `\getenv`)
+    - out-of-scope gaps for read-only users: `send-telegram` and `volume-points` writes
 
 ### Deferred
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
