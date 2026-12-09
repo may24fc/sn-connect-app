@@ -138,7 +138,7 @@ describe('POST /api/applications', () => {
   it('keys buckets on HMAC hashes, never the raw email or IP', async () => {
     await POST(createRequest());
 
-    const calls = mocks.rpc.mock.calls as [string, RpcArgs][];
+    const calls = mocks.rpc.mock.calls as Array<[string, RpcArgs]>;
     const scopes = calls.map(([, args]) => args.p_scope).sort();
     expect(scopes).toEqual(['application_email_hourly', 'application_ip_hourly']);
     for (const [, args] of calls) {
@@ -194,8 +194,8 @@ describe('POST /api/applications', () => {
   const hmac = (subject: string) =>
     createHmac('sha256', 'test-only-secret').update(subject).digest('hex');
 
-  function scopesCalled(): string[] {
-    return (mocks.rpc.mock.calls as [string, RpcArgs][]).map(([, args]) => args.p_scope);
+  function scopesCalled(): Array<string> {
+    return (mocks.rpc.mock.calls as Array<[string, RpcArgs]>).map(([, args]) => args.p_scope);
   }
 
   function resumeRequest(file: File): NextRequest {
@@ -296,7 +296,7 @@ describe('POST /api/applications', () => {
   it('keys each bucket on the exact HMAC-SHA256 of its subject', async () => {
     await POST(createRequest({ email: 'Jane@Example.com' }));
 
-    const calls = mocks.rpc.mock.calls as [string, RpcArgs & { p_window_seconds: number }][];
+    const calls = mocks.rpc.mock.calls as Array<[string, RpcArgs & { p_window_seconds: number }]>;
     const byScope = new Map(calls.map(([, args]) => [args.p_scope, args]));
     expect(byScope.get('application_ip_hourly')).toMatchObject({
       p_identifier_hash: hmac('application_ip:203.0.113.9'),
