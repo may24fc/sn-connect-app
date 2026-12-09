@@ -1,0 +1,4 @@
+# Store text files with LF line endings, whatever the editor or tool wrote.
+# Agents on Windows have committed CRLF-converted files (PR3 #55: the whole
+# CHANGELOG.md), which turns one-line merges into whole-file conflicts.
+* text=auto eol=lf
