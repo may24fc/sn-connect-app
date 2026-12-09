@@ -386,7 +386,7 @@ All of these routes run `requireUhpModule('client_tracker')`, validate input wit
 | **PR1** | Migration; import helpers; `24FC` source default; check, commit (create / update / skip) and undo routes; regenerated types | `supabase/migrations/…_add_import_batch_to_uhp_clients.sql`, `apps/web/src/lib/uhp-import.ts`, `apps/web/src/lib/uhp.ts`, `apps/web/src/app/api/uhp/clients/import/{route,check,[batchId]}`, `packages/database/src/database.types.ts` | M |
 | **PR2** | `UhpContactImportDialog` for screenshots: per-file extraction status, review grid or mobile cards, defaults bar, duplicate actions, confirm, attaching screenshots, undo toast. Doc updates: optimistic-ui row (import and undo are **server-confirmed**) and the API README rate-limit table | `apps/web/src/components/uhp/UhpContactImportDialog.tsx`, `apps/web/src/lib/uhp-screenshots.ts`, `UhpClientTrackerPage.tsx` (button only), `docs/apps/web/architecture/optimistic-ui.md`, `docs/apps/web/api/README.md` | M-L |
 | **PR3** | CSV/XLSX: `parse-sheet` route and the spreadsheet tab in the dialog | `apps/web/src/app/api/uhp/clients/import/parse-sheet/route.ts`, `apps/web/src/lib/uhp-import.ts`, dialog | S-M |
-| **PR4** | Cron that deletes `upload-staging` objects older than 24 hours | `apps/web/src/app/api/cron/upload-staging-sweep/route.ts`, `vercel.json` | S |
+| **PR4** | Cron that deletes **only UHP's** `upload-staging` objects older than 24 hours, using a `<uid>/uhp/` marker (see §14) | `apps/web/src/app/api/cron/uhp-staging-sweep/route.ts`, `apps/web/vercel.json`, staging scope in `apps/web/src/lib/storage/*` and `uploads/staging/route.ts` | S |
 | Later | Background extraction and staging table; indexed `phone_key`; batched attachment endpoint | Resume if batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429 | n/a |
 
 **Out of scope (decisions 1 and 2):** a multi-contact or handle extractor, and PDF/DOCX import.
@@ -725,3 +725,39 @@ PR2 builds the browser side of the import, on top of the shipped PR1 API (§11) 
 ### 12.5 Rules
 - **Standards:** follow the reuse-existing-ui standards table, and `pnpm ui:guard` must pass, so no raw form controls. Also need labels on every control, keyboard reachability, and focus that stays in the dialog.
 - **No latency claim:** no existing request path changes, and the dialog is lazy-loaded.
+
+## 14. PR4 contract: sweep abandoned UHP staged uploads (2026-12-09)
+
+Scope, per the product owner's decision of 2026-12-09: a daily job deletes **only UHP's** abandoned `upload-staging` objects older than 24 hours. Staged files from the roughly 20 other features that use the bucket are never touched. Where this section is more specific than §1.6 or §7, it wins.
+
+### 14.1 Why a marker is needed
+- Today `/api/uploads/staging` names every object `<user id>/<uuid>-<sanitized name>`. Nothing in the path, the metadata or the bucket says which feature staged it, so UHP objects **cannot** be told apart reliably. The job never deletes by guessing.
+- `sanitizeFileName` replaces `/` with `_`, so an unscoped object is always exactly two segments deep. A third-level folder therefore can't collide with any existing or future unscoped object.
+
+### 14.2 Marker (new UHP staged uploads only)
+- `apps/web/src/lib/storage/upload-staging.ts` exports `UPLOAD_STAGING_SCOPES = ['uhp'] as const` and the type `UploadStagingScope`.
+- `POST /api/uploads/staging` accepts an optional `scope` (Zod `z.enum(UPLOAD_STAGING_SCOPES).optional()`). With a scope, the path is `<user id>/<scope>/<uuid>-<sanitized name>`. Without one, the path is unchanged. An unknown scope returns 400. The client never sends a path.
+- `stageFormDataFiles(formData, options?: { scope?: UploadStagingScope })` forwards the scope. `apps/web/src/lib/uhp-screenshots.ts` passes `{ scope: 'uhp' }`, which covers every UHP screenshot upload: the Add-client extractor, the import dialog and the attachment route.
+- `resolveStagedFormData` is unchanged: the `<user id>/` prefix check and the `..` rejection still apply, and a nested path passes them. The bucket has no RLS policies (signed upload URLs and the service role only), so no storage policy changes. **No migration.**
+- UHP objects staged before PR4 deploys have no marker and are never swept. This is accepted.
+
+### 14.3 Sweep route: `GET /api/cron/uhp-staging-sweep`
+- **Auth:** strict `Authorization: Bearer $CRON_SECRET`, as in `bsb-intake`, compared in constant time. A missing `CRON_SECRET` or a wrong or missing header returns 401 before anything else runs. `x-vercel-cron` is **not** trusted, because any client can send it. Vercel sends the bearer automatically when `CRON_SECRET` is set. `runtime = 'nodejs'`, `maxDuration = 60`.
+- **Admin client** only after the auth check.
+- **What counts as sweepable**, all of these required (a pure helper, `apps/web/src/lib/storage/uhp-staging-sweep.ts`):
+  - the path is exactly `<uuid>/uhp/<uuid>-<[A-Za-z0-9._-]+>`, three segments, with `uhp` as the literal second segment;
+  - the object's `created_at` parses and is more than 24 hours before `now`. A missing or invalid timestamp means skip.
+- **Enumeration (paged, capped):** list the bucket root 100 entries at a time. For each folder whose name is a UUID, list `<uid>/uhp` 100 at a time. Remove matching paths in chunks of at most 100. Caps per run: 1,000 deletions and 5,000 user folders scanned. If either cap is hit, stop and report `capped: true`. The next day's run continues, because removed objects are gone and empty prefixes disappear.
+- **`now` and the storage client are injectable**, so unit tests cover paging and caps, and the local-stack test can sweep with `now = real time + 25 h`.
+- **Response and log, counts only:** `{ foldersScanned, candidates, deleted, failed, capped }`. No paths, user ids or file names in the response, the logs or errors. A remove error adds to `failed`, and the run continues.
+- **Audit:** one `audit_logs` row per run through the admin client: `action: 'sweep_uhp_staged_uploads'`, `operation: 'DELETE'`, `table_name: 'storage.objects'`, `record_id` set to a fresh run UUID, `performed_by: null`, and the counts as metadata. A failed audit insert is logged without detail and doesn't fail the run.
+- **Schedule:** `apps/web/vercel.json` gets `{ "path": "/api/cron/uhp-staging-sweep", "schedule": "30 3 * * *" }`. The root `vercel.json` belongs to `apps/www` and isn't touched.
+
+### 14.4 Config and docs
+- No new env var. `CRON_SECRET` is already required by `packages/config/src/env.ts` and used by the existing portal crons (`bsb-intake`, `review-expire`, `recognition-*`, `drive-*`). The user confirms it is set in the production portal project before release.
+- Add the route to the Cron table in `docs/apps/web/api/README.md`.
+
+### 14.5 Tests
+- Unit tests for the path filter (UHP only, older than 24 h, an unscoped path, another user's look-alike, a deeper path, a bad timestamp), auth rejection (no secret configured, missing header, wrong secret, `x-vercel-cron` alone), paging across more than 100 entries, both caps, and a remove failure.
+- The staging route issues a `<uid>/uhp/` path for `scope: 'uhp'`, an unchanged path without a scope, and a 400 for an unknown scope.
+- **Local stack:** stage one UHP object and one unscoped object for the same user in local Supabase, sweep with `now` 25 hours ahead, and prove only the UHP object is deleted. Clean up afterwards.
