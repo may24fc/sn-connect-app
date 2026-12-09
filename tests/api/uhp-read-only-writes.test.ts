@@ -122,10 +122,28 @@ function json(method: string, body: Record<string, unknown> = {}) {
   });
 }
 
+/** Counts reads of the request body, so tests can prove the guard runs before any parsing. */
+const readFormData = vi.fn();
+
+/**
+ * An upload request whose `formData()` returns a prebuilt form. Serialising and re-parsing a real
+ * multipart body mixes jsdom's `File`/`FormData` with Node's undici `Request`, which is slow or
+ * hangs on some runners (CI timed out at 10s); the handlers only need the parsed form.
+ */
 function upload() {
   const formData = new FormData();
-  formData.set('file', new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' }));
-  return new NextRequest('http://localhost/api/uhp/clients', { method: 'POST', body: formData });
+  const file = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
+  // jsdom's File has no arrayBuffer(); the attachment handler reads it after the guard.
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(3) });
+  formData.set('file', file);
+  const request = new NextRequest('http://localhost/api/uhp/clients', { method: 'POST' });
+  Object.defineProperty(request, 'formData', {
+    value: async () => {
+      readFormData();
+      return formData;
+    },
+  });
+  return request;
 }
 
 const idParams = { params: Promise.resolve({ id: CLIENT_ID }) };
@@ -164,7 +182,9 @@ describe('canWriteUhp', () => {
   });
 });
 
-describe('UHP write handlers for read-only workspace users', () => {
+// The 30s timeout is only a backstop for a cold runner; the module imports above are hoisted and
+// each route is loaded once per file, not per test.
+describe('UHP write handlers for read-only workspace users', { timeout: 30_000 }, () => {
   beforeEach(() => vi.clearAllMocks());
 
   for (const handler of WRITE_HANDLERS) {
@@ -178,6 +198,7 @@ describe('UHP write handlers for read-only workspace users', () => {
           expect(await response.json()).toEqual({ error: 'Forbidden' });
           expect(dbCalls).toEqual([]);
           expect(enforceRateLimit).not.toHaveBeenCalled();
+          expect(readFormData).not.toHaveBeenCalled();
           expect(extractContactFromImage).not.toHaveBeenCalled();
         });
       }
