@@ -1,18 +1,44 @@
 import { randomUUID } from 'node:crypto';
-import { isEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
+import {
+  buildEmployeeDocumentKey,
+  EMPLOYEE_DOCUMENT_TYPES,
+  isEmployeeDocumentKey,
+} from '@/lib/storage/employee-document-key';
 import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
 import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('@/lib/supabase/server', () => ({}));
 
 const EMPLOYEE = randomUUID();
 const OTHER_EMPLOYEE = randomUUID();
 const ISSUED = `${EMPLOYEE}/contract/1767225600000_Signed_contract.pdf`;
 
+describe('buildEmployeeDocumentKey', () => {
+  it('builds `<employee>/<type>/<timestamp>_<sanitized name>`', () => {
+    expect(buildEmployeeDocumentKey(EMPLOYEE, 'contract', 'My File (1).PDF', 1700)).toBe(
+      `${EMPLOYEE}/contract/1700_My_File__1_.PDF`
+    );
+  });
+
+  it('issues keys its own check accepts, for every document type', () => {
+    for (const type of EMPLOYEE_DOCUMENT_TYPES) {
+      const key = buildEmployeeDocumentKey(EMPLOYEE, type, '../../x y.pdf');
+      expect(isEmployeeDocumentKey(key, EMPLOYEE, type), key).toBe(true);
+      expect(isEmployeeDocumentKey(key, OTHER_EMPLOYEE)).toBe(false);
+    }
+  });
+
+  it('refuses an employee id that is not one safe segment', () => {
+    expect(() => buildEmployeeDocumentKey('../x', 'other', 'a.pdf')).toThrow();
+    expect(() => buildEmployeeDocumentKey('', 'other', 'a.pdf')).toThrow();
+  });
+});
+
 describe('isEmployeeDocumentKey', () => {
-  it('accepts the key shape the upload route issues', () => {
-    expect(isEmployeeDocumentKey(ISSUED, EMPLOYEE)).toBe(true);
-    expect(isEmployeeDocumentKey(ISSUED, EMPLOYEE, 'contract')).toBe(true);
+  it('accepts the key shape the upload route issues, in every type folder', () => {
+    for (const type of EMPLOYEE_DOCUMENT_TYPES) {
+      const key = `${EMPLOYEE}/${type}/1700_My_File__1_.PDF`;
+      expect(isEmployeeDocumentKey(key, EMPLOYEE), key).toBe(true);
+      expect(isEmployeeDocumentKey(key, EMPLOYEE, type), key).toBe(true);
+    }
     expect(isEmployeeDocumentKey(`${EMPLOYEE}/other/1_a..b.pdf`, EMPLOYEE)).toBe(true);
   });
 

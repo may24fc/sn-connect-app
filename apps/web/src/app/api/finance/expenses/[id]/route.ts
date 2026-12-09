@@ -5,6 +5,7 @@ import {
   type FinanceCategoryCode,
   categoryToLegacyType,
 } from '@/lib/finance/categories';
+import { buildEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -101,8 +102,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ error: 'Expense not found' }, { status: 404 });
   if (!current.data.employee_id)
     return NextResponse.json({ error: 'Assign this legacy expense to an employee before attaching a receipt' }, { status: 409 });
-  const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-  const filePath = `${current.data.employee_id}/other/${Date.now()}_${safeName}`;
+  const filePath = buildEmployeeDocumentKey(current.data.employee_id, 'other', file.name);
   const upload = await db.storage.from(RECEIPT_BUCKET).upload(filePath, await file.arrayBuffer(), { contentType: file.type, upsert: false });
   if (upload.error) return NextResponse.json({ error: 'Could not upload receipt' }, { status: 500 });
   const document = await db.from('documents').insert({

@@ -1,4 +1,5 @@
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
+import { buildEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { logActivity } from '@/lib/audit';
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
@@ -63,10 +64,6 @@ function inferExpenseType(vendorName: string):
   return 'other';
 }
 
-function sanitizeFileName(fileName: string): string {
-  return fileName.replace(/[^a-zA-Z0-9.-]/g, '_');
-}
-
 function parseExpenseUploadFormData(formData: FormData): {
   file: File;
   businessJustification: string | null;
@@ -105,7 +102,7 @@ async function persistReceiptDocument(
   employeeId: string,
   userId: string
 ): Promise<{ filePath: string; documentId: string }> {
-  const filePath = `${employeeId}/other/${Date.now()}_${sanitizeFileName(file.name)}`;
+  const filePath = buildEmployeeDocumentKey(employeeId, 'other', file.name);
 
   const { data: uploadData, error: uploadError } = await adminClient.storage
     .from(EXPENSE_RECEIPTS_BUCKET)
