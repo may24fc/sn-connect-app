@@ -481,3 +481,138 @@ All ten questions were answered on 2026-12-09 (see §0.1). The product owner may
 
 - **How it was researched:** `graphify-out/` exists, but the code was read directly instead of querying the graph.
 - **Not verified:** whether the expense route's PDF-as-image fallback works with the model. It is no longer relevant, since PDF import is out of scope.
+
+## 11. PR1 contract (backend only)
+
+Both lanes build against this contract: the implementer writes the code, the verifier writes the tests. Where it differs from earlier sections, this section wins.
+
+**Scope changes from §7**
+
+- `24FC` is **not** added to `UHP_CLIENT_SOURCE_DEFAULTS` in PR1. That changes the Source dropdown, a UI change, so it moves to PR2. PR1 uses `24FC` only as the import API's default `sourceName`.
+- No UI, no `optimistic-ui.md` change. No existing route changes. The read-only workspace gap in the existing routes stays as PR0.
+
+### 11.1 Migration: `supabase/migrations/20261209000001_add_import_batch_to_uhp_clients.sql`
+
+This migration only adds things. It is backward compatible with the live code: the new columns are nullable with no default, and nothing is dropped or renamed.
+
+- `uhp_clients.import_batch_id uuid NULL`
+- `uhp_clients.import_source text NULL`, with the named constraint `uhp_clients_import_source_check`: `import_source IS NULL OR import_source IN ('screenshot','spreadsheet')`
+- `uhp_clients.import_row_key text NULL`: the row's `clientKey` (at most 64 characters)
+- A unique partial index `uq_uhp_clients_import_row` on `(import_batch_id, import_row_key) WHERE import_batch_id IS NOT NULL`. It guarantees a row is never imported twice. It deliberately also covers undone (soft-deleted) rows.
+- A partial index `idx_uhp_clients_import_batch` on `(import_batch_id) WHERE import_batch_id IS NOT NULL AND deleted_at IS NULL`
+- `COMMENT ON COLUMN` for each column. RLS is unchanged: `uhp_clients_access_policy` is `FOR ALL`.
+
+### 11.2 Shared helpers
+
+`apps/web/src/lib/uhp.ts`:
+
+- Export `uhpNameKey(value)`, `uhpEmailKey(value)` and `uhpPhoneKey(value)`. These are the existing private `normalizeName`, email lower-casing and `phoneKey` (last 9 digits, used only when there are at least 7).
+- `findUhpDuplicateClients` keeps its exact current behavior.
+
+`apps/web/src/lib/uhp-import.ts` (new, pure, no server imports):
+
+- `UHP_IMPORT_MAX_ROWS = 50`
+- `UHP_IMPORT_DEFAULT_SOURCE = '24FC'`
+- `UHP_IMPORT_UNDO_WINDOW_MS = 24 * 60 * 60 * 1000`
+- `type UhpImportMatchStrength = 'strong' | 'name'`
+- `classifyUhpImportRows(rows, existing)`
+  - Input: `rows: Array<{ clientKey: string; name: string; email?: string | null; phone?: string | null }>` and `existing: Array<UhpClientContact>`.
+  - Output: one entry per row, in order, of `{ clientKey, strength: UhpImportMatchStrength | null, matches: Array<UhpClientContact>, batchDuplicateOf: string | null }`.
+  - `strength` is `'strong'` if any match shares the email or phone key, `'name'` if matches share only the name key, and `null` when there are no matches.
+  - `matches` is capped at 5.
+  - `batchDuplicateOf` is the `clientKey` of the first **earlier** row that shares the name, email or phone key.
+- `buildUhpFillBlankPatch(existing, incoming)`
+  - Input: `existing: { phone: string | null; email: string | null }` and `incoming: { phone?: string | null; email?: string | null }`.
+  - Output: `{ patch: { phone?: string; email?: string }; filledFields: Array<'phone' | 'email'>; keptExisting: Array<'phone' | 'email'> }`.
+  - "Blank" means null or only whitespace.
+  - A field is filled only when the existing value is blank and the incoming one is not.
+  - `keptExisting` lists fields where both values are non-blank and their normalized keys differ.
+
+### 11.3 Access
+
+`apps/web/src/app/api/uhp/_lib.ts`: add `canWriteUhp(context)`.
+
+- It returns `false` only when `role === 'workspace_user' && workspaceAccessLevel !== 'write'`. This matches `canWrite` in `/api/uhp/access` and the `volume-points/targets` check.
+- Only the new import routes use it. Every new route runs `requireUhpModule('client_tracker')` first, then `canWriteUhp`, and returns `403 { error: 'Forbidden' }` when the check fails.
+
+### 11.4 Zod schemas (`apps/web/src/lib/schemas/uhp.schema.ts`)
+
+- `uhpClientImportCheckSchema`
+  - `{ rows: Array<{ clientKey, name, email?, phone? }> }`, with 1 to 50 rows
+  - `clientKey`: trimmed, 1-64 characters, unique within the request
+  - `name`: trimmed, 1-300 characters
+  - `email` and `phone`: trimmed strings of at most 320 and 30 characters, nullable and optional. **The email format is not validated here**, because OCR output may be imperfect.
+- `uhpClientImportSchema`
+  - `batchId`: uuid
+  - `importSource`: `'screenshot' | 'spreadsheet'`
+  - `defaults`:
+    - `status`: one of `UHP_CLIENT_STATUS_VALUES`, default `'Prospect'`
+    - `clientType`: one of `UHP_CLIENT_TYPE_VALUES` or null, default `null`
+    - `leadOwner`: `optionalText`, default `null`
+    - `sourceName`: `optionalText`, default `UHP_IMPORT_DEFAULT_SOURCE`
+    - `logInitialOutreach`: boolean, default `true`
+  - `rows`: 1 to 50 entries, `clientKey` unique within the request, each `{ clientKey, action: 'create' | 'update' | 'skip', targetClientId?: uuid, confirmNameMatch: boolean (default false), name, email?, phone? }`
+    - `name`, `email` and `phone` use the same limits as `uhpClientSchema` (a valid email of at most 320 characters, a phone of at most 30).
+    - `targetClientId` is required when `action` is `'update'` and must be absent otherwise. Enforce this with `superRefine`.
+
+### 11.5 `POST /api/uhp/clients/import/check`
+
+- **Access:** `client_tracker` plus `canWriteUhp`. No rate limit; the request holds at most 50 rows.
+- **Lookup:** loads `id, name, email, phone` of live clients with `.limit(10000)`, the same as `findExistingDuplicates`, then calls `classifyUhpImportRows`.
+- **Response:** `200 { data: Array<{ clientKey, strength, matches, batchDuplicateOf }> }`. `matches` items are `{ id, name, email, phone }`.
+
+### 11.6 `POST /api/uhp/clients/import` (commit)
+
+**Order:** `client_tracker` access, then `canWriteUhp`, then `enforceRateLimit(RATE_LIMITS.bulkImports, userId)`, then Zod validation (400 `{ error: 'Invalid import', details }`).
+
+1. **Already imported.** Load the rows that already exist for `batchId` (any `deleted_at` state). A row whose `clientKey` matches an existing `import_row_key` is reported in `alreadyImported: [{ clientKey, id }]` and not processed again.
+2. **Classify.** Load the live clients once and classify all rows that aren't skipped.
+3. **Create rows.** A create row becomes a **conflict** when:
+   - `strength === 'strong'` → reason `'existing_match'`
+   - `strength === 'name'` and `!confirmNameMatch` → reason `'name_match_unconfirmed'`
+   - `batchDuplicateOf` points to another row that is being created or updated → reason `'batch_duplicate'`
+4. **Update rows.** An update row becomes a conflict when:
+   - the target isn't a live client → reason `'target_missing'`
+   - the target isn't in the row's `matches` → reason `'target_not_matched'`
+
+   Otherwise, apply `buildUhpFillBlankPatch`. Each filled field is written with a guard that the stored value is still the blank value that was read, so a concurrent edit is never overwritten. Set `updated_by` to the importer. If there is nothing to fill, the row is reported as `unchanged`.
+5. **Insert.** One multi-row `insert([...])` for the clean create rows, then `.select('id, import_row_key')`. Each row gets:
+   - `name`, `email`, `phone`
+   - `status`, `client_type`, `lead_owner` and `source_name` from `defaults`
+   - `interest_state: 'unknown'`
+   - `created_by` and `updated_by` set to the importer
+   - `import_batch_id`, `import_source`, and `import_row_key = clientKey`
+
+   A unique violation (`23505`) returns `409 { error: 'This import is already being saved. Refresh and try again.' }`.
+6. **Initial outreach.** If `defaults.logInitialOutreach`, insert one activity per **created** client in a single insert: `activity_type 'Interaction'`, `direction 'outbound'`, `channel null`, `title 'Initial outreach'`, `status 'Complete'`, `created_by` and `updated_by` set to the importer. If this fails, log `error.message` only and set `outreachLogged: false`.
+7. **Audit** with counts and field names only:
+   - `import_uhp_clients`: `recordId: batchId`, metadata `{ importSource, requested, created, updated, unchanged, skipped, conflicts, alreadyImported, logInitialOutreach }`
+   - `create_uhp_client` for each created client: `{ importBatchId }`
+   - `update_uhp_client` for each updated client: `{ importBatchId, filledFields }`
+8. **Response.** Status `207` if there are conflicts, else `201` if anything was created, else `200`. Body:
+
+   ```
+   { data: { batchId, created: [{ clientKey, id }], updated: [{ clientKey, id, filledFields, keptExisting }],
+     unchanged: [{ clientKey, id }], skipped: number, alreadyImported: [{ clientKey, id }],
+     conflicts: [{ clientKey, reason, matches }], outreachLogged: boolean } }
+   ```
+
+### 11.7 `DELETE /api/uhp/clients/import/[batchId]` (undo)
+
+- **Access:** `client_tracker` plus `canWriteUhp`, and the param is validated with Zod `z.object({ batchId: z.string().uuid() })`.
+- **Scope:** the live clients with this `import_batch_id`.
+  - A caller who is neither a UHP admin (`isUhpAdmin`) nor the batch's `created_by` sees them as absent: **404 `{ error: 'Import not found' }`**.
+  - **409 `{ error: 'The undo window has passed' }`** when the batch's earliest `created_at` is more than 24 hours old.
+- **A client is untouched when** its `updated_at` is within 1 second of `created_at`, it has no live notes, and its only live activities are titled `'Initial outreach'` and were created by the importer. Untouched clients are undone:
+  - soft-delete the client: `deleted_at` and `updated_by`
+  - soft-delete its `'Initial outreach'` activities
+  - soft-delete its live `uhp_client_attachments` rows, then remove their storage objects from `UHP_ATTACHMENTS_BUCKET`. If removal fails, log `error.message` only, as the existing attachment delete does.
+- Other clients are kept. Blank-filling updates are not reverted.
+- **Audit:** `delete_uhp_client_import`, `recordId: batchId`, metadata `{ deleted, kept }`.
+- **Response:** `200 { data: { deleted, kept } }`.
+
+### 11.8 Logging and documentation
+
+- Every new route logs only `error.message`. Never log names, emails, phone numbers or request bodies.
+- `docs/apps/web/api/README.md`: add `POST /api/uhp/clients/import` to the "Bulk imports" rate-limit row.
+- Latency: PR1 adds new routes and changes no existing path, so the before/after measurement moves to PR2, when the UI starts calling these routes.

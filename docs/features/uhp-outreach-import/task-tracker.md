@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. Implementation has not started and is waiting for approval to begin PR1.
+Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend) is in progress on `feat/uhp-outreach-import-pr1`; see plan.md §11 for its contract.
 
 - Implementation plan: [plan.md](plan.md). The decisions are in §0.1 and the phases in §7.
 - Related: the Outreach Tracker Email column task is tracked in [../ultimate-health-project/task-tracker.md](../ultimate-health-project/task-tracker.md), not here.
@@ -14,9 +14,9 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 - [x] Record the product owner's answers and revise the plan - 2026-12-09; docs/features/uhp-outreach-import/plan.md, docs/features/uhp-outreach-import/task-tracker.md; validation: n/a (docs only)
 
 ### In Progress
+- [ ] PR1: migration (`import_batch_id`, `import_source`, `import_row_key`), `apps/web/src/lib/uhp-import.ts` helpers, and the check, commit (create / update / skip) and undo routes, plus regenerated types - started 2026-12-09 on branch `feat/uhp-outreach-import-pr1` with the agent team; contract in plan.md §11. `24FC` in the source dropdown moved to PR2 because it changes UI
 
 ### Deferred
-- [ ] PR1: append-only migration (`import_batch_id`, `import_source`), `apps/web/src/lib/uhp-import.ts` helpers, `24FC` source default, and the check, commit (create / update / skip) and undo routes, plus regenerated types - not started (plan.md §4-§7); resume condition: user approves starting implementation
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
 - [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
 - [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
