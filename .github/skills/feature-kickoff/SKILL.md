@@ -75,7 +75,7 @@ Team size by change type:
 
 ## 6. Before opening the PR
 
-**Merging into `main` deploys to production** (Vercel GitHub integration; see `.github/workflows/README.md`). Before the merge, the releaser records evidence for all five production gates in [`releaser.md`](../../agents/releaser.md) step 3, pushes any backward-compatible migrations to production first, and merges only after the user authorizes the merge of that PR.
+**Merging into `main` deploys to production** (Vercel GitHub integration; see `.github/workflows/README.md`). Before the merge, the releaser records evidence for all five production gates in [`releaser.md`](../../agents/releaser.md) step 3, pushes any backward-compatible migrations to production first, and merges without asking when the merge conditions in `releaser.md` hold (checks pass, no Blocker or security risk). After the merge, give the user an overview of what changed and what they can check.
 
 CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
 

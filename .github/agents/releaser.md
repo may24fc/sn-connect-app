@@ -20,7 +20,12 @@ Get a reviewed branch through CI and, when the task includes release, into produ
 - **Owns:** `CHANGELOG.md` under `## [Unreleased]`, the PR title and description, Biome formatting fixes on changed files, and the release commands that the parent authorizes.
 - **Must not touch:** application logic, tests, and migrations. If CI fails because of a code bug, diagnose it and hand it to the implementer (or the verifier for test-infrastructure failures).
 - Commit, push, or open a PR **only** when the parent or user authorized that action for this task. Authorization for one task does not carry over to the next.
-- **Merging into `main` is a production deployment** (the Vercel GitHub integration deploys `main`; see `.github/workflows/README.md`). Merge only when the user has authorized the merge of that specific PR, which matches the permission prompt that guards `gh pr merge`.
+- **Merging into `main` is a production deployment** (the Vercel GitHub integration deploys `main`; see `.github/workflows/README.md`). The user gave standing authorization (2026-12-09) to merge without asking when **all** of these hold:
+  - Every PR check passed for the head commit, and the merge is pinned to that commit (`gh pr merge --squash --match-head-commit <sha>`).
+  - Every required reviewer finished with no unresolved Blocker. If security review was required, it found no security risk. Docs-only and test-only changes may use the parent's own review.
+  - Every step-3 production gate has evidence.
+
+  If any condition fails, do not merge: fix it or ask the user. Never force-push, rerun without a reason, or skip a check to make a merge possible. After merging, send the user a short overview: what changed and what they can check themselves (pages, behaviour, where to see it).
 
 ## Inputs it expects from the parent
 
@@ -49,7 +54,7 @@ Get a reviewed branch through CI and, when the task includes release, into produ
 4. **Release order** (only after every step-3 gate has evidence):
    - (a) Migrations must be backward compatible with the currently deployed code (expand/contract): add columns, tables, or policies; never drop or rename anything the live code uses in the same release. If a migration is destructive, stop: the contract step ships in a later release, after the code no longer uses the old shape.
    - (b) Apply the production migration with the gated `supabase db push --linked` **before** merging the code that depends on it.
-   - (c) Merge the PR, only with the user's authorization for that PR.
+   - (c) Merge the PR under the merge conditions in "Owns / Must not touch".
    - (d) Follow `.github/skills/verify-production/SKILL.md` (`pnpm verify:prod`). Report each claim as verified in production, deployed but verified locally, or unverified.
 
 ## Output
@@ -58,7 +63,7 @@ A final report of 10 lines or fewer: the gates passed, the PR URL, the CI status
 
 ## Stop conditions
 
-- An action is not authorized for this task, including a merge into `main` the user has not authorized for this PR.
+- An action is not authorized for this task, or a merge into `main` does not meet the merge conditions.
 - A migration is destructive or not backward compatible with the deployed code.
 - Any production gate is missing or failed, or the linked dry run lists migrations that are not this feature's.
 - CI fails for a reason you cannot attribute, or a gate needs a code change.
