@@ -81,8 +81,33 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 
 ### In Progress
 - [ ] PR2: screenshot import UI (`UhpContactImportDialog`, review grid, defaults bar, duplicate actions, confirm, attaching screenshots, undo panel, `24FC` source default) - started 2026-12-09 on branch `feat/uhp-outreach-import-pr2` from `origin/main` `53d12530`; contract in plan.md §12
+  - Built on the branch: `edb0b953`, `7fd6ea62`, `851aca87`, `f0c4a3c3`, `72fa2cc1`, `0b51ea08`, `5d41b903` and `f3c0a5ac` (app code); `893ecefa`, `dae60c36` and `e2fe92aa` (specs); `origin/main` merged at `b15208bf` (#37). Changed paths:
+    - `apps/web/src/components/uhp/UhpContactImportDialog.tsx` and `components/uhp/import/*`
+    - `apps/web/src/lib/uhp-import-client.ts`
+    - `UhpClientTrackerPage.tsx` and `UhpClientDetailDialog.tsx` (an optional `onCloseAutoFocus` prop)
+    - `apps/web/src/lib/uhp.ts` (`24FC` default)
+    - `packages/ui/src/primitives/file-drop-zone.tsx` (an optional `onFilesRejected` callback; existing callers behave as before)
+    - `docs/apps/web/architecture/optimistic-ui.md` (import commit and undo are server-confirmed) and `CHANGELOG.md`
+  - Validation on `f3c0a5ac`:
+    - **Unit tests:** 66 passed (`tests/lib/uhp-import-client`, `uhp-client-source`, `uhp-import`). `pnpm ui:guard`, typecheck, Biome and `pnpm e2e:hygiene` pass.
+    - **Playwright, real local login, port 3021, local Supabase:**
+      - ui-mocked `e2e/uhp-import-ui.spec.ts`: 23 passed. Import APIs are stubbed and login is real.
+      - real-stack `e2e/integration/uhp-import-ui.spec.ts`: 4 passed, no stubs. Read-only versus write workspace users, at 1440x900 and 390x844.
+      - Regression: PR1 `uhp-contact-import` 3 passed, PR0 `uhp-read-only-writes` 9 passed.
+    - **Manual audit at 1440 and 390:** 93 of 97 checks passed, and the 4 failures were 2 issues seen at both widths, since fixed. A script that stubs only `extract-contact` drove the real check, commit and undo through the UI: 1 created, 1 updated, 1 skipped, and undo returned `{deleted:1, kept:0}`. Console and network were clean, focus was trapped, and nothing was written to local or session storage.
+  - Reviews:
+    - **Security:** round 1 on `f0c4a3c3` found no Blockers, and a narrow pass on `f0c4a3c3..0b51ea08` found none either.
+    - **Code review (Codex):** round 1 found 3 Blockers: Confirm and Undo racing, a stale "Add as new" confirmation surviving edits, and a re-check redirecting the update target. Round 2 left Blocker 3 partly fixed. Narrow round 3 found an edit bypass of Blocker 3. Narrow round 4 on `0b51ea08..f3c0a5ac` found no Blockers. Rounds 3 and 4 were narrow re-checks of a Blocker fix, as the user's rule allows.
+  - Test layering: the real-stack spec has no stubs, because `pnpm e2e:hygiene` bans them, so the screenshot extractor stub lives in the ui-mocked spec. Users the specs create get a random password each run, so no credential literal is committed.
 
 ### Deferred
+- [ ] PR2 follow-ups, from code review and the verifier (non-blocking): resume condition, the user prioritises them.
+  - After a lost commit response, a retry that returns only `unchanged` should refresh the tracker and use a heading that admits it can't be sure.
+  - When a re-check removes the Open existing button while client details are open, focus needs a fallback when details close.
+  - The desktop review grid should have table semantics for screen readers.
+  - Checking whether an already-imported client still exists loads the full client detail (with signed URLs); add a light existence endpoint.
+  - Older specs, `e2e/fixtures/index.ts` and `e2e/integration/global-setup.ts` still have the `?? 'password'` default.
+- [ ] Process follow-ups from the 2026-12-09 retro (`docs/agents/retros.md`): the parent owns a pre-push credential-literal check, and real-stack runs should warm `/login` before the first test. Resume condition: after PR2 ships.
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
 - [ ] `volume-points` write routes also lack `canWriteUhp`. This predates PR0, isn't client data, and middleware blocks real workspace sessions; found by the PR0 security review. Resume condition: user approves extending the read-only block
 - [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
@@ -120,3 +145,4 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
   Validation n/a (docs only). Risks: default-on outreach adds imported new rows to today's metrics and digest; read-only workspace users can still write through Add client and import until PR0; the `uploads` and shared extraction budgets are near capacity at 50 screenshots in one hour.
 - 2026-12-09 (PR1 shipped, PR0 started): PR1 passed two review rounds plus a narrow, user-approved confirmation pass on the round-2 Blocker fix (no Blockers remained). The parent session applied the three migrations to production after a clean linked dry run, then merged #34 and probed the routes. PR0 is branched from `origin/main` with the identical `canWriteUhp` helper; implementation and real-stack and browser verification passed before merging main in. Remaining: PR0 standards check against the new UI table, re-runs, review, release; then PR2. Risks: the Send Telegram button for read-only users (deferred); the PR1 hardening follow-ups.
 - 2026-12-09 (PR0 shipped, PR2 started): PR0 shipped after code review rounds 1 and 2 and security round 1, all with no Blockers left, plus a CI test-infrastructure fix. The parent session ran the merge and the probes. PR2 started from `origin/main` `53d12530` with the UI contract in plan.md §12 (lazy-loaded dialog, server-confirmed commit, undo in a result panel because toasts have no actions). Risks: the default-on outreach counting for imported rows (decision 4); model accuracy on screenshots.
+- 2026-12-09 (PR2 reviews and verification done): the code review needed 2 rounds plus 2 narrow passes on Blocker 3. Every fix reached the reviewers as a pinned commit in a separate clean worktree, because the shared one stopped round 1 when the verifier left it dirty. The verifier's final pass found a 390px result-panel visibility bug and two small label issues, fixed after review (see the PR). PR0 and PR1 retro entries were added to `docs/agents/retros.md` after #37 merged. Remaining: the releaser opens the PR, and the parent runs the merge and the production check.
