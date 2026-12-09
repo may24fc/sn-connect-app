@@ -1,4 +1,4 @@
-import { chromium, type FullConfig } from '@playwright/test';
+import { type FullConfig, chromium } from '@playwright/test';
 import { E2E_ACCOUNTS, E2E_PASSWORD } from './fixtures';
 
 /**
