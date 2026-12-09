@@ -41,7 +41,7 @@ async function consumeLimit(
   });
 
   if (error) {
-    throw new Error(`Application rate-limit RPC failed (${error.code ?? 'unknown'})`);
+    throw new Error(`Application rate-limit RPC failed (${error.code || 'unknown'})`);
   }
 
   // Valid = exactly one row, a boolean `allowed`, a non-negative integer `retry_after_seconds`.

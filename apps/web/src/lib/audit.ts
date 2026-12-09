@@ -13,7 +13,7 @@ export function reportAuditWriteFailure(
   console.error('[audit] write failed', {
     action: context.action,
     tableName: context.tableName,
-    code: error.code,
+    code: error.code || 'unknown',
   });
 }
 

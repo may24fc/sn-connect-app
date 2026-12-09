@@ -262,7 +262,7 @@ export async function POST(request: NextRequest) {
         },
       });
       if (auditError) {
-        logAuditFailure(auditError.code);
+        logAuditFailure(auditError.code || 'unknown');
       }
     } catch {
       logAuditFailure('unexpected');

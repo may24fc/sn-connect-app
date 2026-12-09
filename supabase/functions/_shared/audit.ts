@@ -47,7 +47,7 @@ export async function writeAuditLog(
       console.error('[audit] write failed', {
         action: params.action,
         tableName: params.tableName,
-        code: error.code,
+        code: error.code || 'unknown',
       });
     }
   } catch {

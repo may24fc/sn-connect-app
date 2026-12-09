@@ -254,7 +254,7 @@ async function runDirectIngest(fileId) {
       console.error('[audit] write failed', {
         action: 'drive_document_sync',
         tableName: 'knowledge_sources',
-        code: auditError.code,
+        code: auditError.code || 'unknown',
       });
     }
   } catch {

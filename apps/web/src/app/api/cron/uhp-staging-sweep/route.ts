@@ -127,7 +127,8 @@ async function insertAudit(
       }),
       IO_TIMEOUT_MS
     );
-    if (!(audit.ok && audit.value)) console.error('Failed to audit UHP staging sweep');
+    // insertAuditRow already logs write failures; log here only the timeout.
+    if (!audit.ok) console.error('Failed to audit UHP staging sweep');
   } catch {
     console.error('Failed to audit UHP staging sweep');
   }

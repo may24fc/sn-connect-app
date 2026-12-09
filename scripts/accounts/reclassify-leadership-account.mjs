@@ -188,7 +188,7 @@ try {
     new_values: { account_kind: 'privileged', account_purpose: purpose },
     metadata: { source: 'guarded_ops_script', target_email: targetEmail },
   });
-  auditCode = auditError ? (auditError.code ?? 'unknown') : null;
+  auditCode = auditError ? auditError.code || 'unknown' : null;
 } catch {
   auditCode = 'unexpected';
 }
