@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,13 +11,11 @@ const mocks = vi.hoisted(() => ({
   auditInsert: vi.fn(),
   jobSingle: vi.fn(),
   sendConfirmation: vi.fn(),
+  createAdmin: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
-  createSupabaseAdminClient: () => ({
-    rpc: mocks.rpc,
-    from: mocks.from,
-  }),
+  createSupabaseAdminClient: () => mocks.createAdmin(),
 }));
 
 vi.mock('@/lib/email', () => ({
@@ -74,6 +73,8 @@ describe('POST /api/applications', () => {
     process.env.INQUIRY_ABUSE_SECRET = 'test-only-secret';
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
+    process.env.VERCEL = '';
+    mocks.createAdmin.mockReset().mockReturnValue({ rpc: mocks.rpc, from: mocks.from });
     useStatefulBuckets();
     mocks.applicationSingle.mockResolvedValue({ data: { id: APPLICATION_ID }, error: null });
     mocks.applicationSelect.mockReturnValue({ single: mocks.applicationSingle });
@@ -188,5 +189,141 @@ describe('POST /api/applications', () => {
     expect(auditLogged.length).toBeGreaterThan(0);
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secretMessage);
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('jane@example.com');
+  });
+
+  const hmac = (subject: string) =>
+    createHmac('sha256', 'test-only-secret').update(subject).digest('hex');
+
+  function scopesCalled(): string[] {
+    return (mocks.rpc.mock.calls as Array<[string, RpcArgs]>).map(([, args]) => args.p_scope);
+  }
+
+  function resumeRequest(file: File): NextRequest {
+    const form = new FormData();
+    form.set('full_name', 'Jane Smith');
+    form.set('email', 'jane@example.com');
+    form.set('job_posting_id', 'job-1');
+    form.set('resume', file);
+    return new NextRequest('http://localhost:3000/api/applications', {
+      method: 'POST',
+      headers: { 'x-forwarded-for': '203.0.113.9' },
+      body: form,
+    });
+  }
+
+  it('denies on the IP limit with 429 and never consumes the email limit', async () => {
+    mocks.rpc.mockImplementation((_name: string, args: RpcArgs) =>
+      Promise.resolve({
+        data: [
+          args.p_scope === 'application_ip_hourly'
+            ? { allowed: false, retry_after_seconds: 360 }
+            : { allowed: true, retry_after_seconds: 0 },
+        ],
+        error: null,
+      })
+    );
+
+    const response = await POST(createRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('360');
+    expect(scopesCalled()).toEqual(['application_ip_hourly']);
+    expect(mocks.applicationInsert).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with 503, no RPC and no inserts when the trusted IP is missing', async () => {
+    process.env.VERCEL = '1';
+
+    const response = await POST(createRequest({}, { 'x-forwarded-for': '203.0.113.9' }));
+    expect(response.status).toBe(503);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.applicationInsert).not.toHaveBeenCalled();
+    expect(mocks.auditInsert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['allowed without retry_after_seconds', { data: [{ allowed: true }], error: null }],
+    [
+      'two rows',
+      {
+        data: [
+          { allowed: true, retry_after_seconds: 0 },
+          { allowed: true, retry_after_seconds: 0 },
+        ],
+        error: null,
+      },
+    ],
+    ['an empty result', { data: [], error: null }],
+    ['a non-boolean allowed', { data: [{ allowed: 'yes', retry_after_seconds: 0 }], error: null }],
+  ])(
+    'fails closed with 503 and no inserts on a malformed RPC response (%s)',
+    async (_label, rpcResult) => {
+      mocks.rpc.mockResolvedValue(rpcResult);
+
+      const response = await POST(createRequest());
+      expect(response.status).toBe(503);
+      expect(mocks.applicationInsert).not.toHaveBeenCalled();
+      expect(mocks.auditInsert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns 503 when the admin client cannot be created', async () => {
+    mocks.createAdmin.mockImplementation(() => {
+      throw new Error('Missing SUPABASE_SERVICE_ROLE_KEY');
+    });
+
+    const response = await POST(createRequest());
+    expect(response.status).toBe(503);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.applicationInsert).not.toHaveBeenCalled();
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
+  });
+
+  it.each([
+    ['a bad MIME type', new File(['x'], 'cv.txt', { type: 'text/plain' }), 400],
+    [
+      'an oversize file',
+      new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'cv.pdf', { type: 'application/pdf' }),
+      413,
+    ],
+  ])('consumes the IP token but not the email token for %s', async (_label, file, status) => {
+    const response = await POST(resumeRequest(file));
+
+    expect(response.status).toBe(status);
+    expect(scopesCalled()).toEqual(['application_ip_hourly']);
+    expect(mocks.applicationInsert).not.toHaveBeenCalled();
+  });
+
+  it('keys each bucket on the exact HMAC-SHA256 of its subject', async () => {
+    await POST(createRequest({ email: 'Jane@Example.com' }));
+
+    const calls = mocks.rpc.mock.calls as Array<[string, RpcArgs & { p_window_seconds: number }]>;
+    const byScope = new Map(calls.map(([, args]) => [args.p_scope, args]));
+    expect(byScope.get('application_ip_hourly')).toMatchObject({
+      p_identifier_hash: hmac('application_ip:203.0.113.9'),
+      p_capacity: 10,
+      p_window_seconds: 3600,
+    });
+    expect(byScope.get('application_email_hourly')).toMatchObject({
+      p_identifier_hash: hmac('application_email:jane@example.com'),
+      p_capacity: 3,
+      p_window_seconds: 3600,
+    });
+  });
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('boom leaky-value');
+      },
+    ],
+    ['rejects', () => Promise.reject(new Error('boom leaky-value'))],
+  ])('still returns 201 and logs no message when the audit insert %s', async (_label, impl) => {
+    mocks.auditInsert.mockImplementation(impl);
+
+    const response = await POST(createRequest());
+    expect(response.status).toBe(201);
+    expect(mocks.sendConfirmation).toHaveBeenCalled();
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('leaky-value');
   });
 });

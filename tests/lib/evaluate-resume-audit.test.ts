@@ -111,8 +111,8 @@ describe('evaluateResume audit-log step', () => {
           message: {
             content: JSON.stringify({
               matchScore: 80,
-              topStrengths: ['a'],
-              missingRequirements: [],
+              topStrengths: ['Strong TypeScript leakmarker'],
+              missingRequirements: ['Kubernetes leakmarker'],
               executiveSummary: 'ok',
             }),
           },
@@ -136,6 +136,18 @@ describe('evaluateResume audit-log step', () => {
         operation: 'UPDATE',
       })
     );
+  });
+
+  it('stores counts only, never model free text derived from the resume', async () => {
+    await runHandler();
+
+    const payload = mocks.auditInsert.mock.calls[0]?.[0] as { metadata: Record<string, unknown> };
+    expect(JSON.stringify(payload)).not.toContain('leakmarker');
+    expect(payload.metadata).not.toHaveProperty('topStrengths');
+    expect(payload.metadata).not.toHaveProperty('missingRequirements');
+    for (const value of Object.values(payload.metadata)) {
+      expect(['number', 'string', 'boolean']).toContain(typeof value);
+    }
   });
 
   it('logs a rejected audit write without the message and still succeeds', async () => {

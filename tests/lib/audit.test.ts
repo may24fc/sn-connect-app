@@ -57,6 +57,25 @@ describe('logActivity', () => {
     );
   });
 
+  it('catches a rejected insert and logs it by code without the message', async () => {
+    const insert = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('connection reset leaky-value'), { code: '08006' })
+      );
+    const client = { from: vi.fn().mockReturnValue({ insert }) } as unknown as SupabaseClient;
+
+    expect(() =>
+      logActivity(client, { userId: null, action: 'ACT', tableName: 'tbl', recordId: 'r' })
+    ).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(consoleError).toHaveBeenCalled();
+    expect(logged).toContain('08006');
+    expect(logged).not.toContain('leaky-value');
+  });
+
   it('logs { action, tableName, code } on { error } and never the error message', async () => {
     const message = 'invalid input syntax for type uuid: "secret-value"';
     const { client } = createClient({ error: { code: '22P02', message } });
