@@ -129,9 +129,10 @@ serve(async (req: Request): Promise<Response> => {
     if (remindedCount > 0) {
       await writeAuditLog(supabase, {
         tableName: 'invoices',
-        recordId: `payroll-reminder-${periodStart}`,
+        recordId: crypto.randomUUID(),
         action: 'payroll_reminder_sent',
         metadata: {
+          run_key: `payroll-reminder-${periodStart}`,
           period: currentMonth,
           periodStart,
           periodEnd,

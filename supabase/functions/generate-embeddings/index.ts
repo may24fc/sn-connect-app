@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from '@supabase/supabase-js';
+import { writeAuditLog } from '../_shared/audit.ts';
 import { validateAdminAuthFlexible } from '../_shared/auth.ts';
 
 // ---------------------------------------------------------------------------
@@ -430,11 +431,11 @@ async function processKnowledgeSource(sourceId: string): Promise<{
       .eq('id', sourceId);
 
     // 9. Log to audit_logs
-    await supabase.from('audit_logs').insert({
+    await writeAuditLog(supabase, {
       action: 'generate_embeddings',
-      table_name: 'knowledge_sources',
-      record_id: sourceId,
-      changes: {
+      tableName: 'knowledge_sources',
+      recordId: sourceId,
+      metadata: {
         chunks_created: chunks.length,
         source_type: source.source_type,
         content_length: content.length,
@@ -458,13 +459,13 @@ async function processKnowledgeSource(sourceId: string): Promise<{
       })
       .eq('id', sourceId);
 
-    // Log failure to audit_logs (no PII)
-    await supabase.from('audit_logs').insert({
+    // Log failure to audit_logs (no PII; the error message can echo content, so log only its type)
+    await writeAuditLog(supabase, {
       action: 'generate_embeddings_failed',
-      table_name: 'knowledge_sources',
-      record_id: sourceId,
-      changes: {
-        error: errorMessage,
+      tableName: 'knowledge_sources',
+      recordId: sourceId,
+      metadata: {
+        error_type: error instanceof Error ? error.name : 'unknown',
         source_type: source.source_type,
       },
     });

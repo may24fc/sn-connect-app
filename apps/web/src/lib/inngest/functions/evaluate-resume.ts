@@ -1,3 +1,4 @@
+import { reportAuditWriteFailure } from '@/lib/audit';
 import OpenAI from 'openai';
 import { z } from 'zod';
 import { getLangWatchTracer } from 'langwatch/observability';
@@ -324,10 +325,11 @@ export const evaluateResume = inngest.createFunction(
         await step.run('audit-log', async () => {
           const supabase = createSupabaseAdminClient();
 
-          await supabase.from('audit_logs').insert({
+          const { error: auditError } = await supabase.from('audit_logs').insert({
             action: 'ats_resume_evaluated',
             table_name: 'job_applications',
             record_id: applicationId,
+            operation: 'UPDATE',
             metadata: {
               model: EVALUATION_MODEL,
               matchScore: evaluation.matchScore,
@@ -335,6 +337,7 @@ export const evaluateResume = inngest.createFunction(
               missingRequirements: evaluation.missingRequirements,
             },
           });
+          reportAuditWriteFailure(auditError, { action: 'ats_resume_evaluated', tableName: 'job_applications' });
         });
 
         const result = {

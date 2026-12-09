@@ -195,11 +195,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   // 9. Audit log
   logActivity(supabaseAdmin, {
-    userId: 'system',
+    userId: null,
     action: `WISE_WEBHOOK_${mappedStatus.toUpperCase()}`,
     tableName: 'wise_payments',
     recordId: payment.id,
     metadata: {
+      actor: 'wise_webhook',
       wise_transfer_id: transferId,
       wise_state: currentState,
       mapped_status: mappedStatus,

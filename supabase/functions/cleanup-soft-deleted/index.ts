@@ -95,9 +95,10 @@ serve(async (req: Request): Promise<Response> => {
     if (totalPurged > 0) {
       await writeAuditLog(supabase, {
         tableName: 'system',
-        recordId: 'cleanup-soft-deleted',
+        recordId: crypto.randomUUID(),
         action: 'soft_deleted_records_purged',
         metadata: {
+          run_key: 'cleanup-soft-deleted',
           retentionDays: RETENTION_DAYS,
           cutoff: cutoffISO,
           totalPurged,

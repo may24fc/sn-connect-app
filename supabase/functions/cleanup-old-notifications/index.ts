@@ -97,9 +97,10 @@ serve(async (req: Request): Promise<Response> => {
     if (totalPurged > 0) {
       await writeAuditLog(supabase, {
         tableName: 'notifications',
-        recordId: 'cleanup-old-notifications',
+        recordId: crypto.randomUUID(),
         action: 'old_notifications_purged',
         metadata: {
+          run_key: 'cleanup-old-notifications',
           readRetentionDays: READ_RETENTION_DAYS,
           unreadRetentionDays: UNREAD_RETENTION_DAYS,
           readPurged,

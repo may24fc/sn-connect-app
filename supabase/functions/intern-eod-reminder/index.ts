@@ -128,12 +128,12 @@ serve(async (req: Request): Promise<Response> => {
     if (remindedCount > 0) {
       await writeAuditLog(supabase, {
         tableName: 'intern_daily_logs',
-        recordId: `eod-reminder-${today}`,
+        recordId: crypto.randomUUID(),
         action: 'intern_eod_reminder_sent',
         metadata: {
+          run_key: `eod-reminder-${today}`,
           date: today,
           remindedCount,
-          internNames: missingInterns.map((i) => `${i.first_name} ${i.last_name}`),
         },
       });
     }

@@ -1,3 +1,4 @@
+import { reportAuditWriteFailure } from '@/lib/audit';
 import { validatePersonAssignment } from '@/lib/people/assignment-validation';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -159,7 +160,7 @@ export async function POST(request: NextRequest) {
     const employmentStatus = assignProbation ? 'probationary' : 'confirmed';
 
     // Log to audit_logs
-    await supabase.from('audit_logs').insert({
+    const { error: auditError } = await supabase.from('audit_logs').insert({
       table_name: 'employees',
       record_id: employee.id,
       operation: 'UPDATE',
@@ -179,6 +180,7 @@ export async function POST(request: NextRequest) {
       },
       performed_by: user.id,
     });
+    reportAuditWriteFailure(auditError, { action: 'UPDATE', tableName: 'employees' });
 
     return NextResponse.json({
       message: assignProbation

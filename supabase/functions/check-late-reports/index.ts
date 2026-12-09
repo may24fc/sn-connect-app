@@ -313,16 +313,16 @@ serve(async (req: Request): Promise<Response> => {
 
     await writeAuditLog(supabase, {
       tableName: 'notifications',
-      recordId: 'check-late-reports',
+      recordId: crypto.randomUUID(),
       action: 'cron_check_late_reports',
       metadata: {
+        run_key: 'check-late-reports',
         date: today,
         lateEmployeesCount: lateEmployees.length,
         lateInternsCount: lateInterns.length,
         notificationsSent,
         lateEmployees: lateEmployees.map((e) => ({
           id: e.id,
-          name: `${e.first_name} ${e.last_name}`,
           daysLate: e.days_late,
         })),
       },

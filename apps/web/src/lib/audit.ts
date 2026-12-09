@@ -1,13 +1,31 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
+ * Reports a failed audit_logs write without leaking data.
+ * Never pass or log error.message: PostgREST messages echo the rejected value.
+ * Audit failures must never throw or change the caller's response.
+ */
+export function reportAuditWriteFailure(
+  error: { code?: string } | null,
+  context: { action: string; tableName: string }
+): void {
+  if (!error) return;
+  console.error('[audit] write failed', {
+    action: context.action,
+    tableName: context.tableName,
+    code: error.code,
+  });
+}
+
+/**
  * Logs an admin activity to the audit_logs table.
  * Fire-and-forget — errors are caught and logged, never thrown.
  */
 export function logActivity(
   supabase: SupabaseClient,
   params: {
-    userId: string;
+    /** Null for system-originated events (webhooks, cron) with no auth user. */
+    userId: string | null;
     action: string;
     tableName: string;
     recordId: string;
@@ -30,8 +48,6 @@ export function logActivity(
       metadata: params.metadata ?? {},
     })
     .then(({ error }) => {
-      if (error) {
-        console.error('Failed to write audit log:', error.message);
-      }
+      reportAuditWriteFailure(error, { action: params.action, tableName: params.tableName });
     });
 }

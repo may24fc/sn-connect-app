@@ -1,3 +1,4 @@
+import { reportAuditWriteFailure } from '@/lib/audit';
 import { internshipActionSchema } from '@/lib/schemas/internship.schema';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -150,7 +151,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json({ error: 'Failed to revoke user access' }, { status: 500 });
       }
 
-      await adminClient.from('audit_logs').insert({
+      const { error: auditError } = await adminClient.from('audit_logs').insert({
         table_name: 'internships',
         record_id: id,
         operation: 'UPDATE',
@@ -166,6 +167,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         },
         performed_by: user.id,
       });
+      reportAuditWriteFailure(auditError, { action: 'end_internship', tableName: 'internships' });
 
       return NextResponse.json({
         data: {
@@ -267,7 +269,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         { onConflict: 'user_id,role_type' }
       );
 
-    await adminClient.from('audit_logs').insert({
+    const { error: auditError } = await adminClient.from('audit_logs').insert({
       table_name: 'internships',
       record_id: id,
       operation: 'UPDATE',
@@ -293,6 +295,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       },
       performed_by: user.id,
     });
+    reportAuditWriteFailure(auditError, { action: 'hire_as_employee', tableName: 'internships' });
 
     return NextResponse.json({
       data: {

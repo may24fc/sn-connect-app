@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from '@supabase/supabase-js';
+import { writeAuditLog } from '../_shared/audit.ts';
 import { validateAdminAuthFlexible } from '../_shared/auth.ts';
 
 // ---------------------------------------------------------------------------
@@ -200,14 +201,13 @@ async function processRecording(recordingId: string): Promise<{ status: string }
     }
 
     // 7. Log to audit_logs
-    await supabase.from('audit_logs').insert({
+    await writeAuditLog(supabase, {
       action: 'transcribe_recording',
-      table_name: 'standup_recordings',
-      record_id: recordingId,
-      changes: {
+      tableName: 'standup_recordings',
+      recordId: recordingId,
+      metadata: {
         transcript_length: transcript.length,
         has_summary: summary.length > 0,
-        filename,
       },
     });
 
@@ -215,14 +215,12 @@ async function processRecording(recordingId: string): Promise<{ status: string }
 
     return { status: 'completed' };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-
     // Log failure to audit_logs
-    await supabase.from('audit_logs').insert({
+    await writeAuditLog(supabase, {
       action: 'transcribe_recording_failed',
-      table_name: 'standup_recordings',
-      record_id: recordingId,
-      changes: { error: message },
+      tableName: 'standup_recordings',
+      recordId: recordingId,
+      metadata: { error_type: error instanceof Error ? error.name : 'unknown' },
     });
 
     throw error;

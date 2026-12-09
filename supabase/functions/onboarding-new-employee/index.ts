@@ -306,8 +306,6 @@ serve(async (req: Request): Promise<Response> => {
       action: 'onboarding_initiated',
       metadata: {
         employee_id: input.employeeId,
-        employee_name: employeeName,
-        employee_email: employeeEmail,
         tasks_created: DEFAULT_TASKS.length,
         checklist_id: checklist.id,
       },

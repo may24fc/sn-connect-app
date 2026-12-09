@@ -1,3 +1,4 @@
+import { reportAuditWriteFailure } from '@/lib/audit';
 import { validatePersonAssignment } from '@/lib/people/assignment-validation';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -186,7 +187,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      await supabase.from('audit_logs').insert({
+      const { error: auditError } = await supabase.from('audit_logs').insert({
         table_name: 'internships',
         record_id: existingInternship.id,
         operation: 'UPDATE',
@@ -205,6 +206,7 @@ export async function POST(request: NextRequest) {
         },
         performed_by: user.id,
       });
+      reportAuditWriteFailure(auditError, { action: 'UPDATE', tableName: 'internships' });
 
       return NextResponse.json({
         message: 'Internship updated successfully',
@@ -252,7 +254,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Log to audit_logs
-    await supabase.from('audit_logs').insert({
+    const { error: auditError } = await supabase.from('audit_logs').insert({
       table_name: 'internships',
       record_id: newInternship.id,
       operation: 'INSERT',
@@ -272,6 +274,7 @@ export async function POST(request: NextRequest) {
       },
       performed_by: user.id,
     });
+    reportAuditWriteFailure(auditError, { action: 'INSERT', tableName: 'internships' });
 
     return NextResponse.json({
       message: 'Internship assigned successfully',

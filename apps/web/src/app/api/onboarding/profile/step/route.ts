@@ -1,3 +1,4 @@
+import { reportAuditWriteFailure } from '@/lib/audit';
 import {
   paymentInfoSchema,
   personalInfoSchema,
@@ -190,7 +191,7 @@ export async function PATCH(request: NextRequest) {
       typeof updatePayload.payment_bank_name === 'string' &&
       updatePayload.payment_bank_name.trim().length > 0
     ) {
-      await supabase.from('audit_logs').insert({
+      const { error: auditError } = await supabase.from('audit_logs').insert({
         table_name: 'onboarding_profiles',
         record_id: saved.id,
         operation: 'UPDATE',
@@ -206,6 +207,7 @@ export async function PATCH(request: NextRequest) {
           payment_bank_name: updatePayload.payment_bank_name,
         },
       });
+      reportAuditWriteFailure(auditError, { action: 'bank_registry_other_selected', tableName: 'onboarding_profiles' });
     }
 
     return NextResponse.json({ data: saved });
