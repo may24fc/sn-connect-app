@@ -3,6 +3,7 @@ import {
   STAGED_FIELD_PREFIX,
   type StagedFileReference,
   UPLOAD_STAGING_BUCKET,
+  isIssuedStagedKey,
 } from './upload-staging';
 
 function parseStagedReference(value: string): StagedFileReference | null {
@@ -29,9 +30,10 @@ function parseStagedReference(value: string): StagedFileReference | null {
  * `formData.get('file')` / `getAll('files')` handling works unchanged whether
  * the client posted the file directly or staged it first.
  *
- * Only objects under the caller's own `<user id>/` prefix are accepted, and
- * staged objects are deleted once read (a retry re-stages from the browser).
- * References are dropped when there is no session so the route's own auth
+ * Only keys the staging route could have issued to the caller
+ * (`isIssuedStagedKey`) are accepted; any other reference rejects the whole
+ * request before any storage call. Staged objects are deleted once read (a
+ * retry re-stages from the browser). References are dropped when there is no session so the route's own auth
  * check produces the 401.
  */
 export async function resolveStagedFormData(formData: FormData): Promise<FormData> {
@@ -53,33 +55,42 @@ export async function resolveStagedFormData(formData: FormData): Promise<FormDat
     return resolved;
   }
 
+  // Validate every reference before any storage call, so one bad reference in
+  // a multi-file post downloads and removes nothing. Only keys the staging
+  // route could have issued to this caller are accepted.
+  const userId = user.id;
+  const plan: Array<
+    | { kind: 'field'; key: string; value: FormDataEntryValue }
+    | { kind: 'staged'; key: string; reference: StagedFileReference }
+  > = entries.map(([key, value]) => {
+    if (!key.startsWith(STAGED_FIELD_PREFIX)) {
+      return { kind: 'field', key, value };
+    }
+    const reference = typeof value === 'string' ? parseStagedReference(value) : null;
+    if (!(reference && isIssuedStagedKey(reference.path, userId))) {
+      throw new Error('Invalid staged upload reference');
+    }
+    return { kind: 'staged', key: key.slice(STAGED_FIELD_PREFIX.length), reference };
+  });
+
+  const stagedPaths = plan.flatMap((item) => (item.kind === 'staged' ? [item.reference.path] : []));
   const storage = createSupabaseAdminClient().storage.from(UPLOAD_STAGING_BUCKET);
-  const stagedPaths: Array<string> = [];
 
   try {
     const resolvedEntries = await Promise.all(
-      entries.map(async ([key, value]): Promise<[string, FormDataEntryValue]> => {
-        if (!key.startsWith(STAGED_FIELD_PREFIX)) {
-          return [key, value];
+      plan.map(async (item): Promise<[string, FormDataEntryValue]> => {
+        if (item.kind === 'field') {
+          return [item.key, item.value];
         }
 
-        const reference = typeof value === 'string' ? parseStagedReference(value) : null;
-        if (
-          !reference ||
-          !reference.path.startsWith(`${user.id}/`) ||
-          reference.path.includes('..')
-        ) {
-          throw new Error('Invalid staged upload reference');
-        }
-
-        stagedPaths.push(reference.path);
+        const { reference } = item;
         const { data, error } = await storage.download(reference.path);
         if (error || !data) {
           throw new Error(`Staged upload "${reference.name}" could not be read`);
         }
 
         return [
-          key.slice(STAGED_FIELD_PREFIX.length),
+          item.key,
           // Use the browser-reported type, exactly as a direct multipart post would.
           // Storage's own content type defaults to text/plain when none was sent.
           new File([data], reference.name, { type: reference.type }),
@@ -92,8 +103,6 @@ export async function resolveStagedFormData(formData: FormData): Promise<FormDat
     }
     return resolved;
   } finally {
-    if (stagedPaths.length > 0) {
-      await storage.remove(stagedPaths).catch(() => undefined);
-    }
+    await storage.remove(stagedPaths).catch(() => undefined);
   }
 }
