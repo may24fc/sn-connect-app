@@ -73,37 +73,107 @@ export interface UhpStagingSweepResult {
   deleted: number;
   failed: number;
   capped: boolean;
+  /** Root listing offset to resume from on the next run; 0 once the root wrapped. */
+  nextOffset: number;
+}
+
+export interface UhpStagingSweepOptions {
+  now: Date;
+  maxDeletions?: number;
+  maxFolders?: number;
+  maxPerFolder?: number;
+  pageSize?: number;
+  /** Root listing offset to resume from (the previous run's `nextOffset`). */
+  startOffset?: number;
+  /** Epoch ms. Every storage call is checked before it starts and raced against it. */
+  deadline?: number;
+  clock?: () => number;
+}
+
+const DEFAULT_MAX_PER_FOLDER = 200;
+
+type Timed<T> = { ok: true; value: T } | { ok: false };
+
+/**
+ * Races `work` against `ms`, clearing the timer either way. Rejections from
+ * `work` propagate. A non-positive budget times out without waiting.
+ */
+export async function withTimeout<T>(work: PromiseLike<T>, ms: number): Promise<Timed<T>> {
+  if (ms <= 0) return { ok: false };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<Timed<T>>((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false }), ms);
+  });
+  try {
+    return await Promise.race([
+      Promise.resolve(work).then((value): Timed<T> => ({ ok: true, value })),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function normalizeOffset(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  const offset = Math.floor(value);
+  return offset >= 0 && Number.isSafeInteger(offset) ? offset : 0;
+}
+
+interface SweepContext {
+  storage: StagingSweepStorage;
+  now: Date;
+  pageSize: number;
+  timeUp: () => boolean;
+  /** Runs one storage call within the remaining time budget (no limit without a deadline). */
+  timed: <T>(work: () => PromiseLike<T>) => Promise<Timed<T>>;
+}
+
+interface RootEntry {
+  index: number;
+  folder: string | null;
 }
 
 /**
- * Lists user folders at the bucket root, then each folder's `uhp/` prefix,
- * and removes sweepable objects in chunks of at most `pageSize`.
+ * Sweeps sweepable UHP objects (`<uuid>/uhp/<uuid>-<name>`, older than 24 h).
  *
- * Every listing is collected in full before anything is deleted, so removals
- * never shift the offsets of a listing that is still being paged.
+ * 1. Lists the bucket root from `startOffset` (restarting once from 0 when the
+ *    offset is past the end), collecting up to `maxFolders` UUID folders.
+ * 2. Visits each folder in order: lists `<uid>/uhp`, keeps at most
+ *    `min(maxPerFolder, remaining maxDeletions)` candidates, then removes them
+ *    in chunks of at most `pageSize`. Listings are collected before anything
+ *    is deleted, so removals never shift offsets mid-run.
  *
- * Bounded by counts (`maxDeletions`, `maxFolders`) and, when `deadline` (epoch
- * ms) is set, by time: the run stops before the next folder or remove chunk
- * once `clock() >= deadline`, and reports `capped: true`. Candidates not yet
- * removed are left for the next run. `clock` defaults to `Date.now`.
+ * Any cap (deletions, folders, per-folder, deadline) sets `capped: true`.
+ * `nextOffset` is the root offset just after the last fully handled entry, or
+ * 0 when the root's end was reached and every entry was handled, so capped
+ * runs keep moving forward instead of re-sweeping the same early folders.
+ *
+ * With a `deadline`, every list page, folder and remove chunk is checked
+ * before it starts, and every storage call is raced against the remaining
+ * time. A timed-out remove counts its chunk as failed.
  */
 export async function sweepUhpStagedUploads(
   storage: StagingSweepStorage,
-  options: {
-    now: Date;
-    maxDeletions?: number;
-    maxFolders?: number;
-    pageSize?: number;
-    deadline?: number;
-    clock?: () => number;
-  }
+  options: UhpStagingSweepOptions
 ): Promise<UhpStagingSweepResult> {
-  const { deadline } = options;
-  const clock = options.clock ?? Date.now;
-  const timeUp = () => deadline !== undefined && clock() >= deadline;
   const maxDeletions = options.maxDeletions ?? DEFAULT_MAX_DELETIONS;
   const maxFolders = options.maxFolders ?? DEFAULT_MAX_FOLDERS;
+  const maxPerFolder = options.maxPerFolder ?? DEFAULT_MAX_PER_FOLDER;
   const pageSize = Math.max(1, Math.floor(options.pageSize ?? DEFAULT_PAGE_SIZE));
+  const { deadline } = options;
+  const clock = options.clock ?? Date.now;
+
+  const ctx: SweepContext = {
+    storage,
+    now: options.now,
+    pageSize,
+    timeUp: () => deadline !== undefined && clock() >= deadline,
+    timed: (work) =>
+      deadline === undefined
+        ? Promise.resolve(work()).then((value) => ({ ok: true as const, value }))
+        : withTimeout(work(), deadline - clock()),
+  };
 
   const result: UhpStagingSweepResult = {
     foldersScanned: 0,
@@ -111,118 +181,190 @@ export async function sweepUhpStagedUploads(
     deleted: 0,
     failed: 0,
     capped: false,
+    nextOffset: 0,
   };
 
-  const folders = await listUserFolders(storage, maxFolders, pageSize);
-  result.capped = folders.capped;
+  const root = await collectRootEntries(ctx, normalizeOffset(options.startOffset), maxFolders);
+  if (root.capped) result.capped = true;
 
-  for (const userId of folders.names) {
-    if (result.candidates >= maxDeletions || timeUp()) {
-      result.capped = true;
+  let cursor = root.startOffset;
+  let handledAll = true;
+  for (const entry of root.entries) {
+    const outcome = await handleEntry(ctx, entry, result, maxDeletions, maxPerFolder);
+    if (outcome === 'stop') {
+      handledAll = false;
       break;
     }
-
-    result.foldersScanned += 1;
-    const budget = maxDeletions - result.candidates;
-    const listed = await listSweepableInFolder(storage, userId, options.now, budget, pageSize);
-    if (!listed) {
-      result.failed += 1;
-      continue;
-    }
-
-    result.candidates += listed.paths.length;
-    const removed = await removeInChunks(storage, listed.paths, pageSize, timeUp);
-    result.deleted += removed.deleted;
-    result.failed += removed.failed;
-
-    if (listed.capped || removed.stopped) {
-      result.capped = true;
-      break;
-    }
+    cursor = entry.index + 1;
   }
 
+  result.nextOffset = root.reachedEnd && handledAll ? 0 : cursor;
   return result;
 }
 
-/** Pages through `prefix` until a short page. Throws when a page can't be listed. */
-async function listAll(
-  storage: StagingSweepStorage,
+/** Returns 'handled' when the entry is done (the cursor moves past it), 'stop' when it isn't. */
+async function handleEntry(
+  ctx: SweepContext,
+  entry: RootEntry,
+  result: UhpStagingSweepResult,
+  maxDeletions: number,
+  maxPerFolder: number
+): Promise<'handled' | 'stop'> {
+  if (entry.folder === null) return 'handled';
+
+  const budget = maxDeletions - result.candidates;
+  if (budget <= 0 || ctx.timeUp()) {
+    result.capped = true;
+    return 'stop';
+  }
+
+  result.foldersScanned += 1;
+  const listed = await listSweepableInFolder(ctx, entry.folder, Math.min(maxPerFolder, budget));
+  if (listed === 'timeout') {
+    result.capped = true;
+    return 'stop';
+  }
+  if (listed === 'error') {
+    result.failed += 1;
+    return 'handled';
+  }
+
+  result.candidates += listed.paths.length;
+  const removed = await removeInChunks(ctx, listed.paths);
+  result.deleted += removed.deleted;
+  result.failed += removed.failed;
+  if (removed.stopped) {
+    result.capped = true;
+    return 'stop';
+  }
+  if (listed.capped) result.capped = true;
+  return 'handled';
+}
+
+type PageOutcome = 'end' | 'stopped' | 'timeout' | 'error';
+
+/**
+ * Pages `prefix` from `startOffset` until a short page, checking the deadline
+ * before every page and racing each list call against it. `visit` returns
+ * false to stop early. Throws only if the storage call itself throws.
+ */
+async function pageThrough(
+  ctx: SweepContext,
   prefix: string,
-  pageSize: number,
-  visit: (entry: StagingListEntry) => 'continue' | 'stop'
-): Promise<'done' | 'stopped'> {
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await storage.list(prefix, { limit: pageSize, offset });
-    if (error || !data) throw new Error('Failed to list upload-staging objects');
-    for (const entry of data) {
-      if (visit(entry) === 'stop') return 'stopped';
-    }
-    if (data.length < pageSize) return 'done';
+  startOffset: number,
+  visit: (data: Array<StagingListEntry>, offset: number) => boolean
+): Promise<PageOutcome> {
+  for (let offset = startOffset; ; offset += ctx.pageSize) {
+    if (ctx.timeUp()) return 'timeout';
+    const page = await ctx.timed(() => ctx.storage.list(prefix, { limit: ctx.pageSize, offset }));
+    if (!page.ok) return 'timeout';
+    const { data, error } = page.value;
+    if (error || !data) return 'error';
+    if (!visit(data, offset)) return 'stopped';
+    if (data.length < ctx.pageSize) return 'end';
   }
 }
 
-async function listUserFolders(
-  storage: StagingSweepStorage,
-  maxFolders: number,
-  pageSize: number
-): Promise<{ names: Array<string>; capped: boolean }> {
-  const names: Array<string> = [];
-  const outcome = await listAll(storage, '', pageSize, (entry) => {
-    if (entry.id !== null || !UUID_PATTERN.test(entry.name)) return 'continue';
-    if (names.length >= maxFolders) return 'stop';
-    names.push(entry.name);
-    return 'continue';
-  });
-  return { names, capped: outcome === 'stopped' };
+interface RootCollection {
+  entries: Array<RootEntry>;
+  startOffset: number;
+  reachedEnd: boolean;
+  capped: boolean;
 }
 
-/** Returns null when the folder can't be listed; the caller counts it as one failure. */
+async function collectRootEntries(
+  ctx: SweepContext,
+  startOffset: number,
+  maxFolders: number
+): Promise<RootCollection> {
+  const first = await collectRootFrom(ctx, startOffset, maxFolders);
+  // A stale cursor past the end of the root: restart once from the beginning.
+  if (first.pastEnd && startOffset > 0) {
+    return (await collectRootFrom(ctx, 0, maxFolders)).collection;
+  }
+  return first.collection;
+}
+
+/** A user folder at the root: a prefix (no id) named with a UUID. */
+function rootFolderName(item: StagingListEntry): string | null {
+  return item.id === null && UUID_PATTERN.test(item.name) ? item.name : null;
+}
+
+async function collectRootFrom(
+  ctx: SweepContext,
+  startOffset: number,
+  maxFolders: number
+): Promise<{ collection: RootCollection; pastEnd: boolean }> {
+  const entries: Array<RootEntry> = [];
+  let folders = 0;
+  let pastEnd = false;
+  const outcome = await pageThrough(ctx, '', startOffset, (data, offset) => {
+    if (offset === startOffset && data.length === 0) pastEnd = true;
+    for (const [position, item] of data.entries()) {
+      const folder = rootFolderName(item);
+      if (folder !== null && folders >= maxFolders) return false;
+      if (folder !== null) folders += 1;
+      entries.push({ index: offset + position, folder });
+    }
+    return true;
+  });
+  if (outcome === 'error') throw new Error('Failed to list upload-staging root');
+  return {
+    collection: { entries, startOffset, reachedEnd: outcome === 'end', capped: outcome !== 'end' },
+    pastEnd,
+  };
+}
+
 async function listSweepableInFolder(
-  storage: StagingSweepStorage,
+  ctx: SweepContext,
   userId: string,
-  now: Date,
-  budget: number,
-  pageSize: number
-): Promise<{ paths: Array<string>; capped: boolean } | null> {
+  limit: number
+): Promise<{ paths: Array<string>; capped: boolean } | 'timeout' | 'error'> {
   const prefix = `${userId}/${UHP_STAGING_SCOPE}`;
   const paths: Array<string> = [];
+  const keep = (entry: StagingListEntry): boolean =>
+    entry.id !== null &&
+    isSweepableUhpStagedPath(`${prefix}/${entry.name}`) &&
+    isOlderThanMaxAge(entry.created_at, ctx.now);
+
+  let outcome: PageOutcome;
   try {
-    const outcome = await listAll(storage, prefix, pageSize, (entry) => {
-      if (entry.id === null) return 'continue';
-      const path = `${prefix}/${entry.name}`;
-      if (!(isSweepableUhpStagedPath(path) && isOlderThanMaxAge(entry.created_at, now))) {
-        return 'continue';
+    outcome = await pageThrough(ctx, prefix, 0, (data) => {
+      for (const entry of data.filter(keep)) {
+        if (paths.length >= limit) return false;
+        paths.push(`${prefix}/${entry.name}`);
       }
-      if (paths.length >= budget) return 'stop';
-      paths.push(path);
-      return 'continue';
+      return true;
     });
-    return { paths, capped: outcome === 'stopped' };
   } catch {
-    return null;
+    return 'error';
   }
+  if (outcome === 'timeout' || outcome === 'error') return outcome;
+  return { paths, capped: outcome === 'stopped' };
 }
 
 async function removeInChunks(
-  storage: StagingSweepStorage,
-  paths: Array<string>,
-  chunkSize: number,
-  timeUp: () => boolean
+  ctx: SweepContext,
+  paths: Array<string>
 ): Promise<{ deleted: number; failed: number; stopped: boolean }> {
   let deleted = 0;
   let failed = 0;
-  for (let start = 0; start < paths.length; start += chunkSize) {
-    if (timeUp()) return { deleted, failed, stopped: true };
-    const chunk = paths.slice(start, start + chunkSize);
-    let ok = false;
+  for (let start = 0; start < paths.length; start += ctx.pageSize) {
+    if (ctx.timeUp()) return { deleted, failed, stopped: true };
+    const chunk = paths.slice(start, start + ctx.pageSize);
+    let outcome: Timed<{ error: unknown }>;
     try {
-      const { error } = await storage.remove(chunk);
-      ok = !error;
+      outcome = await ctx.timed(() => ctx.storage.remove(chunk));
     } catch {
-      ok = false;
+      failed += chunk.length;
+      continue;
     }
-    if (ok) deleted += chunk.length;
-    else failed += chunk.length;
+    if (!outcome.ok) {
+      failed += chunk.length;
+      return { deleted, failed, stopped: true };
+    }
+    if (outcome.value.error) failed += chunk.length;
+    else deleted += chunk.length;
   }
   return { deleted, failed, stopped: false };
 }
