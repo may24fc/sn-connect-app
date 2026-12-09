@@ -42,7 +42,7 @@ Turn a request into a plan the implementer and verifier can execute without gues
    - **Validation** per criterion, with its layer (`ui-mocked`, `real-stack`, `rls`), scaled by "Proportional Validation".
    - **Risks** and whether `security-reviewer` is required (see its trigger list in `.github/agents/security-reviewer.md`).
    - **Open questions** that only the user can answer.
-   - **Recommended team**, using the sizes in `.github/agents/README.md`. One implementer, always.
+   - **Recommended team**, using the sizes in `.github/agents/README.md`. One implementer, always: name `implementer` (Opus) or `implementer-2` (Sonnet) per README "Choosing the implementer", with a one-line reason.
 5. Do not invent decisions. Anything that is the user's call goes under Open questions.
 
 ## Output
