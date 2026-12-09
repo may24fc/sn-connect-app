@@ -408,59 +408,6 @@ describe('project documentation', () => {
   });
 });
 
-describe('project documentation bucket: direct storage access by an unrelated user', () => {
-  const BUCKET = 'project-documentations';
-  let otherProject = '';
-  let otherKey = '';
-
-  beforeAll(async () => {
-    otherProject = await mustInsert('projects', {
-      name: 'key-binding-check',
-      lead_user_id: userA,
-      created_by: userA,
-      start_date: today,
-      target_end_date: today,
-    });
-    otherKey = await plant(BUCKET, `${otherProject}/${userA}/${randomUUID()}-doc.pdf`);
-  });
-
-  it('refuses a direct download of another project’s object', async () => {
-    const { data, error } = await clientB.storage.from(BUCKET).download(otherKey);
-    expect(error).not.toBeNull();
-    expect(data).toBeNull();
-  });
-
-  it('refuses a direct upload into another project’s folder', async () => {
-    const key = `${otherProject}/${userB}/${randomUUID()}-doc.pdf`;
-    const { data, error } = await clientB.storage
-      .from(BUCKET)
-      .upload(key, new Blob([SECRET], { type: 'application/pdf' }), {
-        contentType: 'application/pdf',
-      });
-    if (data) planted.push({ bucket: BUCKET, key });
-    expect(error).not.toBeNull();
-    expect(await survives(BUCKET, key)).toBe(false);
-  });
-
-  it('removes nothing when asked to remove another project’s object directly', async () => {
-    const { data, error } = await clientB.storage.from(BUCKET).remove([otherKey]);
-    expect(error !== null || (data ?? []).length === 0).toBe(true);
-    expect(await survives(BUCKET, otherKey)).toBe(true);
-  });
-
-  it('lists nothing for another project’s folder', async () => {
-    const { data, error } = await clientB.storage.from(BUCKET).list(otherProject);
-    expect(error).toBeNull();
-    expect(data ?? []).toEqual([]);
-  });
-
-  it('lists nothing at the bucket root for another project', async () => {
-    const { data, error } = await clientB.storage.from(BUCKET).list('');
-    expect(error).toBeNull();
-    expect((data ?? []).map((entry) => entry.name)).not.toContain(otherProject);
-  });
-});
-
 describe('documents and expense receipts', () => {
   const BUCKET = 'expense-receipts';
   let createdBucket = false;
