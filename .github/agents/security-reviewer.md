@@ -58,7 +58,7 @@ Otherwise it is skipped, and the parent says so in the PR.
 
 ## Output
 
-Use the code-reviewer's format and severities (`.github/agents/code-reviewer.md` "Output"), with the attacker's role and steps in each failure scenario. End with `No blockers` when that is true. The same gate and 2-round limit apply (`.github/agents/code-reviewer.md` "Loop limit"): an unresolved Blocker from this role blocks the PR.
+Use the code-reviewer's format and severities (`.github/agents/code-reviewer.md` "Output"), with the attacker's role and steps in each failure scenario. End with `No blockers` when that is true. Deliver the review as a normal final message; if you run in Plan mode, do not call `ExitPlanMode`. The same gate and 2-round limit apply (`.github/agents/code-reviewer.md` "Loop limit"): an unresolved Blocker from this role blocks the PR.
 
 ## Stop conditions
 

@@ -68,6 +68,7 @@ Team size by change type:
 - Each agent's prompt lists the files it **owns** and the files it **must not touch**.
 - Only one agent writes any given file, including the tracker.
 - Read-only agents write nothing until the parent authorizes specific new files.
+- Plan-mode agents (planner, researcher, a Claude reviewer) return results as a final message. If one still requests `ExitPlanMode`, deny it without interrupting (`interrupt: false`) and take the result from its message; an interrupted denial shows the agent as an error.
 - Ask for short final reports. The planner's plan is the exception: the parent saves it to `docs/features/<slug>/plan.md`.
 - Give each agent the validation it owns, scaled by `AGENTS.md` "Proportional Validation" and "UI Verification With Playwright".
 - The parent integrates results, does the final review, and never redoes a delegated task.
