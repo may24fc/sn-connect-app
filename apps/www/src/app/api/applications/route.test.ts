@@ -57,7 +57,10 @@ function useStatefulBuckets(): void {
     const key = `${args.p_scope}:${args.p_identifier_hash}`;
     const left = buckets.get(key) ?? args.p_capacity;
     if (left < 1) {
-      return Promise.resolve({ data: [{ allowed: false, retry_after_seconds: 1200 }], error: null });
+      return Promise.resolve({
+        data: [{ allowed: false, retry_after_seconds: 1200 }],
+        error: null,
+      });
     }
     buckets.set(key, left - 1);
     return Promise.resolve({ data: [{ allowed: true, retry_after_seconds: 0 }], error: null });

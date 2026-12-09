@@ -45,13 +45,14 @@ vi.mock('@/lib/ats/evaluation', () => ({
 }));
 
 function chain(result: unknown) {
-  const node: Record<string, unknown> = {};
-  for (const key of ['select', 'eq', 'is']) node[key] = () => node;
-  node.single = () => Promise.resolve(result);
-  node.update = () => node;
-  // `update(...).eq().is()` is awaited directly in save-result.
-  node.then = (resolve: (v: unknown) => unknown) => resolve({ error: null });
-  return node;
+  const select = {
+    eq: () => select,
+    is: () => select,
+    single: () => Promise.resolve(result),
+  };
+  // save-result awaits `update(...).eq(...).is(...)` directly.
+  const update = { eq: () => ({ is: () => Promise.resolve({ error: null }) }) };
+  return { select: () => select, update: () => update };
 }
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -70,7 +71,13 @@ vi.mock('@/lib/supabase/server', () => ({
       }
       if (table === 'job_postings') {
         return chain({
-          data: { id: 'job', title: 'Eng', description: '', requirements: '', job_requisitions: [] },
+          data: {
+            id: 'job',
+            title: 'Eng',
+            description: '',
+            requirements: '',
+            job_requisitions: [],
+          },
           error: null,
         });
       }

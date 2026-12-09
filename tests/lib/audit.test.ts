@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { logActivity } from '@/lib/audit';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 function createClient(result: { error: { code?: string; message: string } | null }) {
   const insert = vi.fn().mockResolvedValue(result);

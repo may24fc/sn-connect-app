@@ -1,16 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeAuditLog } from '../../supabase/functions/_shared/audit';
 
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
 
-function createClient(
-  result: { error: { code?: string; message: string } | null } | Error
-) {
+function createClient(result: { error: { code?: string; message: string } | null } | Error) {
   const insert =
-    result instanceof Error
-      ? vi.fn().mockRejectedValue(result)
-      : vi.fn().mockResolvedValue(result);
+    result instanceof Error ? vi.fn().mockRejectedValue(result) : vi.fn().mockResolvedValue(result);
   const from = vi.fn().mockReturnValue({ insert });
   return { client: { from } as unknown as SupabaseClient, from, insert };
 }
