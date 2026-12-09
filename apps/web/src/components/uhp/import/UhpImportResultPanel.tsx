@@ -8,7 +8,7 @@ import {
 } from '@/lib/uhp-import-client';
 import { Button } from '@hr-portal/ui';
 import { AlertTriangle, CheckCircle2, Info, Loader2, Undo2 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 
 // The heading text carries the outcome; colour and icon only reinforce it.
 const TONE: Record<UhpImportOutcomeTone, { panel: string; icon: ReactNode }> = {
@@ -47,6 +47,7 @@ export type UhpImportUndoState =
  */
 export function UhpImportResultPanel({
   counts,
+  revision,
   notes,
   uploading,
   undo,
@@ -56,6 +57,8 @@ export function UhpImportResultPanel({
   onUndo,
 }: {
   counts: UhpImportCommitCounts;
+  /** Changes once per confirmed commit; each new result is scrolled to and announced. */
+  revision: number;
   notes: UhpImportResultNotes;
   uploading: boolean;
   undo: UhpImportUndoState;
@@ -75,16 +78,37 @@ export function UhpImportResultPanel({
   if (counts.alreadyImported) items.push(['Saved earlier', counts.alreadyImported]);
   const heading = uhpImportResultHeading(counts);
   const tone = TONE[heading.tone];
+  const sectionRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // Rows left after a commit can keep the outcome above the fold on a phone: bring the panel
+  // into view and move focus to its heading so screen readers read the outcome. Only on a new
+  // result, never on undo or upload updates; the dialog's close focus return is unaffected.
+  useEffect(() => {
+    if (revision === 0) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    sectionRef.current?.scrollIntoView({
+      block: 'start',
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    });
+    headingRef.current?.focus({ preventScroll: true });
+  }, [revision]);
 
   return (
     <section
+      ref={sectionRef}
       data-testid="uhp-import-result"
       data-outcome={heading.tone}
       className={`space-y-3 rounded-lg border p-3 ${tone.panel}`}
       aria-labelledby="uhp-import-result-title"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="uhp-import-result-title" className="flex items-center gap-2 text-sm font-medium">
+        <h3
+          ref={headingRef}
+          id="uhp-import-result-title"
+          tabIndex={-1}
+          className="flex items-center gap-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        >
           {tone.icon}
           {heading.title}
         </h3>

@@ -16,6 +16,7 @@ export function UhpImportAlert({ message }: { message: string | null }) {
 export function UhpImportFooter({
   rowCount,
   toImport,
+  held,
   checking,
   committing,
   recheckDisabled,
@@ -28,6 +29,8 @@ export function UhpImportFooter({
 }: {
   rowCount: number;
   toImport: number;
+  /** Rows waiting for the user to choose their action again; neither saved nor skipped. */
+  held: number;
   checking: boolean;
   committing: boolean;
   recheckDisabled: boolean;
@@ -38,14 +41,21 @@ export function UhpImportFooter({
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const toSkip = rowCount - toImport - held;
   let confirmLabel = 'Import contacts';
   if (toImport) confirmLabel = `Import ${toImport} contact${toImport === 1 ? '' : 's'}`;
-  else if (rowCount) confirmLabel = `Skip ${rowCount} contact${rowCount === 1 ? '' : 's'}`;
+  else if (rowCount && !held) confirmLabel = `Skip ${rowCount} contact${rowCount === 1 ? '' : 's'}`;
   return (
     <DialogFooter className="gap-2 sm:items-center sm:space-x-0">
       {rowCount > 0 && (
         <p className="text-xs text-muted-foreground sm:mr-auto" aria-live="polite">
-          {toImport} to save, {rowCount - toImport} to skip
+          {toImport} to save, {toSkip} to skip
+          {held > 0 && (
+            <span className="text-rose-700 dark:text-rose-400" data-testid="uhp-import-held">
+              {' · '}
+              {held} contact{held === 1 ? ' needs' : 's need'} a decision
+            </span>
+          )}
         </p>
       )}
       <Button

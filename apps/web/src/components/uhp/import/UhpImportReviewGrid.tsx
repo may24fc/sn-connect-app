@@ -106,6 +106,8 @@ function ReviewRow({
   const idPrefix = `uhp-import-${row.clientKey}`;
   const options = uhpImportChoiceOptions(row.match);
   const problem = uhpImportRowProblem(row);
+  // A pending decision is shown beside the action control instead.
+  const rowNote = problem === row.decisionNeeded ? null : problem;
   const matches = row.match?.matches ?? [];
 
   return (
@@ -131,7 +133,11 @@ function ReviewRow({
               if (choice) onChoice(row.clientKey, choice);
             }}
           >
-            <SelectTrigger id={`${idPrefix}-action`} data-testid="uhp-import-row-action">
+            <SelectTrigger
+              id={`${idPrefix}-action`}
+              data-testid="uhp-import-row-action"
+              aria-describedby={row.decisionNeeded ? `${idPrefix}-decision` : undefined}
+            >
               <SelectValue placeholder="Choose an action" />
             </SelectTrigger>
             <SelectContent>
@@ -142,6 +148,11 @@ function ReviewRow({
               ))}
             </SelectContent>
           </Select>
+          {row.decisionNeeded && (
+            <div className="text-sm" data-testid="uhp-import-row-decision">
+              <RowNote id={`${idPrefix}-decision`}>{row.decisionNeeded}</RowNote>
+            </div>
+          )}
           {/* Always shown for Update, so the client being written is visible and never implied. */}
           {row.choice === 'update' && !row.decisionNeeded && matches.length > 0 && (
             <>
@@ -220,12 +231,12 @@ function ReviewRow({
           />
         </div>
       </div>
-      {(row.conflict || problem) && (
+      {(row.conflict || rowNote) && (
         <div className="mt-2 space-y-1 text-sm">
           {row.conflict && (
             <RowNote>Not saved: {uhpImportConflictMessage(row.conflict.reason)}</RowNote>
           )}
-          {problem && <RowNote>{problem}</RowNote>}
+          {rowNote && <RowNote>{rowNote}</RowNote>}
         </div>
       )}
     </li>
@@ -331,9 +342,9 @@ function MatchSummary({
   );
 }
 
-function RowNote({ children }: { children: ReactNode }) {
+function RowNote({ children, id }: { children: ReactNode; id?: string }) {
   return (
-    <p className="flex items-start gap-1.5 text-rose-700 dark:text-rose-400">
+    <p id={id} className="flex items-start gap-1.5 text-rose-700 dark:text-rose-400">
       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span>{children}</span>
     </p>

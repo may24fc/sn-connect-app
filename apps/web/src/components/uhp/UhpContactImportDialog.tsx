@@ -198,6 +198,8 @@ export function UhpContactImportDialog({
   const [uploading, setUploading] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
   const [totals, setTotals] = useState<UhpImportCommitCounts | null>(null);
+  /** Bumped per confirmed commit, so the result panel brings itself into view. */
+  const [resultRevision, setResultRevision] = useState(0);
   const [notes, setNotes] = useState<UhpImportResultNotes>(EMPTY_UHP_IMPORT_NOTES);
   const [undo, setUndo] = useState<UhpImportUndoState>({ status: 'idle' });
   const [undoable, setUndoable] = useState(false);
@@ -420,6 +422,7 @@ export function UhpContactImportDialog({
   ): UhpImportCommitOutcome<UhpImportRow> {
     const outcome = applyUhpImportCommitResult(rowsAtCommit, result);
     setRows(rowsAfterCommit(outcome));
+    setResultRevision((current) => current + 1);
     setTotals((current) =>
       current ? addUhpImportCounts(current, outcome.counts) : outcome.counts
     );
@@ -506,7 +509,8 @@ export function UhpContactImportDialog({
     }
   }
 
-  const toImport = rows.filter((row) => row.choice !== 'skip').length;
+  const held = rows.filter((row) => row.decisionNeeded !== null).length;
+  const toImport = rows.filter((row) => row.choice !== 'skip' && !row.decisionNeeded).length;
   const hasProblem = rows.some((row) => uhpImportRowProblem(row) !== null);
   const blocked = !rows.length || extracting || checking || busy;
 
@@ -546,6 +550,7 @@ export function UhpContactImportDialog({
         {totals && (
           <UhpImportResultPanel
             counts={totals}
+            revision={resultRevision}
             notes={notes}
             uploading={uploading}
             undo={undo}
@@ -589,6 +594,7 @@ export function UhpContactImportDialog({
       <UhpImportFooter
         rowCount={rows.length}
         toImport={toImport}
+        held={held}
         checking={checking}
         committing={committing}
         recheckDisabled={blocked}
