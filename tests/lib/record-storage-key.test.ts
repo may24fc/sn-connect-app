@@ -21,9 +21,9 @@ describe('buildRecordStorageKey', () => {
     );
   });
 
-  it('collapses dot runs so the key passes its own check', () => {
+  it('keeps traversal input inside one file segment that passes its own check', () => {
     const key = buildRecordStorageKey([OWNER, RECORD], '../..//notes..pdf');
-    expect(key).not.toContain('..');
+    expect(key.split('/')).toHaveLength(3);
     expect(isRecordStorageKey(key, [OWNER, RECORD])).toBe(true);
   });
 
@@ -43,6 +43,13 @@ describe('isRecordStorageKey', () => {
     );
   });
 
+  it('accepts legacy names with dot runs inside the file segment', () => {
+    expect(isRecordStorageKey(`${RECORD}/${FILE_ID}-a..pdf`, [RECORD])).toBe(true);
+    expect(
+      isRecordStorageKey(`${OWNER}/${RECORD}/1714000000000_report..v2.pdf`, [OWNER, RECORD])
+    ).toBe(true);
+  });
+
   it('rejects keys outside the record prefix', () => {
     expect(isRecordStorageKey(`${OTHER_RECORD}/${FILE_ID}-a.pdf`, [RECORD])).toBe(false);
     expect(isRecordStorageKey(`${OWNER}/${FILE_ID}-a.pdf`, [OWNER, RECORD])).toBe(false);
@@ -58,8 +65,8 @@ describe('isRecordStorageKey', () => {
       `/${RECORD}/a.pdf`,
       `${RECORD}//a.pdf`,
       `${RECORD}/../a.pdf`,
-      `${RECORD}/a..pdf`,
       `${RECORD}/.`,
+      `${RECORD}/...`,
       `${RECORD}/a%2e.pdf`,
       `${RECORD}/a\\b.pdf`,
       `${RECORD}/a b.pdf`,
@@ -85,10 +92,33 @@ describe('record storage operations', () => {
     typeof signRecordFile
   >[0];
 
+  /** Admin client stub: `from(table)` resolves the reference count; storage goes to `remove`. */
+  const referenceCount = vi.fn();
+  const query = {
+    select: vi.fn(() => query),
+    eq: vi.fn(() => query),
+    neq: vi.fn(() => referenceCount()),
+  };
+  const admin = {
+    from: vi.fn(() => query),
+    storage: { from: vi.fn(() => ({ remove })) },
+  } as unknown as Parameters<typeof removeRecordFile>[0]['admin'];
+
+  const removeParams = (key: unknown) => ({
+    admin,
+    bucket: 'bucket',
+    table: 'records',
+    keyColumn: 'storage_path',
+    rowId: FILE_ID,
+    key,
+    prefix: [RECORD],
+  });
+
   beforeEach(() => {
     upload.mockReset().mockResolvedValue({ data: {}, error: null });
     createSignedUrl.mockReset().mockResolvedValue({ data: { signedUrl: 'signed' }, error: null });
     remove.mockReset().mockResolvedValue({ data: [], error: null });
+    referenceCount.mockReset().mockResolvedValue({ count: 0, error: null });
   });
 
   it('uploads under a server-generated key', async () => {
@@ -119,16 +149,37 @@ describe('record storage operations', () => {
   });
 
   it('removes only record-scoped keys', async () => {
-    expect(await removeRecordFile(bucket, `${OTHER_RECORD}/${FILE_ID}-a.pdf`, [RECORD])).toEqual({
+    expect(await removeRecordFile(removeParams(`${OTHER_RECORD}/${FILE_ID}-a.pdf`))).toEqual({
+      removed: false,
+      error: null,
+    });
+    expect(referenceCount).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+
+    expect(await removeRecordFile(removeParams(`${RECORD}/${FILE_ID}-a.pdf`))).toEqual({
+      removed: true,
+      error: null,
+    });
+    expect(query.eq).toHaveBeenCalledWith('storage_path', `${RECORD}/${FILE_ID}-a.pdf`);
+    expect(query.neq).toHaveBeenCalledWith('id', FILE_ID);
+    expect(remove).toHaveBeenCalledWith([`${RECORD}/${FILE_ID}-a.pdf`]);
+  });
+
+  it('keeps an object that another row still references', async () => {
+    referenceCount.mockResolvedValue({ count: 1, error: null });
+    expect(await removeRecordFile(removeParams(`${RECORD}/${FILE_ID}-a.pdf`))).toEqual({
       removed: false,
       error: null,
     });
     expect(remove).not.toHaveBeenCalled();
+  });
 
-    expect(await removeRecordFile(bucket, `${RECORD}/${FILE_ID}-a.pdf`, [RECORD])).toEqual({
-      removed: true,
-      error: null,
+  it('keeps the object when the reference check fails', async () => {
+    referenceCount.mockResolvedValue({ count: null, error: { message: 'failed' } });
+    expect(await removeRecordFile(removeParams(`${RECORD}/${FILE_ID}-a.pdf`))).toEqual({
+      removed: false,
+      error: 'failed',
     });
-    expect(remove).toHaveBeenCalledWith([`${RECORD}/${FILE_ID}-a.pdf`]);
+    expect(remove).not.toHaveBeenCalled();
   });
 });

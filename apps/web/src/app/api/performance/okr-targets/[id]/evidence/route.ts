@@ -1,4 +1,7 @@
-import { createOKRTargetEvidenceSchema } from '@/lib/schemas/performance.schema';
+import {
+  createOKRTargetEvidenceJsonSchema,
+  createOKRTargetEvidenceSchema,
+} from '@/lib/schemas/performance.schema';
 import {
   removeRecordFile,
   signRecordFile,
@@ -34,12 +37,6 @@ const deleteEvidenceSchema = z.object({
   okrTargetId: z.string().uuid(),
   evidenceId: z.string().uuid(),
 });
-
-// JSON bodies carry links and notes only; a stored file key is never taken from the client.
-const createOKRTargetEvidenceJsonSchema = createOKRTargetEvidenceSchema.refine(
-  (value) => value.evidenceType !== 'file',
-  { message: 'File evidence must be uploaded as a file', path: ['evidenceType'] }
-);
 
 /** Evidence files live under `<submitter user id>/<okr target id>/`. */
 function evidenceKeyPrefix(submittedBy: string, okrTargetId: string): string[] {
@@ -287,7 +284,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
             ? await signRecordFile(
                 supabaseAdmin.storage.from(OKR_TARGET_EVIDENCE_BUCKET),
                 item.content,
-                evidenceKeyPrefix(item.submitted_by, okrTargetId),
+                evidenceKeyPrefix(item.submitted_by, target.id),
                 60 * 10
               )
             : null;
@@ -337,7 +334,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const preparedPayload = await createEvidencePayload({
       request,
       supabaseAdmin,
-      okrTargetId,
+      // The stored id (canonical form) is what storage keys are built from.
+      okrTargetId: target.id,
       userId: user.id,
     });
     if ('response' in preparedPayload) {
@@ -391,7 +389,7 @@ export async function DELETE(
 
     const { data: evidence, error: fetchError } = await supabaseAdmin
       .from('okr_target_evidence')
-      .select('id, submitted_by, content, evidence_type')
+      .select('id, okr_target_id, submitted_by, content, evidence_type')
       .eq('id', evidenceId)
       .eq('okr_target_id', okrTargetId)
       .is('deleted_at', null)
@@ -417,13 +415,17 @@ export async function DELETE(
       return NextResponse.json({ error: 'Failed to delete evidence' }, { status: 500 });
     }
 
-    // Only a key under this target's own evidence folder is removed.
+    // Only a key under this target's own evidence folder, referenced by no other row, is removed.
     if (evidence.evidence_type === 'file') {
-      const { error: removeError } = await removeRecordFile(
-        supabaseAdmin.storage.from(OKR_TARGET_EVIDENCE_BUCKET),
-        evidence.content,
-        evidenceKeyPrefix(evidence.submitted_by, okrTargetId)
-      );
+      const { error: removeError } = await removeRecordFile({
+        admin: supabaseAdmin,
+        bucket: OKR_TARGET_EVIDENCE_BUCKET,
+        table: 'okr_target_evidence',
+        keyColumn: 'content',
+        rowId: evidence.id,
+        key: evidence.content,
+        prefix: evidenceKeyPrefix(evidence.submitted_by, evidence.okr_target_id),
+      });
       if (removeError) console.error('Failed to remove OKR target evidence file:', removeError);
     }
 

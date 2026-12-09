@@ -2,8 +2,11 @@ import { logActivity } from '@/lib/audit';
 import { paTaskAttachmentCreateSchema } from '@/lib/schemas/pa-task.schema';
 import { signRecordFile, uploadRecordFile } from '@/lib/storage/record-storage.server';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import type { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getPaTaskAuthedContext, getPaTaskWriteErrorMessage } from '../../_lib';
+
+type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -38,7 +41,7 @@ function normalizeAttachmentTitle(value: string | null | undefined): string {
 }
 
 async function resolveAttachmentTitle(
-  supabaseAdmin: { from: (table: string) => any },
+  supabaseAdmin: AdminClient,
   taskId: string,
   attachmentType: 'file' | 'link',
   providedTitle: string | null | undefined,
@@ -93,7 +96,7 @@ function getAttachmentFileError(file: File): string | null {
   return null;
 }
 
-async function ensureTaskExists(supabaseAdmin: { from: (table: string) => any }, taskId: string) {
+async function ensureTaskExists(supabaseAdmin: AdminClient, taskId: string) {
   const { data, error } = await supabaseAdmin
     .from('pa_tasks')
     .select('id')
@@ -110,7 +113,8 @@ async function ensureTaskExists(supabaseAdmin: { from: (table: string) => any },
     return { ok: false as const, status: 404, error: 'PA task not found' };
   }
 
-  return { ok: true as const };
+  // The stored id (canonical lower-case form) is what storage keys are built from.
+  return { ok: true as const, taskId: data.id as string };
 }
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -154,7 +158,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
           signed_url: await signRecordFile(
             supabaseAdmin.storage.from(PA_TASK_ATTACHMENTS_BUCKET),
             attachment.storage_path,
-            [id],
+            [taskCheck.taskId],
             60 * 10
           ),
         };
@@ -188,8 +192,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const contentType = request.headers.get('content-type') ?? '';
     const insertQuery = supabaseAdmin.from('pa_task_attachments');
-    let data: any = null;
-    let error: any = null;
+    let data: { id: string; attachment_type: string } | null = null;
+    let error: { code?: string; message?: string } | null = null;
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await resolveStagedFormData(await request.formData());
@@ -215,7 +219,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
       const storagePath = await uploadRecordFile(
         supabaseAdmin.storage.from(PA_TASK_ATTACHMENTS_BUCKET),
-        [id],
+        [taskCheck.taskId],
         file
       );
 

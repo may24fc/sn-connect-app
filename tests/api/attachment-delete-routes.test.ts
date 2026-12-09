@@ -53,7 +53,7 @@ function fakeClient(results: Record<string, Array<Result>>) {
   const from = vi.fn((table: string) => {
     const next = (): Result => results[table]?.shift() ?? { data: null, error: null };
     const query: Record<string, unknown> = {};
-    for (const method of ['select', 'eq', 'is', 'in', 'order']) {
+    for (const method of ['select', 'eq', 'neq', 'is', 'in', 'order']) {
       query[method] = vi.fn(() => query);
     }
     query.update = vi.fn((values: unknown) => {
@@ -161,12 +161,14 @@ describe('DELETE /api/performance/kpis/[id]/evidence', () => {
         {
           data: {
             id: DOC_ID,
+            kpi_id: KPI_ID,
             submitted_by: USER_ID,
             evidence_type: 'file',
             content: `${USER_ID}/${KPI_ID}/proof.pdf`,
           },
         },
         { error: null },
+        { count: 0, error: null },
       ],
     });
     vi.mocked(getAuthedPerformanceContext).mockResolvedValue({

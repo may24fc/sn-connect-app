@@ -1,10 +1,14 @@
 import { sanitizeStagedFileName } from './upload-staging';
 
-/** One path segment of a record-scoped storage key: `[A-Za-z0-9._-]`, never `..` or only dots. */
+/**
+ * One path segment of a record-scoped storage key: `[A-Za-z0-9._-]` and not made
+ * only of dots. Dot runs inside a name (`report..v2.pdf`) are allowed: keys are
+ * split on `/`, so only a whole-dot segment could step outside the record folder.
+ */
 const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9._-]{1,1024}$/;
 
 function isSafeSegment(segment: string): boolean {
-  return SAFE_SEGMENT_PATTERN.test(segment) && !segment.includes('..') && !/^\.+$/.test(segment);
+  return SAFE_SEGMENT_PATTERN.test(segment) && !/^\.+$/.test(segment);
 }
 
 /**
@@ -30,7 +34,7 @@ export function buildRecordStorageKey(
  */
 export function isRecordStorageKey(key: unknown, prefix: readonly string[]): key is string {
   if (typeof key !== 'string' || prefix.length === 0) return false;
-  if (key.includes('..') || key.includes('%') || key.includes('\\')) return false;
+  if (key.includes('%') || key.includes('\\')) return false;
 
   const segments = key.split('/');
   if (segments.length !== prefix.length + 1) return false;

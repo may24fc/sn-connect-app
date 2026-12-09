@@ -57,12 +57,16 @@ export async function DELETE(
     }
 
     if (attachment.attachment_type === 'file' && attachment.storage_path) {
-      // Only a key under this task's own folder is removed; any other stored value is left alone.
-      const { error: storageError } = await removeRecordFile(
-        supabaseAdmin.storage.from('pa-task-attachments'),
-        attachment.storage_path,
-        [id]
-      );
+      // Only a key under this task's own folder, referenced by no other row, is removed.
+      const { error: storageError } = await removeRecordFile({
+        admin: supabaseAdmin,
+        bucket: 'pa-task-attachments',
+        table: 'pa_task_attachments',
+        keyColumn: 'storage_path',
+        rowId: attachment.id,
+        key: attachment.storage_path,
+        prefix: [attachment.pa_task_id],
+      });
       if (storageError) {
         console.error('Failed to delete PA task attachment file from storage:', storageError);
       }

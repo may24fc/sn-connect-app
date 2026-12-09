@@ -29,13 +29,33 @@ export async function signRecordFile(
   return error ? null : (data?.signedUrl ?? null);
 }
 
-/** Removes a stored key only when it belongs to the record's prefix; any other key is left alone. */
-export async function removeRecordFile(
-  bucket: StorageBucket,
-  key: unknown,
-  prefix: readonly string[]
-): Promise<{ removed: boolean; error: string | null }> {
+type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
+
+/**
+ * Removes the object behind a row's stored key, only when the server can show the
+ * row owns it: the key sits under the record's prefix and no other row in `table`
+ * references the same key. Any other case leaves the object in place.
+ */
+export async function removeRecordFile(params: {
+  admin: AdminClient;
+  bucket: string;
+  table: string;
+  keyColumn: string;
+  rowId: string;
+  key: unknown;
+  prefix: readonly string[];
+}): Promise<{ removed: boolean; error: string | null }> {
+  const { admin, bucket, table, keyColumn, rowId, key, prefix } = params;
   if (!isRecordStorageKey(key, prefix)) return { removed: false, error: null };
-  const { error } = await bucket.remove([key]);
+
+  const { count, error: countError } = await admin
+    .from(table)
+    .select('id', { count: 'exact', head: true })
+    .eq(keyColumn, key)
+    .neq('id', rowId);
+  if (countError) return { removed: false, error: countError.message };
+  if ((count ?? 0) > 0) return { removed: false, error: null };
+
+  const { error } = await admin.storage.from(bucket).remove([key]);
   return { removed: !error, error: error ? error.message : null };
 }

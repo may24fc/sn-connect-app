@@ -12,12 +12,6 @@ import {
 const KPI_EVIDENCE_BUCKET = 'kpi-evidence';
 const deleteEvidenceSchema = z.object({ kpiId: z.string().uuid(), evidenceId: z.string().uuid() });
 
-// JSON bodies carry links and notes only; a stored file key is never taken from the client.
-const createKPIEvidenceJsonSchema = createKPIEvidenceSchema.refine(
-  (value) => value.evidenceType !== 'file',
-  { message: 'File evidence cannot be submitted as JSON', path: ['evidenceType'] }
-);
-
 /** Evidence files live under `<submitter user id>/<kpi id>/`. */
 function evidenceKeyPrefix(submittedBy: string, kpiId: string): string[] {
   return [submittedBy, kpiId];
@@ -92,7 +86,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
             ? await signRecordFile(
                 supabaseAdmin.storage.from(KPI_EVIDENCE_BUCKET),
                 item.content,
-                evidenceKeyPrefix(item.submitted_by, kpiId),
+                evidenceKeyPrefix(item.submitted_by, kpi.id),
                 60 * 10
               )
             : null;
@@ -126,7 +120,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const body = await request.json().catch(() => null);
-    const parsed = createKPIEvidenceJsonSchema.safeParse(body);
+    const parsed = createKPIEvidenceSchema.safeParse(body);
 
     if (!parsed.success) {
       return NextResponse.json(
@@ -209,7 +203,7 @@ export async function DELETE(
     // Verify evidence exists on this KPI and user is the submitter
     const { data: evidence, error: fetchError } = await supabaseAdmin
       .from('kpi_evidence')
-      .select('id, submitted_by, evidence_type, content')
+      .select('id, kpi_id, submitted_by, evidence_type, content')
       .eq('id', evidenceId)
       .eq('kpi_id', ids.data.kpiId)
       .is('deleted_at', null)
@@ -237,13 +231,17 @@ export async function DELETE(
 
     // Matches OKR evidence: the uploaded file goes with the record. The row is already
     // hidden, so a failed removal only leaves an unreachable file in the private bucket.
-    // Only a key under this KPI's own evidence folder is removed.
+    // Only a key under this KPI's own evidence folder, referenced by no other row, is removed.
     if (evidence.evidence_type === 'file') {
-      const { error: removeError } = await removeRecordFile(
-        supabaseAdmin.storage.from(KPI_EVIDENCE_BUCKET),
-        evidence.content,
-        evidenceKeyPrefix(evidence.submitted_by, ids.data.kpiId)
-      );
+      const { error: removeError } = await removeRecordFile({
+        admin: supabaseAdmin,
+        bucket: KPI_EVIDENCE_BUCKET,
+        table: 'kpi_evidence',
+        keyColumn: 'content',
+        rowId: evidence.id,
+        key: evidence.content,
+        prefix: evidenceKeyPrefix(evidence.submitted_by, evidence.kpi_id),
+      });
       if (removeError) console.error('Failed to remove KPI evidence file:', removeError);
     }
 
