@@ -478,6 +478,23 @@ export function addUhpImportCounts(
   };
 }
 
+export type UhpImportOutcomeTone = 'saved' | 'partial' | 'attention' | 'none';
+
+/**
+ * The result panel heading. "Saved" counts clients this batch wrote, including rows an
+ * earlier attempt saved; conflicts are the latest attempt's.
+ */
+export function uhpImportResultHeading(counts: UhpImportCommitCounts): {
+  tone: UhpImportOutcomeTone;
+  title: string;
+} {
+  const saved = counts.created + counts.updated + counts.alreadyImported;
+  if (saved && counts.conflicts) return { tone: 'partial', title: 'Import partly saved' };
+  if (saved) return { tone: 'saved', title: 'Import saved' };
+  if (counts.conflicts) return { tone: 'attention', title: 'Nothing saved yet' };
+  return { tone: 'none', title: 'No clients changed' };
+}
+
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }

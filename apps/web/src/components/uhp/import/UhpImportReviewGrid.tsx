@@ -27,7 +27,7 @@ import type { UhpImportRow } from './types';
 
 // Desktop columns: Action, Name, Phone, Email, Match, Screenshot (plan §12.3).
 const GRID =
-  'md:grid md:grid-cols-[10rem_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.4fr)_4rem] md:items-start md:gap-3';
+  'md:grid md:grid-cols-[10rem_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.4fr)_6.5rem] md:items-start md:gap-3';
 
 const FIELD_LABELS: Record<UhpImportField, string> = {
   name: 'Name',

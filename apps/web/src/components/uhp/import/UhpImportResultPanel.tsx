@@ -1,8 +1,39 @@
 'use client';
 
-import type { UhpImportCommitCounts } from '@/lib/uhp-import-client';
+import {
+  type UhpImportCommitCounts,
+  type UhpImportOutcomeTone,
+  uhpImportResultHeading,
+} from '@/lib/uhp-import-client';
 import { Button } from '@hr-portal/ui';
-import { CheckCircle2, Info, Loader2, Undo2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, Loader2, Undo2 } from 'lucide-react';
+import type { ReactNode } from 'react';
+
+// The heading text carries the outcome; colour and icon only reinforce it.
+const TONE: Record<UhpImportOutcomeTone, { panel: string; icon: ReactNode }> = {
+  saved: {
+    panel: 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30',
+    icon: (
+      <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+    ),
+  },
+  partial: {
+    panel: 'border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30',
+    icon: (
+      <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+    ),
+  },
+  attention: {
+    panel: 'border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30',
+    icon: (
+      <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+    ),
+  },
+  none: {
+    panel: 'border-border bg-muted/40',
+    icon: <Info className="h-4 w-4 text-muted-foreground" aria-hidden="true" />,
+  },
+};
 
 export type UhpImportUndoState =
   | { status: 'idle' }
@@ -38,20 +69,20 @@ export function UhpImportResultPanel({
   ];
   if (counts.unchanged) items.splice(2, 0, ['Already up to date', counts.unchanged]);
   if (counts.alreadyImported) items.push(['Saved earlier', counts.alreadyImported]);
+  const heading = uhpImportResultHeading(counts);
+  const tone = TONE[heading.tone];
 
   return (
     <section
       data-testid="uhp-import-result"
-      className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 dark:border-emerald-900 dark:bg-emerald-950/30"
+      data-outcome={heading.tone}
+      className={`space-y-3 rounded-lg border p-3 ${tone.panel}`}
       aria-labelledby="uhp-import-result-title"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="uhp-import-result-title" className="flex items-center gap-2 text-sm font-medium">
-          <CheckCircle2
-            className="h-4 w-4 text-emerald-700 dark:text-emerald-400"
-            aria-hidden="true"
-          />
-          Import saved
+          {tone.icon}
+          {heading.title}
         </h3>
         {canUndo && (
           <Button

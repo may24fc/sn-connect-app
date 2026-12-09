@@ -21,6 +21,7 @@ import {
   runWithConcurrency,
   uhpImportChoiceOptions,
   uhpImportConflictMessage,
+  uhpImportResultHeading,
   uhpImportRowProblem,
   uhpImportUndoMessage,
 } from '@/lib/uhp-import-client';
@@ -329,6 +330,40 @@ describe('response readers', () => {
       skipped: 1,
       alreadyImported: 0,
       conflicts: 0,
+    });
+  });
+});
+
+describe('uhpImportResultHeading', () => {
+  const zero = {
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    skipped: 0,
+    alreadyImported: 0,
+    conflicts: 0,
+  };
+
+  it('says "saved" only when the batch wrote clients', () => {
+    expect(uhpImportResultHeading({ ...zero, created: 2 })).toEqual({
+      tone: 'saved',
+      title: 'Import saved',
+    });
+    expect(uhpImportResultHeading({ ...zero, alreadyImported: 1 }).tone).toBe('saved');
+    expect(uhpImportResultHeading({ ...zero, updated: 1, conflicts: 1 })).toEqual({
+      tone: 'partial',
+      title: 'Import partly saved',
+    });
+  });
+
+  it('does not claim a save when nothing was written', () => {
+    expect(uhpImportResultHeading({ ...zero, conflicts: 1 })).toEqual({
+      tone: 'attention',
+      title: 'Nothing saved yet',
+    });
+    expect(uhpImportResultHeading({ ...zero, skipped: 2, unchanged: 1 })).toEqual({
+      tone: 'none',
+      title: 'No clients changed',
     });
   });
 });

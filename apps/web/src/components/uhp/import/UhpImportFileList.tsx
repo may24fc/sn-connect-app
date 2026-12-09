@@ -58,10 +58,7 @@ export function UhpImportFileList({
 }) {
   if (!files.length) return null;
   return (
-    <ul
-      className="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-2"
-      aria-label="Screenshots"
-    >
+    <ul className="space-y-1 rounded-lg border p-2" aria-label="Screenshots">
       {files.map((entry) => {
         const status = STATUS[entry.status];
         return (

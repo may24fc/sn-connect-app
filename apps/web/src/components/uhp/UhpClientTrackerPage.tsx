@@ -96,9 +96,27 @@ function UhpImportContactsButton({
   onOpenClient: (clientId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const wasOpenRef = useRef(false);
+
+  // The dialog has no Radix Trigger and unmounts on close, so Radix has no live element to
+  // restore focus to. Its unmount focus restore runs on a timer scheduled during unmount;
+  // this timer is scheduled after it, so the trigger wins.
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const timer = window.setTimeout(() => triggerRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
   return (
     <>
       <Button
+        ref={triggerRef}
         variant="outline"
         data-testid="uhp-import-open"
         onPointerEnter={preloadImportDialog}

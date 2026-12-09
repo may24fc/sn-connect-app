@@ -38,9 +38,9 @@ export function UhpImportFooter({
   onClose: () => void;
   onConfirm: () => void;
 }) {
-  const confirmLabel = toImport
-    ? `Import ${toImport} contact${toImport === 1 ? '' : 's'}`
-    : 'Confirm skips';
+  let confirmLabel = 'Import contacts';
+  if (toImport) confirmLabel = `Import ${toImport} contact${toImport === 1 ? '' : 's'}`;
+  else if (rowCount) confirmLabel = `Skip ${rowCount} contact${rowCount === 1 ? '' : 's'}`;
   return (
     <DialogFooter className="gap-2 sm:items-center sm:space-x-0">
       {rowCount > 0 && (
