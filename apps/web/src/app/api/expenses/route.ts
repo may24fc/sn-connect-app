@@ -55,10 +55,16 @@ async function resolveOwnedReceipts(
   const documents = new Map((data ?? []).map((document) => [document.id, document]));
   for (const entry of rows) {
     const employeeId = entry.employee_id;
-    const document = entry.receipt_document_id ? documents.get(entry.receipt_document_id) : undefined;
-    if (!document || typeof employeeId !== 'string' || document.employee_id !== employeeId) continue;
+    const document = entry.receipt_document_id
+      ? documents.get(entry.receipt_document_id)
+      : undefined;
+    if (!document || typeof employeeId !== 'string' || document.employee_id !== employeeId)
+      continue;
     if (!isEmployeeDocumentKey(document.file_path, employeeId, 'other')) continue;
-    owned.set(String(entry.id), { filePath: document.file_path, mimeType: document.mime_type ?? null });
+    owned.set(String(entry.id), {
+      filePath: document.file_path,
+      mimeType: document.mime_type ?? null,
+    });
   }
   return owned;
 }
@@ -114,7 +120,11 @@ export async function GET(request: NextRequest) {
       .order('created_at', { ascending: false });
 
     // Marketing users without global desk scope only ever see their own department's ledger.
-    if (capabilities.canViewDeskDepartment && !capabilities.canViewDeskGlobal && capabilities.departmentId) {
+    if (
+      capabilities.canViewDeskDepartment &&
+      !capabilities.canViewDeskGlobal &&
+      capabilities.departmentId
+    ) {
       query = query.eq('department_id', capabilities.departmentId);
     }
 
@@ -225,7 +235,10 @@ export async function GET(request: NextRequest) {
         );
 
       if (signedUrlError) {
-        console.warn('Failed to generate expense receipt signed preview URLs:', signedUrlError.message);
+        console.warn(
+          'Failed to generate expense receipt signed preview URLs:',
+          signedUrlError.message
+        );
       } else if (signedUrls?.length) {
         const urlByEntryId = new Map<string, string>();
 

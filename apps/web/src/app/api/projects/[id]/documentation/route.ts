@@ -1,10 +1,10 @@
+import { logActivity } from '@/lib/audit';
+import { mapMimeTypeToResourceType } from '@/lib/mux/server';
 import { removeRecordFile, signRecordFile } from '@/lib/storage/record-storage.server';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
-import { type NextRequest, NextResponse } from 'next/server';
-import { logActivity } from '@/lib/audit';
-import { getProjectAuthedContext, isProjectAdmin, userCanAccessProject } from '../../_lib';
-import { mapMimeTypeToResourceType } from '@/lib/mux/server';
 import { buildPreferredDisplayName } from '@/lib/user-display';
+import { type NextRequest, NextResponse } from 'next/server';
+import { getProjectAuthedContext, isProjectAdmin, userCanAccessProject } from '../../_lib';
 
 const PROJECT_DOCUMENTATION_BUCKET = 'project-documentations';
 const RESOURCE_LIBRARY_BUCKET = 'resources-library';
@@ -173,7 +173,10 @@ async function createResourceFromProjectDocFile(
   });
 }
 
-async function getSubmittedByNames(supabaseAdmin: any, userIds: string[]): Promise<Map<string, string>> {
+async function getSubmittedByNames(
+  supabaseAdmin: any,
+  userIds: string[]
+): Promise<Map<string, string>> {
   if (userIds.length === 0) {
     return new Map();
   }
@@ -350,9 +353,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ data: created, resourceFolderId: folderId }, { status: 201 });
     }
 
-    const payload = (await request.json().catch(() => null)) as
-      | { documentationType?: string; content?: string; label?: string | null }
-      | null;
+    const payload = (await request.json().catch(() => null)) as {
+      documentationType?: string;
+      content?: string;
+      label?: string | null;
+    } | null;
 
     const documentationType = payload?.documentationType;
     const content = typeof payload?.content === 'string' ? payload.content.trim() : '';
@@ -435,7 +440,12 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Documentation item not found' }, { status: 404 });
     }
 
-    const canManageByMembership = await userCanAccessProject(supabaseAdmin, projectId, user.id, role);
+    const canManageByMembership = await userCanAccessProject(
+      supabaseAdmin,
+      projectId,
+      user.id,
+      role
+    );
     const canDelete =
       canManageByMembership && (isProjectAdmin(role) || existing.submitted_by === user.id);
 

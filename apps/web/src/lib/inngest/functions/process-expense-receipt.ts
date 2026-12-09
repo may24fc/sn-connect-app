@@ -1,8 +1,8 @@
-import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
-import { extractText, getDocumentProxy } from 'unpdf';
 import { isEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
 import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
+import { extractText, getDocumentProxy } from 'unpdf';
 import { inngest } from '../client';
 
 const EXPENSE_RECEIPTS_BUCKET = 'expense-receipts';
@@ -35,7 +35,9 @@ async function resolveEntryReceiptKey(
     : null;
 }
 
-function inferExpenseType(vendorName: string):
+function inferExpenseType(
+  vendorName: string
+):
   | 'office_supplies'
   | 'travel'
   | 'meals'
@@ -154,10 +156,15 @@ async function extractFromPdf(fileBuffer: ArrayBuffer): Promise<{
 
   // Fallback for scanned/image-based PDFs that do not expose selectable text.
   try {
-    return await extractReceiptFromImage(Buffer.from(fileBuffer).toString('base64'), 'application/pdf');
+    return await extractReceiptFromImage(
+      Buffer.from(fileBuffer).toString('base64'),
+      'application/pdf'
+    );
   } catch (imageFallbackError) {
     const message =
-      imageFallbackError instanceof Error ? imageFallbackError.message : 'Unknown PDF image extraction error';
+      imageFallbackError instanceof Error
+        ? imageFallbackError.message
+        : 'Unknown PDF image extraction error';
     throw new Error(`PDF has no extractable text and image fallback failed: ${message}`);
   }
 }

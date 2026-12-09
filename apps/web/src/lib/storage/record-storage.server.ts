@@ -54,10 +54,9 @@ export async function removeRecordFile(params: {
   if (!isRecordStorageKey(key, prefix)) return { removed: false, error: null };
 
   const references = admin.from(table).select('id', { count: 'exact', head: true });
-  const { count, error: countError } = await (
-    jsonArrayField
-      ? references.contains(keyColumn, JSON.stringify([{ [jsonArrayField]: key }]))
-      : references.eq(keyColumn, key)
+  const { count, error: countError } = await (jsonArrayField
+    ? references.contains(keyColumn, JSON.stringify([{ [jsonArrayField]: key }]))
+    : references.eq(keyColumn, key)
   ).neq('id', rowId);
   if (countError) return { removed: false, error: countError.message };
   if ((count ?? 0) > 0) return { removed: false, error: null };
