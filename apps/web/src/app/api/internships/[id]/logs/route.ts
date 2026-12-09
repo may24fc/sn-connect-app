@@ -3,6 +3,8 @@ import {
   DAILY_LOG_ATTACHMENT_BUCKET,
   DAILY_LOG_ATTACHMENT_MAX_SIZE,
   DAILY_LOG_LINK_ATTACHMENT_MIME_TYPE,
+  isDailyLogAttachmentKey,
+  isDailyLogLinkPath,
   resolveDailyLogAttachmentMimeType,
   sanitizeDailyLogAttachmentName,
 } from '@/lib/daily-log-attachments';
@@ -29,7 +31,7 @@ import type { DailyLogAttachment } from '@hr-portal/ui';
 import { type NextRequest, NextResponse } from 'next/server';
 import type { z } from 'zod';
 import { canAccessInternship, getAuthedInternshipContext, isInternshipAdmin } from '../../_lib';
-import { isExternalLinkAttachment, signDailyLogAttachments } from './_lib';
+import { removeDailyLogAttachments, signDailyLogAttachments } from './_lib';
 
 type DailyLogPayload = z.infer<typeof createInternDailyLogSchema>;
 
@@ -67,7 +69,8 @@ function filterRetainedAttachments(
 ): Array<DailyLogAttachment> {
   return attachments.filter(
     (attachment) =>
-      isExternalLinkAttachment(attachment) || attachment.filePath.startsWith(`${internshipId}/`)
+      isDailyLogLinkPath(attachment.filePath) ||
+      isDailyLogAttachmentKey(attachment.filePath, internshipId)
   );
 }
 
@@ -161,26 +164,6 @@ async function uploadDailyLogAttachments(
   return uploaded;
 }
 
-async function removeDailyLogAttachments(
-  adminClient: ReturnType<typeof createSupabaseAdminClient>,
-  attachments: Array<DailyLogAttachment>
-): Promise<void> {
-  if (attachments.length === 0) {
-    return;
-  }
-
-  const storageAttachments = attachments.filter(
-    (attachment) => !isExternalLinkAttachment(attachment)
-  );
-  if (storageAttachments.length === 0) {
-    return;
-  }
-
-  await adminClient.storage
-    .from(DAILY_LOG_ATTACHMENT_BUCKET)
-    .remove(storageAttachments.map((attachment) => attachment.filePath));
-}
-
 function buildDailyLogInsertValues(
   internshipId: string,
   logId: string,
@@ -244,7 +227,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       (data || []).map(async (row: Record<string, unknown>) => {
         const attachments = await signDailyLogAttachments(
           adminClient,
-          normalizeAttachmentRecords(row.attachments)
+          normalizeAttachmentRecords(row.attachments),
+          id
         );
         return enrichDailyLogRow(row, attachments);
       })
@@ -322,7 +306,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .single();
 
     if (insertError || !data) {
-      await removeDailyLogAttachments(adminClient, uploadedAttachments);
+      await removeDailyLogAttachments(adminClient, uploadedAttachments, id, logId);
       if (insertError?.code === '23505') {
         return NextResponse.json(
           { error: 'A daily log already exists for this date' },
@@ -367,7 +351,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const attachments = await signDailyLogAttachments(
       adminClient,
-      normalizeAttachmentRecords(data.attachments)
+      normalizeAttachmentRecords(data.attachments),
+      id
     );
 
     return NextResponse.json({ data: enrichDailyLogRow(data, attachments) }, { status: 201 });
@@ -510,12 +495,12 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         .single();
 
       if (updateError || !data) {
-        await removeDailyLogAttachments(adminClient, uploadedAttachments);
+        await removeDailyLogAttachments(adminClient, uploadedAttachments, id, payload.logId);
         console.error('Error updating draft log:', updateError);
         return NextResponse.json({ error: 'Failed to update daily log' }, { status: 500 });
       }
 
-      await removeDailyLogAttachments(adminClient, removedAttachments);
+      await removeDailyLogAttachments(adminClient, removedAttachments, id, payload.logId);
 
       const hoursDelta =
         (nextStatus === 'submitted' ? Number(payload.hoursWorked ?? existingLog.hours_worked) : 0) -
@@ -537,7 +522,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
       const attachments = await signDailyLogAttachments(
         adminClient,
-        normalizeAttachmentRecords(data.attachments)
+        normalizeAttachmentRecords(data.attachments),
+        id
       );
 
       return NextResponse.json({ data: enrichDailyLogRow(data, attachments) });

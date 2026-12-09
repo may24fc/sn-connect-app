@@ -1,9 +1,10 @@
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
-import { type NextRequest, NextResponse } from 'next/server';
 import { logActivity } from '@/lib/audit';
-import { getProjectAuthedContext, isProjectAdmin, userCanAccessProject } from '../../_lib';
 import { mapMimeTypeToResourceType } from '@/lib/mux/server';
+import { removeRecordFile, signRecordFile } from '@/lib/storage/record-storage.server';
+import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { buildPreferredDisplayName } from '@/lib/user-display';
+import { type NextRequest, NextResponse } from 'next/server';
+import { getProjectAuthedContext, isProjectAdmin, userCanAccessProject } from '../../_lib';
 
 const PROJECT_DOCUMENTATION_BUCKET = 'project-documentations';
 const RESOURCE_LIBRARY_BUCKET = 'resources-library';
@@ -26,6 +27,14 @@ interface ProjectDocumentationRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+/**
+ * Folder of a project documentation file: `<project id>/<submitter id>/`, as issued
+ * by POST. A stored key is signed or removed only when it sits in this folder.
+ */
+function projectDocumentationPrefix(projectId: string, submittedBy: string): Array<string> {
+  return [projectId, submittedBy];
 }
 
 function sanitizeFileName(name: string): string {
@@ -164,7 +173,10 @@ async function createResourceFromProjectDocFile(
   });
 }
 
-async function getSubmittedByNames(supabaseAdmin: any, userIds: string[]): Promise<Map<string, string>> {
+async function getSubmittedByNames(
+  supabaseAdmin: any,
+  userIds: string[]
+): Promise<Map<string, string>> {
   if (userIds.length === 0) {
     return new Map();
   }
@@ -219,12 +231,12 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
       documentation.map(async (item) => {
         let signedUrl: string | null = null;
         if (item.documentation_type === 'file') {
-          const { data: signed, error: signedError } = await supabaseAdmin.storage
-            .from(PROJECT_DOCUMENTATION_BUCKET)
-            .createSignedUrl(item.content, SIGNED_URL_TTL_SECONDS);
-          if (!signedError) {
-            signedUrl = signed?.signedUrl ?? null;
-          }
+          signedUrl = await signRecordFile(
+            supabaseAdmin.storage.from(PROJECT_DOCUMENTATION_BUCKET),
+            item.content,
+            projectDocumentationPrefix(projectId, item.submitted_by),
+            SIGNED_URL_TTL_SECONDS
+          );
         }
 
         return {
@@ -341,9 +353,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ data: created, resourceFolderId: folderId }, { status: 201 });
     }
 
-    const payload = (await request.json().catch(() => null)) as
-      | { documentationType?: string; content?: string; label?: string | null }
-      | null;
+    const payload = (await request.json().catch(() => null)) as {
+      documentationType?: string;
+      content?: string;
+      label?: string | null;
+    } | null;
 
     const documentationType = payload?.documentationType;
     const content = typeof payload?.content === 'string' ? payload.content.trim() : '';
@@ -426,7 +440,12 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Documentation item not found' }, { status: 404 });
     }
 
-    const canManageByMembership = await userCanAccessProject(supabaseAdmin, projectId, user.id, role);
+    const canManageByMembership = await userCanAccessProject(
+      supabaseAdmin,
+      projectId,
+      user.id,
+      role
+    );
     const canDelete =
       canManageByMembership && (isProjectAdmin(role) || existing.submitted_by === user.id);
 
@@ -443,8 +462,19 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Failed to delete documentation' }, { status: 500 });
     }
 
-    if (existing.documentation_type === 'file' && typeof existing.content === 'string') {
-      await supabaseAdmin.storage.from(PROJECT_DOCUMENTATION_BUCKET).remove([existing.content]);
+    if (existing.documentation_type === 'file') {
+      const { error: removeError } = await removeRecordFile({
+        admin: supabaseAdmin,
+        bucket: PROJECT_DOCUMENTATION_BUCKET,
+        table: 'project_documentations',
+        keyColumn: 'content',
+        rowId: documentationId,
+        key: existing.content,
+        prefix: projectDocumentationPrefix(projectId, existing.submitted_by),
+      });
+      if (removeError) {
+        console.error('Failed to remove a project documentation file');
+      }
     }
 
     logActivity(supabase, {

@@ -149,7 +149,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
         nextSteps: normalizeStringList(undefined, log.learnings),
         attachments: await signDailyLogAttachments(
           createSupabaseAdminClient(),
-          normalizeAttachmentRecords(log.attachments)
+          normalizeAttachmentRecords(log.attachments),
+          String(internship.id)
         ),
         supervisorFeedback: log.supervisor_notes || undefined,
         status: log.status === 'draft' ? 'draft' : log.is_approved ? 'reviewed' : 'submitted',

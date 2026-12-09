@@ -1,4 +1,5 @@
 import { resolveExpenseCapabilities } from '@/lib/expenses/capabilities';
+import { isEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -13,29 +14,59 @@ type EmployeeIdentityRow = {
   personal_email: string | null;
 };
 
-type ReceiptDocumentRow = {
-  file_path: string | null;
-  mime_type?: string | null;
-};
-
 type ExpenseListRow = {
   employee: EmployeeIdentityRow | null;
-  receipt_document: ReceiptDocumentRow | null;
+  employee_id?: string | null;
   receipt_document_id?: string | null;
-  receipt_path?: string | null;
-  receipt_preview_url?: string | null;
-  receipt_mime_type?: string | null;
 } & Record<string, unknown>;
 
-function stripBucketPrefix(path: string, bucket: string): string {
-  const normalized = path.trim();
-  const withSlash = `${bucket}/`;
+type OwnedReceipt = { filePath: string; mimeType: string | null };
 
-  if (normalized.startsWith(withSlash)) {
-    return normalized.slice(withSlash.length);
+/**
+ * Resolves each entry's receipt document and keeps it only when the document belongs
+ * to the entry's own employee and its stored key is in that employee's receipt folder
+ * (`<employee id>/other/<file>`, as the receipt routes issue). Same rule as
+ * `resolveOwnedEmployeeDocument`, done in one query for the list.
+ */
+async function resolveOwnedReceipts(
+  adminClient: ReturnType<typeof createSupabaseAdminClient>,
+  rows: Array<ExpenseListRow>
+): Promise<Map<string, OwnedReceipt>> {
+  const owned = new Map<string, OwnedReceipt>();
+  const documentIds = Array.from(
+    new Set(
+      rows
+        .map((entry) => entry.receipt_document_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    )
+  );
+  if (documentIds.length === 0) return owned;
+
+  const { data, error } = await adminClient
+    .from('documents')
+    .select('id, employee_id, file_path, mime_type')
+    .in('id', documentIds)
+    .is('deleted_at', null);
+  if (error) {
+    console.warn('Failed to resolve expense receipt documents');
+    return owned;
   }
 
-  return normalized;
+  const documents = new Map((data ?? []).map((document) => [document.id, document]));
+  for (const entry of rows) {
+    const employeeId = entry.employee_id;
+    const document = entry.receipt_document_id
+      ? documents.get(entry.receipt_document_id)
+      : undefined;
+    if (!document || typeof employeeId !== 'string' || document.employee_id !== employeeId)
+      continue;
+    if (!isEmployeeDocumentKey(document.file_path, employeeId, 'other')) continue;
+    owned.set(String(entry.id), {
+      filePath: document.file_path,
+      mimeType: document.mime_type ?? null,
+    });
+  }
+  return owned;
 }
 
 /**
@@ -83,13 +114,17 @@ export async function GET(request: NextRequest) {
     let query = supabase
       .from('expense_entries')
       .select(
-        '*, employee:employees!expense_entries_employee_id_fkey(first_name, last_name, company_email, personal_email), receipt_document:documents!expense_entries_receipt_document_id_fkey(file_path, mime_type)'
+        '*, employee:employees!expense_entries_employee_id_fkey(first_name, last_name, company_email, personal_email)'
       )
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
 
     // Marketing users without global desk scope only ever see their own department's ledger.
-    if (capabilities.canViewDeskDepartment && !capabilities.canViewDeskGlobal && capabilities.departmentId) {
+    if (
+      capabilities.canViewDeskDepartment &&
+      !capabilities.canViewDeskGlobal &&
+      capabilities.departmentId
+    ) {
       query = query.eq('department_id', capabilities.departmentId);
     }
 
@@ -150,41 +185,7 @@ export async function GET(request: NextRequest) {
     // Map database results with joined employee record to match the client-side ExpenseEntry type
     const rows = (entries ?? []) as ExpenseListRow[];
 
-    const receiptDocumentIds = Array.from(
-      new Set(
-        rows
-          .map((entry) =>
-            typeof entry.receipt_document_id === 'string' && entry.receipt_document_id.length > 0
-              ? entry.receipt_document_id
-              : null
-          )
-          .filter((id): id is string => Boolean(id))
-      )
-    );
-
-    const documentPathById = new Map<string, string>();
-    const documentMimeTypeById = new Map<string, string>();
-    if (receiptDocumentIds.length > 0) {
-      const { data: documentRows, error: documentsError } = await adminClient
-        .from('documents')
-        .select('id, file_path, mime_type')
-        .in('id', receiptDocumentIds)
-        .is('deleted_at', null);
-
-      if (documentsError) {
-        console.warn('Failed to resolve expense receipt document paths:', documentsError.message);
-      } else {
-        for (const row of documentRows ?? []) {
-          if (typeof row.id === 'string' && typeof row.file_path === 'string' && row.file_path.length > 0) {
-            documentPathById.set(row.id, row.file_path);
-          }
-
-          if (typeof row.id === 'string' && typeof row.mime_type === 'string' && row.mime_type.length > 0) {
-            documentMimeTypeById.set(row.id, row.mime_type);
-          }
-        }
-      }
-    }
+    const receiptByEntryId = await resolveOwnedReceipts(adminClient, rows);
 
     const mappedEntries: Array<
       Record<string, unknown> & {
@@ -198,40 +199,21 @@ export async function GET(request: NextRequest) {
         };
       }
     > = rows.map((entry) => {
-      const { employee, receipt_document, ...rest } = entry;
+      const { employee, ...rest } = entry;
       const entryId = typeof entry.id === 'string' ? entry.id : String(entry.id ?? '');
       const firstName = employee?.first_name || '';
       const lastName = employee?.last_name || '';
       const display_name = [firstName, lastName].filter(Boolean).join(' ') || 'Staff member';
       const email = employee?.company_email || employee?.personal_email || '';
 
-      const legacyReceiptPath = typeof entry.receipt_path === 'string' ? entry.receipt_path : null;
-      const documentPathFromJoin =
-        typeof receipt_document?.file_path === 'string' ? receipt_document.file_path : null;
-      const documentPathFromAdminLookup =
-        typeof entry.receipt_document_id === 'string'
-          ? (documentPathById.get(entry.receipt_document_id) ?? null)
-          : null;
-      const mimeTypeFromJoin =
-        typeof receipt_document?.mime_type === 'string' ? receipt_document.mime_type : null;
-      const mimeTypeFromAdminLookup =
-        typeof entry.receipt_document_id === 'string'
-          ? (documentMimeTypeById.get(entry.receipt_document_id) ?? null)
-          : null;
-
-      const normalizedReceiptPath = legacyReceiptPath ||
-        (documentPathFromJoin
-          ? `expense-receipts/${documentPathFromJoin}`
-          : documentPathFromAdminLookup
-            ? `expense-receipts/${documentPathFromAdminLookup}`
-          : null);
+      const receipt = receiptByEntryId.get(entryId) ?? null;
 
       return {
         ...rest,
         id: entryId,
-        receipt_path: normalizedReceiptPath,
+        receipt_path: receipt ? `${EXPENSE_RECEIPTS_BUCKET}/${receipt.filePath}` : null,
         receipt_preview_url: null as string | null,
-        receipt_mime_type: mimeTypeFromJoin || mimeTypeFromAdminLookup,
+        receipt_mime_type: receipt?.mimeType ?? null,
         submitted_by_user: {
           display_name,
           email,
@@ -239,19 +221,10 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    const previewCandidates = mappedEntries
-      .map((entry) => {
-        const path = typeof entry.receipt_path === 'string' ? entry.receipt_path : null;
-        if (!path) return null;
-
-        return {
-          id: String(entry.id),
-          objectPath: stripBucketPrefix(path, EXPENSE_RECEIPTS_BUCKET),
-        };
-      })
-      .filter((candidate): candidate is { id: string; objectPath: string } =>
-        Boolean(candidate?.id && candidate.objectPath)
-      );
+    const previewCandidates = Array.from(receiptByEntryId, ([id, receipt]) => ({
+      id,
+      objectPath: receipt.filePath,
+    }));
 
     if (previewCandidates.length > 0) {
       const { data: signedUrls, error: signedUrlError } = await adminClient.storage
@@ -262,7 +235,10 @@ export async function GET(request: NextRequest) {
         );
 
       if (signedUrlError) {
-        console.warn('Failed to generate expense receipt signed preview URLs:', signedUrlError.message);
+        console.warn(
+          'Failed to generate expense receipt signed preview URLs:',
+          signedUrlError.message
+        );
       } else if (signedUrls?.length) {
         const urlByEntryId = new Map<string, string>();
 

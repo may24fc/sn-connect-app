@@ -2,6 +2,8 @@
  * Shared (client + server) rules for associate EOD / daily log attachments.
  */
 
+import { isRecordStorageKey } from './storage/record-storage-key';
+
 export const DAILY_LOG_ATTACHMENT_BUCKET = 'associate-daily-log-attachments';
 export const DAILY_LOG_ATTACHMENT_MAX_SIZE = 10 * 1024 * 1024;
 export const DAILY_LOG_LINK_ATTACHMENT_MIME_TYPE = 'text/uri-list';
@@ -42,4 +44,27 @@ export function resolveDailyLogAttachmentMimeType(
 
 export function sanitizeDailyLogAttachmentName(fileName: string): string {
   return fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+const LOG_ID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * True only for a key in the shape the log routes issue for this internship:
+ * `<internshipId>/<log id>/<file>`. Every stored attachment path is re-checked with
+ * this before the server signs or removes it. The same rule is enforced in the
+ * database for writes made with a user session.
+ */
+export function isDailyLogAttachmentKey(key: unknown, internshipId: string): key is string {
+  if (typeof key !== 'string') return false;
+  const logId = key.split('/')[1];
+  return (
+    logId !== undefined &&
+    LOG_ID_SEGMENT_PATTERN.test(logId) &&
+    isRecordStorageKey(key, [internshipId, logId])
+  );
+}
+
+/** True when the stored value is an external http(s) link rather than a storage key. */
+export function isDailyLogLinkPath(filePath: unknown): boolean {
+  return typeof filePath === 'string' && /^https?:\/\//i.test(filePath);
 }

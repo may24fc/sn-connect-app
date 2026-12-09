@@ -1,11 +1,44 @@
-import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
-import { extractText, getDocumentProxy } from 'unpdf';
+import { isEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
+import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
+import { NonRetriableError } from 'inngest';
+import { extractText, getDocumentProxy } from 'unpdf';
 import { inngest } from '../client';
 
 const EXPENSE_RECEIPTS_BUCKET = 'expense-receipts';
 
-function inferExpenseType(vendorName: string):
+/**
+ * Re-derives the receipt key from the expense entry itself: the entry's receipt
+ * document must belong to the entry's employee and sit in that employee's receipt
+ * folder. Returns null otherwise, so the job never downloads a path it was handed.
+ */
+async function resolveEntryReceiptKey(
+  adminClient: ReturnType<typeof createSupabaseAdminClient>,
+  expenseEntryId: string
+): Promise<string | null> {
+  const { data: entry } = await adminClient
+    .from('expense_entries')
+    .select('employee_id, receipt_document_id')
+    .eq('id', expenseEntryId)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (!entry?.employee_id || !entry.receipt_document_id) return null;
+
+  const resolved = await resolveOwnedEmployeeDocument(
+    adminClient,
+    entry.receipt_document_id,
+    entry.employee_id
+  );
+  if (!resolved.ok) return null;
+  return isEmployeeDocumentKey(resolved.document.filePath, entry.employee_id, 'other')
+    ? resolved.document.filePath
+    : null;
+}
+
+function inferExpenseType(
+  vendorName: string
+):
   | 'office_supplies'
   | 'travel'
   | 'meals'
@@ -124,10 +157,15 @@ async function extractFromPdf(fileBuffer: ArrayBuffer): Promise<{
 
   // Fallback for scanned/image-based PDFs that do not expose selectable text.
   try {
-    return await extractReceiptFromImage(Buffer.from(fileBuffer).toString('base64'), 'application/pdf');
+    return await extractReceiptFromImage(
+      Buffer.from(fileBuffer).toString('base64'),
+      'application/pdf'
+    );
   } catch (imageFallbackError) {
     const message =
-      imageFallbackError instanceof Error ? imageFallbackError.message : 'Unknown PDF image extraction error';
+      imageFallbackError instanceof Error
+        ? imageFallbackError.message
+        : 'Unknown PDF image extraction error';
     throw new Error(`PDF has no extractable text and image fallback failed: ${message}`);
   }
 }
@@ -146,9 +184,15 @@ export const processExpenseReceipt = inngest.createFunction(
 
     try {
       const extraction = await step.run('extract-receipt', async () => {
+        const receiptKey = await resolveEntryReceiptKey(adminClient, expenseEntryId);
+        if (!receiptKey || receiptKey !== filePath) {
+          // The entry's receipt cannot change between attempts, so retrying cannot help.
+          throw new NonRetriableError('Receipt does not belong to this expense entry');
+        }
+
         const { data, error } = await adminClient.storage
           .from(EXPENSE_RECEIPTS_BUCKET)
-          .download(filePath);
+          .download(receiptKey);
 
         if (error || !data) {
           throw new Error(`Failed to download receipt: ${error?.message ?? 'No data'}`);
@@ -157,7 +201,7 @@ export const processExpenseReceipt = inngest.createFunction(
         const receiptBuffer = await data.arrayBuffer();
 
         if (receiptBuffer.byteLength === 0) {
-          throw new Error(`Downloaded receipt is empty (0 bytes) for path: ${filePath}`);
+          throw new Error('Downloaded receipt is empty (0 bytes)');
         }
 
         if (mimeType === 'application/pdf') {
