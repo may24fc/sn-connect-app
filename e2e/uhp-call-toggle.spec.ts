@@ -2,15 +2,19 @@ import { expect, test } from './fixtures';
 
 const clientId = 'client-call-test';
 const longEmail = 'a.very.long.outreach.contact.address.for.truncation@example-wellness-clinic.com';
+// Dev-only Radix generated-id hydration warning (`id="radix-_R_..."` differs between server and
+// client). Matches only when every `+`/`-` diff line in the message is a Radix `id`/`aria-controls`;
+// a mismatch in any other attribute (for example a month that differs because of `fixedNow`)
+// still fails the test.
+const RADIX_ID_HYDRATION =
+  /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
+
 // The date pickers open on the current month; pin "today" inside November 2026 (15 Nov, noon PHT)
 // so the range picks below stay valid regardless of when the spec runs.
-// The local dev shell has an established Radix generated-id hydration warning (the spec's own
-// listener already ignored it); `fixedNow` can also make the server-rendered month differ from the
-// pinned client month. Everything else the page guard reports still fails the test.
 test.use({
   timezoneId: 'Asia/Manila',
   fixedNow: '2026-11-15T04:00:00.000Z',
-  allowedConsoleErrors: [/A tree hydrated but some attributes/],
+  allowedConsoleErrors: [RADIX_ID_HYDRATION],
 });
 
 test('Outreach result filters and row toggles work on desktop and mobile', async ({
