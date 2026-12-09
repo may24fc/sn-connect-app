@@ -21,6 +21,11 @@ import { expect, test } from './fixtures';
 // Dev-only Radix generated-id hydration warning; see e2e/uhp-call-toggle.spec.ts.
 const RADIX_ID_HYDRATION =
   /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
+// One combined pattern for aborted or failed loads: multi-element arrays in nested test.use calls
+// break the page guard, so each override stays a single-element array.
+const RADIX_OR_ABORTED = new RegExp(
+  `${RADIX_ID_HYDRATION.source}|Failed to load resource|ERR_ABORTED`
+);
 test.use({ allowedConsoleErrors: [RADIX_ID_HYDRATION] });
 
 // 1x1 transparent PNG. The extractor is stubbed, so the pixels never matter.
@@ -153,6 +158,12 @@ type HarnessOptions = {
   parseSheet?: Array<Stub>;
   /** Holds the first `parse-sheet` reply until opened, so the reading state can be observed. */
   parseSheetGate?: Gate;
+  /** The staging hand-off reply; defaults to signed targets. */
+  staging?: Stub;
+  /** Tracker list loads (by number) that answer 500. */
+  listFail?: Array<number>;
+  /** Makes the undo request never answer (an aborted request). */
+  undoAbort?: boolean;
   /** Held tracker list loads, by load number (0 is the page load); the held reply is a snapshot. */
   listGates?: Record<number, Gate>;
   /** Held duplicate checks, by check number (0 is the first); a missing entry answers at once. */
@@ -263,6 +274,11 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
       // The reply is what the server knew when the request arrived, even if it is held.
       const data = harness.trackerClients.map(clientRow);
       await options.listGates?.[load]?.wait;
+      if (options.listFail?.includes(load)) {
+        await route.fulfill({ status: 500, json: { error: 'Could not load clients' } });
+        harness.listServed.push(load);
+        return;
+      }
       await route.fulfill({
         json: { data, filterCounts: emptyCounts, sources: ['24FC'] },
       });
@@ -292,6 +308,11 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
 
   // Upload hand-off: `stageFormDataFiles` asks for signed targets, then PUTs to Supabase Storage.
   await page.route(pathIs('/api/uploads/staging'), async (route) => {
+    const failure = options.staging?.();
+    if (failure) {
+      await route.fulfill({ status: failure.status, json: failure.body });
+      return;
+    }
     const { files } = route.request().postDataJSON() as { files: Array<{ name: string }> };
     await route.fulfill({
       json: {
@@ -318,6 +339,8 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
       await route.fulfill({ status: 400, json: { error: 'Spec has no stub for this screenshot' } });
       return;
     }
+    // Status 0 stands for a request that never gets an answer (a network failure).
+    if (reply.status === 0) return route.abort('aborted');
     await route.fulfill({ status: reply.status, json: reply.body });
   });
 
@@ -432,6 +455,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     const batchId = new URL(route.request().url()).pathname.split('/').pop() ?? '';
     harness.undoUrls.push(batchId);
     await options.undoGate?.wait;
+    if (options.undoAbort) return route.abort('aborted');
     const removed = createdByBatch.get(batchId) ?? [];
     const removedIds = new Set(removed.map((client) => client.id));
     harness.trackerClients = harness.trackerClients.filter((client) => !removedIds.has(client.id));
@@ -2163,7 +2187,7 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
     test.describe('uncertain retry', () => {
       // The lost commit reply is an aborted request; the page's console logs the failed load.
       test.use({
-        allowedConsoleErrors: [RADIX_ID_HYDRATION, /Failed to load resource|ERR_ABORTED/],
+        allowedConsoleErrors: [RADIX_OR_ABORTED],
       });
 
       for (const kind of ['unchanged', 'alreadyImported'] as const) {
@@ -2236,7 +2260,7 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
 
     test.describe('uncertain commit, then a conflicts-only retry', () => {
       test.use({
-        allowedConsoleErrors: [RADIX_ID_HYDRATION, /Failed to load resource|ERR_ABORTED/],
+        allowedConsoleErrors: [RADIX_OR_ABORTED],
       });
 
       test('does not claim a save, and says the contacts may have been saved', async ({
@@ -2435,16 +2459,21 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
   });
 
   test.describe('refresh ordering after an uncertain commit', () => {
-    test.use({ allowedConsoleErrors: [RADIX_ID_HYDRATION, /Failed to load resource|ERR_ABORTED/] });
+    test.use({ allowedConsoleErrors: [RADIX_OR_ABORTED] });
     const SAVED = SHEET_ROWS[0] as (typeof SHEET_ROWS)[number];
 
     /** An uncertain first commit, then a retry that confirms the client was saved earlier. */
-    async function uncertainThenRetry(page: Page, listGates: Record<number, Gate>) {
+    async function uncertainThenRetry(
+      page: Page,
+      listGates: Record<number, Gate>,
+      extra: Partial<HarnessOptions> = {}
+    ) {
       const savedId = randomUUID();
       const harness: Harness = await stubTracker(page, {
         extract: {},
         parseSheet: [sheetOk([SAVED])],
         listGates,
+        ...extra,
         commitReplies: [
           () => ({ status: 0, body: null }),
           (body) => {
@@ -2532,59 +2561,213 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       await expect(panel).not.toContainText('The tracker list is refreshing');
       await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
     });
+
+    test.use({
+      allowedConsoleErrors: [RADIX_OR_ABORTED],
+      allowedResponses: [/^500 GET \/api\/uhp\/clients$/],
+    });
+
+    test('a failed latest refresh says the list could not be refreshed', async ({
+      page,
+      capture,
+    }) => {
+      // Load 0 is the page, 1 the refresh after the uncertain commit, 2 the retry's (fails).
+      const { harness, dialog } = await uncertainThenRetry(page, {}, { listFail: [2] });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect.poll(() => harness.listServed).toContain(2);
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toContainText(
+        'The tracker list could not be refreshed; reload the page and check it'
+      );
+      await expect(panel).not.toContainText('has been refreshed');
+      await capture('import-refresh-failed');
+    });
+
+    test('a refresh superseded by a newer one is not reported as a failure', async ({ page }) => {
+      const older = gate();
+      // The older refresh (load 1) is held and then fails; the newer one (load 2) succeeds first.
+      const { harness, dialog } = await uncertainThenRetry(page, { 1: older }, { listFail: [1] });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect.poll(() => harness.listServed).toContain(2);
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toContainText('has been refreshed');
+
+      older.open();
+      await expect.poll(() => harness.listServed).toContain(1);
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      );
+      await expect(panel).not.toContainText('could not be refreshed');
+      await expect(panel).toContainText('has been refreshed');
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+    });
+  });
+
+  test.describe('an undo with no answer', () => {
+    test.use({
+      allowedConsoleErrors: [RADIX_OR_ABORTED],
+      allowedResponses: [/^500 GET \/api\/uhp\/clients$/],
+    });
+
+    for (const scenario of [
+      { name: 'refreshes the list', listFail: [] as Array<number>, text: /has been refreshed/ },
+      {
+        name: 'cannot refresh the list',
+        listFail: [2],
+        text: /could not be refreshed; reload the page and check it/,
+      },
+    ]) {
+      test(`says the import may have been undone, and the list ${scenario.name}`, async ({
+        page,
+        capture,
+      }) => {
+        // Load 0 is the page, 1 follows the commit, 2 follows the unanswered undo.
+        const harness = await stubTracker(page, {
+          extract: {},
+          parseSheet: [sheetOk(SHEET_ROWS)],
+          undoAbort: true,
+          listFail: scenario.listFail,
+        });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+        await dialog.getByTestId('uhp-import-confirm').click();
+        const panel = page.getByTestId('uhp-import-result');
+        await expect(panel).toHaveAttribute('data-outcome', 'saved');
+        await panel.getByTestId('uhp-import-undo').click();
+        await expect.poll(() => harness.undoUrls.length).toBe(1);
+
+        await expect(panel).toContainText(
+          'No answer came back, so the import may have been undone.'
+        );
+        await expect(panel).toContainText(scenario.text);
+        await expect(panel).toContainText('before trying again');
+        await capture(
+          `import-undo-no-answer-${scenario.listFail.length ? 'refresh-failed' : 'ok'}`
+        );
+      });
+    }
   });
 
   test.describe('a refused file is a rejection; a failed read is retryable', () => {
     test.use({
       allowedResponses: [/^(400|429|502) POST \/api\/uhp\/clients\/extract-contact$/],
+      allowedConsoleErrors: [RADIX_OR_ABORTED],
     });
 
-    test('a zero-byte PNG answered with a 400 leaves both tabs unlocked', async ({
+    const fileStatus = (page: Page, name: string) =>
+      page
+        .getByTestId('uhp-import-dialog')
+        .getByTestId('uhp-import-file-status')
+        .filter({ hasText: name });
+    const expectLocked = async (page: Page) => {
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+    };
+
+    test('a zero-byte PNG is refused in the browser: no extraction call, no Retry, tabs unlocked', async ({
       page,
       capture,
     }) => {
-      const harness = await stubTracker(page, {
-        extract: {
-          'empty.png': () => ({ status: 400, body: { error: 'No image provided' } }),
-        },
-      });
+      const harness = await stubTracker(page, { extract: {} });
       await page.goto('/uhp/clients');
       const dialog = await openDialog(page);
       await dialog
         .locator('input[type="file"]')
         .setInputFiles({ name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) });
+      const status = fileStatus(page, 'empty.png');
+      await expect(status).toHaveAttribute('data-status', 'rejected');
+      await expect(status.getByRole('button', { name: /retry/i })).toHaveCount(0);
       await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
       await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
-      // Whether the browser or the server refused it, it was never accepted input.
       await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
       await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
-      expect(harness.commits).toEqual([]);
+      expect(harness.extractCalls).toEqual([]);
       await capture('import-empty-png-refused');
     });
 
-    test('a 429 on a screenshot keeps the file, its Retry and the lock', async ({
-      page,
-      capture,
-    }) => {
+    for (const failure of [
+      {
+        name: '400',
+        reply: () => ({ status: 400, body: { error: 'No image provided' } }),
+        text: /no image provided/i,
+      },
+      {
+        name: '429',
+        reply: () => ({
+          status: 429,
+          body: { error: 'Too many requests. Please try again in 7 minutes.' },
+        }),
+        text: /try again in 7 minutes/,
+      },
+      {
+        name: '502',
+        reply: () => ({
+          status: 502,
+          body: { error: 'Could not read the screenshot. Enter the details manually.' },
+        }),
+        text: /could not read the screenshot/i,
+      },
+      { name: 'network failure', reply: () => ({ status: 0, body: null }), text: /\S/ },
+    ]) {
+      test(`a ${failure.name} on a screenshot keeps the file, its Retry and the lock`, async ({
+        page,
+        capture,
+      }) => {
+        await stubTracker(page, { extract: { [SHOTS.flaky]: failure.reply } });
+        await page.goto('/uhp/clients');
+        const dialog = await openDialog(page);
+        await upload(page, [SHOTS.flaky]);
+        const status = fileStatus(page, SHOTS.flaky);
+        await expect(status).toContainText(failure.text);
+        await expect(status.getByRole('button', { name: /retry/i })).toBeVisible();
+        await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+        await expectLocked(page);
+        await capture(`import-${failure.name.replace(' ', '-')}-keeps-lock`);
+      });
+    }
+
+    test("a staging failure shows staging's own message, for a screenshot", async ({ page }) => {
       await stubTracker(page, {
-        extract: {
-          [SHOTS.rateLimited]: () => ({
-            status: 429,
-            body: { error: 'Too many requests. Please try again in 7 minutes.' },
-          }),
-        },
+        extract: {},
+        staging: () => ({
+          status: 429,
+          body: { error: 'Too many requests. Please try again in 5 minutes.' },
+        }),
       });
       await page.goto('/uhp/clients');
       const dialog = await openDialog(page);
-      await upload(page, [SHOTS.rateLimited]);
-      const status = dialog
-        .getByTestId('uhp-import-file-status')
-        .filter({ hasText: SHOTS.rateLimited });
-      await expect(status).toContainText('try again in 7 minutes');
-      await expect(status.getByRole('button', { name: /retry/i })).toBeVisible();
-      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
-      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
-      await capture('import-429-keeps-lock');
+      await upload(page, [SHOTS.flaky]);
+      await expect(fileStatus(page, SHOTS.flaky)).toContainText('try again in 5 minutes');
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+    });
+
+    test("a staging failure shows staging's own message, for a CSV", async ({ page }) => {
+      await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk(SHEET_ROWS)],
+        staging: () => ({
+          status: 429,
+          body: { error: 'Too many requests. Please try again in 5 minutes.' },
+        }),
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      const status = dialog.getByTestId('uhp-import-sheet-status');
+      await expect(status).toContainText('try again in 5 minutes');
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      // A failed CSV read is not accepted input: the tabs are free again.
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
     });
   });
 });
