@@ -5,8 +5,7 @@ import { FileDropZone, type FileDropZoneProps } from '@hr-portal/ui';
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
 import type { UhpImportSheetState } from './types';
 
-const ACCEPT =
-  '.csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const ACCEPT = '.csv,text/csv';
 
 type Rejection = Parameters<NonNullable<FileDropZoneProps['onFilesRejected']>>[0][number];
 
@@ -51,7 +50,7 @@ function SheetStatus({ state }: { state: UhpImportSheetState }) {
 }
 
 /**
- * The Spreadsheet tab (plan §13.3): one CSV or XLSX file per session. The drop zone stays
+ * The Spreadsheet tab (plan §13.3, §13.8): one CSV file per session. The drop zone stays
  * usable after a failure, so another file can be chosen, and locks once rows are loaded.
  */
 export function UhpImportSheetPanel({
@@ -81,9 +80,9 @@ export function UhpImportSheetPanel({
             const [first] = rejections;
             if (first) onRejected(first.reason);
           }}
-          label="Drop a spreadsheet here or click to browse"
-          hint="The first sheet is read. Use a header row such as Name, Phone, Email."
-          formatHint={`CSV or XLSX, up to 5 MB and ${UHP_IMPORT_MAX_ROWS} contacts`}
+          label="Drop a CSV file here or click to browse"
+          hint="Save your sheet as CSV first. Use a header row such as Name, Phone, Email."
+          formatHint={`CSV only, up to 5 MB and ${UHP_IMPORT_MAX_ROWS} contacts`}
         />
       </div>
       <div aria-live="polite" data-testid="uhp-import-sheet-status" data-status={state.status}>

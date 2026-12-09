@@ -12,6 +12,7 @@ import {
   type UhpImportMutation,
   type UhpImportResultNotes,
   type UhpImportSource,
+  type UhpImportTrackerRefresh,
   addUhpImportCounts,
   applyUhpImportCheckToRow,
   applyUhpImportCommitResult,
@@ -33,7 +34,6 @@ import {
   uhpImportUndoMessage,
 } from '@/lib/uhp-import-client';
 import {
-  extractUhpContact,
   imageFromClipboard,
   uploadUhpScreenshot,
   validateUhpScreenshot,
@@ -70,6 +70,7 @@ import {
   checkUhpImportRows,
   commitUhpImport,
   emptyUhpImportResult,
+  extractUhpImportContact,
   isUhpClientLive,
   undoUhpImport,
 } from './import/requests';
@@ -79,8 +80,6 @@ import { useClientDetailFocus } from './import/useClientDetailFocus';
 import { useUhpImportSheet } from './import/useUhpImportSheet';
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
-const UHP_IMPORT_UNDO_UNCERTAIN =
-  'No answer came back, so the import may have been undone. The tracker list has been refreshed; check it before trying again.';
 
 const INITIAL_DEFAULTS: UhpImportDefaults = {
   status: 'Prospect',
@@ -104,7 +103,8 @@ export type UhpContactImportDialogProps = {
   closeRequestRef: MutableRefObject<(() => void) | null>;
   sourceOptions: ReadonlyArray<string>;
   /** Called after a commit or undo changes clients; the page reloads its list and metrics. */
-  onImported: () => void;
+  /** Reloads the tracker list and metrics; true once the latest reload has succeeded. */
+  onImported: () => Promise<boolean>;
   /** Opens the page's existing client detail dialog. */
   onOpenClient: (clientId: string) => void;
 };
@@ -186,7 +186,7 @@ function intakeFiles(
 const DESCRIPTIONS: Record<UhpImportSource, string> = {
   screenshot: `Add up to ${UHP_IMPORT_MAX_FILES} chat or profile screenshots, or paste one with Ctrl+V. Each becomes a contact you review here; nothing is saved until you confirm.`,
   spreadsheet:
-    'Add one CSV or XLSX file with a header row. Each row becomes a contact you review here; nothing is saved until you confirm.',
+    'Add one CSV file with a header row (in Excel or Google Sheets, save or download the sheet as CSV). Each row becomes a contact you review here; nothing is saved until you confirm.',
 };
 
 function isUhpImportSource(value: string): value is UhpImportSource {
@@ -230,6 +230,7 @@ export function UhpContactImportDialog({
   // Sticky for the session: once a commit's outcome was unknown (network failure, 5xx), it may
   // have saved rows, so later results never claim that nothing was saved (plan §13.4, 1).
   const [mayHaveSaved, setMayHaveSaved] = useState(false);
+  const [trackerRefresh, setTrackerRefresh] = useState<UhpImportTrackerRefresh>('idle');
 
   const mountedRef = useRef(true);
   const previewUrlsRef = useRef(new Map<string, string>());
@@ -237,6 +238,8 @@ export function UhpContactImportDialog({
   // Set while the page may be showing stale clients after an unknown outcome; cleared by
   // onImported. A session that ends while it is set refreshes the page on the way out.
   const refreshOwedRef = useRef(false);
+  /** Numbers each tracker refresh; only the latest one may settle what the dialog claims. */
+  const refreshSeqRef = useRef(0);
   const onImportedRef = useRef(onImported);
   onImportedRef.current = onImported;
 
@@ -251,23 +254,35 @@ export function UhpContactImportDialog({
       mountedRef.current = false;
       for (const url of urls.values()) URL.revokeObjectURL(url);
       urls.clear();
-      if (refreshOwedRef.current) onImportedRef.current();
+      if (refreshOwedRef.current) void onImportedRef.current();
     };
   }, []);
 
-  /** The page reloads its list and metrics; any owed refresh is now paid. */
-  function notifyImported() {
-    refreshOwedRef.current = false;
-    onImported();
+  /**
+   * Reloads the tracker list and metrics (plan §13.8). The page applies only its latest
+   * response, and here only the latest refresh settles the claim: an older one that ends later
+   * is ignored. The refresh stays owed until the latest one succeeds after a confirmed answer;
+   * after an unknown outcome it stays owed anyway, so closing the session refreshes once more.
+   */
+  async function refreshTracker(stillOwed: boolean) {
+    refreshSeqRef.current += 1;
+    const id = refreshSeqRef.current;
+    refreshOwedRef.current = true;
+    setTrackerRefresh('pending');
+    const ok = await onImportedRef.current();
+    if (!mountedRef.current || id !== refreshSeqRef.current) return;
+    if (ok && !stillOwed) refreshOwedRef.current = false;
+    setTrackerRefresh(ok ? 'done' : 'failed');
   }
 
-  /**
-   * A mutation's outcome is unknown: rows may have been saved or removed. The tracker refreshes
-   * now, and once more when the session ends, in case the write lands after this refresh.
-   */
+  /** A confirmed write: the page reloads its list and metrics. */
+  function notifyImported() {
+    void refreshTracker(false);
+  }
+
+  /** A mutation's outcome is unknown: rows may have been saved or removed. */
   function recordUncertain(kind: 'commit' | 'undo') {
-    notifyImported();
-    refreshOwedRef.current = true;
+    void refreshTracker(true);
     if (kind === 'commit') setMayHaveSaved(true);
   }
 
@@ -337,24 +352,29 @@ export function UhpContactImportDialog({
     // Queued work for a closed dialog is dropped rather than spending the extraction budget.
     if (!mountedRef.current) return;
     updateFile(entry.id, { status: 'reading', message: null });
-    try {
-      const contact = await extractUhpContact(entry.file);
-      if (!mountedRef.current) return;
-      if (isEmptyUhpExtraction(contact)) {
-        updateFile(entry.id, {
-          status: 'empty',
-          message: 'No name, phone or email was found in this screenshot.',
-        });
-        return;
-      }
-      const row = newUhpImportRow(entry, contact, previewUrlFor(entry));
-      setRows((current) => [...current, row].sort((left, right) => left.order - right.order));
-      updateFile(entry.id, { status: 'done' });
-    } catch (error) {
-      // The route's message, including 429 "try again in N minutes" and the 502 text.
-      const message = error instanceof Error ? error.message : 'Could not read the screenshot.';
-      if (mountedRef.current) updateFile(entry.id, { status: 'failed', message });
+    const response = await extractUhpImportContact(entry.file);
+    if (!mountedRef.current) return;
+    if (!response.ok) {
+      // The route's message, including 429 "try again in N minutes" and the 502 text. A file
+      // the server refused (a 400 such as an empty image) is rejected like a browser-side
+      // refusal: no Retry and no tab lock. Other failures keep the file and its Retry.
+      updateFile(entry.id, {
+        status: response.rejected ? 'rejected' : 'failed',
+        message: response.error,
+      });
+      return;
     }
+    const contact = response.contact;
+    if (isEmptyUhpExtraction(contact)) {
+      updateFile(entry.id, {
+        status: 'empty',
+        message: 'No name, phone or email was found in this screenshot.',
+      });
+      return;
+    }
+    const row = newUhpImportRow(entry, contact, previewUrlFor(entry));
+    setRows((current) => [...current, row].sort((left, right) => left.order - right.order));
+    updateFile(entry.id, { status: 'done' });
   }
 
   function queueExtraction(entry: QueuedFile) {
@@ -575,10 +595,11 @@ export function UhpContactImportDialog({
       if (!response.ok) {
         // 409 carries "The undo window has passed".
         if (response.uncertain) recordUncertain('undo');
-        setUndo({
-          status: 'error',
-          message: response.uncertain ? UHP_IMPORT_UNDO_UNCERTAIN : response.error,
-        });
+        setUndo(
+          response.uncertain
+            ? { status: 'uncertain' }
+            : { status: 'error', message: response.error }
+        );
         return;
       }
       setUndo({ status: 'done', message: uhpImportUndoMessage(response.data) });
@@ -669,6 +690,7 @@ export function UhpContactImportDialog({
             mutationBusy={busy}
             mayHaveSaved={mayHaveSaved}
             screenshots={source === 'screenshot'}
+            trackerRefresh={trackerRefresh}
             onUndo={() => void undoImport()}
           />
         )}

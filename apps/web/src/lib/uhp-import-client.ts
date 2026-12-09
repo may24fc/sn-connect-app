@@ -9,7 +9,7 @@ import {
   type UhpImportMatchStrength,
   type UhpImportSheetData,
   type UhpImportSheetRow,
-  uhpImportSheetKind,
+  isUhpImportCsvFile,
 } from '@/lib/uhp-import';
 import type { z } from 'zod';
 
@@ -731,6 +731,21 @@ export function uhpImportResultHeading(
   return { tone: 'none', title: 'No clients changed' };
 }
 
+/**
+ * The latest tracker refresh this session asked for (plan §13.8). A message may say the list
+ * was refreshed only once the latest refresh has succeeded.
+ */
+export type UhpImportTrackerRefresh = 'idle' | 'pending' | 'done' | 'failed';
+
+/** What to tell the user about the tracker list after an unknown outcome. */
+export function uhpImportTrackerRefreshText(refresh: UhpImportTrackerRefresh): string {
+  if (refresh === 'done') return 'The tracker list has been refreshed; check it';
+  if (refresh === 'failed') {
+    return 'The tracker list could not be refreshed; reload the page and check it';
+  }
+  return 'The tracker list is refreshing; check it once it updates';
+}
+
 export const UHP_IMPORT_COMMIT_UNCERTAIN =
   'No answer came back, so some contacts may have been saved. Try again; no contact will be saved twice.';
 
@@ -840,9 +855,16 @@ export function uhpImportUndoMessage(result: { deleted: number; kept: number }):
 // Spreadsheets
 // ---------------------------------------------------------------------------
 
-/** The browser's check before uploading: extension and size only; the server checks content. */
-export function validateUhpSpreadsheet(file: { name: string; size: number }): string | null {
-  if (!uhpImportSheetKind(file.name)) return UHP_IMPORT_SHEET_ERRORS.wrongType;
+/**
+ * The browser's check before uploading: the same name and MIME rule as the server, then size.
+ * The server checks the content.
+ */
+export function validateUhpSpreadsheet(file: {
+  name: string;
+  type: string;
+  size: number;
+}): string | null {
+  if (!isUhpImportCsvFile(file.name, file.type)) return UHP_IMPORT_SHEET_ERRORS.wrongType;
   if (file.size === 0) return UHP_IMPORT_SHEET_ERRORS.empty;
   if (file.size > UHP_IMPORT_SHEET_MAX_BYTES) return UHP_IMPORT_SHEET_ERRORS.tooLarge;
   return null;

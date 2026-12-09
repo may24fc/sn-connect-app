@@ -4,9 +4,7 @@ import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import {
   UHP_IMPORT_SHEET_ERRORS,
   UHP_IMPORT_SHEET_MAX_BYTES,
-  type UhpImportSheetKind,
-  isUhpImportSheetMimeAllowed,
-  uhpImportSheetKind,
+  isUhpImportCsvFile,
 } from '@/lib/uhp-import';
 import { parseUhpSpreadsheet, uhpSheetContentMatches } from '@/lib/uhp-import-sheet.server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -31,11 +29,10 @@ function isStagedReference(value: unknown): value is { path: string; name: strin
   );
 }
 
-/** The extension and MIME type, from the file or from its staged reference. */
-function checkType(name: string, type: string): Checked<UhpImportSheetKind> {
-  const kind = uhpImportSheetKind(name);
-  return kind && isUhpImportSheetMimeAllowed(kind, type)
-    ? { ok: true, value: kind }
+/** A `.csv` name and a CSV MIME type, from the file or from its staged reference. */
+function checkType(name: string, type: string): Checked<null> {
+  return isUhpImportCsvFile(name, type)
+    ? { ok: true, value: null }
     : { ok: false, error: UHP_IMPORT_SHEET_ERRORS.wrongType };
 }
 
@@ -44,7 +41,7 @@ function checkType(name: string, type: string): Checked<UhpImportSheetKind> {
  * `file` File (direct upload) or its staged reference, a string under the staged `file` key.
  * Extra fields, extra files, other names and non-file values are refused.
  */
-function checkRawForm(formData: FormData): Checked<UhpImportSheetKind> {
+function checkRawForm(formData: FormData): Checked<null> {
   const entries = Array.from(formData.entries());
   const [entry] = entries;
   if (entries.length !== 1 || !entry) return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.oneFile };
@@ -64,25 +61,25 @@ function checkRawForm(formData: FormData): Checked<UhpImportSheetKind> {
 }
 
 /** After resolving: still exactly one `file` File, of the checked type and a size in range. */
-function readSheetFile(formData: FormData): Checked<{ file: File; kind: UhpImportSheetKind }> {
+function readSheetFile(formData: FormData): Checked<File> {
   const entries = Array.from(formData.entries());
   const [entry] = entries;
   const file = entry?.[1];
   if (entries.length !== 1 || entry?.[0] !== 'file' || !(file instanceof File)) {
     return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.oneFile };
   }
-  const kind = checkType(file.name, file.type);
-  if (!kind.ok) return kind;
+  const type = checkType(file.name, file.type);
+  if (!type.ok) return type;
   // Checked before the bytes are read.
   if (file.size === 0) return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.empty };
   if (file.size > UHP_IMPORT_SHEET_MAX_BYTES) {
     return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.tooLarge };
   }
-  return { ok: true, value: { file, kind: kind.value } };
+  return { ok: true, value: file };
 }
 
 /**
- * Reads one CSV or XLSX file into review rows for the import dialog (plan §13.2, §13.6, §13.7).
+ * Reads one CSV file into review rows for the import dialog (plan §13.2, §13.7, §13.8).
  * Nothing is persisted, so there is no audit event. Failures are logged by a fixed label and
  * `error.name` only: parser messages, cell values, headers and file names are never logged.
  */
@@ -113,14 +110,12 @@ export async function POST(request: NextRequest) {
 
   const sheet = readSheetFile(formData);
   if (!sheet.ok) return badRequest(sheet.error);
-  const { file, kind } = sheet.value;
 
   try {
-    const bytes = Buffer.from(await file.arrayBuffer());
-    if (!uhpSheetContentMatches(kind, bytes)) {
-      return badRequest(UHP_IMPORT_SHEET_ERRORS.wrongType);
-    }
-    const result = await parseUhpSpreadsheet({ kind, bytes });
+    const bytes = Buffer.from(await sheet.value.arrayBuffer());
+    // A zip (an Excel file renamed to .csv) or text that is not UTF-8 is refused.
+    if (!uhpSheetContentMatches(bytes)) return badRequest(UHP_IMPORT_SHEET_ERRORS.wrongType);
+    const result = await parseUhpSpreadsheet({ bytes });
     if (!result.ok) return badRequest(result.error);
     return NextResponse.json({ data: result.data });
   } catch (error) {

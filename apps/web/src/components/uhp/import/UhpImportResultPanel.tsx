@@ -4,7 +4,9 @@ import {
   type UhpImportCommitCounts,
   type UhpImportOutcomeTone,
   type UhpImportResultNotes,
+  type UhpImportTrackerRefresh,
   uhpImportResultHeading,
+  uhpImportTrackerRefreshText,
 } from '@/lib/uhp-import-client';
 import { Button } from '@hr-portal/ui';
 import { AlertTriangle, CheckCircle2, Info, Loader2, Undo2 } from 'lucide-react';
@@ -39,7 +41,9 @@ const TONE: Record<UhpImportOutcomeTone, { panel: string; icon: ReactNode }> = {
 export type UhpImportUndoState =
   | { status: 'idle' }
   | { status: 'done'; message: string }
-  | { status: 'error'; message: string };
+  | { status: 'error'; message: string }
+  /** No answer came back: the import may have been undone. Worded from the tracker refresh. */
+  | { status: 'uncertain' };
 
 /**
  * Counts for this dialog session's batch, plus Undo. The toast primitive has no action
@@ -56,6 +60,7 @@ export function UhpImportResultPanel({
   mutationBusy,
   mayHaveSaved,
   screenshots,
+  trackerRefresh,
   onUndo,
 }: {
   counts: UhpImportCommitCounts;
@@ -72,6 +77,8 @@ export function UhpImportResultPanel({
   mayHaveSaved: boolean;
   /** The session imports screenshots (not a spreadsheet). */
   screenshots: boolean;
+  /** The latest tracker refresh; "refreshed" is said only once it has succeeded. */
+  trackerRefresh: UhpImportTrackerRefresh;
   onUndo: () => void;
 }) {
   const items: Array<[string, number]> = [
@@ -152,6 +159,7 @@ export function UhpImportResultPanel({
           notes={notes}
           screenshots={screenshots}
           mayHaveSaved={mayHaveSaved}
+          trackerRefresh={trackerRefresh}
         />
         {uploading && (
           <p className="flex items-center gap-1.5 text-muted-foreground">
@@ -169,11 +177,13 @@ export function UhpImportResultPanel({
         {undo.status !== 'idle' && (
           <p
             className={
-              undo.status === 'error' ? 'text-rose-700 dark:text-rose-400' : 'text-foreground'
+              undo.status === 'done' ? 'text-foreground' : 'text-rose-700 dark:text-rose-400'
             }
-            role={undo.status === 'error' ? 'alert' : undefined}
+            role={undo.status === 'done' ? undefined : 'alert'}
           >
-            {undo.message}
+            {undo.status === 'uncertain'
+              ? `No answer came back, so the import may have been undone. ${uhpImportTrackerRefreshText(trackerRefresh)} before trying again.`
+              : undo.message}
           </p>
         )}
       </div>
@@ -232,11 +242,13 @@ function UhpImportResultNotesList({
   notes,
   screenshots,
   mayHaveSaved,
+  trackerRefresh,
 }: {
   notes: UhpImportResultNotes;
   /** Screenshot imports attach screenshots; spreadsheet imports have none to mention. */
   screenshots: boolean;
   mayHaveSaved: boolean;
+  trackerRefresh: UhpImportTrackerRefresh;
 }) {
   // Spreadsheet rows never had a screenshot, so the note says only what happened to the client.
   const lead = (count: number) =>
@@ -247,7 +259,7 @@ function UhpImportResultNotesList({
         <NoteBlock
           testId="uhp-import-may-have-saved"
           tone="warning"
-          message="An earlier attempt got no answer, so some contacts may have been saved by it. The tracker list has been refreshed; check it before importing these contacts again."
+          message={`An earlier attempt got no answer, so some contacts may have been saved by it. ${uhpImportTrackerRefreshText(trackerRefresh)} before importing these contacts again.`}
         />
       )}
       {notes.outreachNotLogged > 0 && (
