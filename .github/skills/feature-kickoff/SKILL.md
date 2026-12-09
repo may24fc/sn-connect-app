@@ -48,11 +48,16 @@ Team size by change type:
 - **Small:** implementer + code-reviewer.
 - **Hotfix:** implementer + verifier + code-reviewer.
 - **Feature:** the full pipeline.
-- **Read-only question:** planner or researcher only.
+- **Read-only question:** researcher (Codex) only. Use the planner (Opus) only when the question becomes a feature plan.
 
 **Quota rule:**
 
-- Codex is review-only (`code-reviewer`). Claude does all planning, implementation, testing, and release work.
+- Codex does read-only work: code review, security review and research. Claude does all planning, implementation, testing, and release work.
+- **Research goes to Codex first** (user decision 2026-12-09):
+  - Opus agents (lead, planner, implementer, security-reviewer) do not spend Claude quota on codebase research. Send it to the `researcher` profile (Codex): "where is X", "how does Y work", "what calls Z", impact analysis, prior art, existing components, test coverage gaps.
+  - Send independent questions as parallel researcher agents, and keep working while they run.
+  - Research yourself only when it is a single file you already know, or when it blocks you for less time than a researcher takes to start.
+  - Decisions, plans and code stay with Claude. If Codex reports a limit, rerun the question on Claude Sonnet in Plan mode.
 - Before launching, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, prefer Sonnet profiles for non-critical lanes and tell the user.
 - Security review: `security-reviewer-2` (Codex) first. When Codex reports a usage limit, rerun that round on the Claude Opus `security-reviewer` profile.
 - If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode).

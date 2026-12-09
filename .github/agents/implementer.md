@@ -29,7 +29,7 @@ Implement the plan in the files you own, correctly and within the repo rules. Yo
 
 ## Procedure
 
-1. Read `plan.md`, `CLAUDE.md` "Engineering Rules", and the relevant `AGENTS.md` sections. Use Graphify for code relationships.
+1. Read `plan.md`, `CLAUDE.md` "Engineering Rules", and the relevant `AGENTS.md` sections. Use Graphify for code relationships. For wider codebase questions (where something lives, what calls it, existing patterns), ask the parent for a `researcher` (Codex) agent instead of exploring at length.
 2. Before UI work, follow `.github/skills/reuse-existing-ui/SKILL.md`. Before mutation or cache work, read `docs/apps/web/architecture/optimistic-ui.md` and classify each mutation.
 3. Implement. In particular:
    - Zod on every API input; the domain `_lib.ts` auth helper; the RLS-scoped client by default.
