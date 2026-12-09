@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,10 +17,12 @@ function req(headers: Record<string, string> = {}) {
   }) as unknown as NextRequest;
 }
 
+const SECRET = randomUUID();
+
 describe('GET /api/cron/uhp-staging-sweep', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.CRON_SECRET = 'local-test-secret';
+    process.env.CRON_SECRET = SECRET;
     insert.mockResolvedValue({ error: null });
     remove.mockResolvedValue({ error: null });
     list.mockResolvedValue({ data: [], error: null });
@@ -46,9 +49,9 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
     await expect401(req({ authorization: 'Bearer undefined' }));
   });
   it('401 with a missing header', async () => expect401(req()));
-  it('401 with a wrong secret', async () => expect401(req({ authorization: 'Bearer nope' })));
-  it('401 with the wrong scheme', async () =>
-    expect401(req({ authorization: 'Basic local-test-secret' })));
+  it('401 with a wrong secret', async () =>
+    expect401(req({ authorization: `Bearer ${randomUUID()}` })));
+  it('401 with the wrong scheme', async () => expect401(req({ authorization: `Basic ${SECRET}` })));
   it('401 with x-vercel-cron alone', async () => expect401(req({ 'x-vercel-cron': '1' })));
 
   it('sweeps, writes one count-only audit row and returns counts without paths', async () => {
@@ -61,7 +64,7 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
         return { data: [{ name: file, id: 'x', created_at: old }], error: null };
       return { data: [], error: null };
     });
-    const res = await GET(req({ authorization: 'Bearer local-test-secret' }));
+    const res = await GET(req({ authorization: `Bearer ${SECRET}` }));
     expect(res.status).toBe(200);
     const text = JSON.stringify(await res.json());
     expect(text).not.toContain(u);
@@ -81,7 +84,7 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
 
   it('still succeeds when the audit insert fails', async () => {
     insert.mockResolvedValue({ error: { message: 'boom' } });
-    const res = await GET(req({ authorization: 'Bearer local-test-secret' }));
+    const res = await GET(req({ authorization: `Bearer ${SECRET}` }));
     expect(res.status).toBe(200);
   });
 });

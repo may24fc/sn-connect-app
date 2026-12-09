@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   type StagingListEntry,
   type StagingSweepStorage,
@@ -68,18 +69,20 @@ describe('isOlderThanMaxAge', () => {
   });
 });
 
+const SECRET = randomUUID();
+
 describe('isAuthorizedCronRequest', () => {
   it('accepts the exact bearer secret', () => {
-    expect(isAuthorizedCronRequest('Bearer s3cret', 's3cret')).toBe(true);
+    expect(isAuthorizedCronRequest(`Bearer ${SECRET}`, SECRET)).toBe(true);
   });
   it.each([
-    ['no secret configured', 'Bearer x', undefined],
+    ['no secret configured', `Bearer ${randomUUID()}`, undefined],
     ['empty secret configured', 'Bearer ', ''],
-    ['missing header', null, 's3cret'],
-    ['wrong secret', 'Bearer nope', 's3cret'],
-    ['wrong length secret', 'Bearer s3cret-longer', 's3cret'],
-    ['wrong scheme', 'Basic s3cret', 's3cret'],
-    ['bare secret', 's3cret', 's3cret'],
+    ['missing header', null, SECRET],
+    ['wrong secret', `Bearer ${randomUUID()}`, SECRET],
+    ['wrong length secret', `Bearer ${SECRET}-longer`, SECRET],
+    ['wrong scheme', `Basic ${SECRET}`, SECRET],
+    ['bare secret', SECRET, SECRET],
   ])('rejects %s', (_l, header, secret) => {
     expect(isAuthorizedCronRequest(header, secret)).toBe(false);
   });
