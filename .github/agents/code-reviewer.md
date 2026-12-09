@@ -108,7 +108,7 @@ At most 2 review rounds per PR. A PR never opens with an unresolved Blocker from
 
 ## Fallback
 
-If Codex is unavailable or over quota, the parent runs this same file with a Claude Opus agent in Plan mode (medium thinking).
+If Codex is unavailable or over quota, the parent runs this same file with a Claude Opus agent in Plan mode (medium thinking). That agent delivers the review as a normal final message and does not call `ExitPlanMode`.
 
 ## Stop conditions
 
