@@ -103,7 +103,7 @@ async function urlServesObject(url: unknown): Promise<boolean> {
     const res = await fetch(url);
     return res.ok && (await res.text()) === SECRET;
   } catch {
-    return true; // a URL was issued; treat as served
+    return false;
   }
 }
 
@@ -222,7 +222,7 @@ const AREAS: Record<string, () => Area> = {
           url: `http://localhost/api/test?evidenceId=${rowId}`,
         }
       ),
-    postFile: () => Promise.reject(new Error('KPI evidence files are stored by the client')),
+    postFile: () => Promise.reject(new Error('No route creates KPI file evidence; tests seed it server-side')),
     postJsonFile: (key) =>
       call(
         kpiEvidence.POST as Handler,
@@ -325,6 +325,7 @@ async function exerciseRow(area: Area, id: string, key: string): Promise<Array<s
   const listed = await listRows(area);
   const row = listed.rows.find((r) => r.id === id);
   if (listed.status !== 200 || !row) return ['row not listed'];
+  if (row[area.urlField] != null) failures.push('issued a link for another record’s file');
   if (await urlServesObject(row[area.urlField])) failures.push('signed another record’s file');
   const removed = await area.remove(id);
   if (removed.status !== 200) failures.push(`delete answered ${removed.status}`);
@@ -407,8 +408,8 @@ describe.each(Object.keys(AREAS))('%s', (name) => {
     for (const key of a.foreignKeys()) {
       await plant(a.bucket, key);
       const id = await serviceInsert(a, key);
-      if (!id) continue; // refused by the database itself
-      failures.push(...(await exerciseRow(a, id, key)));
+      expect(id).not.toBeNull();
+      failures.push(...(await exerciseRow(a, id as string, key)));
     }
     expect(failures).toEqual([]);
   });
@@ -424,18 +425,6 @@ describe.each(Object.keys(AREAS))('%s', (name) => {
         );
     }
     expect(accepted).toEqual([]);
-  });
-
-  it('does not sign or remove a file for a row the user wrote directly', async () => {
-    const a = areaFor(name);
-    const failures: Array<string> = [];
-    for (const key of a.foreignKeys()) {
-      await plant(a.bucket, key);
-      const { id } = await sessionInsert(a, a.ownRecord, key);
-      if (!id) continue; // refused at write time
-      failures.push(...(await exerciseRow(a, id, key)));
-    }
-    expect(failures).toEqual([]);
   });
 
   it('never signs or removes a file for a row re-pointed with the user’s own session', async () => {
@@ -477,7 +466,8 @@ describe.each(Object.keys(AREAS))('%s', (name) => {
   it('does not let the user delete another record’s file directly from storage', async () => {
     const a = areaFor(name);
     const key = await plant(a.bucket, a.foreignKeys()[0] as string);
-    await sessionInsert(a, a.ownRecord, key); // gives the user a row naming the file, if allowed
+    const { error } = await sessionInsert(a, a.ownRecord, key); // a row naming the file
+    expect(error).not.toBeNull();
     await clientB.storage.from(a.bucket).remove([key]);
     expect(await exists(a.bucket, key)).toBe(true);
   });
@@ -537,15 +527,34 @@ describe('PA task attachments: a key already stored on a row', () => {
   });
 
   it('keeps the file when the user deletes their own duplicate row through the API', async () => {
+    // A row written before the writes moved server-side: same key as A's row, owned by B.
     const area = areaFor('PA task attachments');
-    const { id } = await sessionInsert(area, paTaskB, storedKey);
-    if (id) expect((await area.remove(id)).status).toBe(200);
+    const id = await serviceInsert(area, storedKey);
+    expect(id).not.toBeNull();
+    expect((await area.remove(id as string)).status).toBe(200);
     expect(await exists(BUCKET, storedKey)).toBe(true);
   });
 
   it('keeps the file when the user deletes it directly from storage', async () => {
-    await sessionInsert(areaFor('PA task attachments'), paTaskB, storedKey);
+    const { error } = await sessionInsert(areaFor('PA task attachments'), paTaskB, storedKey);
+    expect(error).not.toBeNull();
     await clientB.storage.from(BUCKET).remove([storedKey]);
     expect(await exists(BUCKET, storedKey)).toBe(true);
+  });
+});
+
+describe('OKR target evidence: a key already stored on another row', () => {
+  const BUCKET = 'okr-target-evidence';
+
+  it('keeps the file when the user deletes their own duplicate row through the API', async () => {
+    const area = areaFor('OKR target evidence');
+    // The stored key sits in the user's own folder for this target, so the prefix check passes;
+    // only the shared-key guard can protect the other row's file.
+    const key = await plant(BUCKET, area.ownKey());
+    await mustInsert(area.table, area.rowFor(userA, area.ownRecord, key)); // the other row
+    const duplicate = await serviceInsert(area, key);
+    expect(duplicate).not.toBeNull();
+    expect((await area.remove(duplicate as string)).status).toBe(200);
+    expect(await exists(BUCKET, key)).toBe(true);
   });
 });
