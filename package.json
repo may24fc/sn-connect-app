@@ -37,6 +37,7 @@
     "e2e:seed": "node scripts/accounts/setup-sample-accounts.mjs",
     "e2e:affected": "node scripts/e2e/affected-specs.mjs",
     "e2e:hygiene": "node scripts/e2e/check-spec-hygiene.mjs",
+    "ui:guard": "node scripts/ui/check-raw-controls.mjs",
     "typecheck": "pnpm -r typecheck",
     "clean": "pnpm -r clean && rimraf node_modules",
     "drive:watch": "node scripts/drive/register-drive-watch.mjs",
