@@ -788,7 +788,7 @@ PR3 adds a spreadsheet path to PR2's dialog. Rows from a file go into the same r
 2. **Focus fallback:** if a re-check removes the **Open existing** button that opened client details, focus returns to a stable element in the row (its action `Select`), not to `body`, when details close.
 3. **Table semantics:** the desktop review grid exposes table semantics (the `Table` primitive, or `role="table"`, `row`, `columnheader` and `cell`) so screen readers announce the rows and columns. The 390px cards stay as they are.
 
-Deferred, still in the tracker: the lightweight client-existence endpoint (screenshot-only, adds an API), and the `?? 'password'` defaults in older specs (test infrastructure, outside this feature).
+Deferred, still in the tracker: the lightweight client-existence endpoint (screenshot-only, adds an API), and the hard-coded fallback login defaults in older specs (test infrastructure, outside this feature).
 
 ### 13.5 Tests and validation
 - **Unit** (`tests/lib/uhp-import-sheet.test.ts`, with fixtures built in the test using `exceljs`):
