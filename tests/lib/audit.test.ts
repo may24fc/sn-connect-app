@@ -1,4 +1,4 @@
-import { logActivity } from '@/lib/audit';
+import { insertAuditRow, logActivity } from '@/lib/audit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -57,7 +57,7 @@ describe('logActivity', () => {
     );
   });
 
-  it('catches a rejected insert and logs it by code without the message', async () => {
+  it('catches a rejected insert and logs it as unexpected without the message', async () => {
     const insert = vi
       .fn()
       .mockRejectedValue(
@@ -72,7 +72,7 @@ describe('logActivity', () => {
 
     const logged = JSON.stringify(consoleError.mock.calls);
     expect(consoleError).toHaveBeenCalled();
-    expect(logged).toContain('08006');
+    expect(logged).toContain('unexpected');
     expect(logged).not.toContain('leaky-value');
   });
 
@@ -94,5 +94,41 @@ describe('logActivity', () => {
     expect(JSON.stringify(consoleError.mock.calls)).toContain('some_table');
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain(message);
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret-value');
+  });
+});
+
+describe('insertAuditRow', () => {
+  let consoleError: ReturnType<typeof vi.spyOn>;
+  const row = { table_name: 'tbl', record_id: 'r', operation: 'UPDATE', action: 'ACT' };
+
+  beforeEach(() => {
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    consoleError.mockRestore();
+  });
+
+  it('resolves true on success without logging', async () => {
+    const { client } = createClient({ error: null });
+    await expect(insertAuditRow(client, row)).resolves.toBe(true);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('resolves false and logs the code for a returned error', async () => {
+    const { client } = createClient({ error: { code: '23502', message: 'leaky-value' } });
+    await expect(insertAuditRow(client, row)).resolves.toBe(false);
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).toContain('23502');
+    expect(logged).not.toContain('leaky-value');
+  });
+
+  it('resolves false and logs unexpected for a rejected write', async () => {
+    const insert = vi.fn().mockRejectedValue(new Error('leaky-value'));
+    const client = { from: vi.fn().mockReturnValue({ insert }) } as unknown as SupabaseClient;
+    await expect(insertAuditRow(client, row)).resolves.toBe(false);
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).toContain('unexpected');
+    expect(logged).not.toContain('leaky-value');
   });
 });
