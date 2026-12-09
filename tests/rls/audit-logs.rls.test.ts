@@ -32,8 +32,14 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await service.from('audit_logs').delete().like('action', `${marker}%`);
+  const { error } = await service.from('audit_logs').delete().like('action', `${marker}%`);
+  expect(error).toBeNull();
 });
+
+function expectPrivilegeError(error: { code?: string; message?: string } | null) {
+  expect(error?.code).toBe('42501');
+  expect(error?.message).toContain('permission denied');
+}
 
 describe('audit_logs insert policy', () => {
   it('lets an employee insert a row attributed to themselves', async () => {
@@ -83,12 +89,22 @@ describe('audit_logs insert policy', () => {
     expect(await markerRows(tag)).toHaveLength(0);
   });
 
+  it('rejects a future-dated performed_at', async () => {
+    const tag = `${marker}_future`;
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const { error } = await employee.client
+      .from('audit_logs')
+      .insert(row({ action: tag, performed_by: employee.userId, performed_at: tomorrow }));
+    expect(error?.code).toBe('42501');
+    expect(await markerRows(tag)).toHaveLength(0);
+  });
+
   it('rejects an anonymous insert', async () => {
     const tag = `${marker}_anon`;
     const { error } = await anonClient()
       .from('audit_logs')
       .insert(row({ action: tag, performed_by: employee.userId }));
-    expect(error).not.toBeNull();
+    expectPrivilegeError(error);
     expect(await markerRows(tag)).toHaveLength(0);
   });
 });
@@ -104,18 +120,21 @@ describe('audit_logs is append-only for authenticated users', () => {
   });
 
   it('does not let an authenticated user update a row', async () => {
-    await employee.client
+    const { error } = await employee.client
       .from('audit_logs')
       .update({ metadata: { v: 2 } })
       .eq('action', tag);
+    expectPrivilegeError(error);
     const rows = await markerRows(tag);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.metadata).toEqual({ v: 1 });
   });
 
   it('does not let an authenticated user delete a row', async () => {
-    await employee.client.from('audit_logs').delete().eq('action', tag);
-    await admin.client.from('audit_logs').delete().eq('action', tag);
+    const asEmployee = await employee.client.from('audit_logs').delete().eq('action', tag);
+    expectPrivilegeError(asEmployee.error);
+    const asAdmin = await admin.client.from('audit_logs').delete().eq('action', tag);
+    expectPrivilegeError(asAdmin.error);
     expect(await markerRows(tag)).toHaveLength(1);
   });
 });

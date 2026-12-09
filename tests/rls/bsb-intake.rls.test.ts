@@ -82,7 +82,7 @@ describe('BSB automatic approval publication', () => {
 
     const audit = await service
       .from('audit_logs')
-      .select('action,metadata,new_values')
+      .select('action,metadata,new_values,performed_by')
       .eq('record_id', approvedSourceId)
       .eq('action', 'bsb_source_auto_approved')
       .single();
