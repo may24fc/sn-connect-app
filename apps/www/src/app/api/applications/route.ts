@@ -2,12 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { sendApplicationConfirmation } from '@/lib/email';
+import {
+  type ApplicationRateLimitResult,
+  consumeApplicationEmailLimit,
+  consumeApplicationIpLimit,
+} from '@/lib/applications/abuse-controls';
+import { getTrustedInquiryClientIp } from '@/lib/inquiries/abuse-controls';
 
 // Vercel rejects request bodies over 4.5 MB before this route runs, so the
 // limit must stay below that (the resume shares the body with the form fields).
 const MAX_FILE_SIZE = 4 * 1024 * 1024; // 4MB
-const MAX_APPLICATIONS_PER_EMAIL_PER_HOUR = 3;
-const MAX_APPLICATIONS_PER_IP_PER_HOUR = 10;
 const ALLOWED_MIME_TYPES = [
   'application/pdf',
   'application/msword',
@@ -22,42 +26,77 @@ const applicationBodySchema = z.object({
   cover_letter: z.string().max(10000).optional(),
 });
 
-function getClientIp(request: NextRequest): string | null {
-  const forwardedFor = request.headers.get('x-forwarded-for');
-  if (forwardedFor) {
-    const firstIp = forwardedFor.split(',')[0]?.trim();
-    if (firstIp) {
-      return firstIp;
-    }
-  }
+type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
 
-  const realIp = request.headers.get('x-real-ip')?.trim();
-  return realIp || null;
+function rateLimitResponse(result: ApplicationRateLimitResult): NextResponse {
+  const retryAfter = Math.max(1, result.retryAfterSeconds);
+  return NextResponse.json(
+    {
+      error: 'Too many requests. Please wait before trying again.',
+      retryAfterSeconds: retryAfter,
+    },
+    {
+      status: 429,
+      headers: { 'Retry-After': String(retryAfter) },
+    }
+  );
 }
 
-async function countRecentApplicationAttempts({
-  supabase,
-  metadata,
-}: {
-  supabase: ReturnType<typeof createSupabaseAdminClient>;
-  metadata: Record<string, string>;
-}): Promise<number> {
-  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+function unavailableResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Applications are temporarily unavailable. Please try again later.' },
+    { status: 503 }
+  );
+}
 
-  const { count, error } = await supabase
-    .from('audit_logs')
-    .select('id', { count: 'exact', head: true })
-    .eq('action', 'public_job_application_submit')
-    .eq('table_name', 'job_applications')
-    .gte('created_at', oneHourAgo)
-    .contains('metadata', metadata);
+function logAuditFailure(code: string | undefined): void {
+  console.error('[audit] write failed', {
+    action: 'public_job_application_submit',
+    tableName: 'job_applications',
+    code,
+  });
+}
 
-  if (error) {
-    console.error('[Applications] Failed to count recent application attempts:', error.message);
-    return 0;
+type GuardResult<T> = { ok: true; value: T } | { ok: false; response: NextResponse };
+
+function logGuardFailure(stage: string, error: unknown): void {
+  // Log only the error class: messages must not carry request data.
+  console.error(`[Applications] ${stage} unavailable`, {
+    error: error instanceof Error ? error.name : 'Unknown guard error',
+  });
+}
+
+/**
+ * Creates the admin client and consumes the per-IP hourly limit. Runs before any
+ * body or file work. Any failure (client, trusted IP, secret, RPC) fails closed with 503.
+ */
+async function enforceIpLimit(request: NextRequest): Promise<GuardResult<AdminClient>> {
+  try {
+    const supabase = createSupabaseAdminClient();
+    const ipLimit = await consumeApplicationIpLimit(supabase, getTrustedInquiryClientIp(request));
+    return ipLimit.allowed
+      ? { ok: true, value: supabase }
+      : { ok: false, response: rateLimitResponse(ipLimit) };
+  } catch (error) {
+    logGuardFailure('IP rate-limit guard', error);
+    return { ok: false, response: unavailableResponse() };
   }
+}
 
-  return count ?? 0;
+/** Consumes the per-email hourly limit. Fails closed with 503. */
+async function enforceEmailLimit(
+  supabase: AdminClient,
+  email: string
+): Promise<GuardResult<null>> {
+  try {
+    const emailLimit = await consumeApplicationEmailLimit(supabase, email.trim().toLowerCase());
+    return emailLimit.allowed
+      ? { ok: true, value: null }
+      : { ok: false, response: rateLimitResponse(emailLimit) };
+  } catch (error) {
+    logGuardFailure('Email rate-limit guard', error);
+    return { ok: false, response: unavailableResponse() };
+  }
 }
 
 /**
@@ -92,6 +131,12 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const ipGuard = await enforceIpLimit(request);
+  if (!ipGuard.ok) {
+    return ipGuard.response;
+  }
+  const supabase = ipGuard.value;
+
   try {
     const contentType = request.headers.get('content-type') ?? '';
 
@@ -123,37 +168,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Validate file
+    // Validate the file first so rejected uploads do not consume the email quota.
     let resumeUrl: string | null = null;
-    const supabase = createSupabaseAdminClient();
-    const clientIp = getClientIp(request);
-
-    const recentAttemptsByEmail = await countRecentApplicationAttempts({
-      supabase,
-      metadata: { email: parsed.data.email },
-    });
-
-    if (recentAttemptsByEmail >= MAX_APPLICATIONS_PER_EMAIL_PER_HOUR) {
-      return NextResponse.json(
-        { error: 'Too many applications submitted for this email. Please try again later.' },
-        { status: 429 },
-      );
-    }
-
-    if (clientIp) {
-      const recentAttemptsByIp = await countRecentApplicationAttempts({
-        supabase,
-        metadata: { ipAddress: clientIp },
-      });
-
-      if (recentAttemptsByIp >= MAX_APPLICATIONS_PER_IP_PER_HOUR) {
-        return NextResponse.json(
-          { error: 'Too many applications submitted from this network. Please try again later.' },
-          { status: 429 },
-        );
-      }
-    }
-
     if (resumeFile) {
       if (resumeFile.size > MAX_FILE_SIZE) {
         return NextResponse.json({ error: 'File too large (max 4MB)' }, { status: 413 });
@@ -164,7 +180,14 @@ export async function POST(request: NextRequest) {
           { status: 400 },
         );
       }
+    }
 
+    const emailGuard = await enforceEmailLimit(supabase, parsed.data.email);
+    if (!emailGuard.ok) {
+      return emailGuard.response;
+    }
+
+    if (resumeFile) {
       const timestamp = Date.now();
       const sanitizedName = resumeFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
       const filePath = `resumes/${timestamp}_${sanitizedName}`;
@@ -226,17 +249,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    await supabase.from('audit_logs').insert({
-      action: 'public_job_application_submit',
-      table_name: 'job_applications',
-      record_id: insertedApp.id,
-      metadata: {
-        email: parsed.data.email,
-        ipAddress: clientIp,
-        jobPostingId: parsed.data.job_posting_id,
-        hasResume: Boolean(resumeUrl),
-      },
-    });
+    // Audit failures must not change the response; log only non-PII fields.
+    try {
+      const { error: auditError } = await supabase.from('audit_logs').insert({
+        action: 'public_job_application_submit',
+        table_name: 'job_applications',
+        record_id: insertedApp.id,
+        operation: 'INSERT',
+        metadata: {
+          jobPostingId: parsed.data.job_posting_id,
+          hasResume: Boolean(resumeUrl),
+        },
+      });
+      if (auditError) {
+        logAuditFailure(auditError.code || 'unknown');
+      }
+    } catch {
+      logAuditFailure('unexpected');
+    }
 
     // Send confirmation email (non-blocking — failure won't affect the response)
     let positionTitle = 'the position you applied for';

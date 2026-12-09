@@ -72,7 +72,7 @@ serve(async (req: Request): Promise<Response> => {
 
         await writeAuditLog(supabase, {
           tableName: 'announcements',
-          recordId: ids.join(','),
+          recordId: crypto.randomUUID(),
           action: 'announcements_auto_published',
           metadata: { count: publishedCount, ids },
         });
@@ -107,7 +107,7 @@ serve(async (req: Request): Promise<Response> => {
 
         await writeAuditLog(supabase, {
           tableName: 'announcements',
-          recordId: ids.join(','),
+          recordId: crypto.randomUUID(),
           action: 'announcements_auto_expired',
           metadata: { count: expiredCount, ids },
         });

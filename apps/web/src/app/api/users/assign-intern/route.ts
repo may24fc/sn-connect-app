@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { validatePersonAssignment } from '@/lib/people/assignment-validation';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -111,7 +112,10 @@ export async function POST(request: NextRequest) {
         subjectUserId: userId,
       });
       if (!supervisorCheck.ok) {
-        return NextResponse.json({ error: supervisorCheck.error }, { status: supervisorCheck.status });
+        return NextResponse.json(
+          { error: supervisorCheck.error },
+          { status: supervisorCheck.status }
+        );
       }
     }
 
@@ -186,7 +190,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      await supabase.from('audit_logs').insert({
+      await insertAuditRow(supabase, {
         table_name: 'internships',
         record_id: existingInternship.id,
         operation: 'UPDATE',
@@ -252,7 +256,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Log to audit_logs
-    await supabase.from('audit_logs').insert({
+    await insertAuditRow(supabase, {
       table_name: 'internships',
       record_id: newInternship.id,
       operation: 'INSERT',

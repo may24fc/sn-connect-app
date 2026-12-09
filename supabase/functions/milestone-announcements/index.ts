@@ -272,7 +272,6 @@ serve(async (req: Request): Promise<Response> => {
         action: auditKey,
         metadata: {
           employee_id: employee.id,
-          employee_name: `${employee.first_name} ${employee.last_name}`,
           milestone_type: type,
           announcement_id: announcement.id,
           date: todayStr,

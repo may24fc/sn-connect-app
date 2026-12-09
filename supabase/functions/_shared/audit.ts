@@ -4,8 +4,16 @@ import type { SupabaseClient } from '@supabase/supabase-js';
  * Audit log utility for Edge Functions.
  *
  * Writes to the `audit_logs` table via service-role client (bypasses RLS).
- * Uses the normalized `action` + `metadata` columns for Edge Function entries,
- * while preserving backward compatibility with the legacy `operation`/`old_values`/`new_values` columns.
+ * Writes the normalized `action` + `metadata` columns, while keeping the legacy
+ * `operation`/`new_values` columns populated for compatibility (some functions
+ * read `operation` for idempotency checks).
+ *
+ * `recordId` must be the UUID of a single row. For job-level or batch events
+ * that are not about one row, pass a fresh `crypto.randomUUID()` per run and put
+ * the human-readable label in `metadata.run_key`.
+ *
+ * Failures never throw and never change the caller's result. Only
+ * `{ action, tableName, code }` is logged: PostgREST messages echo the rejected value.
  */
 
 interface AuditLogParams {
@@ -21,21 +29,32 @@ export async function writeAuditLog(
   params: AuditLogParams
 ): Promise<void> {
   try {
+    const metadata = params.metadata ?? {};
     const { error } = await supabase.from('audit_logs').insert({
       table_name: params.tableName,
       record_id: params.recordId,
-      // Map `action` to the legacy `operation` column for schema compatibility
+      // Legacy `operation` column mirrors `action` (milestone-announcements reads it).
       operation: params.action,
-      // Store structured metadata in `new_values` (jsonb) for legacy column compatibility
-      new_values: params.metadata ?? {},
+      action: params.action,
+      metadata,
+      // Legacy column kept for compatibility.
+      new_values: metadata,
       performed_by: params.performedBy ?? null,
       performed_at: new Date().toISOString(),
     });
 
     if (error) {
-      console.error('[audit] Failed to write audit log:', error.message);
+      console.error('[audit] write failed', {
+        action: params.action,
+        tableName: params.tableName,
+        code: error.code || 'unknown',
+      });
     }
-  } catch (err) {
-    console.error('[audit] Unexpected error:', err instanceof Error ? err.message : String(err));
+  } catch {
+    console.error('[audit] write failed', {
+      action: params.action,
+      tableName: params.tableName,
+      code: 'unexpected',
+    });
   }
 }

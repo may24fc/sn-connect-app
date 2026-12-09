@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, generateBatchEmbeddings } from '@hr-portal/ai';
@@ -247,7 +248,7 @@ export async function POST(request: NextRequest) {
     await embedTask;
 
     // Log to audit_logs
-    await adminClient.from('audit_logs').insert({
+    await insertAuditRow(adminClient, {
       table_name: 'knowledge_sources',
       record_id: sourceData.id,
       operation: 'INSERT',

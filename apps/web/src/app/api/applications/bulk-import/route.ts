@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -245,9 +246,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Audit log the bulk import
-    await adminClient
-      .from('audit_logs')
-      .insert({
+    await insertAuditRow(adminClient, {
         performed_by: user.id,
         action: 'ats_bulk_import',
         table_name: 'job_applications',
@@ -260,9 +259,6 @@ export async function POST(request: NextRequest) {
           successCount: results.length,
           errorCount: errors.length,
         },
-      })
-      .then(({ error }) => {
-        if (error) console.error('[Audit] Failed to log bulk import:', error);
       });
 
     return NextResponse.json({

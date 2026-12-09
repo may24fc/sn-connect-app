@@ -377,11 +377,9 @@ serve(async (req: Request): Promise<Response> => {
         action: `probation_milestone_${milestone.type}`,
         metadata: {
           employee_id: emp.id,
-          employee_name: fullName,
           days_remaining: daysRemaining,
           milestone_type: milestone.type,
           urgency: milestone.urgency,
-          recipients: emailRecipients,
           in_app_recipients: uniqueRecipientIds.length,
         },
       });

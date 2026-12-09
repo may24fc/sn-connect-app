@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { chatMessageSchema } from '@/lib/schemas/ai.schema';
@@ -564,9 +565,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 // Audit log (fire and forget)
-                adminClient
-                  .from('audit_logs')
-                  .insert({
+                void insertAuditRow(adminClient, {
                     table_name: 'ai_chat',
                     record_id: user.id,
                     operation: 'INSERT',
@@ -581,9 +580,6 @@ export async function POST(request: NextRequest) {
                       cache_hit: false,
                       conversation_id: conversationId || null,
                     },
-                  })
-                  .then(({ error: auditError }) => {
-                    if (auditError) console.error('Failed to log AI chat audit:', auditError);
                   });
 
                 requestSpan.setAttribute('ai.chat.cache_hit', false);

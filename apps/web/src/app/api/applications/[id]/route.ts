@@ -1,3 +1,4 @@
+import { insertAuditRow } from '@/lib/audit';
 import { type NextRequest, NextResponse } from 'next/server';
 import { updateApplicationStatusSchema } from '@/lib/schemas/job.schema';
 import { sendApplicationStatusUpdate } from '@/lib/email';
@@ -185,7 +186,7 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
       return NextResponse.json({ error: 'Failed to remove application' }, { status: 500 });
     }
 
-    const { error: auditError } = await supabase.from('audit_logs').insert({
+    await insertAuditRow(supabase, {
       performed_by: user.id,
       action: 'remove_job_application',
       table_name: 'job_applications',
@@ -202,7 +203,6 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
             : null,
       },
     });
-    if (auditError) console.error('Failed to audit application removal:', auditError);
 
     return NextResponse.json({
       data: {
