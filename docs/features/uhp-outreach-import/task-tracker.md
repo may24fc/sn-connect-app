@@ -98,6 +98,10 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
   - Reviews:
     - **Security:** round 1 on `f0c4a3c3` found no Blockers, and a narrow pass on `f0c4a3c3..0b51ea08` found none either.
     - **Code review (Codex):** round 1 found 3 Blockers: Confirm and Undo racing, a stale "Add as new" confirmation surviving edits, and a re-check redirecting the update target. Round 2 left Blocker 3 partly fixed. Narrow round 3 found an edit bypass of Blocker 3. Narrow round 4 on `0b51ea08..f3c0a5ac` found no Blockers. Rounds 3 and 4 were narrow re-checks of a Blocker fix, as the user's rule allows.
+  - Changes after review, browser-verified but not code-reviewed (the narrow-round rule covers only Blocker fixes): UI-only display fixes from the verifier's final pass.
+    - **`988f3eaf`:** at 390px, after Confirm, the result panel scrolls into view and its heading takes focus. Held rows are left out of the footer counts and shown as "N contacts need a decision". The reason for a held row now sits in the row's card.
+    - **`bdba1f90`:** only the dialog body scrolls, so the dialog frame no longer shifts.
+    - **Verified on `bdba1f90`:** ui-mocked spec 27 passed, real-stack 4 passed, `e2e:hygiene` passed. At 390px the dialog frame's `scrollTop` stays 0, the title is visible, there is no gap under the footer, and the result heading is in view with focus. Specs committed in `f78771a7` and `5bb4ecb7`.
   - Test layering: the real-stack spec has no stubs, because `pnpm e2e:hygiene` bans them, so the screenshot extractor stub lives in the ui-mocked spec. Users the specs create get a random password each run, so no credential literal is committed.
 
 ### Deferred
