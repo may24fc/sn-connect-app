@@ -51,7 +51,7 @@ Get a reviewed branch through CI and, when the task includes release, into produ
    If any gate is missing, failed, or recorded for a different commit, stop and report which one. Do not proceed on partial evidence.
    - Before every database-changing command, state the target environment ("Target: production (linked project)") and use the explicit `--linked` or local command, never an implicit default.
    - Never run backfill `:apply` commands against production without explicit approval.
-4. **Release order** (only after every step-3 gate has evidence):
+4. **Release order** (only after every step-3 gate has evidence). If you run as a Paseo agent rather than the top-level session, stop here and report the head SHA and gate evidence. The top-level session runs (b) to (d) from the main checkout, because worktrees are not linked to production (feature-kickoff skill, section 6).
    - (a) Migrations must be backward compatible with the currently deployed code (expand/contract): add columns, tables, or policies; never drop or rename anything the live code uses in the same release. If a migration is destructive, stop: the contract step ships in a later release, after the code no longer uses the old shape.
    - (b) Apply the production migration with the gated `supabase db push --linked` **before** merging the code that depends on it.
    - (c) Merge the PR under the merge conditions in "Owns / Must not touch".
