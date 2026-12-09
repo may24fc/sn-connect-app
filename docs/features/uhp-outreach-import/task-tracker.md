@@ -24,7 +24,12 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - Migration `20261209000001` applied locally only.
     - Biome: complexity warnings only on the commit and undo handlers and the test fake. CRLF-only format differences are normalized by git.
     - Not run: the full integration suite, and any production command. No latency claim, since no existing path changed.
-    - Review: pending (code-reviewer and security-reviewer, round 1)
+    - Round 1 review on `7df191b4`: code-reviewer found 3 Blockers (import provenance writable by users, an undo race, the 1,000-row cap on the duplicate lookup) and 2 Should-fix; security-reviewer found no Blockers, 2 Should-fix and 1 Nit. Fixes are recorded in plan.md §11.9: migration `20261209000002` adds a provenance trigger and a locking undo function callable only by the service role, the duplicate lookup is paged, inserts run before fills with `update_failed`, reusing another user's batch gets a 409, and undo writes an audit entry per attachment.
+    - Round 1 fixes (`51009935` code, `2eb43e1c` tests), local Supabase:
+      - unit and mocked API: vitest, 94 passed, 0 failed, 0 skipped
+      - rls: `pnpm test:rls`, 46 passed, 0 failed, 0 skipped. It denies direct provenance writes and RPC execution to `authenticated` and `anon`, and runs the real undo function scenarios.
+      - real-stack: `pnpm test:e2e:integration e2e/integration/uhp-contact-import.spec.ts`, 3 passed, 0 failed, 0 skipped. Undo keeps a client that has another user's attachment.
+    - Review: round 2 pending
 
 ### Deferred
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
