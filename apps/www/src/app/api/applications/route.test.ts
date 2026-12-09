@@ -186,7 +186,12 @@ describe('POST /api/applications', () => {
     const auditLogged = consoleError.mock.calls.filter((args) =>
       String(args[0]).includes('[audit]')
     );
-    expect(auditLogged.length).toBeGreaterThan(0);
+    expect(auditLogged).toHaveLength(1);
+    expect(auditLogged[0]?.[1]).toMatchObject({
+      action: 'public_job_application_submit',
+      tableName: 'job_applications',
+      code: '22P02',
+    });
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secretMessage);
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('jane@example.com');
   });
@@ -324,6 +329,11 @@ describe('POST /api/applications', () => {
     const response = await POST(createRequest());
     expect(response.status).toBe(201);
     expect(mocks.sendConfirmation).toHaveBeenCalled();
+    const auditLogged = consoleError.mock.calls.filter((args) =>
+      String(args[0]).includes('[audit] write failed')
+    );
+    expect(auditLogged).toHaveLength(1);
+    expect(auditLogged[0]?.[1]).toMatchObject({ code: 'unexpected' });
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('leaky-value');
   });
 });

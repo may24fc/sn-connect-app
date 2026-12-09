@@ -78,6 +78,7 @@ describe('edge writeAuditLog', () => {
     ).resolves.toBeUndefined();
 
     expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(consoleError.mock.calls)).toContain('unexpected');
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('leaky-value');
   });
 });

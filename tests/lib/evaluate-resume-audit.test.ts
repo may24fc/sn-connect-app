@@ -145,6 +145,10 @@ describe('evaluateResume audit-log step', () => {
     expect(JSON.stringify(payload)).not.toContain('leakmarker');
     expect(payload.metadata).not.toHaveProperty('topStrengths');
     expect(payload.metadata).not.toHaveProperty('missingRequirements');
+    expect(payload.metadata).toMatchObject({
+      topStrengthsCount: 1,
+      missingRequirementsCount: 1,
+    });
     for (const value of Object.values(payload.metadata)) {
       expect(['number', 'string', 'boolean']).toContain(typeof value);
     }
