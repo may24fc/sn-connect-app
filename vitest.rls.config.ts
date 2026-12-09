@@ -9,7 +9,9 @@ export default defineConfig({
       { find: /^@\//, replacement: fileURLToPath(new URL('./apps/web/src/', import.meta.url)) },
       {
         find: /^next\/server$/,
-        replacement: fileURLToPath(new URL('./apps/web/node_modules/next/server.js', import.meta.url)),
+        replacement: fileURLToPath(
+          new URL('./apps/web/node_modules/next/server.js', import.meta.url)
+        ),
       },
     ],
   },
