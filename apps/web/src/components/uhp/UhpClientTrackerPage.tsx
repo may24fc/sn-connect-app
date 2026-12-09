@@ -66,6 +66,7 @@ import dynamic from 'next/dynamic';
 import {
   type ClipboardEvent,
   type FormEvent,
+  type MutableRefObject,
   useCallback,
   useEffect,
   useRef,
@@ -98,7 +99,7 @@ function UhpImportContactsButton({
   onOpenClient,
 }: {
   sourceOptions: ReadonlyArray<string>;
-  onImported: () => void;
+  onImported: () => Promise<boolean>;
   onOpenClient: (clientId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -220,6 +221,25 @@ function defaultCustomMetricsRange(now = new Date()): CustomMetricsRange {
     from: format(new Date(now.getFullYear(), now.getMonth(), 1), 'yyyy-MM-dd'),
     to: format(now, 'yyyy-MM-dd'),
   };
+}
+
+type LatestRequest = { id: number; outcome: Promise<boolean> };
+
+/**
+ * Starts one request in a series where only the newest may apply. A request a newer one
+ * supersedes resolves to the newer one's outcome, so whoever waits on it learns whether the
+ * page did refresh, never a false failure. Chains only run forward, so they cannot loop.
+ */
+function startLatestRequest(
+  latest: MutableRefObject<LatestRequest>,
+  run: (isLatest: () => boolean) => Promise<boolean>
+): Promise<boolean> {
+  const id = latest.current.id + 1;
+  const isLatest = () => latest.current.id === id;
+  latest.current = { id, outcome: Promise.resolve(false) };
+  const outcome = run(isLatest).then((ok) => (isLatest() ? ok : latest.current.outcome));
+  latest.current = { id, outcome };
+  return outcome;
 }
 
 function shouldSurfaceMetricsError(isCurrentRequest: boolean, showLoading: boolean) {
@@ -352,48 +372,63 @@ export function UhpClientTrackerPage({
     }
   }
 
-  const loadClients = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (outreachResultFilter !== FILTER_ALL_VALUE) {
-        params.set('outreachResult', outreachResultFilter);
+  // Only the latest list request may apply: an older response that ends later is dropped.
+  const clientsRequestRef = useRef<LatestRequest>({ id: 0, outcome: Promise.resolve(false) });
+  const fetchClients = useCallback(
+    async (isLatest: () => boolean): Promise<boolean> => {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (search.trim()) params.set('search', search.trim());
+        if (outreachResultFilter !== FILTER_ALL_VALUE) {
+          params.set('outreachResult', outreachResultFilter);
+        }
+        if (clientFilterRange.from && clientFilterRange.to) {
+          const bounds = calendarDateRangeBounds(
+            clientFilterRange.from,
+            clientFilterRange.to,
+            'viewer'
+          );
+          params.set('from', bounds.from);
+          params.set('to', new Date(Date.parse(bounds.until) - 1).toISOString());
+        }
+        const clientsResponse = await fetch(`/api/uhp/clients?${params.toString()}`, {
+          cache: 'no-store',
+        });
+        const clientsPayload = await clientsResponse.json();
+        if (!clientsResponse.ok) {
+          throw new Error(clientsPayload.error ?? 'Failed to load outreach tracker');
+        }
+        if (!isLatest()) return false;
+        setClients(clientsPayload.data);
+        setOutreachResultCounts(clientsPayload.filterCounts ?? emptyOutreachResultCounts);
+        if (Array.isArray(clientsPayload.sources)) setSourceOptions(clientsPayload.sources);
+        return true;
+      } catch (error) {
+        if (!isLatest()) return false;
+        addToast({
+          variant: 'error',
+          title: 'Could not load the outreach tracker',
+          description: error instanceof Error ? error.message : 'Please try again.',
+        });
+        return false;
+      } finally {
+        if (isLatest()) setLoading(false);
       }
-      if (clientFilterRange.from && clientFilterRange.to) {
-        const bounds = calendarDateRangeBounds(
-          clientFilterRange.from,
-          clientFilterRange.to,
-          'viewer'
-        );
-        params.set('from', bounds.from);
-        params.set('to', new Date(Date.parse(bounds.until) - 1).toISOString());
-      }
-      const clientsResponse = await fetch(`/api/uhp/clients?${params.toString()}`, {
-        cache: 'no-store',
-      });
-      const clientsPayload = await clientsResponse.json();
-      if (!clientsResponse.ok) {
-        throw new Error(clientsPayload.error ?? 'Failed to load outreach tracker');
-      }
-      setClients(clientsPayload.data);
-      setOutreachResultCounts(clientsPayload.filterCounts ?? emptyOutreachResultCounts);
-      if (Array.isArray(clientsPayload.sources)) setSourceOptions(clientsPayload.sources);
-    } catch (error) {
-      addToast({
-        variant: 'error',
-        title: 'Could not load the outreach tracker',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [addToast, clientFilterRange, outreachResultFilter, search]);
+    },
+    [addToast, clientFilterRange, outreachResultFilter, search]
+  );
+  /** Reloads the list; true once the latest list request (this one or a newer one) succeeded. */
+  const loadClients = useCallback(
+    () => startLatestRequest(clientsRequestRef, fetchClients),
+    [fetchClients]
+  );
 
   // Metrics refresh independently from the client list. This makes period changes immediate,
   // while mutation reconciliation can run in the background without hiding optimistic values.
-  const refreshMetrics = useCallback(
-    async (showLoading = false) => {
+  const metricsRequestRef = useRef<LatestRequest>({ id: 0, outcome: Promise.resolve(false) });
+  const fetchLatestMetrics = useCallback(
+    async (showLoading: boolean): Promise<boolean> => {
       const requestId = beginMetricsRequest();
       if (showLoading) {
         setMetricsLoading(true);
@@ -401,9 +436,10 @@ export function UhpClientTrackerPage({
       }
       try {
         const nextMetrics = await fetchMetrics(period, appliedCustomRange);
-        if (!isCurrentMetricsRequest(metricsSelectionKey, requestId)) return;
+        if (!isCurrentMetricsRequest(metricsSelectionKey, requestId)) return false;
         setMetrics(nextMetrics);
         setLoadedMetricsSelection(metricsSelectionKey);
+        return true;
       } catch (error) {
         if (
           !shouldSurfaceMetricsError(
@@ -411,13 +447,14 @@ export function UhpClientTrackerPage({
             showLoading
           )
         )
-          return;
+          return false;
         setMetricsError(true);
         addToast({
           variant: 'error',
           title: 'Could not refresh metrics',
           description: error instanceof Error ? error.message : 'Please try again.',
         });
+        return false;
       } finally {
         if (isCurrentMetricsRequest(metricsSelectionKey, requestId)) setMetricsLoading(false);
       }
@@ -430,6 +467,12 @@ export function UhpClientTrackerPage({
       metricsSelectionKey,
       period,
     ]
+  );
+  /** True once the latest metrics request (this one or a newer one) succeeded. */
+  const refreshMetrics = useCallback(
+    (showLoading = false) =>
+      startLatestRequest(metricsRequestRef, () => fetchLatestMetrics(showLoading)),
+    [fetchLatestMetrics]
   );
 
   useEffect(() => {
@@ -697,7 +740,10 @@ export function UhpClientTrackerPage({
               <>
                 <UhpImportContactsButton
                   sourceOptions={sourceOptions}
-                  onImported={() => void Promise.all([loadClients(), refreshMetrics()])}
+                  onImported={async () => {
+                    const [list, metrics] = await Promise.all([loadClients(), refreshMetrics()]);
+                    return list && metrics;
+                  }}
                   onOpenClient={openClientFromImport}
                 />
                 <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>

@@ -21,6 +21,11 @@ import { expect, test } from './fixtures';
 // Dev-only Radix generated-id hydration warning; see e2e/uhp-call-toggle.spec.ts.
 const RADIX_ID_HYDRATION =
   /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
+// One combined pattern for aborted or failed loads: multi-element arrays in nested test.use calls
+// break the page guard, so each override stays a single-element array.
+const RADIX_OR_ABORTED = new RegExp(
+  `${RADIX_ID_HYDRATION.source}|Failed to load resource|ERR_ABORTED`
+);
 test.use({ allowedConsoleErrors: [RADIX_ID_HYDRATION] });
 
 // 1x1 transparent PNG. The extractor is stubbed, so the pixels never matter.
@@ -115,6 +120,10 @@ type Harness = {
   clientGets: Array<string>;
   /** Times the tracker list was loaded (page load, plus every refresh after an import). */
   trackerLoads: number;
+  /** Number of `parse-sheet` requests (spreadsheet tab). */
+  parseSheetCalls: number;
+  /** Tracker list loads whose reply has been sent, by load number. */
+  listServed: Array<number>;
 };
 
 type CheckEntry = {
@@ -145,6 +154,20 @@ type HarnessOptions = {
   commitGates?: Array<Gate | undefined>;
   /** Holds the undo DELETE until opened. */
   undoGate?: Gate;
+  /** `parse-sheet` replies in order (spreadsheet tab); the last one repeats. */
+  parseSheet?: Array<Stub>;
+  /** Holds the first `parse-sheet` reply until opened, so the reading state can be observed. */
+  parseSheetGate?: Gate;
+  /** The staging hand-off reply; defaults to signed targets. */
+  staging?: Stub;
+  /** Tracker list loads (by number) that answer 500. */
+  listFail?: Array<number>;
+  /** Makes the undo request never answer (an aborted request). */
+  undoAbort?: boolean;
+  /** Held tracker list loads, by load number (0 is the page load); the held reply is a snapshot. */
+  listGates?: Record<number, Gate>;
+  /** Held duplicate checks, by check number (0 is the first); a missing entry answers at once. */
+  checkGates?: Array<Gate | undefined>;
 };
 
 const clientRow = (client: ExistingClient) => ({
@@ -236,6 +259,8 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     archivedIds: new Set(),
     clientGets: [],
     trackerLoads: 0,
+    parseSheetCalls: 0,
+    listServed: [],
   };
   const createdByBatch = new Map<string, Array<ExistingClient>>();
 
@@ -244,14 +269,20 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     (url) => url.pathname === '/api/uhp/clients',
     async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
+      const load = harness.trackerLoads;
       harness.trackerLoads += 1;
-      return route.fulfill({
-        json: {
-          data: harness.trackerClients.map(clientRow),
-          filterCounts: emptyCounts,
-          sources: ['24FC'],
-        },
+      // The reply is what the server knew when the request arrived, even if it is held.
+      const data = harness.trackerClients.map(clientRow);
+      await options.listGates?.[load]?.wait;
+      if (options.listFail?.includes(load)) {
+        await route.fulfill({ status: 500, json: { error: 'Could not load clients' } });
+        harness.listServed.push(load);
+        return;
+      }
+      await route.fulfill({
+        json: { data, filterCounts: emptyCounts, sources: ['24FC'] },
       });
+      harness.listServed.push(load);
     }
   );
   await page.route(pathIs('/api/uhp/clients/metrics'), (route) =>
@@ -277,6 +308,11 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
 
   // Upload hand-off: `stageFormDataFiles` asks for signed targets, then PUTs to Supabase Storage.
   await page.route(pathIs('/api/uploads/staging'), async (route) => {
+    const failure = options.staging?.();
+    if (failure) {
+      await route.fulfill({ status: failure.status, json: failure.body });
+      return;
+    }
     const { files } = route.request().postDataJSON() as { files: Array<{ name: string }> };
     await route.fulfill({
       json: {
@@ -303,6 +339,21 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
       await route.fulfill({ status: 400, json: { error: 'Spec has no stub for this screenshot' } });
       return;
     }
+    // Status 0 stands for a request that never gets an answer (a network failure).
+    if (reply.status === 0) return route.abort('aborted');
+    await route.fulfill({ status: reply.status, json: reply.body });
+  });
+
+  // PR3 parse-sheet shape (plan.md 13.2): `{ data: { rows, columns, ignoredColumns, skippedBlankRows } }`.
+  const sheetReplies = options.parseSheet ?? [];
+  await page.route(pathIs('/api/uhp/clients/import/parse-sheet'), async (route) => {
+    const reply = sheetReplies[Math.min(harness.parseSheetCalls, sheetReplies.length - 1)]?.();
+    harness.parseSheetCalls += 1;
+    if (harness.parseSheetCalls === 1) await options.parseSheetGate?.wait;
+    if (!reply) {
+      await route.fulfill({ status: 400, json: { error: 'Spec has no stub for this file' } });
+      return;
+    }
     await route.fulfill({ status: reply.status, json: reply.body });
   });
 
@@ -311,6 +362,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     const { rows } = route.request().postDataJSON() as { rows: Array<CheckRow> };
     const call = harness.checkBodies.length;
     harness.checkBodies.push(rows);
+    await options.checkGates?.[call]?.wait;
     const custom = options.check?.(rows, call);
     const seen = new Map<string, string>();
     const data =
@@ -338,6 +390,8 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     harness.commits.push(body);
     await options.commitGates?.[index]?.wait;
     const reply = custom ? custom(body) : applyCommit(harness, createdByBatch, body);
+    // Status 0 stands for a reply that never arrived: the browser sees an aborted request.
+    if (reply.status === 0) return route.abort('aborted');
     await route.fulfill({ status: reply.status, json: reply.body });
   });
 
@@ -401,6 +455,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     const batchId = new URL(route.request().url()).pathname.split('/').pop() ?? '';
     harness.undoUrls.push(batchId);
     await options.undoGate?.wait;
+    if (options.undoAbort) return route.abort('aborted');
     const removed = createdByBatch.get(batchId) ?? [];
     const removedIds = new Set(removed.map((client) => client.id));
     harness.trackerClients = harness.trackerClients.filter((client) => !removedIds.has(client.id));
@@ -1740,4 +1795,979 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       await expect(footerCounts).toHaveText('1 to save, 1 to skip');
     });
   }
+
+  // ---- PR3: spreadsheet tab (plan.md 13.3, 13.4) --------------------------------------------
+
+  const CSV = 'contacts.csv';
+  const SHEET_ROWS = [
+    { name: 'Sheet Ada', phone: '0400 100 200', email: 'sheet.ada@example.com' },
+    { name: 'Sheet Bo', phone: '', email: '' },
+  ];
+
+  /** The parse-sheet success shape: `columns` carry the header text that matched each field. */
+  const sheetOk =
+    (
+      rows: Array<{ name: string; phone: string; email: string }>,
+      ignoredColumns: Array<string> = []
+    ): Stub =>
+    () => ({
+      status: 200,
+      body: {
+        data: {
+          rows,
+          columns: { name: 'Name', phone: 'Phone', email: 'Email' },
+          ignoredColumns,
+          skippedBlankRows: 0,
+        },
+      },
+    });
+
+  const sourceTab = (page: Page, name: 'Screenshots' | 'Spreadsheet') => {
+    const dialog = page.getByTestId('uhp-import-dialog');
+    return dialog.getByRole('tab', { name, exact: true });
+  };
+  const expectTabOn = (tab: Locator) => expect(tab).toHaveAttribute('data-state', /^(active|on)$/);
+
+  const sheetUpload = (page: Page, name = CSV, mimeType = 'text/csv') =>
+    page
+      .getByTestId('uhp-import-dialog')
+      .locator('input[type="file"]')
+      .setInputFiles({ name, mimeType, buffer: Buffer.from('Name,Phone,Email\n') });
+
+  async function openSpreadsheet(page: Page) {
+    const dialog = await openDialog(page);
+    await sourceTab(page, 'Spreadsheet').click();
+    await expectTabOn(sourceTab(page, 'Spreadsheet'));
+    return dialog;
+  }
+
+  test.describe('spreadsheet tab', () => {
+    test('the tabs start on Screenshots, switch freely while empty, and lock once there is a file', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: threeShots,
+        parseSheet: [sheetOk(SHEET_ROWS)],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await expectTabOn(sourceTab(page, 'Screenshots'));
+      await expect(page.getByTestId('uhp-import-dropzone')).toBeVisible();
+      const describedBy = await dialog.getAttribute('aria-describedby');
+      const description = page.locator(`[id="${describedBy}"]`);
+      const screenshotsDescription = await description.textContent();
+
+      // Empty session: switching either way is allowed, and the copy follows the tab.
+      await sourceTab(page, 'Spreadsheet').click();
+      await expectTabOn(sourceTab(page, 'Spreadsheet'));
+      await expect(dialog).toContainText(/csv/i);
+      await expect(dialog).not.toContainText(/xlsx/i);
+      await expect(dialog).toContainText(/5 MB/);
+      await expect(dialog).toContainText(/50 contacts/);
+      await expect(dialog.locator('input[type="file"]')).toHaveAttribute('accept', /\.csv/);
+      await expect(dialog.locator('input[type="file"]')).not.toHaveAttribute(
+        'accept',
+        /xlsx|spreadsheetml/
+      );
+      await expect(dialog.locator('input[type="file"]')).not.toHaveAttribute('multiple', /.*/);
+      expect(await description.textContent()).not.toBe(screenshotsDescription);
+      await capture('import-sheet-tab-idle');
+      await sourceTab(page, 'Screenshots').click();
+      await expectTabOn(sourceTab(page, 'Screenshots'));
+      await sourceTab(page, 'Spreadsheet').click();
+
+      // Any file locks both tabs; the batch's importSource cannot change mid-session.
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+      await expectTabOn(sourceTab(page, 'Spreadsheet'));
+      expect(harness.extractCalls).toEqual([]);
+      await capture('import-sheet-tabs-locked');
+    });
+
+    test('screenshot rows lock the tabs too, and a fresh dialog starts on Screenshots again', async ({
+      page,
+    }) => {
+      await stubTracker(page, { extract: threeShots, parseSheet: [sheetOk(SHEET_ROWS)] });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.isNew]);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+
+      // Close (discarding) and reopen: the other source is available again.
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog')
+        .filter({ hasText: /discard unconfirmed/i })
+        .getByRole('button', { name: 'Discard', exact: true })
+        .click();
+      await expect(page.getByTestId('uhp-import-dialog')).toHaveCount(0);
+      await openDialog(page);
+      await expectTabOn(sourceTab(page, 'Screenshots'));
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
+      await sourceTab(page, 'Spreadsheet').click();
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+    });
+
+    for (const viewport of [
+      { name: 'desktop', width: 1440, height: 900 },
+      { name: 'mobile', width: 390, height: 844 },
+    ]) {
+      test(`a parsed sheet shows its contacts and ignored columns, with no screenshot column or thumbnail (${viewport.name})`, async ({
+        page,
+        capture,
+      }) => {
+        const harness = await stubTracker(page, {
+          extract: {},
+          parseSheet: [sheetOk(SHEET_ROWS, ['Notes', 'Region'])],
+        });
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+        expect(harness.parseSheetCalls).toBe(1);
+        const status = dialog.getByTestId('uhp-import-sheet-status');
+        await expect(status).toHaveAttribute('data-status', 'done');
+        await expect(status).toContainText('2 contacts from contacts.csv');
+        await expect(status).toContainText('Ignored columns: Notes, Region');
+
+        // Rows are pre-filled and checked as soon as they load, with the defaults of a clean row.
+        const ada = rowFor(page, SHEET_ROWS[0]?.name ?? '');
+        await expect(ada).toBeVisible();
+        await expect(ada).toHaveAttribute('data-check-state', 'checked');
+        await expect(ada.getByTestId('uhp-import-row-action')).toContainText(/create/i);
+        await expect(ada.locator(`input[value="${SHEET_ROWS[0]?.email}"]`)).toBeVisible();
+        expect(harness.checkBodies.length).toBeGreaterThan(0);
+        expect(harness.checkBodies.flat().map((row) => row.name)).toEqual(
+          expect.arrayContaining(SHEET_ROWS.map((row) => row.name))
+        );
+
+        // No screenshot: no thumbnail, no column header, and nothing was staged for an image.
+        await expect(dialog.getByTestId('uhp-import-row').locator('img')).toHaveCount(0);
+        await expect(dialog.getByText('Screenshot', { exact: true })).toHaveCount(0);
+        // One file per session: the drop zone no longer accepts another.
+        await expect(dialog.locator('input[type="file"]')).toBeDisabled();
+        await expect(dialog.getByTestId('uhp-import-confirm')).toHaveText('Import 2 contacts');
+
+        if (viewport.name === 'mobile') {
+          const overflow = await page.evaluate(() => ({
+            page: document.documentElement.scrollWidth - innerWidth,
+            dialog: (() => {
+              const element = document.querySelector('[data-testid="uhp-import-dialog"]');
+              return element ? element.scrollWidth - element.clientWidth : 0;
+            })(),
+          }));
+          expect(overflow.page).toBeLessThanOrEqual(1);
+          expect(overflow.dialog).toBeLessThanOrEqual(1);
+          expect(await fieldLayout(ada)).toMatchObject({ stacked: true, sideBySide: false });
+        } else {
+          expect(await fieldLayout(ada)).toMatchObject({ sideBySide: true });
+        }
+        await capture(`import-sheet-parsed-${viewport.name}`);
+      });
+    }
+
+    test('confirm sends importSource spreadsheet with no attachment uploads or probes, then Undo', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk(SHEET_ROWS, ['Notes'])],
+      });
+      await page.goto('/uhp/clients');
+      await expect(trackerRow(page, STRONG.name)).toHaveCount(1);
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+      const clientGetsBefore = harness.clientGets.length;
+
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toBeVisible();
+      await expect(panel).toHaveAttribute('data-outcome', 'saved');
+      await expectCount(panel, 'Created', 2);
+      await expectCount(panel, 'Skipped', 0);
+      await expectCount(panel, 'Conflicts', 0);
+
+      expect(harness.commits).toHaveLength(1);
+      const commit = harness.commits[0] as CommitBody;
+      expect(commit.importSource).toBe('spreadsheet');
+      expect(commit.batchId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(commit.defaults).toMatchObject({ status: 'Prospect', sourceName: '24FC' });
+      expect(commit.rows).toHaveLength(2);
+      const ada = commit.rows.find((row) => row.name === SHEET_ROWS[0]?.name);
+      expect(ada).toMatchObject({
+        action: 'create',
+        phone: SHEET_ROWS[0]?.phone,
+        email: SHEET_ROWS[0]?.email,
+      });
+      // The row key is a client-made uuid, not something the file supplied.
+      expect(ada?.clientKey).toMatch(/^[0-9a-f-]{36}$/);
+
+      // Spreadsheet rows have no screenshots: nothing uploads, and nothing is probed.
+      await expect(trackerRow(page, SHEET_ROWS[0]?.name ?? '')).toHaveCount(1);
+      expect(harness.attachmentUploads).toEqual([]);
+      expect(harness.clientGets.slice(clientGetsBefore)).toEqual([]);
+      await capture('import-sheet-result');
+
+      await panel.getByTestId('uhp-import-undo').click();
+      await expect(page.getByText('Removed 2 clients.', { exact: true })).toBeVisible();
+      expect(harness.undoUrls).toEqual([commit.batchId]);
+      await expect(trackerRow(page, SHEET_ROWS[0]?.name ?? '')).toHaveCount(0);
+      await capture('import-sheet-undone');
+    });
+
+    test.describe('parse errors', () => {
+      test.use({
+        allowedResponses: [/^(400|429|500) POST \/api\/uhp\/clients\/import\/parse-sheet$/],
+      });
+
+      const errorCases = [
+        {
+          label: '400 with the server message',
+          reply: {
+            status: 400,
+            body: { error: 'No name column found. Use a header such as Name, Phone, Email.' },
+          },
+          message: /No name column found\. Use a header such as Name, Phone, Email\./,
+        },
+        {
+          label: '400 file limit',
+          reply: {
+            status: 400,
+            body: { error: 'This file has more than 50 contacts. Split it and import each part.' },
+          },
+          message: /more than 50 contacts/,
+        },
+        {
+          label: '429 with the wait',
+          reply: {
+            status: 429,
+            body: { error: 'Too many requests. Please try again in 7 minutes.' },
+          },
+          message: /try again in 7 minutes/,
+        },
+        {
+          label: '500 with a fallback message',
+          reply: { status: 500, body: {} },
+          message: /could not|try again|went wrong|unable/i,
+        },
+      ];
+
+      for (const scenario of errorCases) {
+        test(`${scenario.label}: shows the message and lets the user choose another file`, async ({
+          page,
+          capture,
+        }) => {
+          const harness = await stubTracker(page, {
+            extract: {},
+            parseSheet: [() => scenario.reply, sheetOk(SHEET_ROWS)],
+          });
+          await page.goto('/uhp/clients');
+          const dialog = await openSpreadsheet(page);
+          await sheetUpload(page, 'broken.csv');
+
+          const status = dialog.getByTestId('uhp-import-sheet-status');
+          await expect(status).toContainText(scenario.message);
+          await expect(status).toContainText('Choose another file to try again.');
+          await expect(status).toHaveAttribute('data-status', 'idle');
+          // A file the server refused is not accepted input: the tabs stay unlocked.
+          await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+          await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+          await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+          // A way out: the drop zone still takes a different file, and Confirm stays off.
+          await expect(dialog.locator('input[type="file"]')).toBeEnabled();
+          await capture(`import-sheet-error-${scenario.reply.status}`);
+
+          await sheetUpload(page, CSV);
+          await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+          expect(harness.parseSheetCalls).toBe(2);
+          await expect(status).toHaveAttribute('data-status', 'done');
+        });
+      }
+    });
+
+    test('the tabs lock while a CSV is being read, and a failed read unlocks them again', async ({
+      page,
+    }) => {
+      const reading = gate();
+      await stubTracker(page, {
+        extract: {},
+        parseSheetGate: reading,
+        parseSheet: [
+          () => ({
+            status: 429,
+            body: { error: 'Too many requests. Please try again in 7 minutes.' },
+          }),
+        ],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      const status = dialog.getByTestId('uhp-import-sheet-status');
+      await expect(status).toHaveAttribute('data-status', 'reading');
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+
+      reading.open();
+      await expect(status).toContainText('try again in 7 minutes');
+      await expect(status).toHaveAttribute('data-status', 'idle');
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
+      // There is no Retry for a CSV: the way forward is to choose another file.
+      await expect(dialog.getByRole('button', { name: /^retry/i })).toHaveCount(0);
+    });
+
+    test('a wrong file type or a file over 5 MB is refused in the browser, before any upload', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, { extract: {}, parseSheet: [sheetOk(SHEET_ROWS)] });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      const input = dialog.locator('input[type="file"]');
+
+      await input.setInputFiles({
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('Name\nAda\n'),
+      });
+      const sheetStatus = dialog.getByTestId('uhp-import-sheet-status');
+      await expect(sheetStatus).toContainText(/\S/);
+      await input.setInputFiles({
+        name: 'huge.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.alloc(5 * 1024 * 1024 + 1, 0x61),
+      });
+      await expect(sheetStatus).toContainText(/5 MB/i);
+      expect(harness.parseSheetCalls).toBe(0);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      // Nothing was accepted, so the source tabs stay unlocked.
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
+      await capture('import-sheet-rejected-files');
+    });
+
+    test('closing with unconfirmed spreadsheet rows asks before discarding them', async ({
+      page,
+    }) => {
+      const harness = await stubTracker(page, { extract: {}, parseSheet: [sheetOk(SHEET_ROWS)] });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+      await page.keyboard.press('Escape');
+      const prompt = page.getByRole('dialog').filter({ hasText: /discard unconfirmed/i });
+      await expect(prompt).toBeVisible();
+      await prompt.getByRole('button', { name: 'Keep reviewing', exact: true }).click();
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+      await page.keyboard.press('Escape');
+      await prompt.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(page.getByTestId('uhp-import-dialog')).toHaveCount(0);
+      expect(harness.commits).toEqual([]);
+      // Nothing about the file was kept in web storage.
+      expect(
+        await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]))
+      ).not.toContain('Sheet Ada');
+    });
+  });
+
+  // ---- PR3: the three PR2 follow-ups folded in (plan.md 13.4) -------------------------------
+
+  test.describe('follow-ups', () => {
+    test.describe('uncertain retry', () => {
+      // The lost commit reply is an aborted request; the page's console logs the failed load.
+      test.use({
+        allowedConsoleErrors: [RADIX_OR_ABORTED],
+      });
+
+      for (const kind of ['unchanged', 'alreadyImported'] as const) {
+        test(`a retry that returns only ${kind} rows reports a save and still refreshes the tracker`, async ({
+          page,
+          capture,
+        }) => {
+          const savedEarlier = randomUUID();
+          const harness = await stubTracker(page, {
+            extract: {},
+            parseSheet: [sheetOk([SHEET_ROWS[0] as (typeof SHEET_ROWS)[number]])],
+            commitReplies: [
+              // The first reply never arrives: the server may or may not have saved the batch.
+              () => ({ status: 0, body: null }),
+              (body) => ({
+                status: 200,
+                body: {
+                  data: {
+                    batchId: body.batchId,
+                    created: [],
+                    updated: [],
+                    unchanged:
+                      kind === 'unchanged'
+                        ? [{ clientKey: body.rows[0]?.clientKey, id: savedEarlier }]
+                        : [],
+                    skipped: 0,
+                    alreadyImported:
+                      kind === 'alreadyImported'
+                        ? [{ clientKey: body.rows[0]?.clientKey, id: savedEarlier }]
+                        : [],
+                    conflicts: [],
+                    outreachLogged: true,
+                  },
+                },
+              }),
+            ],
+          });
+          await page.goto('/uhp/clients');
+          const dialog = await openSpreadsheet(page);
+          await sheetUpload(page);
+          await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+          await dialog.getByTestId('uhp-import-confirm').click();
+          await expect.poll(() => harness.commits.length).toBe(1);
+          await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+          await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+          const loadsBefore = harness.trackerLoads;
+
+          await dialog.getByTestId('uhp-import-confirm').click();
+          await expect.poll(() => harness.commits.length).toBe(2);
+          expect(harness.commits[1]?.batchId).toBe(harness.commits[0]?.batchId);
+          const panel = page.getByTestId('uhp-import-result');
+          await expect(panel).toBeVisible();
+          // Only confirmed facts: a client the server says an earlier attempt saved is "saved";
+          // an unchanged row after an unknown outcome proves nothing, so it may have been saved.
+          const heading = panel.getByRole('heading');
+          if (kind === 'alreadyImported') {
+            await expect(heading).toHaveText('Import saved');
+            await expect(panel).toHaveAttribute('data-outcome', 'saved');
+          } else {
+            await expect(heading).toHaveText('Contacts may have been saved');
+            await expect(heading).not.toHaveText(/no clients changed|nothing saved/i);
+            await expect(panel).not.toHaveAttribute('data-outcome', 'saved');
+          }
+          await expect.poll(() => harness.trackerLoads).toBeGreaterThan(loadsBefore);
+          expect(harness.attachmentUploads).toEqual([]);
+          await capture(`import-sheet-uncertain-retry-${kind}`);
+        });
+      }
+    });
+
+    test.describe('uncertain commit, then a conflicts-only retry', () => {
+      test.use({
+        allowedConsoleErrors: [RADIX_OR_ABORTED],
+      });
+
+      test('does not claim a save, and says the contacts may have been saved', async ({
+        page,
+        capture,
+      }) => {
+        const harness = await stubTracker(page, {
+          extract: {},
+          parseSheet: [sheetOk([SHEET_ROWS[0] as (typeof SHEET_ROWS)[number]])],
+          // The first reply never arrives; the retry finds only a conflict.
+          commitReplies: [() => ({ status: 0, body: null }), conflictOnlyReply],
+        });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+        await dialog.getByTestId('uhp-import-confirm').click();
+        await expect.poll(() => harness.commits.length).toBe(1);
+        await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+        const loadsBefore = harness.trackerLoads;
+
+        await dialog.getByTestId('uhp-import-confirm').click();
+        await expect.poll(() => harness.commits.length).toBe(2);
+        const panel = page.getByTestId('uhp-import-result');
+        await expect(panel).toBeVisible();
+        // Never a confirmed-save heading: the earlier attempt's outcome is unknown.
+        await expect(panel.getByRole('heading')).not.toHaveText(/^Import (partly )?saved$/);
+        await expect(panel).not.toHaveAttribute('data-outcome', 'saved');
+        await expect(panel).toContainText(/may have been saved/i);
+        await expectCount(panel, 'Conflicts', 1);
+        await expect.poll(() => harness.trackerLoads).toBeGreaterThan(loadsBefore);
+        await capture('import-sheet-uncertain-conflicts-only');
+      });
+    });
+
+    for (const viewport of [
+      { name: 'desktop', width: 1440, height: 900 },
+      { name: 'mobile', width: 390, height: 844 },
+    ]) {
+      test(`closing client details after a re-check removed Open existing focuses the row action (${viewport.name})`, async ({
+        page,
+      }) => {
+        const gateRecheck = gate();
+        const harness = await stubTracker(page, {
+          extract: {},
+          parseSheet: [sheetOk([{ name: STRONG.name, phone: '', email: STRONG.email }])],
+          // First check: a strong match. The re-check (held) finds nothing.
+          check: (rows, call) =>
+            call === 0
+              ? undefined
+              : rows.map((row) => ({
+                  clientKey: row.clientKey,
+                  strength: null,
+                  matches: [],
+                  batchDuplicateOf: null,
+                })),
+          checkGates: [undefined, gateRecheck],
+        });
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        const row = firstRow(page);
+        await expect(row).toHaveAttribute('data-check-state', 'checked');
+        const opener = row.getByRole('button', { name: `Open existing client ${STRONG.name}` });
+        await expect(opener).toBeVisible();
+
+        // Start a re-check, hold its reply, and open the client details meanwhile.
+        await dialog.getByTestId('uhp-import-recheck').click();
+        await expect.poll(() => harness.checkBodies.length).toBe(2);
+        await opener.click();
+        await expect.poll(() => harness.clientGets).toContain(STRONG.id);
+        const detail = page.getByRole('dialog').filter({ hasText: STRONG.name }).last();
+        await expect(detail.getByRole('heading', { name: STRONG.name })).toBeVisible();
+
+        // The re-check lands behind the details and removes the match, so the opener is gone.
+        gateRecheck.open();
+        // Wait until the opener has really left the DOM (the details dialog hides it from the
+        // accessibility tree, so match the markup), and only then close the details.
+        await expect(
+          row.locator(`button[aria-label="Open existing client ${STRONG.name}"]`)
+        ).toHaveCount(0);
+        await expect(detail).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(1);
+        await expect(row).toHaveAttribute('data-check-state', 'checked');
+        await expect(row.getByRole('button', { name: /^Open existing client/ })).toHaveCount(0);
+        // Focus lands on a stable control in the row, not on the page body.
+        await expect(row.getByTestId('uhp-import-row-action')).toBeFocused();
+      });
+    }
+
+    test.describe('table semantics', () => {
+      test('the desktop review grid is a table with column headers and rows', async ({
+        page,
+        capture,
+      }) => {
+        await stubTracker(page, {
+          extract: threeShots,
+          parseSheet: [sheetOk(SHEET_ROWS)],
+        });
+        await page.goto('/uhp/clients');
+
+        // Screenshot import: six columns including the thumbnail.
+        const dialog = await openDialog(page);
+        await upload(page, [SHOTS.isNew, SHOTS.strong]);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+        const table = dialog.getByRole('table');
+        await expect(table).toHaveCount(1);
+        const headers = table.getByRole('columnheader');
+        await expect(headers).toContainText([
+          'Action',
+          'Name',
+          'Phone',
+          'Email',
+          'Match',
+          'Screenshot',
+        ]);
+        await expect(table.getByRole('row')).toHaveCount(3);
+        await expect(
+          table.getByRole('row').filter({ has: page.locator(`input[value="${NEW_CONTACT.name}"]`) })
+        ).toHaveCount(1);
+        await expect(
+          table.getByRole('cell').filter({ has: page.getByTestId('uhp-import-row-action') })
+        ).toHaveCount(2);
+        await capture('import-table-semantics-screenshots');
+      });
+
+      test('a spreadsheet grid is a table without the Screenshot column', async ({
+        page,
+        capture,
+      }) => {
+        await stubTracker(page, { extract: {}, parseSheet: [sheetOk(SHEET_ROWS)] });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+        const table = dialog.getByRole('table');
+        await expect(table).toHaveCount(1);
+        await expect(table.getByRole('columnheader')).toContainText([
+          'Action',
+          'Name',
+          'Phone',
+          'Email',
+          'Match',
+        ]);
+        await expect(table.getByRole('columnheader', { name: 'Screenshot' })).toHaveCount(0);
+        await expect(table.getByRole('row')).toHaveCount(3);
+        await capture('import-table-semantics-sheet');
+      });
+
+      test('at 390px the rows stay stacked cards', async ({ page }) => {
+        await stubTracker(page, { extract: {}, parseSheet: [sheetOk(SHEET_ROWS)] });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+        expect(await fieldLayout(firstRow(page))).toMatchObject({
+          stacked: true,
+          sideBySide: false,
+        });
+      });
+    });
+  });
+
+  // ---- PR3 round-2 rules (plan 13.8): CSV only, refresh ordering, rejection vs retryable --------
+
+  test.describe('CSV only', () => {
+    test('an .xlsx file is refused in the browser with the wrong-type message, before any upload', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, { extract: {}, parseSheet: [sheetOk(SHEET_ROWS)] });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      const input = dialog.locator('input[type="file"]');
+      for (const file of [
+        {
+          name: 'contacts.xlsx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+        { name: 'legacy.xls', mimeType: 'application/vnd.ms-excel' },
+      ]) {
+        await input.setInputFiles({ ...file, buffer: Buffer.from('PK\x03\x04') });
+        const status = dialog.getByTestId('uhp-import-sheet-status');
+        await expect(status).toContainText(/not supported/i);
+        await expect(status).toHaveAttribute('data-status', 'idle');
+        expect(harness.parseSheetCalls).toBe(0);
+        // Rejected input never locks the tabs, and no row was created.
+        await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      }
+      await capture('import-sheet-xlsx-refused');
+    });
+  });
+
+  test.describe('refresh ordering after an uncertain commit', () => {
+    test.use({ allowedConsoleErrors: [RADIX_OR_ABORTED] });
+    const SAVED = SHEET_ROWS[0] as (typeof SHEET_ROWS)[number];
+
+    /** An uncertain first commit, then a retry that confirms the client was saved earlier. */
+    async function uncertainThenRetry(
+      page: Page,
+      listGates: Record<number, Gate>,
+      extra: Partial<HarnessOptions> = {}
+    ) {
+      const savedId = randomUUID();
+      const harness: Harness = await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk([SAVED])],
+        listGates,
+        ...extra,
+        commitReplies: [
+          () => ({ status: 0, body: null }),
+          (body) => {
+            // The server had saved it: the list now holds the client.
+            harness.trackerClients.unshift({
+              id: savedId,
+              name: SAVED.name,
+              email: SAVED.email,
+              phone: SAVED.phone,
+            });
+            return {
+              status: 200,
+              body: {
+                data: {
+                  batchId: body.batchId,
+                  created: [],
+                  updated: [],
+                  unchanged: [],
+                  skipped: 0,
+                  alreadyImported: [{ clientKey: body.rows[0]?.clientKey, id: savedId }],
+                  conflicts: [],
+                  outreachLogged: true,
+                },
+              },
+            };
+          },
+        ],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(1);
+      return { harness, dialog };
+    }
+
+    test('an older list response that arrives last does not overwrite the newer one', async ({
+      page,
+      capture,
+    }) => {
+      const older = gate();
+      // Load 0 is the page; load 1 is the refresh after the uncertain commit (held).
+      const { harness, dialog } = await uncertainThenRetry(page, { 1: older });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+
+      // The retry confirms the save, and its refresh (load 2) answers at once, with the client.
+      await confirm.click();
+      await expect.poll(() => harness.commits.length).toBe(2);
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+      await expect.poll(() => harness.listServed).toContain(2);
+
+      // Now the older, stale response arrives last. It must not remove the client.
+      older.open();
+      await expect.poll(() => harness.listServed).toContain(1);
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      );
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+      await expect(trackerRow(page, STRONG.name)).toHaveCount(1);
+      await capture('import-refresh-order');
+    });
+
+    test('completion is shown only after the latest refresh has succeeded', async ({ page }) => {
+      const latest = gate();
+      // Load 1: after the uncertain commit (answers at once). Load 2: after the retry (held).
+      const { harness, dialog } = await uncertainThenRetry(page, { 2: latest });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(3);
+
+      // The retry's refresh is still in flight: the panel says so, and does not claim it is done.
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText('The tracker list is refreshing');
+      await expect(panel).not.toContainText('has been refreshed');
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(0);
+
+      latest.open();
+      await expect.poll(() => harness.listServed).toContain(2);
+      await expect(panel).not.toContainText('The tracker list is refreshing');
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+    });
+
+    test.use({
+      allowedConsoleErrors: [RADIX_OR_ABORTED],
+      allowedResponses: [/^500 GET \/api\/uhp\/clients$/],
+    });
+
+    test('a failed latest refresh says the list could not be refreshed', async ({
+      page,
+      capture,
+    }) => {
+      // Load 0 is the page, 1 the refresh after the uncertain commit, 2 the retry's (fails).
+      const { harness, dialog } = await uncertainThenRetry(page, {}, { listFail: [2] });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect.poll(() => harness.listServed).toContain(2);
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toContainText(
+        'The tracker list could not be refreshed; reload the page and check it'
+      );
+      await expect(panel).not.toContainText('has been refreshed');
+      await capture('import-refresh-failed');
+    });
+
+    test('a refresh superseded by a newer one is not reported as a failure', async ({ page }) => {
+      const older = gate();
+      // The older refresh (load 1) is held and then fails; the newer one (load 2) succeeds first.
+      const { harness, dialog } = await uncertainThenRetry(page, { 1: older }, { listFail: [1] });
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+      await expect.poll(() => harness.trackerLoads).toBe(2);
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect.poll(() => harness.listServed).toContain(2);
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toContainText('has been refreshed');
+
+      older.open();
+      await expect.poll(() => harness.listServed).toContain(1);
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      );
+      await expect(panel).not.toContainText('could not be refreshed');
+      await expect(panel).toContainText('has been refreshed');
+      await expect(trackerRow(page, SAVED.name)).toHaveCount(1);
+    });
+  });
+
+  test.describe('an undo with no answer', () => {
+    test.use({
+      allowedConsoleErrors: [RADIX_OR_ABORTED],
+      allowedResponses: [/^500 GET \/api\/uhp\/clients$/],
+    });
+
+    for (const scenario of [
+      { name: 'refreshes the list', listFail: [] as Array<number>, text: /has been refreshed/ },
+      {
+        name: 'cannot refresh the list',
+        listFail: [2],
+        text: /could not be refreshed; reload the page and check it/,
+      },
+    ]) {
+      test(`says the import may have been undone, and the list ${scenario.name}`, async ({
+        page,
+        capture,
+      }) => {
+        // Load 0 is the page, 1 follows the commit, 2 follows the unanswered undo.
+        const harness = await stubTracker(page, {
+          extract: {},
+          parseSheet: [sheetOk(SHEET_ROWS)],
+          undoAbort: true,
+          listFail: scenario.listFail,
+        });
+        await page.goto('/uhp/clients');
+        const dialog = await openSpreadsheet(page);
+        await sheetUpload(page);
+        await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+        await dialog.getByTestId('uhp-import-confirm').click();
+        const panel = page.getByTestId('uhp-import-result');
+        await expect(panel).toHaveAttribute('data-outcome', 'saved');
+        await panel.getByTestId('uhp-import-undo').click();
+        await expect.poll(() => harness.undoUrls.length).toBe(1);
+
+        await expect(panel).toContainText(
+          'No answer came back, so the import may have been undone.'
+        );
+        await expect(panel).toContainText(scenario.text);
+        await expect(panel).toContainText('before trying again');
+        await capture(
+          `import-undo-no-answer-${scenario.listFail.length ? 'refresh-failed' : 'ok'}`
+        );
+      });
+    }
+  });
+
+  test.describe('a refused file is a rejection; a failed read is retryable', () => {
+    test.use({
+      allowedResponses: [/^(400|429|502) POST \/api\/uhp\/clients\/extract-contact$/],
+      allowedConsoleErrors: [RADIX_OR_ABORTED],
+    });
+
+    const fileStatus = (page: Page, name: string) =>
+      page
+        .getByTestId('uhp-import-dialog')
+        .getByTestId('uhp-import-file-status')
+        .filter({ hasText: name });
+    const expectLocked = async (page: Page) => {
+      await expect(sourceTab(page, 'Spreadsheet')).toBeDisabled();
+      await expect(sourceTab(page, 'Screenshots')).toBeDisabled();
+    };
+
+    test('a zero-byte PNG is refused in the browser: no extraction call, no Retry, tabs unlocked', async ({
+      page,
+      capture,
+    }) => {
+      const harness = await stubTracker(page, { extract: {} });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await dialog
+        .locator('input[type="file"]')
+        .setInputFiles({ name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) });
+      const status = fileStatus(page, 'empty.png');
+      await expect(status).toHaveAttribute('data-status', 'rejected');
+      await expect(status.getByRole('button', { name: /retry/i })).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+      await expect(sourceTab(page, 'Spreadsheet')).toBeEnabled();
+      expect(harness.extractCalls).toEqual([]);
+      await capture('import-empty-png-refused');
+    });
+
+    for (const failure of [
+      {
+        name: '400',
+        reply: () => ({ status: 400, body: { error: 'No image provided' } }),
+        text: /no image provided/i,
+      },
+      {
+        name: '429',
+        reply: () => ({
+          status: 429,
+          body: { error: 'Too many requests. Please try again in 7 minutes.' },
+        }),
+        text: /try again in 7 minutes/,
+      },
+      {
+        name: '502',
+        reply: () => ({
+          status: 502,
+          body: { error: 'Could not read the screenshot. Enter the details manually.' },
+        }),
+        text: /could not read the screenshot/i,
+      },
+      { name: 'network failure', reply: () => ({ status: 0, body: null }), text: /\S/ },
+    ]) {
+      test(`a ${failure.name} on a screenshot keeps the file, its Retry and the lock`, async ({
+        page,
+        capture,
+      }) => {
+        await stubTracker(page, { extract: { [SHOTS.flaky]: failure.reply } });
+        await page.goto('/uhp/clients');
+        const dialog = await openDialog(page);
+        await upload(page, [SHOTS.flaky]);
+        const status = fileStatus(page, SHOTS.flaky);
+        await expect(status).toContainText(failure.text);
+        await expect(status.getByRole('button', { name: /retry/i })).toBeVisible();
+        await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+        await expectLocked(page);
+        await capture(`import-${failure.name.replace(' ', '-')}-keeps-lock`);
+      });
+    }
+
+    test("a staging failure shows staging's own message, for a screenshot", async ({ page }) => {
+      await stubTracker(page, {
+        extract: {},
+        staging: () => ({
+          status: 429,
+          body: { error: 'Too many requests. Please try again in 5 minutes.' },
+        }),
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.flaky]);
+      await expect(fileStatus(page, SHOTS.flaky)).toContainText('try again in 5 minutes');
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+    });
+
+    test("a staging failure shows staging's own message, for a CSV", async ({ page }) => {
+      await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk(SHEET_ROWS)],
+        staging: () => ({
+          status: 429,
+          body: { error: 'Too many requests. Please try again in 5 minutes.' },
+        }),
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      const status = dialog.getByTestId('uhp-import-sheet-status');
+      await expect(status).toContainText('try again in 5 minutes');
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
+      // A failed CSV read is not accepted input: the tabs are free again.
+      await expect(sourceTab(page, 'Screenshots')).toBeEnabled();
+    });
+  });
 });

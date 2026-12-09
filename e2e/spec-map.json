@@ -77,6 +77,8 @@
         "apps/web/src/components/uhp/UhpClientTrackerPage.tsx",
         "apps/web/src/components/uhp/UhpSourceSelect.tsx",
         "apps/web/src/lib/uhp-import-client.ts",
+        "apps/web/src/lib/uhp-import-sheet.server.ts",
+        "apps/web/src/app/api/uhp/clients/import/parse-sheet/**",
         "apps/web/src/lib/uhp-screenshots.ts"
       ],
       "specs": ["e2e/uhp-import-ui.spec.ts", "e2e/integration/uhp-import-ui.spec.ts"],

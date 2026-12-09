@@ -25,10 +25,16 @@ import {
 import { AlertTriangle, ExternalLink, Info, Loader2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { UhpImportRow } from './types';
+import type { UhpImportDetailOrigin } from './useClientDetailFocus';
 
-// Desktop columns: Action, Name, Phone, Email, Match, Screenshot (plan §12.3).
-const GRID =
+// Desktop columns: Action, Name, Phone, Email, Match, and Screenshot when rows have one
+// (plan §12.3, §13.3). Spreadsheet rows have none, so that column is dropped.
+const GRID_WITH_SCREENSHOT =
   'md:grid md:grid-cols-[10rem_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.4fr)_6.5rem] md:items-start md:gap-3';
+const GRID_WITHOUT_SCREENSHOT =
+  'md:grid md:grid-cols-[10rem_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.4fr)] md:items-start md:gap-3';
+
+const HEADERS = ['Action', 'Name', 'Phone', 'Email', 'Match'] as const;
 
 const FIELD_LABELS: Record<UhpImportField, string> = {
   name: 'Name',
@@ -40,7 +46,7 @@ type RowHandlers = {
   onEdit: (clientKey: string, edit: UhpImportFieldEdit) => void;
   onChoice: (clientKey: string, choice: UhpImportRowChoice) => void;
   onTarget: (clientKey: string, targetClientId: string) => void;
-  onOpenClient: (clientId: string) => void;
+  onOpenClient: (clientId: string, origin: UhpImportDetailOrigin) => void;
 };
 
 export function UhpImportReviewGrid({
@@ -54,23 +60,36 @@ export function UhpImportReviewGrid({
   disabled: boolean;
 }) {
   const rowNumber = new Map(rows.map((row, index) => [row.clientKey, index + 1]));
+  const withScreenshots = rows.some((row) => row.previewUrl !== null);
+  const grid = withScreenshots ? GRID_WITH_SCREENSHOT : GRID_WITHOUT_SCREENSHOT;
+  const headers = withScreenshots ? [...HEADERS, 'Screenshot'] : HEADERS;
+  // Table semantics, so screen readers announce rows and columns (plan §13.4, follow-up 3).
+  // The header row is hidden below md, where each card labels its own fields.
   return (
-    <div className="rounded-lg md:border">
-      <div
-        className={`hidden rounded-t-lg px-3 py-2 ${GRID} ${tableHeaderClassName} ${tableHeadTextClassName}`}
-        aria-hidden="true"
-      >
-        <span>Action</span>
-        <span>Name</span>
-        <span>Phone</span>
-        <span>Email</span>
-        <span>Match</span>
-        <span>Screenshot</span>
+    // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
+    <div className="rounded-lg md:border" role="table" aria-label="Contacts to review">
+      {/* biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards */}
+      <div role="rowgroup" className="hidden md:block">
+        {/* biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: ARIA table roles: a native table cannot reflow into the 390px cards; rows are not interactive */}
+        <div
+          role="row"
+          className={`rounded-t-lg px-3 py-2 ${grid} ${tableHeaderClassName} ${tableHeadTextClassName}`}
+        >
+          {headers.map((header) => (
+            // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
+            <span key={header} role="columnheader">
+              {header}
+            </span>
+          ))}
+        </div>
       </div>
-      <ul className="space-y-3 md:space-y-0" aria-label="Contacts to review">
+      {/* biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards */}
+      <div className="space-y-3 md:space-y-0" role="rowgroup">
         {rows.map((row) => (
           <ReviewRow
             key={row.clientKey}
+            grid={grid}
+            withScreenshot={withScreenshots}
             row={row}
             number={rowNumber.get(row.clientKey) ?? 0}
             duplicateOfNumber={
@@ -81,12 +100,14 @@ export function UhpImportReviewGrid({
             {...handlers}
           />
         ))}
-      </ul>
+      </div>
     </div>
   );
 }
 
 function ReviewRow({
+  grid,
+  withScreenshot,
   row,
   number,
   duplicateOfNumber,
@@ -97,6 +118,8 @@ function ReviewRow({
   onTarget,
   onOpenClient,
 }: RowHandlers & {
+  grid: string;
+  withScreenshot: boolean;
   row: UhpImportRow;
   number: number;
   duplicateOfNumber: number | undefined;
@@ -111,7 +134,9 @@ function ReviewRow({
   const matches = row.match?.matches ?? [];
 
   return (
-    <li
+    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: ARIA table roles: a native table cannot reflow into the 390px cards; rows are not interactive
+    <div
+      role="row"
       data-testid="uhp-import-row"
       data-choice={row.choice}
       data-decision-needed={row.decisionNeeded ? 'true' : undefined}
@@ -119,8 +144,9 @@ function ReviewRow({
       className="space-y-3 rounded-lg border p-3 md:space-y-0 md:rounded-none md:border-0 md:border-b md:last:border-b-0"
       aria-label={`Contact ${number}`}
     >
-      <div className={`space-y-3 md:space-y-0 ${GRID}`}>
-        <div className="space-y-1">
+      <div className={`space-y-3 md:space-y-0 ${grid}`}>
+        {/* biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards */}
+        <div className="space-y-1" role="cell">
           <Label htmlFor={`${idPrefix}-action`} className="md:sr-only">
             Action<span className="sr-only"> for contact {number}</span>
           </Label>
@@ -193,53 +219,90 @@ function ReviewRow({
             onChange={(value) => onEdit(row.clientKey, { [field]: value })}
           />
         ))}
-        <div className="space-y-1 text-sm">
-          <span className="text-xs font-medium text-muted-foreground md:hidden">Match</span>
-          <MatchSummary row={row} checking={checking} duplicateOfNumber={duplicateOfNumber} />
-          {matches.length > 0 && !row.match?.batchDuplicateOf && (
-            <ul className="space-y-1">
-              {matches.map((match) => (
-                <li key={match.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="min-w-0 break-words">
-                    {match.name}
-                    {match.phone || match.email ? (
-                      <span className="text-muted-foreground"> · {match.phone ?? match.email}</span>
-                    ) : null}
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => onOpenClient(match.id)}
-                    aria-label={`Open existing client ${match.name}`}
-                  >
-                    <ExternalLink className="mr-1 h-3 w-3" aria-hidden="true" />
-                    Open existing
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="order-first md:order-none">
-          {/* Object URL of the screenshot in browser memory; revoked when the dialog closes. */}
-          <img
-            src={row.previewUrl}
-            alt={`Screenshot for contact ${number}`}
-            className="h-16 w-16 rounded-md border object-cover"
-          />
-        </div>
+        <MatchCell
+          row={row}
+          checking={checking}
+          duplicateOfNumber={duplicateOfNumber}
+          rowNote={rowNote}
+          onOpenClient={onOpenClient}
+        />
+        {withScreenshot && (
+          // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
+          <div className="order-first md:order-none" role="cell">
+            {/* Object URL of the screenshot in browser memory; revoked when the dialog closes. */}
+            {row.previewUrl && (
+              <img
+                src={row.previewUrl}
+                alt={`Screenshot for contact ${number}`}
+                className="h-16 w-16 rounded-md border object-cover"
+              />
+            )}
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** The Match column: the duplicate-check summary, matches, and the row's notes. */
+function MatchCell({
+  row,
+  checking,
+  duplicateOfNumber,
+  rowNote,
+  onOpenClient,
+}: Pick<RowHandlers, 'onOpenClient'> & {
+  row: UhpImportRow;
+  checking: boolean;
+  duplicateOfNumber: number | undefined;
+  rowNote: string | null;
+}) {
+  const matches = row.match?.matches ?? [];
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
+    <div className="space-y-1 text-sm" role="cell">
+      <span className="text-xs font-medium text-muted-foreground md:hidden">Match</span>
+      <MatchSummary row={row} checking={checking} duplicateOfNumber={duplicateOfNumber} />
+      {matches.length > 0 && !row.match?.batchDuplicateOf && (
+        <ul className="space-y-1">
+          {matches.map((match) => (
+            <li key={match.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="min-w-0 break-words">
+                {match.name}
+                {match.phone || match.email ? (
+                  <span className="text-muted-foreground"> · {match.phone ?? match.email}</span>
+                ) : null}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-xs"
+                onClick={(event) =>
+                  onOpenClient(match.id, {
+                    opener: event.currentTarget,
+                    clientKey: row.clientKey,
+                  })
+                }
+                aria-label={`Open existing client ${match.name}`}
+              >
+                <ExternalLink className="mr-1 h-3 w-3" aria-hidden="true" />
+                Open existing
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {/* Inside a cell, so the table semantics hold; this is the row's status column. */}
       {(row.conflict || rowNote) && (
-        <div className="mt-2 space-y-1 text-sm">
+        <div className="space-y-1 pt-1">
           {row.conflict && (
             <RowNote>Not saved: {uhpImportConflictMessage(row.conflict.reason)}</RowNote>
           )}
           {rowNote && <RowNote>{rowNote}</RowNote>}
         </div>
       )}
-    </li>
+    </div>
   );
 }
 
@@ -266,7 +329,8 @@ function FieldCell({
 }) {
   const hintId = `${id}-hint`;
   return (
-    <div className="space-y-1">
+    // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
+    <div className="space-y-1" role="cell">
       <Label htmlFor={id} className="md:sr-only">
         {label}
         <span className="sr-only"> for contact {number}</span>

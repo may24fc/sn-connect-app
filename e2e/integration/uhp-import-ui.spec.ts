@@ -30,6 +30,7 @@ const PASSWORD = `e2e-${randomUUID()}`;
 const RUN = randomUUID().slice(0, 8);
 const SEED_NAME = `E2E ImportUI Seed ${RUN}`;
 const PROBE_NAME = `E2E ImportUI Probe ${RUN}`;
+const SHEET_NAMES = [`E2E Sheet Csv Ada ${RUN}`, `E2E Sheet Csv Bo ${RUN}`] as const;
 // Dev-only Radix generated-id hydration warning; see e2e/uhp-call-toggle.spec.ts.
 const RADIX_ID_HYDRATION =
   /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
@@ -113,7 +114,10 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
   });
 
   test.afterAll(async () => {
-    await service.from('uhp_clients').delete().in('name', [SEED_NAME, PROBE_NAME]);
+    await service
+      .from('uhp_clients')
+      .delete()
+      .in('name', [SEED_NAME, PROBE_NAME, ...SHEET_NAMES]);
     for (const id of Object.values(userIds)) {
       if (!id) continue;
       // audit_logs.performed_by has no ON DELETE action, so a user's audit rows block deleteUser.
@@ -186,6 +190,138 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
       await expect(dialog).toHaveCount(0);
       // Focus goes back to the button that opened the dialog, not to the page body.
       await expect(open).toBeFocused();
+    });
+  }
+
+  // ---- PR3: spreadsheet import, real parse-sheet / check / commit / undo -------------------------
+
+  test('read-only workspace user gets 403 from parse-sheet and nothing is parsed or created', async ({
+    page,
+  }) => {
+    await signIn(page, EMAILS.readOnly);
+    await page.goto('/uhp/clients');
+    const denied = await page.request.post('/api/uhp/clients/import/parse-sheet', {
+      multipart: {
+        file: {
+          name: 'contacts.csv',
+          mimeType: 'text/csv',
+          buffer: Buffer.from(`Name\n${SHEET_NAMES[0]}\n`),
+        },
+      },
+    });
+    expect(denied.status()).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'Forbidden' });
+    expect(await countClientsNamed(SHEET_NAMES[0])).toBe(0);
+  });
+
+  const sheetCases = [
+    {
+      kind: 'CSV' as const,
+      file: 'contacts.csv',
+      mimeType: 'text/csv',
+      names: SHEET_NAMES,
+      bytes: () =>
+        Promise.resolve(
+          Buffer.from(
+            `Full Name,Mobile,Email,Notes\n${SHEET_NAMES[0]},0400 111 222,sheet-ada-${RUN}@example.com,vip\n${SHEET_NAMES[1]},,,\n`
+          )
+        ),
+    },
+  ];
+
+  for (const scenario of sheetCases) {
+    test(`a ${scenario.kind} file goes through parse-sheet, check, commit and undo for real`, async ({
+      page,
+      capture,
+    }) => {
+      test.slow();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await signIn(page, EMAILS.write);
+      await page.goto('/uhp/clients');
+      await expect(page.getByRole('row').filter({ hasText: SEED_NAME })).toBeVisible();
+      await page.getByTestId('uhp-import-open').click();
+      const dialog = page.getByTestId('uhp-import-dialog');
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('tab', { name: 'Spreadsheet', exact: true }).click();
+
+      // Real staging upload, real parse-sheet. Observe both calls; nothing is stubbed.
+      const stagingCall = page.waitForResponse(
+        (res) => res.url().endsWith('/api/uploads/staging') && res.request().method() === 'POST'
+      );
+      const parseCall = page.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/uhp/clients/import/parse-sheet') &&
+          res.request().method() === 'POST'
+      );
+      await dialog.locator('input[type="file"]').setInputFiles({
+        name: scenario.file,
+        mimeType: scenario.mimeType,
+        buffer: await scenario.bytes(),
+      });
+      // The CSV stages under the uhp scope, and the issued key is the one parse-sheet accepts.
+      const staging = await stagingCall;
+      expect(staging.request().postDataJSON()).toMatchObject({ scope: 'uhp' });
+      expect(staging.status()).toBe(200);
+      const issued = ((await staging.json()) as { data: Array<{ path: string }> }).data;
+      expect(issued).toHaveLength(1);
+      expect(issued[0]?.path).toMatch(
+        new RegExp(
+          `^${userIds.write}/uhp/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[A-Za-z0-9._-]+$`
+        )
+      );
+      const parse = await parseCall;
+      expect(parse.status()).toBe(200);
+      const parsed = (await parse.json()) as { data: { rows: Array<unknown> } };
+      expect(parsed.data.rows).toHaveLength(2);
+      const rows = dialog.getByTestId('uhp-import-row');
+      await expect(rows).toHaveCount(2, { timeout: 30_000 });
+      await expect(dialog.getByTestId('uhp-import-sheet-status')).toContainText(
+        'Ignored columns: Notes'
+      );
+      // Real duplicate check: no existing client has these names, so both default to Create.
+      for (const name of scenario.names) {
+        const row = rows.filter({ has: page.locator(`input[value="${name}"]`) });
+        await expect(row).toHaveAttribute('data-check-state', 'checked', { timeout: 30_000 });
+        await expect(row.getByTestId('uhp-import-row-action')).toContainText(/create/i);
+      }
+      await expect(dialog.getByTestId('uhp-import-row').locator('img')).toHaveCount(0);
+      expect(await countClientsNamed(scenario.names[0])).toBe(0);
+      await capture(`sheet-${scenario.kind.toLowerCase()}-review`);
+
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const panel = page.getByTestId('uhp-import-result');
+      await expect(panel).toHaveAttribute('data-outcome', 'saved', { timeout: 30_000 });
+      await expect(
+        panel.locator('dt', { hasText: /^Created$/ }).locator('xpath=following-sibling::dd')
+      ).toHaveText('2');
+      await capture(`sheet-${scenario.kind.toLowerCase()}-saved`);
+
+      // The created rows carry the spreadsheet provenance and one shared batch.
+      const { data: saved, error } = await service
+        .from('uhp_clients')
+        .select('name, phone, email, import_source, import_batch_id, deleted_at')
+        .in('name', [...scenario.names]);
+      if (error) throw error;
+      expect(saved).toHaveLength(2);
+      expect(saved?.every((row) => row.import_source === 'spreadsheet')).toBe(true);
+      expect(saved?.every((row) => row.deleted_at === null)).toBe(true);
+      expect(new Set(saved?.map((row) => row.import_batch_id)).size).toBe(1);
+      expect(saved?.find((row) => row.name === scenario.names[0])?.phone).toMatch(/^0400 111 222$/);
+      // The tracker behind the dialog shows the new clients.
+      // The dialog marks the page behind it aria-hidden, so match the markup, not the role.
+      await expect(page.locator('tbody tr').filter({ hasText: scenario.names[0] })).toBeVisible();
+
+      await panel.getByTestId('uhp-import-undo').click();
+      await expect(page.getByText('Removed 2 clients.', { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      const { data: after, error: afterError } = await service
+        .from('uhp_clients')
+        .select('name, deleted_at')
+        .in('name', [...scenario.names]);
+      if (afterError) throw afterError;
+      expect(after?.every((row) => row.deleted_at !== null)).toBe(true);
+      await capture(`sheet-${scenario.kind.toLowerCase()}-undone`);
     });
   }
 });

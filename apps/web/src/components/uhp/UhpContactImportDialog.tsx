@@ -11,6 +11,8 @@ import {
   type UhpImportDefaults,
   type UhpImportMutation,
   type UhpImportResultNotes,
+  type UhpImportSource,
+  type UhpImportTrackerRefresh,
   addUhpImportCounts,
   applyUhpImportCheckToRow,
   applyUhpImportCommitResult,
@@ -27,6 +29,7 @@ import {
   markUhpImportRowUnchecked,
   mergeUhpImportNotes,
   runWithConcurrency,
+  uhpImportCommitFailureMessage,
   uhpImportRowProblem,
   uhpImportUndoMessage,
 } from '@/lib/uhp-import-client';
@@ -43,6 +46,10 @@ import {
   DialogTitle,
   FileDropZone,
   type FileDropZoneProps,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   useToast,
 } from '@hr-portal/ui';
 import {
@@ -59,6 +66,7 @@ import { UhpImportFileList } from './import/UhpImportFileList';
 import { UhpImportAlert, UhpImportFooter } from './import/UhpImportFooter';
 import { UhpImportResultPanel, type UhpImportUndoState } from './import/UhpImportResultPanel';
 import { UhpImportReviewGrid } from './import/UhpImportReviewGrid';
+import { UhpImportSheetPanel } from './import/UhpImportSheetPanel';
 import {
   checkUhpImportRows,
   commitUhpImport,
@@ -68,6 +76,8 @@ import {
 } from './import/requests';
 import { newUhpImportRow } from './import/rows';
 import type { UhpImportFile, UhpImportRow } from './import/types';
+import { useClientDetailFocus } from './import/useClientDetailFocus';
+import { useUhpImportSheet } from './import/useUhpImportSheet';
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 
@@ -93,7 +103,8 @@ export type UhpContactImportDialogProps = {
   closeRequestRef: MutableRefObject<(() => void) | null>;
   sourceOptions: ReadonlyArray<string>;
   /** Called after a commit or undo changes clients; the page reloads its list and metrics. */
-  onImported: () => void;
+  /** Reloads the tracker list and metrics; true once the latest reload has succeeded. */
+  onImported: () => Promise<boolean>;
   /** Opens the page's existing client detail dialog. */
   onOpenClient: (clientId: string) => void;
 };
@@ -133,7 +144,8 @@ function toUploadWork(
 ): Array<UploadWork> {
   const fileById = new Map(filesAtCommit.map((entry) => [entry.id, entry.file]));
   return targets.flatMap(({ clientKey, clientId }) => {
-    const file = fileById.get(rowByKey.get(clientKey)?.fileId ?? '');
+    const fileId = rowByKey.get(clientKey)?.fileId;
+    const file = fileId ? fileById.get(fileId) : undefined;
     return file ? [{ clientId, file }] : [];
   });
 }
@@ -171,12 +183,22 @@ function intakeFiles(
   });
 }
 
+const DESCRIPTIONS: Record<UhpImportSource, string> = {
+  screenshot: `Add up to ${UHP_IMPORT_MAX_FILES} chat or profile screenshots, or paste one with Ctrl+V. Each becomes a contact you review here; nothing is saved until you confirm.`,
+  spreadsheet:
+    'Add one CSV file with a header row (in Excel or Google Sheets, save or download the sheet as CSV). Each row becomes a contact you review here; nothing is saved until you confirm.',
+};
+
+function isUhpImportSource(value: string): value is UhpImportSource {
+  return value === 'screenshot' || value === 'spreadsheet';
+}
+
 /**
- * Screenshot bulk import session (plan §12): the content of the page's import `Dialog`,
- * mounted fresh on every open, so each open gets a new batch id and closing revokes every
- * thumbnail URL. Review state stays in memory: nothing is written to localStorage or
- * sessionStorage, and nothing is saved until Confirm. Commit and undo are server-confirmed
- * and never overlap.
+ * Bulk import session (plan §12, §13): the content of the page's import `Dialog`, mounted
+ * fresh on every open, so each open gets a new batch id and closing revokes every thumbnail
+ * URL. One source per session: the tabs lock once there is any file, row or result. Review
+ * state stays in memory: nothing is written to localStorage or sessionStorage, and nothing is
+ * saved until Confirm. Commit and undo are server-confirmed and never overlap.
  */
 export function UhpContactImportDialog({
   onClose,
@@ -204,12 +226,25 @@ export function UhpContactImportDialog({
   const [undo, setUndo] = useState<UhpImportUndoState>({ status: 'idle' });
   const [undoable, setUndoable] = useState(false);
   const [discard, setDiscard] = useState<{ returnFocusTo: HTMLElement | null } | null>(null);
+  const [source, setSource] = useState<UhpImportSource>('screenshot');
+  // Sticky for the session: once a commit's outcome was unknown (network failure, 5xx), it may
+  // have saved rows, so later results never claim that nothing was saved (plan §13.4, 1).
+  const [mayHaveSaved, setMayHaveSaved] = useState(false);
+  const [trackerRefresh, setTrackerRefresh] = useState<UhpImportTrackerRefresh>('idle');
 
   const mountedRef = useRef(true);
   const previewUrlsRef = useRef(new Map<string, string>());
   const nextOrderRef = useRef(0);
-  // A commit whose outcome is unknown (network failure, 5xx) may have saved rows already.
-  const uncertainCommitRef = useRef(false);
+  // Set while the page may be showing stale clients after an unknown outcome; cleared by
+  // onImported. A session that ends while it is set refreshes the page on the way out.
+  const refreshOwedRef = useRef(false);
+  /** Numbers each tracker refresh; only the latest one may settle what the dialog claims. */
+  const refreshSeqRef = useRef(0);
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
+
+  const sheet = useUhpImportSheet({ mountedRef, onRows: setRows });
+  const detailFocus = useClientDetailFocus(onOpenClient);
 
   // Every object URL made for a thumbnail is revoked when the session ends.
   useEffect(() => {
@@ -219,13 +254,47 @@ export function UhpContactImportDialog({
       mountedRef.current = false;
       for (const url of urls.values()) URL.revokeObjectURL(url);
       urls.clear();
+      if (refreshOwedRef.current) void onImportedRef.current();
     };
   }, []);
+
+  /**
+   * Reloads the tracker list and metrics (plan §13.8). The page applies only its latest
+   * response, and here only the latest refresh settles the claim: an older one that ends later
+   * is ignored. The refresh stays owed until the latest one succeeds after a confirmed answer;
+   * after an unknown outcome it stays owed anyway, so closing the session refreshes once more.
+   */
+  async function refreshTracker(stillOwed: boolean) {
+    refreshSeqRef.current += 1;
+    const id = refreshSeqRef.current;
+    refreshOwedRef.current = true;
+    setTrackerRefresh('pending');
+    const ok = await onImportedRef.current();
+    if (!mountedRef.current || id !== refreshSeqRef.current) return;
+    if (ok && !stillOwed) refreshOwedRef.current = false;
+    setTrackerRefresh(ok ? 'done' : 'failed');
+  }
+
+  /** A confirmed write: the page reloads its list and metrics. */
+  function notifyImported() {
+    void refreshTracker(false);
+  }
+
+  /** A mutation's outcome is unknown: rows may have been saved or removed. */
+  function recordUncertain(kind: 'commit' | 'undo') {
+    void refreshTracker(true);
+    if (kind === 'commit') setMayHaveSaved(true);
+  }
 
   const extracting = files.some((file) => file.status === 'queued' || file.status === 'reading');
   const committing = mutation === 'commit';
   const busy = mutation !== null;
-  const hasUnconfirmed = rows.length > 0 || extracting;
+  const hasUnconfirmed = rows.length > 0 || extracting || sheet.reading;
+  // Only accepted input locks the source (plan §13.7, rule 8): queued, reading, read, empty or
+  // failed screenshots, a spreadsheet being read or read, rows, or a result. Files refused by
+  // the drop zone, the browser checks or the server do not.
+  const acceptedFiles = files.some((file) => file.status !== 'rejected');
+  const sourceLocked = acceptedFiles || rows.length > 0 || totals !== null || sheet.accepted;
   const acceptedCount = files.filter((file) => file.status !== 'rejected').length;
   const canAddFiles = acceptedCount < UHP_IMPORT_MAX_FILES && !committing;
 
@@ -283,24 +352,29 @@ export function UhpContactImportDialog({
     // Queued work for a closed dialog is dropped rather than spending the extraction budget.
     if (!mountedRef.current) return;
     updateFile(entry.id, { status: 'reading', message: null });
+    let contact: Awaited<ReturnType<typeof extractUhpContact>>;
     try {
-      const contact = await extractUhpContact(entry.file);
-      if (!mountedRef.current) return;
-      if (isEmptyUhpExtraction(contact)) {
-        updateFile(entry.id, {
-          status: 'empty',
-          message: 'No name, phone or email was found in this screenshot.',
-        });
-        return;
-      }
-      const row = newUhpImportRow(entry, contact, previewUrlFor(entry));
-      setRows((current) => [...current, row].sort((left, right) => left.order - right.order));
-      updateFile(entry.id, { status: 'done' });
+      contact = await extractUhpContact(entry.file);
     } catch (error) {
-      // The route's message, including 429 "try again in N minutes" and the 502 text.
+      // Every server or network failure can be retried: a 400 may be a staging failure, not
+      // the file (plan §13.8). Known file problems are refused earlier, in the browser. The
+      // most specific text is shown: staging's own (its 429 "try again in N minutes"), the
+      // route's, or the generic fallback.
       const message = error instanceof Error ? error.message : 'Could not read the screenshot.';
       if (mountedRef.current) updateFile(entry.id, { status: 'failed', message });
+      return;
     }
+    if (!mountedRef.current) return;
+    if (isEmptyUhpExtraction(contact)) {
+      updateFile(entry.id, {
+        status: 'empty',
+        message: 'No name, phone or email was found in this screenshot.',
+      });
+      return;
+    }
+    const row = newUhpImportRow(entry, contact, previewUrlFor(entry));
+    setRows((current) => [...current, row].sort((left, right) => left.order - right.order));
+    updateFile(entry.id, { status: 'done' });
   }
 
   function queueExtraction(entry: QueuedFile) {
@@ -339,6 +413,8 @@ export function UhpContactImportDialog({
   }
 
   function handlePaste(event: ClipboardEvent<HTMLDivElement>) {
+    // Screenshots only: a spreadsheet session never takes images (one source per batch).
+    if (source !== 'screenshot') return;
     const file = imageFromClipboard(event);
     if (!file) return;
     event.preventDefault();
@@ -438,27 +514,48 @@ export function UhpContactImportDialog({
     return outcome;
   }
 
+  /**
+   * Rows an earlier attempt saved are in the batch too: refresh for them. After an unknown
+   * outcome, any confirmed answer refreshes: "unchanged" rows may be ones that attempt filled.
+   */
+  function refreshAfterCommit({ created, updated, alreadyImported }: UhpImportCommitCounts) {
+    const wrote = created + updated + alreadyImported > 0;
+    if (wrote || mayHaveSaved || refreshOwedRef.current) notifyImported();
+  }
+
   /** Server-confirmed: the grid, list and metrics change only after the server answers. */
   async function runCommit() {
     const rowsAtCommit = rows;
     const filesAtCommit = files;
-    const plan = buildUhpImportCommitBody({ batchId, defaults, rows: rowsAtCommit });
+    const plan = buildUhpImportCommitBody({
+      batchId,
+      importSource: source,
+      defaults,
+      rows: rowsAtCommit,
+    });
     const response = plan.body
       ? await commitUhpImport(plan.body)
       : { ok: true as const, data: emptyUhpImportResult(batchId) };
     if (!mountedRef.current) return;
     if (!response.ok) {
       // Rows stay, and a retry reuses the same batch id.
-      uncertainCommitRef.current ||= response.uncertain;
-      setCommitError(response.error);
+      if (response.uncertain) recordUncertain('commit');
+      setCommitError(
+        uhpImportCommitFailureMessage(response.error, {
+          uncertain: response.uncertain,
+          mayHaveSaved,
+        })
+      );
       return;
     }
-    const afterUncertainAttempt = uncertainCommitRef.current;
-    uncertainCommitRef.current = false;
-    const outcome = recordCommit(rowsAtCommit, response.data, afterUncertainAttempt);
-    const { created, updated, alreadyImported } = outcome.counts;
-    // Rows an earlier attempt saved are in the batch too: refresh and allow Undo for them.
-    if (created || updated || alreadyImported) onImported();
+    const outcome = recordCommit(rowsAtCommit, response.data, mayHaveSaved);
+    refreshAfterCommit(outcome.counts);
+    const { created, alreadyImported } = outcome.counts;
+    if (source === 'spreadsheet') {
+      // No screenshots: no attachment uploads and no liveness probes (plan §13.3).
+      recordAttach(created, { archived: [], liveAlreadyImported: alreadyImported });
+      return;
+    }
     const attached = await attachScreenshots(outcome, rowsAtCommit, filesAtCommit);
     if (mountedRef.current) recordAttach(created, attached);
   }
@@ -497,12 +594,17 @@ export function UhpContactImportDialog({
       if (!mountedRef.current) return;
       if (!response.ok) {
         // 409 carries "The undo window has passed".
-        setUndo({ status: 'error', message: response.error });
+        if (response.uncertain) recordUncertain('undo');
+        setUndo(
+          response.uncertain
+            ? { status: 'uncertain' }
+            : { status: 'error', message: response.error }
+        );
         return;
       }
       setUndo({ status: 'done', message: uhpImportUndoMessage(response.data) });
       setUndoable(false);
-      onImported();
+      notifyImported();
     } finally {
       lock.release('undo');
       if (mountedRef.current) setMutation(null);
@@ -522,30 +624,59 @@ export function UhpContactImportDialog({
     >
       <DialogHeader className="pr-8">
         <DialogTitle>Import contacts</DialogTitle>
-        <DialogDescription>
-          Add up to {UHP_IMPORT_MAX_FILES} chat or profile screenshots, or paste one with Ctrl+V.
-          Each becomes a contact you review here; nothing is saved until you confirm.
-        </DialogDescription>
+        <DialogDescription>{DESCRIPTIONS[source]}</DialogDescription>
       </DialogHeader>
+      {detailFocus.anchor}
 
       <div className="-mx-1 flex-1 space-y-4 overflow-y-auto px-1" data-uhp-import-body="">
-        <div data-testid="uhp-import-dropzone">
-          <FileDropZone
-            compact
-            multiple
-            accept={ACCEPT}
-            maxFiles={UHP_IMPORT_MAX_FILES}
-            maxSizeMB={10}
-            disabled={!canAddFiles}
-            onFilesSelected={addFiles}
-            onFilesRejected={addRejectedFiles}
-            label="Drop screenshots here or click to browse"
-            hint="One contact per screenshot. You can also paste with Ctrl+V."
-            formatHint={`PNG, JPG or WEBP, up to 10 MB each, ${UHP_IMPORT_MAX_FILES} per import`}
-          />
-        </div>
-
-        <UhpImportFileList files={files} disabled={committing} onRetry={retryFile} />
+        <Tabs
+          value={source}
+          onValueChange={(next) => {
+            if (!sourceLocked && isUhpImportSource(next)) setSource(next);
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <TabsList aria-label="Import from" data-testid="uhp-import-source">
+              <TabsTrigger value="screenshot" disabled={sourceLocked}>
+                Screenshots
+              </TabsTrigger>
+              <TabsTrigger value="spreadsheet" disabled={sourceLocked}>
+                Spreadsheet
+              </TabsTrigger>
+            </TabsList>
+            {sourceLocked && (
+              <p className="text-xs text-muted-foreground">
+                To import from the other source, close and open the import again.
+              </p>
+            )}
+          </div>
+          <TabsContent value="screenshot" className="space-y-4">
+            <div data-testid="uhp-import-dropzone">
+              <FileDropZone
+                compact
+                multiple
+                accept={ACCEPT}
+                maxFiles={UHP_IMPORT_MAX_FILES}
+                maxSizeMB={10}
+                disabled={!canAddFiles}
+                onFilesSelected={addFiles}
+                onFilesRejected={addRejectedFiles}
+                label="Drop screenshots here or click to browse"
+                hint="One contact per screenshot. You can also paste with Ctrl+V."
+                formatHint={`PNG, JPG or WEBP, up to 10 MB each, ${UHP_IMPORT_MAX_FILES} per import`}
+              />
+            </div>
+            <UhpImportFileList files={files} disabled={committing} onRetry={retryFile} />
+          </TabsContent>
+          <TabsContent value="spreadsheet">
+            <UhpImportSheetPanel
+              state={sheet.state}
+              disabled={busy || rows.length > 0 || totals !== null}
+              onFile={sheet.readFile}
+              onRejected={sheet.reject}
+            />
+          </TabsContent>
+        </Tabs>
 
         {totals && (
           <UhpImportResultPanel
@@ -557,6 +688,9 @@ export function UhpContactImportDialog({
             undoing={mutation === 'undo'}
             canUndo={undoable}
             mutationBusy={busy}
+            mayHaveSaved={mayHaveSaved}
+            screenshots={source === 'screenshot'}
+            trackerRefresh={trackerRefresh}
             onUndo={() => void undoImport()}
           />
         )}
@@ -583,7 +717,7 @@ export function UhpContactImportDialog({
               onTarget={(clientKey, targetClientId) =>
                 updateRow(clientKey, (row) => chooseUhpImportRowTarget(row, targetClientId))
               }
-              onOpenClient={onOpenClient}
+              onOpenClient={detailFocus.openClient}
             />
           </>
         )}

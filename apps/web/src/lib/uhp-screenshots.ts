@@ -11,6 +11,7 @@ export type ExtractedUhpContact = {
 
 export function validateUhpScreenshot(file: File): string | null {
   if (!isUhpAttachmentMimeType(file.type)) return 'Use a PNG, JPG, or WEBP screenshot.';
+  if (file.size === 0) return 'This screenshot is empty. Choose another image.';
   if (file.size > UHP_ATTACHMENT_MAX_FILE_SIZE) return 'Screenshot must be 10 MB or smaller.';
   return null;
 }

@@ -726,6 +726,227 @@ PR2 builds the browser side of the import, on top of the shipped PR1 API (§11) 
 - **Standards:** follow the reuse-existing-ui standards table, and `pnpm ui:guard` must pass, so no raw form controls. Also need labels on every control, keyboard reachability, and focus that stays in the dialog.
 - **No latency claim:** no existing request path changes, and the dialog is lazy-loaded.
 
+## 13. PR3 contract: CSV/XLSX import (2026-12-09)
+
+PR3 adds a spreadsheet path to PR2's dialog. Rows from a file go into the same review grid, duplicate check, confirm and undo as screenshot rows. The PR1 commit, check and undo routes are unchanged. Where this section is more specific than §2-§4, §3.2 or §12, it wins.
+
+### 13.1 Files
+- New route `apps/web/src/app/api/uhp/clients/import/parse-sheet/route.ts`.
+- Pure helpers (header aliases, column mapping, cell-to-text rules, limits) in `apps/web/src/lib/uhp-import.ts`. This file is imported by the browser, so it must not import `exceljs`, `node:*` or server code.
+- File parsing, the XLSX preflight and `exceljs` in a new server-only `apps/web/src/lib/uhp-import-sheet.server.ts`. CSV text goes through the existing `parseCsv` (`apps/web/src/lib/finance/csv.ts`).
+- Dialog: `UhpContactImportDialog.tsx` and `components/uhp/import/*`. The client wrapper for the route goes in `components/uhp/import/requests.ts` or `lib/uhp-import-client.ts`.
+- **No new dependency.** Use `exceljs` 4.4.0 (already in `apps/web`) and `node:zlib`. No migration, no RLS change.
+
+### 13.2 `POST /api/uhp/clients/import/parse-sheet`
+- **Order:** `requireUhpModule('client_tracker')`, then `canWriteUhp` (403 `{ error: 'Forbidden' }`), then `enforceRateLimit(RATE_LIMITS.bulkImports, userId)`, then `resolveStagedFormData` (400 `Invalid upload`). The staged copy is deleted when it is read, as in `extract-contact`. `runtime = 'nodejs'`.
+- **One file**, form field `file`. More than one file, or none, is a 400.
+- **Type:** the extension (case-insensitive) picks the parser: `.csv` or `.xlsx` only. The browser MIME must be in an allowlist (CSV: `text/csv`, `application/csv`, `application/vnd.ms-excel`, `text/plain`, or empty; XLSX: `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` or empty). The **content must agree with the extension**: XLSX must start with the zip signature `PK\x03\x04`; CSV must not, and must decode as UTF-8 with `TextDecoder('utf-8', { fatal: true })`, with a leading BOM stripped. Any mismatch is a 400 "Use a CSV or XLSX file".
+- **Size:** 1 byte to `UHP_IMPORT_SHEET_MAX_BYTES` (5 MB), checked on the resolved file before reading.
+- **XLSX preflight, before `exceljs` sees the bytes** (zip bombs and XML entities):
+  - Walk the zip's central directory. Reject zip64, encrypted entries, any method other than stored (0) or deflate (8), and more than `UHP_IMPORT_SHEET_MAX_ZIP_ENTRIES` (200) entries.
+  - **Actually inflate each entry** with `zlib.inflateRawSync(..., { maxOutputLength })`, with a budget of `UHP_IMPORT_SHEET_MAX_INFLATED_BYTES` (20 MB) total. Never trust the declared sizes.
+  - Reject the file if any `.xml` or `.rels` part contains `<!DOCTYPE` or `<!ENTITY`, matched case-insensitively.
+  - Any failure is a 400 "Could not read this file…".
+- **Worksheet:** the first worksheet only. The first non-blank row is the header row.
+- **Column mapping** (pure helper; headers are compared case-insensitively, trimmed, with internal whitespace, `_`, `-` and `.` collapsed):
+  - Name: `name`, `full name`, `contact name`, `client`, `client name`
+  - Phone: `phone`, `mobile`, `number`, `phone number`, `contact number`, `mobile number`
+  - Email: `email`, `e-mail`, `email address`
+  - If there is no name column but there are `first name` and `last name` (or `surname`) columns, the name is the two joined with one space.
+  - The first column matching a field wins. Every other non-empty header is returned in `ignoredColumns`, capped at 20 entries of 100 characters each.
+  - **A name column is required:** without one, return 400 "No name column found. Use a header such as Name, Phone, Email."
+- **Data rows:**
+  - A row whose mapped cells are all blank is skipped and counted in `skippedBlankRows`.
+  - More than `UHP_IMPORT_MAX_ROWS` (50) non-blank rows is a 400 "This file has more than 50 contacts. Split it and import each part." Stop reading at row 51; don't read the whole file first.
+  - Rows with no name are **kept**. The grid already blocks Confirm with "Add a name", so the user can fill the name in or skip the row.
+- **Cell to text** (pure; never evaluate anything):
+  - Strings are trimmed. Rich text is its runs joined. Hyperlink cells use their text, never the link.
+  - Formula cells use the **cached result only**, never the formula text. A formula with no cached result is blank.
+  - Numbers use the displayed text when the cell has a number format, otherwise `String(n)` for safe integers (no exponent). Dates become `YYYY-MM-DD`. Errors and booleans are blank.
+  - Each value is truncated to 1,000 characters to bound the response. Length and format limits are enforced by the existing grid checks (`uhpImportRowProblem`) and by the commit route's Zod schema.
+  - **Values are stored as text and never stripped**, because phone numbers start with `+`. CSV/formula injection is an export-side risk. No UHP export exists today, and any future export must use `writeCsv`, which already neutralizes formulas.
+- **Response 200:** `{ data: { rows: Array<{ name, phone, email }>, columns: { name: string, phone: string | null, email: string | null }, ignoredColumns: string[], skippedBlankRows: number } }`. The `columns` values are the header text that matched each field. Zero non-blank rows is a 400 "No contacts found in this file."
+- **Logging and audit:** nothing is persisted, so there is no audit event. A parse failure logs a fixed label plus `error.name` only, **never `error.message`**, because parser messages can echo cell text. Never log cell values, headers, file names or the request.
+
+### 13.3 Dialog
+- **Source tabs:** at the top of the dialog body, two tabs, **Screenshots** (the default) and **Spreadsheet**, using the standards-table Tabs pill classes or a `ToggleGroup` segmented control. The batch's `importSource` is fixed per dialog session, so the tabs are **disabled once the session has any file, row or commit result**. To import from the other source, close the dialog and open it again. The dialog description changes with the tab.
+- **Spreadsheet tab:**
+  - A single-file `FileDropZone` with `accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"` and `maxSizeMB={5}`. The hint says CSV or XLSX, up to 5 MB and 50 contacts, first sheet, with a header row such as Name, Phone, Email.
+  - Before uploading, the browser checks the extension and size (`validateUhpSpreadsheet`).
+  - The file is uploaded with `stageFormDataFiles`, then sent to parse-sheet.
+  - States:
+    - **reading**
+    - **done:** "N contacts from <file name>", plus "Ignored columns: …" when there are any
+    - **failed:** the server's message (400, 429 with "try again in N minutes", 5xx fallback), with a way to choose another file
+  - **One file per session:** once rows are loaded, the drop zone is disabled.
+- **Rows:** each parsed row becomes a review row with `clientKey = crypto.randomUUID()`, no screenshot, and `lowConfidence: []`. `UhpImportRow.fileId` and `previewUrl` become nullable. The grid drops the screenshot column and thumbnail when a row has none (on desktop and in the 390px cards). Rows are checked for duplicates as soon as they load, through the existing pending-check effect.
+- **Commit:** `buildUhpImportCommitBody` takes `importSource` and sends `'spreadsheet'` for this tab. Spreadsheet rows have no screenshots, so after a commit there are **no attachment uploads and no already-imported liveness probes**.
+- Everything else is PR2's, unchanged: the defaults bar, Re-check, row actions, conflicts, the result panel, Undo, `beforeunload`, the discard confirmation, and no web storage.
+
+### 13.4 PR2 follow-ups folded in
+1. **Uncertain retry:** after a commit whose outcome was uncertain, a retry that returns only `unchanged` or `alreadyImported` rows still calls `onImported()`. The heading must not claim nothing was saved; it says the contacts were saved or were already on file.
+2. **Focus fallback:** if a re-check removes the **Open existing** button that opened client details, focus returns to a stable element in the row (its action `Select`), not to `body`, when details close.
+3. **Table semantics:** the desktop review grid exposes table semantics (the `Table` primitive, or `role="table"`, `row`, `columnheader` and `cell`) so screen readers announce the rows and columns. The 390px cards stay as they are.
+
+Deferred, still in the tracker: the lightweight client-existence endpoint (screenshot-only, adds an API), and the hard-coded fallback login defaults in older specs (test infrastructure, outside this feature).
+
+### 13.5 Tests and validation
+- **Unit** (`tests/lib/uhp-import-sheet.test.ts`, with fixtures built in the test using `exceljs`):
+  - Header aliases and normalization, and first name + last name.
+  - A missing name column.
+  - Blank rows skipped, 50 rows accepted, 51 rejected.
+  - A formula cell gives its cached value (and the formula text never appears); a numeric phone keeps its digits.
+  - Rich text and hyperlink cells.
+  - The CSV BOM, and invalid UTF-8 rejected.
+  - Preflight: a zip bomb (a highly compressible entry over the inflate budget) rejected, too many entries, a `<!DOCTYPE` part, an unknown method, and a non-zip file named `.xlsx`.
+- **Route** (`tests/api/uhp-client-import-parse-sheet-route.test.ts`, with prebuilt `formData()` mocks per the PR0 retro):
+  - 401; 403 without `client_tracker`; 403 for a read-only workspace user; 429.
+  - Extension, MIME and content mismatches; size limit; row limit.
+  - A happy path for CSV and for XLSX.
+  - A `console.error` spy confirms that no cell value, header or file name is logged on a parse failure.
+- **ui-mocked:** extend `e2e/uhp-import-ui.spec.ts` with the spreadsheet tab, stubbing parse-sheet, check, commit and undo:
+  - the tabs lock
+  - success with ignored columns
+  - each error (400, 429)
+  - no thumbnails
+  - confirm, then the result, then Undo
+  - the three folded follow-ups
+- **real-stack:** extend `e2e/integration/uhp-import-ui.spec.ts`, with no stubs:
+  - one CSV and one XLSX through the real parse-sheet, check, commit and undo, checking that the created rows carry `import_source = 'spreadsheet'`
+  - a read-only workspace user gets 403 from parse-sheet
+- **Browser pass (PR2 retro rule):** run the full browser pass **once, after the review gate closes**, with unit tests in between. The first audit covers every spreadsheet result state at 1440 and **390**: idle, reading, parsed, each error, conflicts, saved, and undone.
+- `pnpm ui:guard`, web typecheck, Biome and `pnpm e2e:hygiene` must pass. **No credential literals** in any committed file.
+- **Docs:** add parse-sheet to the Bulk imports row in `docs/apps/web/api/README.md#rate-limiting`. Parsing reads only and writes nothing, so `optimistic-ui.md` doesn't change. No latency claim: no existing path changes.
+
+### 13.6 Design-check changes (security-reviewer, 2026-12-09; these replace the earlier §13.2 text where they differ)
+
+**General rule:** the preflight must bound **everything `exceljs` allocates**, not just the bytes. `xlsx.load` parses every part and every worksheet, so the caps apply to the whole workbook, not only to the first sheet.
+
+- **Zip parsing must agree with JSZip** (Blocker 2):
+  - Find the end-of-central-directory record by scanning backward for the last signature. The record plus its comment must end exactly at EOF, and `cdOffset + cdSize` must equal the record's offset.
+  - Single disk only. Reject zip64: any 0xFFFF or 0xFFFFFFFF field, or a zip64 locator.
+  - Every local header must have a valid signature, and the same name, method and flags as its central entry.
+  - Inflate from the local data start, using the central `compressedSize` and the remaining budget as `maxOutputLength`. Reject if the inflated size differs from the declared size.
+- **Budget:** `UHP_IMPORT_SHEET_MAX_INFLATED_BYTES` drops to **10 MB** (Should-fix 3).
+- **Structure caps** in every `xl/worksheets/*.xml` (Blocker 1), checked on the inflated UTF-8 text:
+  - Reject `<col>` with `max` > 16384 or `min` > `max`.
+  - Reject a total `mergeCell` area over 10,000 cells.
+  - Reject a total `dataValidation` `sqref` area over 10,000 cells.
+  - Reject any row number or cell reference past `XFD1048576`.
+  - The user-facing message is "This workbook is too complex to read. Save it as CSV and try again."
+- **XML parts** (Nit 7): keep the `<!DOCTYPE`/`<!ENTITY` rejection as defense in depth. Also reject XML parts that have a UTF-16 BOM or NUL bytes.
+- **Row cap** (Should-fix 3): "stop at row 51" applies to the row iteration after `load`. The preflight caps are what bound the parse. Add one unit test that a workbook at the caps parses successfully.
+- **Cell to text** (Should-fix 4 and 5), replacing the earlier rule where they differ:
+  - Replace control characters (C0, including tab, CR, LF and NUL; DEL; C1) with a space, collapse runs of spaces, and drop the bidi controls U+202A-202E and U+2066-2069. Keep `+ = - @` as they are.
+  - `exceljs` never applies number formats. For a number, if the cell's `numFmt` matches `^0+$`, left-pad it with zeros to the format's length (Australian mobiles stored as numbers keep their leading 0). Otherwise use `String(n)` for safe integers.
+  - A formula's cached `result` goes through the same rules (it can be a number, a date, rich text or an error).
+- **Staging** (Should-fix 6): `resolveStagedFormData` downloads the staged object before the 5 MB check. Accept this as residual risk: the bucket caps objects at 50 MB, and `bulkImports` limits the rate. Never log the resolve error, because its message contains the file name.
+- **Counting** (Nit 8): `skippedBlankRows` counts rows that have other data but no name, phone or email. Fully blank CSV lines are dropped by `parseCsv` and are not counted. Document this in the helper.
+- **Documentation** (Nit 9): the API README notes that `bulkImports` is shared, so one spreadsheet import uses two tokens (parse and commit). A 403 or 429 before the staged file is read leaves the staged object to PR4's sweeper.
+- **Dependencies:** no new dependency. `exceljs` 4.4.0 is maintenance-only. `jszip` 3.10.1 has the CVE-2022-48285 fix, and that path-traversal bug doesn't apply anyway because nothing is written to disk. The reviewer knows of no `saxes` CVE. `unzipper` is not used by `load`. This came from reading the installed code; there was no network check.
+
+### 13.7 Round-1 review changes (2026-12-09; these replace §13.2 and §13.6 where they differ)
+
+**What the reviewers found.** Security and code review both found the same 4 Blockers. In each one, the preflight read the file differently from `exceljs` `load`:
+- it read only double-quoted attributes, while `exceljs` also reads single-quoted ones;
+- it classified parts by raw filename, while JSZip honours Unicode path extra fields;
+- `exceljs` expands defined names cell by cell, and rebuilds repeated sheet declarations;
+- the route resolved several staged files before checking the count.
+
+Research on `exceljs` 4.4.0 showed that its streaming reader has the same problem. It unzips by local headers through `unzipper`, spools sheets to temp files with no cleanup guarantee, and emits sheets in zip order.
+
+**Decision: one parser.** For XLSX, **no third-party parser sees the upload**. Our zip walk is the only zip reader. A small strict SpreadsheetML reader in `uhp-import-sheet.server.ts` reads only the parts it needs. `exceljs` is no longer used by this path, and no dependency is added. The structure caps from §13.6 (col, mergeCell, dataValidation) are removed, because nothing expands those elements any more.
+
+**General rules the fix must satisfy:**
+1. **One reading of the bytes.**
+   - The parts are chosen by their exact byte names from our zip walk.
+   - Reject duplicate names, names that collide after normalization, Unicode path or comment extra fields (0x7075, 0x6375), and data-descriptor entries (flag bit 3).
+   - Local entries must tile the file from offset 0 up to the central directory, in central-directory order.
+   - The first worksheet is found through `xl/workbook.xml` (the first `<sheet>`'s `r:id`) and `xl/_rels/workbook.xml.rels` (that id's `Target`, resolved against `xl/`). `sharedStrings` and `styles` are found through the same rels by type, falling back to `xl/sharedStrings.xml` and `xl/styles.xml`.
+   - A missing target, `..`, an absolute path or an ambiguous match is rejected as unreadable.
+2. **Strict XML tokenizer:**
+   - It handles both quote styles, the 5 predefined entities and numeric character references (valid code points only).
+   - It handles CDATA, and skips comments and processing instructions.
+   - It matches elements by local name, so prefixes such as `x:row` work.
+   - It rejects DOCTYPE and ENTITY declarations and malformed markup.
+3. **Allocation is bounded by construction, not by caps that predict a library:**
+   - The sheet is read in one pass. The header is the first non-blank row, and the read stops when the 51st non-blank data row is found.
+   - Only cells in mapped columns are kept.
+   - Shared strings are materialized only for the indexes those rows reference, in a second pass over `sharedStrings`.
+   - Styles keep only `numFmts` and the `cellXfs` `numFmtId` list.
+   - The zip entry count and the 10 MB inflated budget stay.
+4. **Cell values:**
+   - `t="s"` is a shared string. `t="inlineStr"` is the `<is>` text, with rich-text runs joined.
+   - `t="str"` and other formula cells use the cached `<v>` only; `<f>` is ignored.
+   - `t="b"` and `t="e"` are blank.
+   - Numbers use the **literal `<v>` text** when it is a plain integer, so they are never rounded, and zero-padded when the cell's `numFmt` code matches `^0+$`. Any other number uses `String(Number(v))`.
+   - The §13.6 cleaning rules (control and bidi characters) apply to every value.
+5. **One request, one file, checked before any Storage read.** The raw multipart must hold exactly one entry, under the field `file`. Anything else is a 400 before `resolveStagedFormData` runs.
+6. **CSV is bounded as it is read.** Parse incrementally and stop as soon as the 51st non-blank data row is found. Never build the full row matrix, and never make a cleaned copy of the whole file.
+7. **The UI states only confirmed facts.** No heading or count claims a save the server hasn't confirmed. After an uncertain attempt, wording says contacts "may have been saved". The tracker refresh still happens.
+8. **Only accepted input locks the source tabs.** Rejected files don't lock them.
+
+**Tests:**
+- The structure-cap tests become "this file parses quickly and correctly": huge merges, validations, cols and defined names are present but ignored.
+- New tests cover single-quoted attributes, entities, prefixed elements, a Unicode path extra field, a duplicate name, a data descriptor, a sheet path chosen through the rels (not the first worksheet file in zip order), and a shared-strings index past 51 rows that is never materialized.
+- The EOCD test asserts a successful parse.
+- The focus test waits for the opener to detach before closing.
+- A second staged field is a 400 with no Storage read.
+- A CSV of millions of tiny rows stops early.
+
+**Docs:** the API README states that staged files left after a 403 or 429 stay until PR4's sweeper ships.
+
+**Hard limits (parent guardrails, 2026-12-09), all enforced while reading:**
+- **Zip:** the central directory is authoritative. Each local header must match its central entry in name, method, flags, CRC, compressed size and uncompressed size.
+- **Zip rejects:** data descriptors, zip64, encryption, methods other than stored or deflate, absolute paths, `..` segments, backslashes, and names equal after case-fold and `/` normalization.
+- **Inflate:** check the entry count and the declared total of 10 MB or less before inflating anything, then inflate with `maxOutputLength` and require the exact size.
+- **XML:** single- and double-quoted attributes take one code path. DOCTYPE and ENTITY are rejected. There is no defined-name handling.
+- **Reading limits:**
+  - at most 200 header columns
+  - at most 16,384 cells per row
+  - at most 10,000 characters per cell or shared string while tokenizing, with values then truncated to 1,000 characters for output
+  - at most 100,000 `<si>` scanned
+  - at most 51 non-blank data rows
+- **Tests:** a malformed-input table covering each round-1 Blocker class, truncated zips, and every local-versus-central mismatch, with each case asserted as rejected. Harmless features (huge merges, validations or defined names) go in an "accepted" table.
+- **If round 2 finds a Blocker in the reader itself,** it goes to the parent, not to a third round. Shipping CSV-only first would be the user's call.
+
+**Implementation decisions on `15169119` (lead, 2026-12-09):**
+- An XLSX date cell yields its serial number as text. There is no date-format detection, because dates do not belong in name, phone or email columns, and detection would add parser surface.
+- Text over 10,000 characters is rejected, not truncated.
+- Zip entry names must be printable ASCII.
+- Extra caps: XML depth 64, 100 attributes per element, 1,000 relationships and sheets, 1,000 number formats, 65,536 cell styles.
+- A repeated sheet name, `sheetId` or `r:id`, or a repeated relationship `Id`, is rejected.
+
+### 13.8 XLSX dropped: PR3 ships CSV only (user decision, 2026-12-09)
+
+**Decision.** The user chose to ship CSV only and to **stop XLSX entirely**. No XLSX follow-up PR is planned. This replaces the XLSX parts of §13.2 and §13.5-§13.7.
+
+**Why.**
+- Review round 2 on `bc566ec4` cleared every round-1 Blocker. It found 3 new Blockers in the custom XLSX reader:
+  - unbounded zero-padding work from a huge number format;
+  - LibreOffice data descriptors rejected;
+  - package-root (`/xl/...`) rels targets from the Open XML SDK rejected.
+- The rule from the parent was that reader Blockers after round 2 go to the user, not to a third round.
+- Making a hand-written zip and SpreadsheetML reader both safe and compatible with real producer output had cost two review rounds. CSV has no zip and no XML, and covers the import need.
+
+**What PR3 now contains:**
+- `POST /api/uhp/clients/import/parse-sheet` accepts **CSV only**: the `.csv` extension, a CSV MIME allowlist, and content that is not a zip and decodes as fatal UTF-8.
+- It keeps the bounded incremental CSV reader, the one-file raw multipart check before any Storage read, and the 5 MB and 50-row limits.
+- The dialog has the Spreadsheet tab for CSV, plus the PR2 follow-ups in §13.4.
+- **Removed completely,** not just disabled: the zip walk, the SpreadsheetML reader, the XLSX MIME types, accept types and copy, the XLSX constants and errors, their tests and fixtures, and the XLSX mentions in the docs. Dead security-sensitive parsing code must not ship.
+- The tab is labelled **Spreadsheet** and reads CSV; its copy tells the user to save the sheet as CSV.
+
+**Should-fixes kept from round 2** (CSV-relevant):
+1. **Refresh ordering.** After an uncertain commit, only the latest tracker refresh may apply. A completion claim is made only after that refresh succeeds.
+2. **Rejection versus retryable failure.** A file the server refuses as invalid input (4xx validation) counts as a rejection and never locks the source tabs, the same as a browser-side rejection. Only accepted input locks them (§13.7 rule 8).
+3. **The timing test.** Assert the CSV stopping boundary directly; no wall-clock threshold.
+
+Not applicable after the drop: the `_x000D_` escapes and the tokenizer close-tag matching (both XLSX only).
+
+**Out of scope here:** the staging-resolver path-canonicalization Blocker found in round 2. It is pre-existing in `resolveStagedFormData` and is handled by the parent as a separate hotfix.
+
+**Review:** one narrow re-check of the delta from `bc566ec4`, with both Codex lanes. It confirms that the XLSX removal is complete and that the 3 Should-fixes are correct. A Blocker stops the pipeline and goes to the parent.
+
 ## 14. PR4 contract: sweep abandoned UHP staged uploads (2026-12-09)
 
 Scope, per the product owner's decision of 2026-12-09: a daily job deletes **only UHP's** abandoned `upload-staging` objects older than 24 hours. Staged files from the roughly 20 other features that use the bucket are never touched. Where this section is more specific than §1.6 or §7, it wins.
