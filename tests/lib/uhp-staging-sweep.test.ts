@@ -216,4 +216,29 @@ describe('sweepUhpStagedUploads', () => {
     expect(remove).not.toHaveBeenCalled();
     expect(res.deleted).toBe(0);
   });
+
+  it('stops with capped true once the clock reaches the deadline', async () => {
+    const f = fakeStorage(Array.from({ length: 6 }, (_, i) => uhp(uid(i + 1), i)));
+    let t = 0;
+    // Each clock read advances 1ms; the deadline allows only a couple of checks.
+    const res = await sweepUhpStagedUploads(f.storage, {
+      now: NOW,
+      deadline: 3,
+      clock: () => t++,
+    });
+    expect(res.capped).toBe(true);
+    expect(f.store.size).toBeGreaterThan(0);
+    expect(res.deleted).toBeLessThan(6);
+  });
+
+  it('does not cap when the deadline is never reached', async () => {
+    const f = fakeStorage([uhp(uid(1), 1)]);
+    const res = await sweepUhpStagedUploads(f.storage, {
+      now: NOW,
+      deadline: 1_000_000,
+      clock: () => 0,
+    });
+    expect(res.capped).toBe(false);
+    expect(res.deleted).toBe(1);
+  });
 });

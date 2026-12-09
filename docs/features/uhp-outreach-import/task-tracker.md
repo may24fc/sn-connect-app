@@ -105,7 +105,7 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
   - Test layering: the real-stack spec has no stubs, because `pnpm e2e:hygiene` bans them, so the screenshot extractor stub lives in the ui-mocked spec. Users the specs create get a random password each run, so no credential literal is committed.
 
 - [ ] PR4: daily cron that deletes **only UHP's** abandoned `upload-staging` objects older than 24 hours. New UHP screenshot uploads are staged under a `<user id>/uhp/` marker; other features' staged files are never touched. No migration. Started 2026-12-09 on branch `feat/uhp-staging-sweep-pr4` from `origin/main` `96a78788`; approved by the user 2026-12-09; contract in plan.md §14
-  - Validation (verifier, code SHA `61036d6d`): `pnpm exec vitest run tests/lib/uhp-staging-sweep.test.ts tests/api/uhp-staging-sweep-route.test.ts tests/api/uploads-staging-route.test.ts tests/lib/upload-staging.test.ts` passed, 4 files and 50 tests, 0 failed, 0 skipped.
+  - Validation (verifier, code SHA `c2cb5b0c`): `pnpm exec vitest run tests/lib/uhp-staging-sweep.test.ts tests/api/uhp-staging-sweep-route.test.ts tests/api/uploads-staging-route.test.ts tests/lib/upload-staging.test.ts` passed, 4 files and 52 tests, 0 failed, 0 skipped.
   - Validation (verifier, `rls` layer, local Supabase at 127.0.0.1): `pnpm test:rls` passed, 6 files and 48 tests, 0 skipped, including `tests/rls/uhp-staging-sweep.rls.test.ts`. With `now` +25 h the UHP object is deleted and the unscoped object remains; with the real `now` nothing is deleted.
   - Validation (verifier): the new test files pass `biome check`. No source defects found.
 
