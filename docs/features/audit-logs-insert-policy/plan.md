@@ -35,7 +35,7 @@ New migration `supabase/migrations/20261209000004_restrict_audit_logs_insert.sql
    - `service_role` and `postgres` are untouched.
 3. No application code changes: every non-self writer already uses the admin client or a definer function.
 
-Backward compatible with the live code (no writer depends on the removed permissions). Rollback = recreate the old policy plus grants (comment in the migration).
+Backward compatible with the live code (no writer depends on the removed permissions). Rollback = revert only the insert policy, atomically, to its prior permissive form. Keep the revokes in place: never re-grant `UPDATE`, `DELETE` or `TRUNCATE` (SQL in the migration header).
 
 ## Acceptance criteria
 
