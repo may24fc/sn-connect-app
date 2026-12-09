@@ -410,8 +410,14 @@ export type UhpImportCommitOutcome<T> = {
   /** Rows that stay in the grid: conflicts, plus anything the server did not account for. */
   remaining: Array<T>;
   conflictsByKey: Map<string, UhpImportConflict>;
-  /** Created or updated rows whose screenshot is attached next. */
+  /**
+   * Rows whose screenshot is attached next: created, updated, and already-imported rows.
+   * An already-imported row still in the grid was saved by an earlier attempt whose response
+   * never arrived, so its screenshot was never attached.
+   */
   uploads: Array<{ clientKey: string; clientId: string }>;
+  /** "Update existing" rows with nothing to fill: the client is untouched, so no screenshot. */
+  notAttached: Array<string>;
   counts: UhpImportCommitCounts;
 };
 
@@ -441,10 +447,11 @@ export function applyUhpImportCommitResult<
   return {
     remaining,
     conflictsByKey,
-    uploads: [...result.created, ...result.updated].map((ref) => ({
+    uploads: [...result.created, ...result.updated, ...result.alreadyImported].map((ref) => ({
       clientKey: ref.clientKey,
       clientId: ref.id,
     })),
+    notAttached: result.unchanged.map((ref) => ref.clientKey),
     counts: {
       created: result.created.length,
       updated: result.updated.length,

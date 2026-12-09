@@ -287,10 +287,14 @@ describe('response readers', () => {
     const outcome = applyUhpImportCommitResult(rows, result);
     expect(outcome.remaining.map((entry) => entry.clientKey)).toEqual(['e', 'h']);
     expect(outcome.conflictsByKey.get('e')?.reason).toBe('existing_match');
+    // Already-imported rows still in the grid never had their screenshot attached.
     expect(outcome.uploads).toEqual([
       { clientKey: 'a', clientId: 'id-a' },
       { clientKey: 'b', clientId: 'id-b' },
+      { clientKey: 'd', clientId: 'id-d' },
     ]);
+    // An update with nothing to fill leaves the client untouched: no screenshot.
+    expect(outcome.notAttached).toEqual(['c']);
     expect(outcome.counts).toEqual({
       created: 1,
       updated: 1,

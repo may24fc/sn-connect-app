@@ -125,6 +125,7 @@ export function UhpContactImportDialog({
   const [commitError, setCommitError] = useState<string | null>(null);
   const [totals, setTotals] = useState<UhpImportCommitCounts | null>(null);
   const [undo, setUndo] = useState<UhpImportUndoState>({ status: 'idle' });
+  const [notAttached, setNotAttached] = useState<Array<string>>([]);
   const [discardOpen, setDiscardOpen] = useState(false);
 
   const mountedRef = useRef(true);
@@ -296,6 +297,9 @@ export function UhpContactImportDialog({
       return;
     }
     const outcome = applyUhpImportCommitResult(rows, response.data);
+    const nameByKey = new Map(rows.map((row) => [row.clientKey, row.name.trim()]));
+    const unchangedNames = outcome.notAttached.map((key) => nameByKey.get(key) ?? 'Contact');
+    setNotAttached((current) => [...current, ...unchangedNames]);
     setRows(
       outcome.remaining.map((row) => ({
         ...row,
@@ -380,6 +384,7 @@ export function UhpContactImportDialog({
               undo={undo}
               canUndo={totals.created > 0 && undo.status !== 'done'}
               onUndo={() => void undoImport()}
+              notAttached={notAttached}
             />
           )}
 

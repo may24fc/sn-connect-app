@@ -2,7 +2,7 @@
 
 import type { UhpImportCommitCounts } from '@/lib/uhp-import-client';
 import { Button } from '@hr-portal/ui';
-import { CheckCircle2, Loader2, Undo2 } from 'lucide-react';
+import { CheckCircle2, Info, Loader2, Undo2 } from 'lucide-react';
 
 export type UhpImportUndoState =
   | { status: 'idle' }
@@ -20,12 +20,15 @@ export function UhpImportResultPanel({
   undo,
   canUndo,
   onUndo,
+  notAttached,
 }: {
   counts: UhpImportCommitCounts;
   uploading: boolean;
   undo: UhpImportUndoState;
   canUndo: boolean;
   onUndo: () => void;
+  /** Names of "Update existing" rows that had nothing to fill, so got no screenshot. */
+  notAttached: ReadonlyArray<string>;
 }) {
   const items: Array<[string, number]> = [
     ['Created', counts.created],
@@ -77,6 +80,27 @@ export function UhpImportResultPanel({
         ))}
       </dl>
       <div className="space-y-1 text-sm" aria-live="polite">
+        {notAttached.length > 0 && (
+          <div
+            data-testid="uhp-import-not-attached"
+            className="flex items-start gap-1.5 text-muted-foreground"
+          >
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <div>
+              <p>
+                Screenshot not attached for {notAttached.length} contact
+                {notAttached.length === 1 ? '' : 's'}: Update existing found no blank phone or email
+                to fill, so the existing client was left unchanged.
+              </p>
+              <ul className="list-disc pl-5">
+                {notAttached.map((name, index) => (
+                  // Names can repeat, so the position is part of the key.
+                  <li key={`${index}-${name}`}>{name}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
         {uploading && (
           <p className="flex items-center gap-1.5 text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
