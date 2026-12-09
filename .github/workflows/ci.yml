@@ -71,6 +71,16 @@ jobs:
       - name: UI guard (no new raw form controls in apps/web)
         run: pnpm ui:guard
 
+      - name: No credential literals in added lines
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          else
+            BASE="${{ github.event.before }}"
+            if ! git cat-file -e "$BASE" 2>/dev/null; then BASE="HEAD~1"; fi
+          fi
+          BASE="$BASE" pnpm check:credentials
+
       - name: Type checking
         run: pnpm typecheck
         env:

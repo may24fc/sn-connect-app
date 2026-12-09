@@ -54,13 +54,23 @@ Team size by change type:
 
 - Codex is review-only (`code-reviewer`). Claude does all planning, implementation, testing, and release work.
 - Before launching, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, prefer Sonnet profiles for non-critical lanes and tell the user.
+- Security review: `security-reviewer-2` (Codex) first. When Codex reports a usage limit, rerun that round on the Claude Opus `security-reviewer` profile.
 - If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode).
 - Profiles cap thinking at medium. Raise it only for one run on an unusually risky PR.
 
 **Review gate:**
 
 - A PR never opens with an unresolved Blocker from any required reviewer (code-reviewer, and security-reviewer when required).
-- At most 2 review rounds. After round 2, remaining Blockers stop the pipeline and go to the user. Only Should-fix items may move into the PR description as follow-ups.
+- At most 2 review rounds. After round 2, remaining Blockers go to the user, who may allow one more narrow round that re-checks only the Blocker fix. Only Should-fix items may move into the PR description as follow-ups.
+- **Never start a step that is waiting on user approval before the approval arrives.** (Retro PR1, 2026-12-09.)
+
+**Working rules from the retros** (`docs/agents/retros.md`):
+
+- **Independent PRs run in parallel.** At kickoff, say which PRs share no code and ask the user whether they can run at once. Each gets its own worktree from `origin/main`, its own team and its own release. (PR0 waited 48 min behind PR1.)
+- **Ask user-only questions at once, batched together.** Don't wait for the next report. (11 min on PR1's critical path.)
+- **Fix briefs state the rule, not the case.** For example: "An edit or re-check never silently changes the user's choice; list every path that can change it (edit, re-check, server refusal) and cover each." Don't name one case or a specific API. (PR2's Blocker 3 took four rounds, one case at a time.)
+- **One full browser pass, after reviews finish.** Run unit tests in between. The first audit covers every result state at 390px. (PR2 rebuilt the browser run against three commits.)
+- **Each reviewer gets a clean, separate copy of the code** pinned to the candidate SHA, for example `git worktree add --detach <dir> <sha>`, never the shared worktree. Delete the copy after the round. (A reviewer stopped on a dirty tree in PR1 and PR2.)
 - security-reviewer is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
 
 ## 5. Rules for every lane
@@ -72,13 +82,15 @@ Team size by change type:
 - Ask for short final reports. The planner's plan is the exception: the parent saves it to `docs/features/<slug>/plan.md`.
 - Give each agent the validation it owns, scaled by `AGENTS.md` "Proportional Validation" and "UI Verification With Playwright".
 - The parent integrates results, does the final review, and never redoes a delegated task.
+- Real-auth Playwright runs (`PLAYWRIGHT_MOCK_AUTH=false`, and the integration config) sign in once in global setup (`e2e/warm-up.ts`) so cold `next dev` compiles don't time out the first spec. If a first login still times out, check the warm-up log line before raising spec timeouts.
 
 ## 6. Before opening the PR
 
 **Merging into `main` deploys to production** (Vercel GitHub integration; see `.github/workflows/README.md`). Before the merge, the releaser records evidence for all five production gates in [`releaser.md`](../../agents/releaser.md) step 3, pushes any backward-compatible migrations to production first, and merges without asking when the merge conditions in `releaser.md` hold (checks pass, no Blocker or security risk). After the merge, give the user an overview of what changed and what they can check.
 
 - **Production steps run from the top-level session**, in the main checkout: the linked dry run, `db push --linked`, the merge, and `verify-production`. Worktrees are not linked to production, and agent sessions cannot run those steps. A lead agent stops at the gate and reports the head SHA plus its gate evidence. Retro 2026-12-09: retrying in agent sessions caused a false "run `supabase login`" blocker.
-- **No credential literals in committed files, not even local defaults** such as `postgres` or `password=`. Read them from env vars (`PGPASSWORD`, `E2E_SAMPLE_PASSWORD`). GitGuardian scans every commit in the PR, and a finding can't be cleared without rewriting history. Retro 2026-12-09: this cost one user decision on #34 and a repeat finding on #36.
+- **No credential literals in committed files, not even local defaults** such as `postgres` or `password=`. Read them from env vars (`PGPASSWORD`, `E2E_SAMPLE_PASSWORD`). GitGuardian scans every commit in the PR, and a finding can't be cleared without rewriting history. Retro 2026-12-09: this cost one user decision on #34 and a repeat finding on #36. Run `pnpm check:credentials` before pushing; CI Code Quality runs it on the lines a PR adds.
+- **Releaser order:** push and open the PR first, then run `pnpm build:web` while CI runs. Skip the linked dry run when the PR has no migration. (PR0's releaser lost 3.3 min doing these in sequence.)
 
 CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
 
