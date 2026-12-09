@@ -244,12 +244,35 @@ test.describe('UHP import contacts access', { tag: '@real-stack' }, () => {
       await expect(dialog).toBeVisible();
       await dialog.getByRole('tab', { name: 'Spreadsheet', exact: true }).click();
 
-      // Real staging upload, real parse-sheet.
+      // Real staging upload, real parse-sheet. Observe both calls; nothing is stubbed.
+      const stagingCall = page.waitForResponse(
+        (res) => res.url().endsWith('/api/uploads/staging') && res.request().method() === 'POST'
+      );
+      const parseCall = page.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/uhp/clients/import/parse-sheet') &&
+          res.request().method() === 'POST'
+      );
       await dialog.locator('input[type="file"]').setInputFiles({
         name: scenario.file,
         mimeType: scenario.mimeType,
         buffer: await scenario.bytes(),
       });
+      // The CSV stages under the uhp scope, and the issued key is the one parse-sheet accepts.
+      const staging = await stagingCall;
+      expect(staging.request().postDataJSON()).toMatchObject({ scope: 'uhp' });
+      expect(staging.status()).toBe(200);
+      const issued = ((await staging.json()) as { data: Array<{ path: string }> }).data;
+      expect(issued).toHaveLength(1);
+      expect(issued[0]?.path).toMatch(
+        new RegExp(
+          `^${userIds.write}/uhp/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[A-Za-z0-9._-]+$`
+        )
+      );
+      const parse = await parseCall;
+      expect(parse.status()).toBe(200);
+      const parsed = (await parse.json()) as { data: { rows: Array<unknown> } };
+      expect(parsed.data.rows).toHaveLength(2);
       const rows = dialog.getByTestId('uhp-import-row');
       await expect(rows).toHaveCount(2, { timeout: 30_000 });
       await expect(dialog.getByTestId('uhp-import-sheet-status')).toContainText(
