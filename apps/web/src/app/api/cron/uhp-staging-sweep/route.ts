@@ -11,6 +11,8 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
+const SWEEP_TIME_BUDGET_MS = 45_000;
+
 /**
  * Daily Vercel cron: deletes UHP screenshot uploads staged under
  * `<user id>/uhp/` in `upload-staging` that are older than 24 hours.
@@ -29,7 +31,11 @@ export async function GET(request: NextRequest) {
       remove: (paths) => bucket.remove(paths),
     };
 
-    const result = await sweepUhpStagedUploads(storage, { now: new Date() });
+    // Stop well inside maxDuration (60 s) so the audit row and counts are always written.
+    const result = await sweepUhpStagedUploads(storage, {
+      now: new Date(),
+      deadline: Date.now() + SWEEP_TIME_BUDGET_MS,
+    });
 
     const { error: auditError } = await admin.from('audit_logs').insert({
       action: 'sweep_uhp_staged_uploads',

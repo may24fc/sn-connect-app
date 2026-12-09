@@ -81,11 +81,26 @@ export interface UhpStagingSweepResult {
  *
  * Every listing is collected in full before anything is deleted, so removals
  * never shift the offsets of a listing that is still being paged.
+ *
+ * Bounded by counts (`maxDeletions`, `maxFolders`) and, when `deadline` (epoch
+ * ms) is set, by time: the run stops before the next folder or remove chunk
+ * once `clock() >= deadline`, and reports `capped: true`. Candidates not yet
+ * removed are left for the next run. `clock` defaults to `Date.now`.
  */
 export async function sweepUhpStagedUploads(
   storage: StagingSweepStorage,
-  options: { now: Date; maxDeletions?: number; maxFolders?: number; pageSize?: number }
+  options: {
+    now: Date;
+    maxDeletions?: number;
+    maxFolders?: number;
+    pageSize?: number;
+    deadline?: number;
+    clock?: () => number;
+  }
 ): Promise<UhpStagingSweepResult> {
+  const { deadline } = options;
+  const clock = options.clock ?? Date.now;
+  const timeUp = () => deadline !== undefined && clock() >= deadline;
   const maxDeletions = options.maxDeletions ?? DEFAULT_MAX_DELETIONS;
   const maxFolders = options.maxFolders ?? DEFAULT_MAX_FOLDERS;
   const pageSize = Math.max(1, Math.floor(options.pageSize ?? DEFAULT_PAGE_SIZE));
@@ -102,7 +117,7 @@ export async function sweepUhpStagedUploads(
   result.capped = folders.capped;
 
   for (const userId of folders.names) {
-    if (result.candidates >= maxDeletions) {
+    if (result.candidates >= maxDeletions || timeUp()) {
       result.capped = true;
       break;
     }
@@ -116,11 +131,11 @@ export async function sweepUhpStagedUploads(
     }
 
     result.candidates += listed.paths.length;
-    const removed = await removeInChunks(storage, listed.paths, pageSize);
+    const removed = await removeInChunks(storage, listed.paths, pageSize, timeUp);
     result.deleted += removed.deleted;
     result.failed += removed.failed;
 
-    if (listed.capped) {
+    if (listed.capped || removed.stopped) {
       result.capped = true;
       break;
     }
@@ -191,11 +206,13 @@ async function listSweepableInFolder(
 async function removeInChunks(
   storage: StagingSweepStorage,
   paths: Array<string>,
-  chunkSize: number
-): Promise<{ deleted: number; failed: number }> {
+  chunkSize: number,
+  timeUp: () => boolean
+): Promise<{ deleted: number; failed: number; stopped: boolean }> {
   let deleted = 0;
   let failed = 0;
   for (let start = 0; start < paths.length; start += chunkSize) {
+    if (timeUp()) return { deleted, failed, stopped: true };
     const chunk = paths.slice(start, start + chunkSize);
     let ok = false;
     try {
@@ -207,5 +224,5 @@ async function removeInChunks(
     if (ok) deleted += chunk.length;
     else failed += chunk.length;
   }
-  return { deleted, failed };
+  return { deleted, failed, stopped: false };
 }
