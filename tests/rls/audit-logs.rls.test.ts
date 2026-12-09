@@ -54,6 +54,16 @@ describe('audit_logs insert policy', () => {
     expect(rows[0]?.performed_by).toBe(employee.userId);
   });
 
+  it('accepts a self-attributed row with performed_at about 2 minutes in the past', async () => {
+    const tag = `${marker}_recent`;
+    const recent = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+    const { error } = await employee.client
+      .from('audit_logs')
+      .insert(row({ action: tag, performed_by: employee.userId, performed_at: recent }));
+    expect(error).toBeNull();
+    expect(await markerRows(tag)).toHaveLength(1);
+  });
+
   it('rejects a forged performed_by', async () => {
     const tag = `${marker}_forged`;
     const { error } = await employee.client

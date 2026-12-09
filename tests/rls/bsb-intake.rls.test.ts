@@ -89,6 +89,7 @@ describe('BSB automatic approval publication', () => {
     expect(audit.error).toBeNull();
     expect(audit.data?.metadata).toEqual({ import_source: 'auto' });
     expect(audit.data?.new_values).toBeNull();
+    expect(audit.data?.performed_by).toBeNull();
 
     for (const client of [anonClient(), employee.client, admin.client]) {
       const read = await client.from('bsb_okf_sources').select('id,okf').eq('id', approvedSourceId);
