@@ -108,6 +108,16 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
   - Validation (verifier, code SHA `0e54ad22`): `pnpm exec vitest run tests/lib/uhp-staging-sweep.test.ts tests/api/uhp-staging-sweep-route.test.ts tests/api/uploads-staging-route.test.ts tests/lib/upload-staging.test.ts` passed, 4 files and 81 tests, 0 failed, 0 skipped.
   - Validation (verifier, `rls` layer, local Supabase at 127.0.0.1): `pnpm test:rls` passed, 7 files and 49 tests, 0 skipped, including `tests/rls/uhp-staging-sweep.rls.test.ts`. With `now` +25 h the UHP object is deleted and the unscoped object remains; with the real `now` nothing is deleted.
   - Validation (verifier): the new test files pass `biome check`. No source defects found. Round-1 fix tests cover resume across capped runs, the per-folder cap, deadline during pagination, hung list/remove/audit calls, the cursor read, and a local-stack test whose root listing is scoped to the test's own uid (absence asserted by listing `<uid>/uhp`). Round-2 tests add the storage cursor (invalid, missing, hung, never read from `audit_logs`), the `maxPagesPerFolder` cap, a slow folder that doesn't pin the cursor, `indeterminate` vs `failed` removes, and a local-stack test that an ordinary authenticated user can't write `_uhp-sweep/cursor.json`.
+  - Reviews (Codex for both; clean worktrees pinned to each candidate):
+    - Round 1 on `b7aa45ee`: security found no Blockers and 2 Should-fix (deadline per page, fairness). Code review found 2 Blockers (capped runs starving later folders, the deadline not bounding paging or in-flight calls) and 2 Should-fix (scope binding, declined in plan.md §14.6; local-stack test isolation). Fixes in `d54c5158` and `c88d2d80`.
+    - Round 2 on `c88d2d80`: both reviewers found the resume cursor forgeable, because it was read from `audit_logs` and any signed-in user can insert there. Code review also found that a slow folder could pin the cursor. Fixes in `0e54ad22` and `1ce16b24` (plan.md §14.7): the cursor moved to service-role-only Storage, with a per-folder budget and `indeterminate` removes.
+    - Narrow re-check of the Blocker-fix delta `c88d2d80..1ce16b24`: both reviewers confirmed the fixes, with **no new Blockers**. **The review gate passed.**
+  - Follow-ups for the PR description:
+    - declined: binding `scope: 'uhp'` to UHP destinations (a caller can only mark its own staged file);
+    - code-review round 2 Should-fix: a timed-out remove isn't cancelled server-side, so it is reported as `indeterminate`;
+    - pre-existing: `audit_logs_insert_policy` lets any authenticated user insert audit rows;
+    - UHP objects staged before PR4 deploys have no marker and are never swept.
+  - Production config: no new env var. `CRON_SECRET` is required by `packages/config/src/env.ts` and already used by the live portal crons; the parent confirms it in Vercel at release.
 
 ### Deferred
 - [ ] PR2 follow-ups, from code review and the verifier (non-blocking): resume condition, the user prioritises them.
