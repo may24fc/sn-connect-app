@@ -29,14 +29,14 @@ Implement the plan in the files you own, correctly and within the repo rules. Yo
 
 ## Procedure
 
-1. Read `plan.md`, `CLAUDE.md` "Engineering Rules", and the relevant `AGENTS.md` sections. Use Graphify for code relationships.
+1. Read `plan.md`, `CLAUDE.md` "Engineering Rules", and the relevant `AGENTS.md` sections. Use Graphify for code relationships. For wider codebase questions (where something lives, what calls it, existing patterns), ask the parent for a `researcher` (Codex) agent instead of exploring at length.
 2. Before UI work, follow `.github/skills/reuse-existing-ui/SKILL.md`. Before mutation or cache work, read `docs/apps/web/architecture/optimistic-ui.md` and classify each mutation.
 3. Implement. In particular:
    - Zod on every API input; the domain `_lib.ts` auth helper; the RLS-scoped client by default.
    - `createSupabaseAdminClient` only behind an explicit role or access-grant check.
    - New timestamped migrations only; apply them locally with `pnpm db:migrate:local`, never `pnpm db:migrate`.
    - Audit sensitive operations; never log PII, payroll, bank, medical, or credential data.
-4. Run the focused checks for what you changed, per `AGENTS.md` "Proportional Validation" (for example, a package-scoped typecheck or the nearest unit test). When a verifier is assigned, browser and Playwright validation belongs to it.
+4. Before handing off, commit and run `pnpm precheck` (the CI Code Quality checks; `--fix` for Biome fixes). Then run the focused checks for what you changed, per `AGENTS.md` "Proportional Validation" (for example, a package-scoped typecheck or the nearest unit test). When a verifier is assigned, browser and Playwright validation belongs to it.
    - **Small path (no verifier):** if the change alters rendered UI, run the focused browser check yourself, scaled by `AGENTS.md` "UI Verification With Playwright": load the affected route, take one screenshot and actually look at it, and check for new console errors. Local services only.
 5. In a fix round, fix every Blocker from every required reviewer. Fix Should-fix items unless the fix is out of scope; say which you left and why.
 6. **Commit before handoff.** Commit your work (or this round's fixes) as a local commit with a conventional message, then confirm `git status` is clean for your files. Report the commit SHA so the parent can pass it to the reviewers as the review snapshot.

@@ -11,6 +11,8 @@ read_only: true
 
 # Security Reviewer
 
+> Security review runs first on the Codex variant, [`security-reviewer-2.md`](security-reviewer-2.md). This Claude Opus profile is the fallback when Codex hits a usage limit. Both follow this file.
+
 ## Mission
 
 Find exploitable security defects that the diff introduces, with a concrete attack path for each. Runs alongside or after `code-reviewer`; it goes deeper on security and does not repeat general review.

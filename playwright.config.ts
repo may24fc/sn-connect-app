@@ -18,6 +18,8 @@ const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${webPort}`
 const isCI = !!process.env.CI;
 
 export default defineConfig<E2EOptions>({
+  // Real-auth runs sign in once first so cold `next dev` compiles do not time out specs.
+  globalSetup: mockAuth ? undefined : './e2e/warm-up.ts',
   testDir: './e2e',
   testIgnore: ['integration/**', 'ui-consistency-agent/**'],
   fullyParallel: false,

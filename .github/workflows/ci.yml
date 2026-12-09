@@ -46,7 +46,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Biome lint and format (new files block; modified files report)
+      # Same script developers run before pushing (`pnpm precheck`), so local and CI cannot drift.
+      # It runs Biome (new files block; modified files warn), spec hygiene, the UI guard and the
+      # credential-literal check. Edit the checks in scripts/checks/precheck.mjs, not here.
+      - name: Code quality checks (pnpm precheck)
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             BASE="origin/${{ github.base_ref }}"
@@ -54,22 +57,7 @@ jobs:
             BASE="${{ github.event.before }}"
             if ! git cat-file -e "$BASE" 2>/dev/null; then BASE="HEAD~1"; fi
           fi
-          # New files must be clean. Modified files inherit a large pre-existing backlog,
-          # so their diagnostics are reported as a warning until that backlog is cleared.
-          mapfile -t ADDED < <(git diff --name-only --diff-filter=A "$BASE" HEAD -- '*.ts' '*.tsx' '*.js' '*.mjs' '*.cjs' '*.json' '*.css')
-          if [ "${#ADDED[@]}" -gt 0 ]; then
-            pnpm exec biome ci --no-errors-on-unmatched "${ADDED[@]}"
-          fi
-          if ! pnpm exec biome ci --changed --since="$BASE" --no-errors-on-unmatched --diagnostic-level=error > /tmp/biome-changed.txt 2>&1; then
-            echo "::warning::Biome reports errors in modified files (pre-existing backlog). See this step's log."
-            tail -n 40 /tmp/biome-changed.txt
-          fi
-
-      - name: E2E spec hygiene
-        run: pnpm e2e:hygiene
-
-      - name: UI guard (no new raw form controls in apps/web)
-        run: pnpm ui:guard
+          BASE="$BASE" pnpm precheck
 
       - name: Type checking
         run: pnpm typecheck
