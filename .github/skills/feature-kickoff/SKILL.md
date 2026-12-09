@@ -77,6 +77,9 @@ Team size by change type:
 
 **Merging into `main` deploys to production** (Vercel GitHub integration; see `.github/workflows/README.md`). Before the merge, the releaser records evidence for all five production gates in [`releaser.md`](../../agents/releaser.md) step 3, pushes any backward-compatible migrations to production first, and merges without asking when the merge conditions in `releaser.md` hold (checks pass, no Blocker or security risk). After the merge, give the user an overview of what changed and what they can check.
 
+- **Production steps run from the top-level session**, in the main checkout: the linked dry run, `db push --linked`, the merge, and `verify-production`. Worktrees are not linked to production, and agent sessions cannot run those steps. A lead agent stops at the gate and reports the head SHA plus its gate evidence. Retro 2026-12-09: retrying in agent sessions caused a false "run `supabase login`" blocker.
+- **No credential literals in committed files, not even local defaults** such as `postgres` or `password=`. Read them from env vars (`PGPASSWORD`, `E2E_SAMPLE_PASSWORD`). GitGuardian scans every commit in the PR, and a finding can't be cleared without rewriting history. Retro 2026-12-09: this cost one user decision on #34 and a repeat finding on #36.
+
 CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
 
 - Any change under `apps/`, `packages/`, or `supabase/migrations/` needs a curated `CHANGELOG.md` entry under `## [Unreleased]`.
@@ -87,7 +90,36 @@ CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
   - The check runs only on `pull_request` events `opened`, `synchronize`, and `reopened` targeting `main` or `dev`, not on title edits. After fixing a title with `gh pr edit`, rerun the PR Checks workflow run: `gh run rerun <run-id> --failed` reruns every failed job in that run, and the action fetches the current title.
 - Code Quality runs Biome on changed files. Before pushing, run `pnpm exec biome ci $(git diff --name-only --diff-filter=AM origin/main...HEAD | grep -E '\.(m?js|tsx?|json)$')` and fix errors with `biome format --write`. Warnings don't fail CI. On Windows, reported CRLF-only differences are normalized by git and are not real failures.
 
-## 7. When not to parallelize
+## 7. Retrospective after every release
+
+After each PR merges (or is abandoned), the lead agent writes a short retrospective. The goal is to find time that was spent without buying safety or quality, and to remove it from the process for the next PR.
+
+1. **Measure:** record the wall-clock time of each phase from Paseo activity and git/CI timestamps:
+   - plan
+   - implement
+   - verify
+   - each review round
+   - fixes
+   - CI
+   - waiting on the user
+   - release
+2. **Classify every phase over 10 minutes, and every rework loop:**
+   - **Necessary:** it caught or prevented a real defect.
+   - **Avoidable:** rework, a wrong assumption, missing setup, a flaky or slow tool, unclear instructions, a duplicated check, or waiting on something that could have run in parallel.
+   - **Blocked on user:** say whether the question could have been asked earlier or batched with another.
+3. **Act:** propose at most three changes, each tied to a measured cost, for example "Add X to the kickoff checklist: it cost 25 min of rework in PR1". Apply small changes yourself in a `docs(agents)` or `chore` PR (`releaser.md` merge rules apply). Changes that affect a user decision go to the parent.
+4. **Record:** add an entry of 15 lines or fewer to `docs/agents/retros.md` (newest first): the PR, the phase times, the avoidable costs, and the changes made or proposed.
+5. **Spot repeats:** every fifth entry, or when the same waste appears twice, the parent reads the whole log and fixes the repeated cause at its source (a skill, a role file, a script or CI).
+
+**Never cut for speed:**
+- the production gates in `releaser.md`;
+- required security review;
+- migration validation;
+- the validation that `AGENTS.md` "Proportional Validation" requires.
+
+Speed comes from removing waste, not checks.
+
+## 8. When not to parallelize
 
 - The work is a strict sequence (each step needs the previous step's output).
 - The lanes would need to edit the same files.
