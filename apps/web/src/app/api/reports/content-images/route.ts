@@ -9,13 +9,21 @@ const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 // Exactly the `<userId>/<uuid>.<ext>` shape POST creates.
-const deleteImageSchema = z.object({
-  path: z.string().regex(new RegExp(`^${UUID}/${UUID}\\.(jpeg|png|webp)$`, 'i')),
-});
+const imagePathSchema = z.string().regex(new RegExp(`^${UUID}/${UUID}\\.(jpeg|png|webp)$`));
+const previewImageSchema = z.object({ path: imagePathSchema });
+const deleteImageSchema = z.object({ path: imagePathSchema });
+
+/** The owner folder of a path that already matched `imagePathSchema`. */
+function imageOwnerId(path: string): string {
+  return path.slice(0, path.indexOf('/'));
+}
 
 async function getAuthenticatedUser(): Promise<{ id: string } | null> {
   const supabase = await createSupabaseServerClient();
-  const { data: { user }, error } = await supabase.auth.getUser();
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
   if (error || !user) return null;
   return (await getActiveUserRole(user.id)) ? user : null;
 }
@@ -23,22 +31,31 @@ async function getAuthenticatedUser(): Promise<{ id: string } | null> {
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     const supabase = await createSupabaseServerClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const path = request.nextUrl.searchParams.get('path') || '';
     const role = await getActiveUserRole(user.id);
     if (!role) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const parsed = previewImageSchema.safeParse({
+      path: request.nextUrl.searchParams.get('path') ?? '',
+    });
+    if (!parsed.success) return NextResponse.json({ error: 'Invalid image path' }, { status: 400 });
+    const { path } = parsed.data;
+
     const isAdmin = role === 'admin' || role === 'super_admin';
-    if (!path.startsWith(`${user.id}/`) && !isAdmin) {
+    if (imageOwnerId(path) !== user.id && !isAdmin) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const { data, error } = await createSupabaseAdminClient()
-      .storage
-      .from(BUCKET)
+      .storage.from(BUCKET)
       .createSignedUrl(path, 60 * 60);
-    if (error || !data) return NextResponse.json({ error: 'Failed to load image preview' }, { status: 500 });
+    if (error || !data)
+      return NextResponse.json({ error: 'Failed to load image preview' }, { status: 500 });
 
     return NextResponse.json({ data: { signedUrl: data.signedUrl } });
   } catch (error) {
@@ -53,9 +70,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const file = (await resolveStagedFormData(await request.formData())).get('file');
-    if (!(file instanceof File)) return NextResponse.json({ error: 'An image file is required' }, { status: 400 });
+    if (!(file instanceof File))
+      return NextResponse.json({ error: 'An image file is required' }, { status: 400 });
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
-      return NextResponse.json({ error: 'Only JPEG, PNG, and WebP images are supported' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Only JPEG, PNG, and WebP images are supported' },
+        { status: 400 }
+      );
     }
     if (file.size > MAX_FILE_SIZE) {
       return NextResponse.json({ error: 'Image must be 5MB or smaller' }, { status: 400 });
@@ -94,7 +115,7 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
     const parsed = deleteImageSchema.safeParse(await request.json().catch(() => ({})));
     if (!parsed.success) return NextResponse.json({ error: 'Invalid image path' }, { status: 400 });
     const { path } = parsed.data;
-    if (!path.startsWith(`${user.id}/`)) {
+    if (imageOwnerId(path) !== user.id) {
       return NextResponse.json({ error: 'Invalid image path' }, { status: 400 });
     }
 
