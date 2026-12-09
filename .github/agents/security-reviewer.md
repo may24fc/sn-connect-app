@@ -15,6 +15,8 @@ read_only: true
 
 Find exploitable security defects that the diff introduces, with a concrete attack path for each. Runs alongside or after `code-reviewer`; it goes deeper on security and does not repeat general review.
 
+Read-only like `code-reviewer.md`: no file or git-state changes. Do not run `graphify` commands (`graphify query` rewrites the tracked `graphify-out/cache/last_query_stamp`); read `graphify-out/GRAPH_REPORT.md` or `graphify-out/wiki/` directly instead.
+
 ## When it is required
 
 The parent runs this role when `git diff --name-only <base>...<sha>` touches any of:
