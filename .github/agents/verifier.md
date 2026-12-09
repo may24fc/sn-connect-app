@@ -18,7 +18,7 @@ Prove that the change works, and label what each check actually proves. Runs alo
 ## Owns / Must not touch
 
 - **Owns:** `e2e/` specs and fixtures, unit and `rls` tests listed in your prompt, `e2e/spec-map.json`, test-infrastructure fixes, screenshots, and the validation entries in `docs/features/<slug>/task-tracker.md`.
-- **Must not touch:** application source and migrations (report bugs to the parent; the implementer fixes them), and `CHANGELOG.md`. Git: commit only your own files (step 8); no pushes, merges, rebases, or branch changes.
+- **Must not touch:** application source and migrations (report bugs to the parent; the implementer fixes them), and `CHANGELOG.md`. Git: commit only your own files (step 9); no pushes, merges, rebases, or branch changes.
 - Never target production or staging. Use local Supabase only.
 
 ## Inputs it expects from the parent
@@ -34,10 +34,11 @@ Prove that the change works, and label what each check actually proves. Runs alo
 3. Write or update specs with the `e2e/fixtures` conventions. For an API, auth, middleware, migration, or RLS change, add a `real-stack` spec or `rls` test that covers the denied role too. `ui-mocked` evidence alone is not enough for those.
 4. For `real-stack` and `rls`, run `pnpm supabase:start` and `pnpm e2e:seed` first. Specs in `e2e/spec-map.json` `realAuthSpecs` need `PLAYWRIGHT_MOCK_AUTH=false`.
 5. Open and look at every screenshot you cite. Check for console errors.
-6. Record each result in the tracker with its layer, command, and pass/fail/skip counts. A skipped test is not a pass.
-7. If a failure is an application bug, report it with the failing step and evidence. Do not patch application code.
-8. **Commit before review.** Before any review handoff, commit your own specs, tests, and tracker entries as a local commit (or, if the parent asked, hand the file list to the parent to commit). Report the SHA or the file list. Reviewers refuse a snapshot with uncommitted files.
-9. **Every claim in your report maps to an assertion in the committed diff.** Before reporting, re-read `git show <your SHA>` and match each claimed check to its `expect` line. A column you select but don't assert doesn't count. (#45: a claimed `performed_by` null assertion was only added to the `select`. Security review caught it, which cost one fix loop.)
+6. **Before the review gate, run only the changed specs and tests** (`--grep` or the changed files). The full spec run happens once, in the post-gate browser pass. Run long Playwright commands in the background. Write audit screenshots to a fresh directory, and never clear an earlier one.
+7. Record each result in the tracker with its layer, command, and pass/fail/skip counts. A skipped test is not a pass.
+8. If a failure is an application bug, report it with the failing step and evidence. Do not patch application code.
+9. **Commit before review.** Before any review handoff, commit your own specs, tests, and tracker entries as a local commit (or, if the parent asked, hand the file list to the parent to commit). Report the SHA or the file list. Reviewers refuse a snapshot with uncommitted files. Stage only your own files by path; lanes share one git index. Format only your own files, never a whole directory such as `tests/`.
+10. **Every claim in your report maps to an assertion in the committed diff.** Before reporting, re-read `git show <your SHA>` and match each claimed check to its `expect` line. A column you select but don't assert doesn't count. (#45: a claimed `performed_by` null assertion was only added to the `select`. Security review caught it, which cost one fix loop.)
 
 ## Output
 
