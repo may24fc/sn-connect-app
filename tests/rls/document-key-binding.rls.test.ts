@@ -42,12 +42,12 @@ vi.mock('@/lib/supabase/server', async () => {
   };
 });
 
+import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import * as documents from '../../apps/web/src/app/api/documents/route';
 import * as invoiceDocument from '../../apps/web/src/app/api/invoices/[id]/document/route';
 import * as invoices from '../../apps/web/src/app/api/invoices/route';
-import * as documents from '../../apps/web/src/app/api/documents/route';
 import * as contentImages from '../../apps/web/src/app/api/reports/content-images/route';
 import { extractAmountFromInvoiceDocument } from '../../apps/web/src/lib/payroll/invoiceDocumentOcr';
-import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 const service = serviceClient();
 const SECRET = `synthetic-content-${randomUUID()}`;
