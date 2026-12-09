@@ -59,7 +59,11 @@ export function consumeApplicationIpLimit(
   supabase: SupabaseClient,
   clientIp: string
 ): Promise<ApplicationRateLimitResult> {
-  return consumeLimit(supabase, hashInquiryIdentifier(`application_ip:${clientIp}`), IP_HOURLY_LIMIT);
+  return consumeLimit(
+    supabase,
+    hashInquiryIdentifier(`application_ip:${clientIp}`),
+    IP_HOURLY_LIMIT
+  );
 }
 
 export function consumeApplicationEmailLimit(
