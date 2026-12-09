@@ -26,7 +26,8 @@ New migration `supabase/migrations/20261209000004_restrict_audit_logs_insert.sql
 
 1. `DROP POLICY IF EXISTS audit_logs_insert_policy` and create `audit_logs_insert_own_actor_policy` `FOR INSERT TO authenticated WITH CHECK`:
    - `performed_by = (select auth.uid())`. This rejects a forged actor and a NULL actor.
-   - `performed_at` within 5 minutes of `now()`. This rejects backdated or future-dated rows; the column default `now()` always passes.
+   - `performed_at` between `now() - 5 minutes` and `now()`. This rejects backdated or future-dated rows; the column default `now()` always passes. The upper bound was tightened from `+5 minutes` after security review round 1: future-dated self rows could crowd the admin feed, which sorts by `performed_at`.
+   - `SET LOCAL lock_timeout = '5s'`, so a production push fails fast instead of queueing reads and writes behind the policy lock (security review round 1).
    - `action`, `table_name`, `metadata` etc. stay free-form: a self-attributed row is accountable to its author, and pinning them would need a per-route allowlist the DB can't express cleanly.
 2. Privileges, so the audit log is append-only for client roles:
    - `REVOKE ALL ON public.audit_logs FROM anon`. anon has no policy today; the revoke is defense in depth.
@@ -56,6 +57,8 @@ Backward compatible with the live code (no writer depends on the removed permiss
 - The lead stops at the release gate; the user runs the linked dry run, the push and the merge.
 
 ## Follow-ups (pre-existing, out of scope)
+
+- Residual risk (accepted): a signed-in user can still write self-attributed rows with free-form `action`, `metadata`, `table_name` and `record_id`. They are attributable to that user. Closing this would mean moving authenticated writers to the admin client or a definer RPC with a per-route action allowlist.
 
 - Several service-role writers fail silently today: they omit NOT NULL `operation` (`evaluate-resume.ts:327`, `apps/www/.../applications/route.ts:229`, edge functions), send a non-existent `changes` column (`generate-embeddings`, `transcribe-recording`), or pass non-UUID `record_id` (`cleanup-soft-deleted`). Those audit rows are lost.
 - `apps/web/src/app/api/webhooks/wise/route.ts:197` passes `userId: 'system'` to the uuid `performed_by` column, so every Wise webhook audit row is lost today (admin client; not affected by this change).
