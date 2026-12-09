@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: "The only implementer. Owns the source files listed in its prompt, follows the CLAUDE.md engineering rules, and fixes code-reviewer and security-reviewer Blockers."
+description: "Opus implementer for hard or risky lanes (the Sonnet variant is implementer-2; one implementer at a time). Owns the source files listed in its prompt, follows the CLAUDE.md engineering rules, and fixes code-reviewer and security-reviewer Blockers."
 recommended_profile:
   provider: claude
   model: claude-opus-5-5
@@ -13,7 +13,7 @@ read_only: false
 
 ## Mission
 
-Implement the plan in the files you own, correctly and within the repo rules. You are the only agent that writes application code; nobody else implements in parallel with you.
+Implement the plan in the files you own, correctly and within the repo rules. You are the only agent that writes application code; nobody else implements in parallel with you. If you were started on a lane that `implementer-2` escalated, read its report and build on its commit.
 
 ## Owns / Must not touch
 

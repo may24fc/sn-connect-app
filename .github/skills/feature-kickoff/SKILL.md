@@ -41,7 +41,7 @@ Roles live in `.github/agents/` (team, sizes, and Paseo profile settings: [`.git
 
 - [`planner`](../../agents/planner.md) runs in Plan mode and returns the full plan in its final message; the parent writes it to `docs/features/<slug>/plan.md`. [`implementer`](../../agents/implementer.md) owns the source files; [`verifier`](../../agents/verifier.md) owns specs, tests, and tracker validation entries; [`code-reviewer`](../../agents/code-reviewer.md) and [`security-reviewer`](../../agents/security-reviewer.md) are read-only; [`releaser`](../../agents/releaser.md) runs the gates in step 6.
 - **Review snapshot:** before every review handoff, the parent integrates and commits **all** lane deliverables (implementer code, verifier specs and tests, tracker entries); each lane commits its own files first, or hands them to the parent. That integrated commit is the candidate SHA. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate SHA, plus the round-1 base and SHA in round 2. Reviewers stop if `git status --porcelain` is not empty. They review `git diff <base>...<sha>`.
-- There is one implementer. Parallelism comes from the verifier, planner, and reviewer lanes running alongside it.
+- There is one implementer at a time. Pick `implementer` (Opus) or `implementer-2` (Sonnet, high thinking) by difficulty, per [Choosing the implementer](../../agents/README.md#choosing-the-implementer): Opus for migrations, RLS, auth, admin-client access, new mutation or cache designs, concurrency, or open design questions; Sonnet for clearly specified work that copies an existing pattern. If `implementer-2` reports `Escalate to implementer`, restart the lane on Opus with its report and commit. Parallelism comes from the verifier, planner, and reviewer lanes running alongside it.
 
 Team size by change type:
 
@@ -125,7 +125,7 @@ After each PR merges (or is abandoned), the lead agent writes a short retrospect
    - **Avoidable:** rework, a wrong assumption, missing setup, a flaky or slow tool, unclear instructions, a duplicated check, or waiting on something that could have run in parallel.
    - **Blocked on user:** say whether the question could have been asked earlier or batched with another.
 3. **Act:** propose at most three changes, each tied to a measured cost, for example "Add X to the kickoff checklist: it cost 25 min of rework in PR1". Apply small changes yourself in a `docs(agents)` or `chore` PR (`releaser.md` merge rules apply). Changes that affect a user decision go to the parent.
-4. **Record:** add an entry of 15 lines or fewer to `docs/agents/retros.md` (newest first): the PR, the phase times, the avoidable costs, and the changes made or proposed.
+4. **Record:** add an entry of 15 lines or fewer to `docs/agents/retros.md` (newest first): the PR, the phase times, the avoidable costs, and the changes made or proposed. Also note which implementer ran (`implementer` or `implementer-2`), whether it escalated, and whether that was the right pick, plus how many research questions went to Codex.
 5. **Spot repeats:** every fifth entry, or when the same waste appears twice, the parent reads the whole log and fixes the repeated cause at its source (a skill, a role file, a script or CI).
 
 **Never cut for speed:**
