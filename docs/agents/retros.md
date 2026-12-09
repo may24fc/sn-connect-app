@@ -2,6 +2,21 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: UHP import PR4 (#42), lead retro
+
+- **Phase times:** about 41 min from start to merge (`ab3885a6`). Design and §14 contract about 5 (estimate), implement ∥ verify 7, review round 1 4, fix loop 1 4, review round 2 2, fix loop 2 4, narrow re-check 1, releaser and CI 7, waiting for the merge 4 (min). No phase took over 10 min, and there was no user wait.
+- **Team:** Opus `implementer`, Sonnet verifier and releaser, Codex code-reviewer and `security-reviewer-2` (Codex first, no limit hit), with each reviewer on its own clean worktree pinned to the candidate SHA.
+- **Implementer pick:** Opus was right, but only just. The first commit followed a fully specified interface and is Sonnet `implementer-2` work. The fix loops needed judgement: offset-paging semantics, per-folder budgets versus a global deadline, and where to keep a forge-proof cursor. Rule of thumb: Sonnet for a fully specified S change; Opus when a privileged deletion job also carries concurrency or time-budget logic.
+- **Research to Codex: 0.** The rule arrived mid-PR (during the round-2 fixes), and every lookup was a single known file: the staging helpers, the cron routes, and the `audit_logs` policy line. The rule allows those inline.
+- **Avoidable:**
+  - **Cursor in `audit_logs`, about 7 min** (round 2 plus fix loop 2). In round 1 I chose it without checking its insert policy (`WITH CHECK (true)`), and both reviewers flagged it as forgeable.
+  - **An incomplete batch-job contract, about 6 min** (fix loop 1 and part of loop 2). §14 left out progress across runs, timeouts on every call, and per-user work caps. I caught the coarse time gap in my own review, and the reviewers found the rest.
+  - **A secret literal in tests, about 1 min,** caught before review. #39's credential check now covers it.
+  - **Process slip:** I wrote rule notes to the parent's memory directory, and the parent had to merge duplicates. Durable rules go in repo docs or the report.
+- **Necessary:** both review rounds. They caught 4 real Blockers (starvation, an unbounded deadline, a forgeable cursor, a slow folder pinning the cursor), all fixed with no migration.
+- **Changes (made in this PR):** `planner.md` step 3 now carries a batch-job contract checklist and the rule that privileged-job state goes only where the service role alone can write.
+- **Proposed to the parent:** harden `audit_logs_insert_policy` (pre-existing: any authenticated user can insert audit rows).
+
 ## 2026-12-09: UHP import PR0 (#36), lead retro
 
 - **Phase times:** 56.0 min from start to shipped, 104 min from approval. Setup 2.0, implement 3.7, verify 18.5, merge main and re-validate 6.9, reviews 2.6, fix loop 6.1, review round 2 0.6, releaser 7.9, CI loop about 7.4, merge 0.8, verify-production 3.4 (min).
