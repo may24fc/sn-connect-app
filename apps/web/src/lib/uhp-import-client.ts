@@ -153,6 +153,11 @@ function isExplicitWriteChoice(row: UhpImportReviewRow): boolean {
   return (row.choice === 'update' || row.choice === 'add_as_new') && row.choiceBasis !== null;
 }
 
+/** A Skip the user picked. It writes nothing, so edits and re-checks never undo it. */
+function isExplicitSkip(row: UhpImportReviewRow): boolean {
+  return row.choice === 'skip' && row.choiceBasis !== null;
+}
+
 export type UhpImportFieldEdit = Partial<Pick<UhpImportDraftRow, UhpImportField>>;
 
 /**
@@ -175,8 +180,8 @@ export function isUhpImportChoiceCurrent(row: UhpImportReviewRow): boolean {
 
 /**
  * An edit to name, phone or email clears the target and the conflict. An explicit Update or
- * Add as new (or a decision already pending) then needs the user's decision again; any other
- * row returns to the default action.
+ * Add as new (or a decision already pending) then needs the user's decision again, an explicit
+ * Skip stays Skip, and any other row returns to the default action.
  */
 export function editUhpImportRow<T extends UhpImportReviewRow>(
   row: T,
@@ -184,14 +189,16 @@ export function editUhpImportRow<T extends UhpImportReviewRow>(
 ): T {
   const edited = Object.keys(edit);
   const decide = row.decisionNeeded !== null || isExplicitWriteChoice(row);
+  const keepSkip = isExplicitSkip(row);
   return {
     ...row,
     ...edit,
     version: row.version + 1,
     checkState: row.checkState === 'pending' ? 'pending' : 'stale',
     // An edit is not a choice: an explicit one is kept on hold, never swapped for the default.
-    choice: decide ? row.choice : defaultUhpImportChoice(row.match),
-    choiceBasis: null,
+    choice: decide || keepSkip ? row.choice : defaultUhpImportChoice(row.match),
+    // An explicit Skip keeps its basis, which marks it as the user's choice.
+    choiceBasis: keepSkip ? row.choiceBasis : null,
     targetClientId: null,
     decisionNeeded: decide ? (row.decisionNeeded ?? UHP_IMPORT_EDITED_DECISION) : null,
     // The user has now looked at the edited field.
@@ -254,8 +261,9 @@ export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
       }
     : null;
   const checkState: UhpImportCheckState = result ? 'checked' : 'stale';
-  // A pending decision waits for the user, whatever the check now says.
-  if (row.decisionNeeded) return { ...row, match, checkState };
+  // A pending decision waits for the user, and an explicit Skip (offered for every match)
+  // stays, whatever the check now says.
+  if (row.decisionNeeded || isExplicitSkip(row)) return { ...row, match, checkState };
   const keep =
     row.choiceBasis !== null &&
     row.choiceBasis.match === uhpImportMatchSignature(match) &&

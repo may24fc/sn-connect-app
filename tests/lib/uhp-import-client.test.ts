@@ -304,6 +304,45 @@ describe('edits to an explicit choice (blocker 3)', () => {
   });
 });
 
+describe('explicit Skip', () => {
+  const strongOne: UhpImportMatchInfo = {
+    strength: 'strong',
+    matches: [contact],
+    batchDuplicateOf: null,
+  };
+
+  it('survives an edit and a no-match re-check, and is never sent as a create', () => {
+    const skipped = picked({}, strongOne, 'skip');
+    const sentVersion = skipped.version;
+    const edited = editUhpImportRow(skipped, { phone: '0499 999 999' });
+    expect(edited).toMatchObject({ choice: 'skip', decisionNeeded: null });
+    // A late answer for the pre-edit version is ignored; the current one finds no match.
+    expect(applyUhpImportCheckToRow(edited, sentVersion, noMatch)).toBe(edited);
+    const rechecked = applyUhpImportCheckToRow(edited, edited.version, noMatch);
+    expect(rechecked).toMatchObject({ choice: 'skip', decisionNeeded: null, match: noMatch });
+    // A second edit and re-check do not undo it either.
+    const again = applyUhpImportCheckToRow(
+      editUhpImportRow(rechecked, { name: 'Jane D' }),
+      rechecked.version + 1,
+      noMatch
+    );
+    expect(again.choice).toBe('skip');
+
+    const { enabled, plan } = confirmable([again]);
+    expect(enabled).toBe(true);
+    expect(plan.body?.rows).toEqual([expect.objectContaining({ action: 'skip' })]);
+    expect(JSON.stringify(plan)).not.toContain('"create"');
+  });
+
+  it('a defaulted row still resets to the default after an edit', () => {
+    const following = row({ match: strongOne, choice: 'skip' });
+    const edited = editUhpImportRow(following, { phone: '0499 999 999' });
+    expect(edited).toMatchObject({ choice: 'skip', choiceBasis: null, decisionNeeded: null });
+    const rechecked = applyUhpImportCheckToRow(edited, edited.version, noMatch);
+    expect(rechecked).toMatchObject({ choice: 'create', choiceBasis: null });
+  });
+});
+
 describe('update targets (blocker 3)', () => {
   const strong: UhpImportMatchInfo = {
     strength: 'strong',
