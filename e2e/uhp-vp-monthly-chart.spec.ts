@@ -1,6 +1,16 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
-test.use({ timezoneId: 'Asia/Manila' });
+// "Today" is pinned to Dec 2026 so the chart's year list (current and previous year) and the
+// "Dec 2026 Not reported" row do not depend on the real date. Only the browser clock is pinned.
+// The spec injects one 500 on the summary route to exercise the Retry path.
+// The local dev shell has an established Radix generated-id hydration warning (these specs' own
+// listeners already ignored it); the shared page guard needs the same narrow allowance.
+test.use({
+  timezoneId: 'Asia/Manila',
+  fixedNow: '2026-12-09T04:00:00.000Z',
+  allowedConsoleErrors: [/A tree hydrated but some attributes/],
+  allowedResponses: [/^500 GET \/api\/uhp\/volume-points\/summary/],
+});
 
 for (const email of ['super-admin@example.com', 'admin@example.com']) {
   test(`shows historical VP and tracked months without double-counting as ${email}`, async ({

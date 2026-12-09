@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test';
 import {
   type VolumePointMonthTarget,
   resolveVolumePointTargets,
   summarizeVolumePointCategories,
 } from '../apps/web/src/lib/uhp-volume-points';
+import { expect, test } from './fixtures';
 
 const initialTargets = [
   { category: 'personal', target_vp: 500, forecast_vp: 500 },
@@ -13,7 +13,17 @@ const initialTargets = [
   { category: 'distributor', target_vp: 100, forecast_vp: 100 },
 ];
 
-test.use({ timezoneId: 'Asia/Manila' });
+// "Today" is pinned to Dec 2026 so the default period and the "Q4 2026" quarter option do not
+// depend on the real date. Only the browser clock is pinned.
+// The spec injects 500s on the summary load and the targets save to exercise the error paths.
+// The local dev shell has an established Radix generated-id hydration warning (these specs' own
+// listeners already ignored it); the shared page guard needs the same narrow allowance.
+test.use({
+  timezoneId: 'Asia/Manila',
+  fixedNow: '2026-12-09T04:00:00.000Z',
+  allowedConsoleErrors: [/A tree hydrated but some attributes/],
+  allowedResponses: [/^500 \w+ \/api\/uhp\/volume-points\/(summary|targets)/],
+});
 
 for (const email of ['super-admin@example.com', 'admin@example.com']) {
   test(`edits reusable standards and month overrides as ${email}`, async ({ page }, testInfo) => {

@@ -1,19 +1,21 @@
-import { type Page, expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 const clientId = 'client-call-test';
 const longEmail = 'a.very.long.outreach.contact.address.for.truncation@example-wellness-clinic.com';
-test.use({ timezoneId: 'Asia/Manila' });
-
-async function signIn(page: Page) {
-  await page.goto('/login');
-  await page.getByLabel('Email').fill('super-admin@example.com');
-  await page.locator('#password').fill('password');
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page).not.toHaveURL(/\/login(?:\?|$)/, { timeout: 90_000 });
-}
+// The date pickers open on the current month; pin "today" inside November 2026 (15 Nov, noon PHT)
+// so the range picks below stay valid regardless of when the spec runs.
+// The local dev shell has an established Radix generated-id hydration warning (the spec's own
+// listener already ignored it); `fixedNow` can also make the server-rendered month differ from the
+// pinned client month. Everything else the page guard reports still fails the test.
+test.use({
+  timezoneId: 'Asia/Manila',
+  fixedNow: '2026-11-15T04:00:00.000Z',
+  allowedConsoleErrors: [/A tree hydrated but some attributes/],
+});
 
 test('Outreach result filters and row toggles work on desktop and mobile', async ({
   page,
+  loginAs,
 }, testInfo) => {
   test.setTimeout(120_000);
   let called = false;
@@ -157,10 +159,7 @@ test('Outreach result filters and row toggles work on desktop and mobile', async
     await route.fulfill({ json: { data: client() } });
   });
 
-  await signIn(page);
-  // The date pickers open on the current month; pin "today" inside November 2026 so the
-  // range picks below stay valid regardless of when the spec runs.
-  await page.clock.setFixedTime(new Date('2026-11-15T12:00:00+08:00'));
+  await loginAs('super_admin');
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/uhp/clients');
   await page.getByRole('button', { name: 'Send Telegram report' }).click();
