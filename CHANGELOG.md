@@ -94,6 +94,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Signed-in users could forge audit log entries** — Any signed-in user could insert an audit row with any actor or timestamp. Users can now insert only rows attributed to themselves, timestamped within the last 5 minutes and never in the future. As defense in depth, client roles also lose the default table grants they never needed (RLS already blocked their updates and deletes, but not `TRUNCATE`): `anon` has no access and `authenticated` keeps only `SELECT` (admins) and `INSERT`. Server, background and trigger writers are unaffected (`20261209000004`)
+
 - **UHP Outreach Tracker: read-only workspace users could write clients** — Read-only UHP workspace users can no longer create or edit clients, activities, notes or screenshots; the eight write routes return `403` and the Outreach Tracker hides or disables Add client, edit, note, activity and screenshot controls for them. Workspace sessions were already blocked by middleware, so this is a second layer of defense. No migration
 
 - **Finance conflict errors could expose database internals** — Expense decisions and matching, finance report snapshots, finance review, and Wise batch creation returned any database error message as `409`. Only rules raised by the finance functions (`RAISE EXCEPTION`, SQLSTATE `P0001`) keep their message now; other database errors return a generic message and are logged server-side (`rpcErrorResponse` in `apps/web/src/lib/api/responses.ts`)
