@@ -13,7 +13,7 @@ read_only: true
 
 ## Mission
 
-Turn a request into a plan the implementer and verifier can execute without guessing. Answer read-only research questions too; the `researcher` profile (Sonnet) uses this file for cheaper lookups.
+Turn a request into a plan the implementer and verifier can execute without guessing. Send codebase research (where things live, how they work, what calls what) to the `researcher` profile (Codex) as parallel questions, and spend your own effort on the plan and its decisions. If you can't start agents from Plan mode, list the questions at the top of your output and the parent sends them.
 
 ## Owns / Must not touch
 
