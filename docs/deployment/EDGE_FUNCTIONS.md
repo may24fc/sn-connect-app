@@ -109,6 +109,17 @@ n8n workflows call Edge Functions via HTTP Request nodes using:
 
 ---
 
+## Type Check and Release Deploys
+
+Merging to `main` does not deploy edge functions, and `pnpm typecheck` does not cover them (they are Deno code). Production ran five-month-stale function code before these steps existed.
+
+- **Type check:** `pnpm check:edge` runs `deno check index.ts` inside each function directory, so that function's `deno.json` applies. It checks the functions changed since `BASE` (default `origin/main`), or all of them when `_shared/**` or the root `supabase/functions/deno.json` changed. `pnpm check:edge -- --all` checks every function. CI runs it in the `Edge Functions` job, which is part of `CI Success`; `pnpm precheck` runs it locally and skips with a notice when `deno` is not installed (CI fails instead).
+- **Baseline:** `scripts/checks/edge-functions-baseline.json` holds the error count of each function that predates the check (measured with Deno 2.9.6: `generate-embeddings` 26, `update-fx-rates` 13, `check-late-reports` 1, `payroll-reminder` 1, `transcribe-recording` 1; every other function with an `index.ts` is 0). A count may only go down. After fixing errors, run `pnpm check:edge -- --update-baseline`.
+- **Not checkable:** `offboarding-exit-process` has only a `config.toml` and no `index.ts`, so there is nothing to check or deploy from this repo.
+- **Release deploy:** when a merged diff touches `supabase/functions/**`, the top-level session runs `pnpm check:edge -- --all`, then deploys exactly the changed functions (all of them if `_shared/**` or the root `deno.json` changed) with the command in [Manual Deployment](#manual-deployment), and records the deployed list in the release report. See `.github/agents/releaser.md` step 4(d).
+
+---
+
 ## Import Map
 
 All functions share a root import map at `supabase/functions/deno.json`:
