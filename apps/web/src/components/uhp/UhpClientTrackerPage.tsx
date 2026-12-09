@@ -194,7 +194,14 @@ type CreateClientPayload = {
   allowDuplicate?: boolean;
 };
 
-export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean }) {
+export function UhpClientTrackerPage({
+  isAdmin = false,
+  canWrite = true,
+}: {
+  isAdmin?: boolean;
+  /** False for read-only workspace users: create, delete and inline edit controls are off. */
+  canWrite?: boolean;
+}) {
   const { addToast } = useToast();
   const formRef = useRef<HTMLFormElement>(null);
   const [clients, setClients] = useState<Array<Client>>([]);
@@ -599,9 +606,11 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
               )}
               {sendingTelegram ? 'Sending report...' : 'Send Telegram report'}
             </Button>
-            <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
-              <Plus className="mr-2 h-4 w-4" /> Add client
-            </Button>
+            {canWrite && (
+              <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
+                <Plus className="mr-2 h-4 w-4" /> Add client
+              </Button>
+            )}
           </div>
         }
       />
@@ -653,7 +662,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
         ))}
       </div>
 
-      {showForm && (
+      {canWrite && showForm && (
         <Card>
           <CardContent className="p-5">
             <form
@@ -960,7 +969,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
                         <Checkbox
                           aria-label={`Call: ${client.name}`}
                           checked={client.called}
-                          disabled={client.id.startsWith('optimistic-client-')}
+                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
                           onCheckedChange={(checked) =>
                             void updateClientRow(
                               client,
@@ -979,7 +988,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
                         <Checkbox
                           aria-label={`Replied: ${client.name}`}
                           checked={client.replied}
-                          disabled={client.id.startsWith('optimistic-client-')}
+                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
                           onCheckedChange={(checked) =>
                             void updateClientRow(
                               client,
@@ -997,7 +1006,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
                       >
                         <Select
                           value={client.interest_state}
-                          disabled={client.id.startsWith('optimistic-client-')}
+                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
                           onValueChange={(value) =>
                             void updateClientRow(
                               client,
@@ -1028,7 +1037,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
                         <Checkbox
                           aria-label={`WE Form: ${client.name}`}
                           checked={client.we_form}
-                          disabled={client.id.startsWith('optimistic-client-')}
+                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
                           onCheckedChange={(checked) =>
                             void updateClientRow(
                               client,
@@ -1047,7 +1056,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
                         <Checkbox
                           aria-label={`WE Call: ${client.name}`}
                           checked={client.we_call}
-                          disabled={client.id.startsWith('optimistic-client-')}
+                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
                           onCheckedChange={(checked) =>
                             void updateClientRow(
                               client,
@@ -1105,6 +1114,7 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
           if (!open) setSelectedClientId(null);
         }}
         sourceOptions={sourceOptions}
+        canWrite={canWrite}
         onChanged={() => void Promise.all([loadClients(), refreshMetrics()])}
         onDelete={(client) => {
           setSelectedClientId(null);

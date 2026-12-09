@@ -7,27 +7,46 @@
 --
 -- Run (LOCAL Supabase only; needs `pnpm supabase:start` and `pnpm e2e:seed`):
 --
---   psql "postgresql://supabase_admin:postgres@127.0.0.1:55322/postgres" \
+--   PGPASSWORD=<local supabase_admin password> psql \
+--     "postgresql://supabase_admin@127.0.0.1:55322/postgres" \
 --     -v ON_ERROR_STOP=1 -f tests/sql/uhp-child-row-race.sql
 --
--- supabase_admin is the local superuser, which dblink needs to open sessions. The script
--- connects back to the server's internal port 5432 with the local-stack password. It aborts
--- unless the seeded sample accounts exist (a fingerprint of the local database).
+-- supabase_admin is the local superuser, which dblink needs to open sessions. No password is
+-- stored in this file: psql reads PGPASSWORD for its own connection, and the script reads the
+-- same variable itself (\getenv, psql 15+) for the dblink sessions it opens back to the
+-- server's internal port 5432. It refuses to run when PGPASSWORD is unset or empty. It aborts unless the seeded sample accounts exist (a fingerprint of the local
+-- database).
 --
 -- How it works: the orchestrating session drives three dblink backends. `adm` runs in
 -- autocommit and creates and removes fixtures; `s1` and `s2` are the two racing sessions.
 -- Blocking is proven with pg_locks (a waiting, ungranted lock for s2's backend) before s1
 -- commits, so there are no sleeps standing in for ordering. Exit status is non-zero on any
--- failed assertion. Fixtures are named 'sql-race-%'; they are removed at the end, on failure,
--- and at the start of the next run. The dblink extension is dropped again if this script
+-- failed assertion. Fixtures are named 'sql-race-%', but cleanup deletes only the client ids
+-- this run created (at the end and on failure), never by name pattern. The dblink extension is dropped again if this script
 -- created it.
 
 \set ON_ERROR_STOP on
 
+\getenv pgpass PGPASSWORD
+\if :{?pgpass}
+  SELECT (:'pgpass' = '') AS pgpass_empty \gset
+\else
+  \set pgpass_empty true
+\endif
+\if :pgpass_empty
+  \echo 'PGPASSWORD must be set to the local supabase_admin password: PGPASSWORD=... psql "<url>" -f tests/sql/uhp-child-row-race.sql'
+  DO $$ BEGIN RAISE EXCEPTION 'PGPASSWORD is unset or empty'; END $$;
+\endif
+-- Session-local setting read by the DO block below; never written to a file or the database.
+SELECT set_config('race.pgpass', :'pgpass', false) \gset
+
 DO $race$
 DECLARE
+  -- libpq conninfo value: single-quoted, with backslash and single quote backslash-escaped.
   conn_str constant text :=
-    'host=127.0.0.1 port=5432 dbname=postgres user=supabase_admin password=postgres';
+    'host=127.0.0.1 port=5432 dbname=postgres user=supabase_admin password=''' ||
+    replace(replace(current_setting('race.pgpass'), '\', '\\'), '''', '\''') || '''';
+  v_ids uuid[] := ARRAY[]::uuid[];
   v_created_ext boolean := false;
   v_actor uuid;
   v_other uuid;
@@ -60,8 +79,6 @@ BEGIN
 
   BEGIN
     PERFORM extensions.dblink_connect('adm', conn_str);
-    PERFORM extensions.dblink_exec('adm',
-      $q$DELETE FROM public.uhp_clients WHERE name LIKE 'sql-race-%'$q$);
 
     FOREACH v_kind IN ARRAY ARRAY['activity', 'attachment', 'note'] LOOP
       FOREACH v_order IN ARRAY ARRAY['undo_first', 'child_first'] LOOP
@@ -76,6 +93,7 @@ BEGIN
              VALUES ('sql-race-%s-%s-%s', %L, 'spreadsheet', 'r', %L,
                      now() - interval '1 hour', now() - interval '1 hour')
              RETURNING id$q$, v_kind, v_order, v_case, v_batch, v_actor)) AS t(id uuid);
+        v_ids := v_ids || v_client;
 
         -- A child row that is "touched" evidence for undo. Attachments come from another
         -- user, because an attachment by the client's creator would be undone with it.
@@ -203,8 +221,8 @@ BEGIN
         END;
       END LOOP;
       BEGIN
-        PERFORM extensions.dblink_exec('adm',
-          $q$DELETE FROM public.uhp_clients WHERE name LIKE 'sql-race-%'$q$);
+        PERFORM extensions.dblink_exec('adm', format(
+          'DELETE FROM public.uhp_clients WHERE id = ANY(%L::uuid[])', v_ids));
         PERFORM extensions.dblink_disconnect('adm');
       EXCEPTION WHEN OTHERS THEN NULL;
       END;
@@ -214,8 +232,8 @@ BEGIN
   END;
 
   -- Success: clean up fixtures (child rows cascade with the client).
-  PERFORM extensions.dblink_exec('adm',
-    $q$DELETE FROM public.uhp_clients WHERE name LIKE 'sql-race-%'$q$);
+  PERFORM extensions.dblink_exec('adm', format(
+    'DELETE FROM public.uhp_clients WHERE id = ANY(%L::uuid[])', v_ids));
   PERFORM extensions.dblink_disconnect('adm');
   IF v_created_ext THEN DROP EXTENSION dblink; END IF;
   RAISE NOTICE 'All % race cases passed', v_case;

@@ -1,8 +1,13 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../apps/web/src/app/api/uhp/_lib', () => ({
+vi.mock('../../apps/web/src/app/api/uhp/_lib', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../apps/web/src/app/api/uhp/_lib')>()),
   requireUhpModule: vi.fn(),
+}));
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: vi.fn(),
+  createSupabaseAdminClient: vi.fn(),
 }));
 vi.mock('@/lib/audit', () => ({ logActivity: vi.fn() }));
 

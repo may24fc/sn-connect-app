@@ -2,7 +2,7 @@ import { logActivity } from '@/lib/audit';
 import { uhpClientUpdateSchema } from '@/lib/schemas/uhp.schema';
 import { UHP_ATTACHMENTS_BUCKET } from '@/lib/uhp';
 import { type NextRequest, NextResponse } from 'next/server';
-import { type UhpAuthedContext, requireUhpModule } from '../../_lib';
+import { type UhpAuthedContext, canWriteUhp, requireUhpModule } from '../../_lib';
 
 type AttachmentRow = {
   id: string;
@@ -69,6 +69,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!canWriteUhp(auth.context)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const parsed = uhpClientUpdateSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success)
     return NextResponse.json({ error: 'Invalid client update' }, { status: 400 });
@@ -154,6 +155,7 @@ export async function DELETE(
 ) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!canWriteUhp(auth.context)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const { id } = await params;
   const now = new Date().toISOString();
   const { data, error } = await auth.context.admin
