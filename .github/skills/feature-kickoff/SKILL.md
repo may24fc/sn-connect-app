@@ -77,6 +77,8 @@ Team size by change type:
 - **One full browser pass, after reviews finish.** Run unit tests in between. The first audit covers every result state at 390px. (PR2 rebuilt the browser run against three commits.)
 - **Each reviewer gets a clean, separate copy of the code** pinned to the candidate SHA, for example `git worktree add --detach <dir> <sha>`, never the shared worktree. Delete the copy after the round. (A reviewer stopped on a dirty tree in PR1 and PR2.)
 - security-reviewer is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
+- **Impact research on a table covers its writers through shared helpers.** First find every function that writes the table (e.g. `logActivity` for `audit_logs`), then split the research across the callers of each helper as well as the files that name the table. A grep for the table name alone misses most of them. (#45: the first pass missed 199 `logActivity` calls; code review caught it, and a second research pass cost about 7 min.)
+- **A policy change is proven red, then green.** The verifier runs the new RLS spec against the old policy first, and the implementer holds its local `db:migrate:local` until then: the local database is shared. (#45: 4 cases failed before and passed after, at no extra wall-clock cost.)
 
 ## 5. Rules for every lane
 
