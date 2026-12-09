@@ -85,12 +85,21 @@ export type UhpClientContact = {
   phone: string | null;
 };
 
-function normalizeName(value: string): string {
+/** Duplicate-matching key for a name: trimmed, single-spaced, lower case. */
+export function uhpNameKey(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-// Compare the last 9 digits so "0405 536 369", "405536369", and "+61 405 536 369" match.
-function phoneKey(value: string | null): string | null {
+/** Duplicate-matching key for an email: trimmed and lower case; null when blank. */
+export function uhpEmailKey(value: string | null | undefined): string | null {
+  return value?.trim().toLowerCase() || null;
+}
+
+/**
+ * Duplicate-matching key for a phone: the last 9 digits, so "0405 536 369", "405536369", and
+ * "+61 405 536 369" match. Null when there are fewer than 7 digits.
+ */
+export function uhpPhoneKey(value: string | null | undefined): string | null {
   const digits = (value ?? '').replace(/\D/g, '');
   return digits.length >= 7 ? digits.slice(-9) : null;
 }
@@ -99,14 +108,14 @@ export function findUhpDuplicateClients(
   candidate: Omit<UhpClientContact, 'id'>,
   existing: Array<UhpClientContact>
 ): Array<UhpClientContact> {
-  const name = normalizeName(candidate.name);
-  const email = candidate.email?.trim().toLowerCase() || null;
-  const phone = phoneKey(candidate.phone);
+  const name = uhpNameKey(candidate.name);
+  const email = uhpEmailKey(candidate.email);
+  const phone = uhpPhoneKey(candidate.phone);
   return existing.filter(
     (client) =>
-      normalizeName(client.name) === name ||
-      (email !== null && client.email?.trim().toLowerCase() === email) ||
-      (phone !== null && phoneKey(client.phone) === phone)
+      uhpNameKey(client.name) === name ||
+      (email !== null && uhpEmailKey(client.email) === email) ||
+      (phone !== null && uhpPhoneKey(client.phone) === phone)
   );
 }
 

@@ -4,6 +4,7 @@ import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/sup
 import {
   UHP_ATTACHMENT_MAX_FILE_SIZE,
   UHP_MODULE_VALUES,
+  type UhpClientContact,
   type UhpModule,
   type UhpOutreachActivityRow,
   isUhpAttachmentMimeType,
@@ -110,6 +111,36 @@ export async function requireUhpModule(module: UhpModule) {
     return { ok: false as const, status: 403, error: 'Forbidden' };
   }
   return auth;
+}
+
+const CONTACT_PAGE_SIZE = 1000;
+const CONTACT_MAX_ROWS = 10000;
+
+/**
+ * Live clients' contact fields for duplicate matching, which happens in app code because
+ * phone formats vary. Paged because PostgREST caps a single response at 1000 rows.
+ */
+export async function loadUhpClientContacts(
+  admin: UhpAuthedContext['admin']
+): Promise<Array<UhpClientContact> | null> {
+  const contacts: Array<UhpClientContact> = [];
+  for (let offset = 0; offset < CONTACT_MAX_ROWS; offset += CONTACT_PAGE_SIZE) {
+    const { data, error } = await admin
+      .from('uhp_clients')
+      .select('id, name, email, phone')
+      .is('deleted_at', null)
+      .order('id')
+      .range(offset, offset + CONTACT_PAGE_SIZE - 1);
+    if (error) {
+      console.error('Failed to load UHP client contacts:', error.message);
+      return null;
+    }
+    const page: Array<UhpClientContact> = data ?? [];
+    contacts.push(...page);
+    if (page.length < CONTACT_PAGE_SIZE) return contacts;
+  }
+  console.warn('UHP client contact lookup reached its row cap', { count: contacts.length });
+  return contacts;
 }
 
 const OUTREACH_PAGE_SIZE = 1000;

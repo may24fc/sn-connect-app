@@ -684,7 +684,7 @@ Costly or abuse-prone routes have per-user budgets, enforced by `enforceRateLimi
 | Knowledge upload | 50 / hour | `POST /api/ai/sources/upload` |
 | Invitations | 100 / hour | `POST /api/users/invite`, `POST /api/review/invitations` |
 | Exports | 30 / 10 minutes | `GET /api/directory/export`, `GET /api/expenses/export`, `GET /api/finance/expenses/export`, `GET /api/finance/reports/export`, `POST /api/finance/wise-batches/[id]/export`, `GET /api/performance/five-percent-reflections/export-pdf` |
-| Bulk imports | 20 / hour | `POST /api/applications/bulk-import`, `POST /api/expenses/import`, `POST /api/marketing/ad-spend/import` |
+| Bulk imports | 20 / hour | `POST /api/applications/bulk-import`, `POST /api/expenses/import`, `POST /api/marketing/ad-spend/import`, `POST /api/uhp/clients/import` |
 | Outbound messages | 30 / hour | `POST /api/announcements/[id]/remind`, `POST /api/uhp/clients/send-telegram`, `POST /api/uhp/volume-points/send-telegram` |
 | Uploads | 120 / hour | `POST /api/uploads/staging` |
 
