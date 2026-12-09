@@ -2,7 +2,7 @@ import { logActivity } from '@/lib/audit';
 import { UHP_ATTACHMENTS_BUCKET } from '@/lib/uhp';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireUhpModule } from '../../../../_lib';
+import { canWriteUhp, requireUhpModule } from '../../../../_lib';
 
 export const runtime = 'nodejs';
 
@@ -14,6 +14,7 @@ export async function DELETE(
 ) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!canWriteUhp(auth.context)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const parsed = paramsSchema.safeParse(await params);
   if (!parsed.success) return NextResponse.json({ error: 'Screenshot not found' }, { status: 404 });
   const { id: clientId, attachmentId } = parsed.data;

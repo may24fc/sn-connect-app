@@ -9,7 +9,7 @@ import {
   mergeUhpSourceOptions,
 } from '@/lib/uhp';
 import { type NextRequest, NextResponse } from 'next/server';
-import { type UhpAuthedContext, requireUhpModule } from '../_lib';
+import { type UhpAuthedContext, canWriteUhp, requireUhpModule } from '../_lib';
 
 const OUTREACH_RESULT_VALUES = ['replied', 'declined', 'we-form'] as const;
 type OutreachResult = (typeof OUTREACH_RESULT_VALUES)[number];
@@ -187,6 +187,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!canWriteUhp(auth.context)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const parsed = uhpClientCreateSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) {
     return NextResponse.json(

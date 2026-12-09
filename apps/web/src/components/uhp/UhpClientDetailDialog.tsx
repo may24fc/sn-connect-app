@@ -78,9 +78,11 @@ const UNASSIGNED_CLIENT_TYPE = '__unassigned__';
 
 function ScreenshotThumbnails({
   items,
+  canDelete,
   onDelete,
 }: {
   items: ClientDetail['attachments'];
+  canDelete: boolean;
   onDelete: (attachmentId: string) => void;
 }) {
   if (!items.length) return null;
@@ -96,14 +98,16 @@ function ScreenshotThumbnails({
                 className="h-20 w-20 rounded-md border object-cover hover:opacity-80"
               />
             </a>
-            <AttachmentDeleteButton
-              variant="overlay"
-              itemKind="screenshot"
-              itemName={item.file_name}
-              description="The screenshot will be removed from this client and permanently deleted. This can't be undone."
-              disabled={item.id.startsWith('optimistic-')}
-              onConfirm={() => onDelete(item.id)}
-            />
+            {canDelete && (
+              <AttachmentDeleteButton
+                variant="overlay"
+                itemKind="screenshot"
+                itemName={item.file_name}
+                description="The screenshot will be removed from this client and permanently deleted. This can't be undone."
+                disabled={item.id.startsWith('optimistic-')}
+                onConfirm={() => onDelete(item.id)}
+              />
+            )}
           </div>
         ) : null
       )}
@@ -121,6 +125,7 @@ export function UhpClientDetailDialog({
   clientId,
   open,
   sourceOptions,
+  canWrite = true,
   onOpenChange,
   onChanged,
   onDelete,
@@ -128,6 +133,8 @@ export function UhpClientDetailDialog({
   clientId: string | null;
   open: boolean;
   sourceOptions: ReadonlyArray<string>;
+  /** False for read-only workspace users: edit, log, note and delete controls are off. */
+  canWrite?: boolean;
   onOpenChange: (open: boolean) => void;
   onChanged: () => void;
   onDelete: (client: { id: string; name: string }) => void;
@@ -423,7 +430,9 @@ export function UhpClientDetailDialog({
         <DialogHeader>
           <DialogTitle>{data?.client.name ?? 'Client details'}</DialogTitle>
           <DialogDescription>
-            Update the client and record every communication, outcome, appointment, and note.
+            {canWrite
+              ? 'Update the client and record every communication, outcome, appointment, and note.'
+              : 'Read-only view of the client, their communications, appointments, and notes.'}
           </DialogDescription>
         </DialogHeader>
         {detail.isLoading ? (
@@ -442,6 +451,7 @@ export function UhpClientDetailDialog({
                 <Label htmlFor="uhp-detail-status">Status</Label>
                 <Select
                   value={data.client.status}
+                  disabled={!canWrite}
                   onValueChange={(value) => updateClient.mutate({ status: value })}
                 >
                   <SelectTrigger id="uhp-detail-status" className="h-10">
@@ -460,6 +470,7 @@ export function UhpClientDetailDialog({
                 <Label htmlFor="uhp-detail-client-type">Client type</Label>
                 <Select
                   value={data.client.client_type ?? UNASSIGNED_CLIENT_TYPE}
+                  disabled={!canWrite}
                   onValueChange={(value) =>
                     updateClient.mutate({
                       clientType: value === UNASSIGNED_CLIENT_TYPE ? null : value,
@@ -483,6 +494,7 @@ export function UhpClientDetailDialog({
                 <Label htmlFor="uhp-detail-interest">Interest</Label>
                 <Select
                   value={data.client.interest_state}
+                  disabled={!canWrite}
                   onValueChange={(value) => updateClient.mutate({ interestState: value })}
                 >
                   <SelectTrigger id="uhp-detail-interest" className="h-10">
@@ -501,6 +513,7 @@ export function UhpClientDetailDialog({
                   id="uhp-detail-source"
                   value={data.client.source_name ?? ''}
                   options={sourceOptions}
+                  disabled={!canWrite}
                   onChange={(value) => updateClient.mutate({ sourceName: value || null })}
                 />
               </div>
@@ -513,6 +526,7 @@ export function UhpClientDetailDialog({
                     id="uhp-detail-source-url"
                     inputMode="url"
                     maxLength={2048}
+                    disabled={!canWrite}
                     defaultValue={data.client.source_url ?? ''}
                     placeholder="Where you found the lead, e.g. instagram.com/username"
                     onBlur={(event) => saveSourceUrl(event.currentTarget, data.client.source_url)}
@@ -538,34 +552,36 @@ export function UhpClientDetailDialog({
                 </div>
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={() =>
-                  setActivityOpen((value) => {
-                    if (!value) resetActivitySelects();
-                    return !value;
-                  })
-                }
-              >
-                <MessageSquarePlus className="mr-2 h-4 w-4" />
-                Log communication
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setNoteOpen((value) => !value)}>
-                <NotebookPen className="mr-2 h-4 w-4" />
-                Add note
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="ml-auto text-destructive hover:text-destructive"
-                onClick={() => onDelete({ id: data.client.id, name: data.client.name })}
-              >
-                <Trash2 className="mr-2 h-4 w-4" />
-                Delete client
-              </Button>
-            </div>
-            {activityOpen && (
+            {canWrite && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    setActivityOpen((value) => {
+                      if (!value) resetActivitySelects();
+                      return !value;
+                    })
+                  }
+                >
+                  <MessageSquarePlus className="mr-2 h-4 w-4" />
+                  Log communication
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setNoteOpen((value) => !value)}>
+                  <NotebookPen className="mr-2 h-4 w-4" />
+                  Add note
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="ml-auto text-destructive hover:text-destructive"
+                  onClick={() => onDelete({ id: data.client.id, name: data.client.name })}
+                >
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete client
+                </Button>
+              </div>
+            )}
+            {canWrite && activityOpen && (
               <form
                 className="grid gap-3 rounded-md border p-4 sm:grid-cols-2"
                 onSubmit={submitActivity}
@@ -690,7 +706,7 @@ export function UhpClientDetailDialog({
                 </div>
               </form>
             )}
-            {noteOpen && (
+            {canWrite && noteOpen && (
               <form className="space-y-3 rounded-md border p-4" onSubmit={submitNote}>
                 <div className="space-y-1">
                   <Label>Title</Label>
@@ -710,6 +726,7 @@ export function UhpClientDetailDialog({
                 <h3 className="mb-2 font-semibold">Screenshots</h3>
                 <ScreenshotThumbnails
                   items={(data.attachments ?? []).filter((attachment) => !attachment.activity_id)}
+                  canDelete={canWrite}
                   onDelete={(attachmentId) => deleteScreenshot.mutate(attachmentId)}
                 />
               </section>
@@ -740,6 +757,7 @@ export function UhpClientDetailDialog({
                         items={(data.attachments ?? []).filter(
                           (attachment) => attachment.activity_id === item.id
                         )}
+                        canDelete={canWrite}
                         onDelete={(attachmentId) => deleteScreenshot.mutate(attachmentId)}
                       />
                     </div>

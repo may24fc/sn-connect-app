@@ -1,11 +1,12 @@
 import { logActivity } from '@/lib/audit';
 import { uhpClientNoteSchema } from '@/lib/schemas/uhp.schema';
 import { type NextRequest, NextResponse } from 'next/server';
-import { requireUhpModule } from '../../../_lib';
+import { canWriteUhp, requireUhpModule } from '../../../_lib';
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!canWriteUhp(auth.context)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const parsed = uhpClientNoteSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid note' }, { status: 400 });
   const { id } = await params;

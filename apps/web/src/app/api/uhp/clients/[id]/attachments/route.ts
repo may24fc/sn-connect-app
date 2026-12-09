@@ -3,7 +3,7 @@ import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { UHP_ATTACHMENTS_BUCKET } from '@/lib/uhp';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { readUhpScreenshot, requireUhpModule } from '../../../_lib';
+import { canWriteUhp, readUhpScreenshot, requireUhpModule } from '../../../_lib';
 
 export const runtime = 'nodejs';
 
@@ -16,6 +16,7 @@ const EXTENSIONS: Record<string, string> = {
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireUhpModule('client_tracker');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!canWriteUhp(auth.context)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const { id: clientId } = await params;
   if (!z.string().uuid().safeParse(clientId).success) {
     return NextResponse.json({ error: 'Client not found' }, { status: 404 });
