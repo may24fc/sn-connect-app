@@ -12,16 +12,16 @@ This directory contains automated workflows for continuous integration, deployme
 
 ### 2. CI Pipeline (`ci.yml`)
 
-**Trigger:** Push to `master` or Pull Requests to `master`
+**Trigger:** Push or Pull Requests to `main` or `dev`, and manual dispatch (`workflow_dispatch`)
 
 **Jobs:**
 - **Quality**: Runs Biome linting, formatting checks, and TypeScript type checking
 - **Test**: Executes unit tests with coverage reporting
 - **Build Packages**: Builds shared packages with caching
-- **Build Web**: Builds the Next.js web application
-- **E2E**: Runs Playwright end-to-end tests (PR and master only)
+- **Build Web**: Builds the Next.js web application (`NODE_OPTIONS=--max-old-space-size=6144`). Push and manual dispatch only; PRs are built by the Vercel preview checks
+- **E2E and RLS**: RLS tests, `@smoke` UI specs, and real-stack specs on a fresh local Supabase. Push and manual dispatch only (about 22 min); PR-time evidence is local Playwright verification plus the Vercel preview
 - **Security**: Runs the pnpm production dependency audit; dependency review is paused until GitHub recognizes the repository dependency graph
-- **CI Success**: Aggregates all job results and provides summary
+- **CI Success**: Aggregates all job results and provides summary. On PRs, the skipped Build Web and E2E jobs count as passing; on push they must succeed
 
 **Features:**
 - Parallel job execution for faster feedback
@@ -30,7 +30,7 @@ This directory contains automated workflows for continuous integration, deployme
 - Automatic cancellation of outdated workflow runs
 - Comprehensive job summaries
 
-**Estimated Duration:** 10-20 minutes
+**Estimated Duration:** about 6 min on a PR (estimate, not yet measured); about 25 min after merge
 
 ---
 
