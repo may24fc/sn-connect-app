@@ -2,6 +2,21 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: UHP import PR2 (#38), lead retro
+
+- **Phase times:** 170.9 min from start to shipped (05:07 to 07:58Z). Contract 4.4, implement 15.5 (verify phase A ran alongside), verify phase B 36.7, audit fix 2.7, code review round 1 8.4, fix loop round 1 17.5, round 2 2.6, Blocker 3 loops (rounds 3 and 4, 3 fixes) 10.4, verify phase C 31.7 (ran alongside the rounds), post-review UI fixes 36.9, releaser 6.6 (CI 3.1), parent merge and verify 8.1 (min).
+- **Necessary:** phase B's focus-loss a11y bug; code review round 1's 3 real Blockers (Confirm/Undo race, stale name-match confirmation, silently switching update target); phase C's 390px off-screen result panel.
+- **Avoidable:**
+  - **Blocker 3 needed 4 rounds, about 11 min.** Each fix brief named only one case: first the target vanishing, then an edit during a re-check, then an explicit Skip. A brief that stated the invariant ("an edit or re-check never silently changes an explicit choice") would have covered all of them at once.
+  - **The scroll regression, 11.0 min.** My brief told the implementer to "scroll into view", and `scrollIntoView` also scrolled the dialog frame.
+  - **Rebuilds as HEAD moved, about 8 min (estimate).** The verifier was rebuilt against 3 different HEADs in phase C, because it started before the review gate closed.
+  - **Dirty shared worktree, 3.7 min.** Code review round 1 stopped on uncommitted changes. A pinned, clean review worktree was then added.
+  - **Unrequested commit mid-run, about 5 min (estimate).** The implementer's `851aca87` landed during phase B and forced a rerun.
+- **Changes:**
+  1. Fix briefs state the invariant and ask the implementer to list every path (edit, re-check, commit refusal); they don't name an API.
+  2. Run the full browser pass once after the review gate closes, with unit tests in between, and audit every result state at 390px in the first pass.
+  3. Give reviewers a pinned, clean worktree at launch (kickoff skill).
+
 ## 2026-12-09: UHP import PR0 (#36), lead retro
 
 - **Phase times:** 56.0 min from start to shipped, 104 min from approval. Setup 2.0, implement 3.7, verify 18.5, merge main and re-validate 6.9, reviews 2.6, fix loop 6.1, review round 2 0.6, releaser 7.9, CI loop about 7.4, merge 0.8, verify-production 3.4 (min).

@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend import API) shipped to production on 2026-12-09 (PR #34). PR0 (block writes by read-only workspace users) shipped 2026-12-09 (PR #36). PR2 (screenshot import UI) is in progress on `feat/uhp-outreach-import-pr2`.
+Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend import API) shipped to production on 2026-12-09 (PR #34). PR0 (block writes by read-only workspace users) shipped 2026-12-09 (PR #36). PR2 (screenshot import UI) shipped 2026-12-09 (PR #38). PR3 (CSV/XLSX import) is in progress on `feat/uhp-outreach-import-pr3`.
 
 - Implementation plan: [plan.md](plan.md). The decisions are in §0.1 and the phases in §7.
 - Related: the Outreach Tracker Email column task is tracked in [../ultimate-health-project/task-tracker.md](../ultimate-health-project/task-tracker.md), not here.
@@ -79,8 +79,7 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - unauthenticated probes: `GET /api/uhp/clients` returns 401, and `/uhp/clients` returns 307 to login
     - Evidence level: the read-only 403 behaviour is deployed and verified locally (real-stack 9 of 9). The production check with a real read-only user is left to the user.
 
-### In Progress
-- [ ] PR2: screenshot import UI (`UhpContactImportDialog`, review grid, defaults bar, duplicate actions, confirm, attaching screenshots, undo panel, `24FC` source default) - started 2026-12-09 on branch `feat/uhp-outreach-import-pr2` from `origin/main` `53d12530`; contract in plan.md §12
+- [x] PR2: screenshot import UI (`UhpContactImportDialog`, review grid, defaults bar, duplicate actions, confirm, attaching screenshots, undo panel, `24FC` source default) - shipped 2026-12-09 (PR #38, squash `96a78788`, pinned to head `a21b0440`); started 2026-12-09 on branch `feat/uhp-outreach-import-pr2` from `origin/main` `53d12530`; contract in plan.md §12
   - Built on the branch: `edb0b953`, `7fd6ea62`, `851aca87`, `f0c4a3c3`, `72fa2cc1`, `0b51ea08`, `5d41b903` and `f3c0a5ac` (app code); `893ecefa`, `dae60c36` and `e2fe92aa` (specs); `origin/main` merged at `b15208bf` (#37). Changed paths:
     - `apps/web/src/components/uhp/UhpContactImportDialog.tsx` and `components/uhp/import/*`
     - `apps/web/src/lib/uhp-import-client.ts`
@@ -103,9 +102,18 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - **`bdba1f90`:** only the dialog body scrolls, so the dialog frame no longer shifts.
     - **Verified on `bdba1f90`:** ui-mocked spec 27 passed, real-stack 4 passed, `e2e:hygiene` passed. At 390px the dialog frame's `scrollTop` stays 0, the title is visible, there is no gap under the footer, and the result heading is in view with focus. Specs committed in `f78771a7` and `5bb4ecb7`.
   - Test layering: the real-stack spec has no stubs, because `pnpm e2e:hygiene` bans them, so the screenshot extractor stub lives in the ui-mocked spec. Users the specs create get a random password each run, so no credential literal is committed.
+  - Production release, 2026-12-09, run from the parent session:
+    - PR #38 opened at 07:44:01Z and merged at 07:51:30Z. CI ran from 07:44:06 to 07:47:14Z, all green except GitGuardian.
+    - GitGuardian flagged the per-run `randomUUID` password in `e2fe92aa`; the parent reviewed it as a false positive. The parent also reviewed the post-review UI-only commits `988f3eaf` and `bdba1f90` and left notes on #38.
+    - Portal deployment `dpl_GQ5B7HwvkaHgziyjaudQjB5voL7A` is LIVE.
+    - Unauthenticated probes: `/uhp/clients` returns 307 to login, and `/api/uhp/clients/import` returns 405 to GET.
+    - No migration and no production database step. The merge and verify-production ran from the parent session.
+
+### In Progress
+- [ ] PR3: CSV/XLSX import through `POST /api/uhp/clients/import/parse-sheet` (column mapping without AI, using `parseCsv` and `exceljs`) and a Spreadsheet tab in the import dialog, plus PR2 follow-ups 1-3 - started 2026-12-09 on branch `feat/uhp-outreach-import-pr3` from `origin/main` `96a78788`; contract in plan.md §13
 
 ### Deferred
-- [ ] PR2 follow-ups, from code review and the verifier (non-blocking): resume condition, the user prioritises them.
+- [ ] PR2 follow-ups, from code review and the verifier (non-blocking): resume condition, the user prioritises them. The first three are being folded into PR3 (plan.md §13.4); the last two stay deferred: the existence endpoint is screenshot-only and adds an API, and the spec password defaults are test infrastructure outside this feature.
   - After a lost commit response, a retry that returns only `unchanged` should refresh the tracker and use a heading that admits it can't be sure.
   - When a re-check removes the Open existing button while client details are open, focus needs a fallback when details close.
   - The desktop review grid should have table semantics for screen readers.
@@ -115,7 +123,6 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
 - [ ] `volume-points` write routes also lack `canWriteUhp`. This predates PR0, isn't client data, and middleware blocks real workspace sessions; found by the PR0 security review. Resume condition: user approves extending the read-only block
 - [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
-- [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
 - [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
 - [ ] Later: background extraction and staging table, indexed `phone_key`, batched attachment endpoint - not needed at 20-50 contacts a day (plan.md §7); resume condition: batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429
 
@@ -150,3 +157,5 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 - 2026-12-09 (PR1 shipped, PR0 started): PR1 passed two review rounds plus a narrow, user-approved confirmation pass on the round-2 Blocker fix (no Blockers remained). The parent session applied the three migrations to production after a clean linked dry run, then merged #34 and probed the routes. PR0 is branched from `origin/main` with the identical `canWriteUhp` helper; implementation and real-stack and browser verification passed before merging main in. Remaining: PR0 standards check against the new UI table, re-runs, review, release; then PR2. Risks: the Send Telegram button for read-only users (deferred); the PR1 hardening follow-ups.
 - 2026-12-09 (PR0 shipped, PR2 started): PR0 shipped after code review rounds 1 and 2 and security round 1, all with no Blockers left, plus a CI test-infrastructure fix. The parent session ran the merge and the probes. PR2 started from `origin/main` `53d12530` with the UI contract in plan.md §12 (lazy-loaded dialog, server-confirmed commit, undo in a result panel because toasts have no actions). Risks: the default-on outreach counting for imported rows (decision 4); model accuracy on screenshots.
 - 2026-12-09 (PR2 reviews and verification done): the code review needed 2 rounds plus 2 narrow passes on Blocker 3. Every fix reached the reviewers as a pinned commit in a separate clean worktree, because the shared one stopped round 1 when the verifier left it dirty. The verifier's final pass found a 390px result-panel visibility bug and two small label issues, fixed after review (see the PR). PR0 and PR1 retro entries were added to `docs/agents/retros.md` after #37 merged. Remaining: the releaser opens the PR, and the parent runs the merge and the production check.
+- 2026-12-09 (PR2 shipped): the four PR2 agents (plus the releaser) were archived. The retro is in `docs/agents/retros.md`.
+- 2026-12-09 (PR3 started): a new lead took over PR3 in `feat/uhp-outreach-import-pr3` from `origin/main` `96a78788`. The contract is plan.md §13: a server-only parser with a zip-bomb and XML-entity preflight before `exceljs`, no new dependency, source tabs locked per batch, and PR2 follow-ups 1-3 folded in. PR4 runs in parallel in another workspace; whichever PR merges second resolves the tracker conflict.
