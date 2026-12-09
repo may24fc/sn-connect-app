@@ -1,5 +1,6 @@
 import { logActivity } from '@/lib/audit';
-import { NextRequest, NextResponse } from 'next/server';
+import { removeRecordFile } from '@/lib/storage/record-storage.server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { getPaTaskAuthedContext, getPaTaskWriteErrorMessage } from '../../../_lib';
 
 export async function DELETE(
@@ -56,9 +57,12 @@ export async function DELETE(
     }
 
     if (attachment.attachment_type === 'file' && attachment.storage_path) {
-      const { error: storageError } = await supabaseAdmin.storage
-        .from('pa-task-attachments')
-        .remove([attachment.storage_path]);
+      // Only a key under this task's own folder is removed; any other stored value is left alone.
+      const { error: storageError } = await removeRecordFile(
+        supabaseAdmin.storage.from('pa-task-attachments'),
+        attachment.storage_path,
+        [id]
+      );
       if (storageError) {
         console.error('Failed to delete PA task attachment file from storage:', storageError);
       }
@@ -74,7 +78,10 @@ export async function DELETE(
 
     return NextResponse.json({ data: { id: attachmentId } });
   } catch (error) {
-    console.error('Unexpected error in DELETE /api/pa-tasks/[id]/attachments/[attachmentId]:', error);
+    console.error(
+      'Unexpected error in DELETE /api/pa-tasks/[id]/attachments/[attachmentId]:',
+      error
+    );
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

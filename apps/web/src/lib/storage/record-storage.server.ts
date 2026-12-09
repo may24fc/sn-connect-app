@@ -1,0 +1,41 @@
+import type { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { buildRecordStorageKey, isRecordStorageKey } from './record-storage-key';
+
+type StorageBucket = ReturnType<ReturnType<typeof createSupabaseAdminClient>['storage']['from']>;
+
+/** Uploads a file under the record's prefix with a server-generated key. Returns the key, or null on failure. */
+export async function uploadRecordFile(
+  bucket: StorageBucket,
+  prefix: readonly string[],
+  file: File
+): Promise<string | null> {
+  const key = buildRecordStorageKey(prefix, file.name);
+  const { error } = await bucket.upload(key, file, {
+    contentType: file.type,
+    upsert: false,
+  });
+  return error ? null : key;
+}
+
+/** Signs a stored key only when it belongs to the record's prefix; otherwise returns null. */
+export async function signRecordFile(
+  bucket: StorageBucket,
+  key: unknown,
+  prefix: readonly string[],
+  expiresInSeconds: number
+): Promise<string | null> {
+  if (!isRecordStorageKey(key, prefix)) return null;
+  const { data, error } = await bucket.createSignedUrl(key, expiresInSeconds);
+  return error ? null : (data?.signedUrl ?? null);
+}
+
+/** Removes a stored key only when it belongs to the record's prefix; any other key is left alone. */
+export async function removeRecordFile(
+  bucket: StorageBucket,
+  key: unknown,
+  prefix: readonly string[]
+): Promise<{ removed: boolean; error: string | null }> {
+  if (!isRecordStorageKey(key, prefix)) return { removed: false, error: null };
+  const { error } = await bucket.remove([key]);
+  return { removed: !error, error: error ? error.message : null };
+}

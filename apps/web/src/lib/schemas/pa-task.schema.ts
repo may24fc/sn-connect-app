@@ -15,17 +15,14 @@ export const paTaskColorSchema = z.enum([
 const dateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date format (YYYY-MM-DD)');
 
 function optionalTextField(maxLength: number) {
-  return z.preprocess(
-    (value) => {
-      if (typeof value !== 'string') {
-        return value ?? null;
-      }
+  return z.preprocess((value) => {
+    if (typeof value !== 'string') {
+      return value ?? null;
+    }
 
-      const normalized = value.trim();
-      return normalized.length > 0 ? normalized : null;
-    },
-    z.string().max(maxLength).nullable().optional()
-  );
+    const normalized = value.trim();
+    return normalized.length > 0 ? normalized : null;
+  }, z.string().max(maxLength).nullable().optional());
 }
 
 export const paTaskBaseSchema = z.object({
@@ -59,7 +56,9 @@ export const paTaskFiltersSchema = z.object({
   dateGivenTo: dateOnlySchema.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(10).default(10),
-  sortBy: z.enum(['updated_at', 'due_date', 'date_given', 'created_at', 'title']).default('updated_at'),
+  sortBy: z
+    .enum(['updated_at', 'due_date', 'date_given', 'created_at', 'title'])
+    .default('updated_at'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
 });
 
@@ -88,24 +87,13 @@ export const paTaskAccessGrantDeleteSchema = z.object({
   userId: z.string().uuid('A valid user is required'),
 });
 
-const paTaskLinkAttachmentSchema = z.object({
+// JSON bodies create link attachments only. Files are posted as multipart form data
+// (directly or via upload staging) and stored under a server-generated key.
+export const paTaskAttachmentCreateSchema = z.object({
   attachmentType: z.literal('link'),
   title: z.string().trim().max(200).optional(),
   url: z.string().url('A valid URL is required').max(2048),
 });
-
-const paTaskFileAttachmentSchema = z.object({
-  attachmentType: z.literal('file'),
-  title: z.string().trim().max(200).optional(),
-  storagePath: z.string().trim().min(1, 'storagePath is required').max(1000),
-  fileSizeBytes: z.coerce.number().int().min(0).nullable().optional(),
-  mimeType: z.string().trim().max(120).nullable().optional(),
-});
-
-export const paTaskAttachmentCreateSchema = z.union([
-  paTaskLinkAttachmentSchema,
-  paTaskFileAttachmentSchema,
-]);
 
 export const paTaskAttachmentDeleteSchema = z.object({
   attachmentId: z.string().uuid('A valid attachment is required'),

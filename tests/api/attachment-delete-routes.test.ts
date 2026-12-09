@@ -163,7 +163,7 @@ describe('DELETE /api/performance/kpis/[id]/evidence', () => {
             id: DOC_ID,
             submitted_by: USER_ID,
             evidence_type: 'file',
-            content: `${USER_ID}/proof.pdf`,
+            content: `${USER_ID}/${KPI_ID}/proof.pdf`,
           },
         },
         { error: null },
@@ -176,7 +176,7 @@ describe('DELETE /api/performance/kpis/[id]/evidence', () => {
     } as never);
 
     expect((await call(DOC_ID)).status).toBe(200);
-    expect(remove).toHaveBeenCalledWith([`${USER_ID}/proof.pdf`]);
+    expect(remove).toHaveBeenCalledWith([`${USER_ID}/${KPI_ID}/proof.pdf`]);
   });
 
   it('does not touch storage for link evidence, and rejects malformed ids', async () => {

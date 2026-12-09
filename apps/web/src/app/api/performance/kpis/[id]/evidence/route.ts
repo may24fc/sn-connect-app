@@ -1,11 +1,27 @@
 import { createKPIEvidenceSchema } from '@/lib/schemas/performance.schema';
+import { removeRecordFile, signRecordFile } from '@/lib/storage/record-storage.server';
 import { buildPreferredDisplayName } from '@/lib/user-display';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getAuthedPerformanceContext, resolveEmployeeIdForUser } from '../../../_lib';
+import {
+  getAuthedPerformanceContext,
+  isPerformanceAdmin,
+  resolveEmployeeIdForUser,
+} from '../../../_lib';
 
 const KPI_EVIDENCE_BUCKET = 'kpi-evidence';
 const deleteEvidenceSchema = z.object({ kpiId: z.string().uuid(), evidenceId: z.string().uuid() });
+
+// JSON bodies carry links and notes only; a stored file key is never taken from the client.
+const createKPIEvidenceJsonSchema = createKPIEvidenceSchema.refine(
+  (value) => value.evidenceType !== 'file',
+  { message: 'File evidence cannot be submitted as JSON', path: ['evidenceType'] }
+);
+
+/** Evidence files live under `<submitter user id>/<kpi id>/`. */
+function evidenceKeyPrefix(submittedBy: string, kpiId: string): string[] {
+  return [submittedBy, kpiId];
+}
 
 /**
  * GET /api/performance/kpis/[id]/evidence
@@ -14,7 +30,7 @@ const deleteEvidenceSchema = z.object({ kpiId: z.string().uuid(), evidenceId: z.
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id: kpiId } = await params;
-    const { supabaseAdmin, user, error } = await getAuthedPerformanceContext();
+    const { supabaseAdmin, user, role, error } = await getAuthedPerformanceContext();
 
     if (error || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -29,6 +45,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
     if (kpiError || !kpi) {
       return NextResponse.json({ error: 'KPI not found' }, { status: 404 });
+    }
+
+    // Same rule as OKR target evidence: the KPI owner or a performance admin.
+    if (!isPerformanceAdmin(role)) {
+      const ownEmployeeId = await resolveEmployeeIdForUser(supabaseAdmin, user.id);
+      if (!ownEmployeeId || ownEmployeeId !== kpi.employee_id) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
     }
 
     const { data: evidence, error: fetchError } = await supabaseAdmin
@@ -63,15 +87,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
     const enriched = await Promise.all(
       (evidence || []).map(async (item) => {
-        let downloadUrl: string | null = null;
-
-        if (item.evidence_type === 'file' && item.content) {
-          const { data: signedUrlData } = await supabaseAdmin.storage
-            .from(KPI_EVIDENCE_BUCKET)
-            .createSignedUrl(item.content, 60 * 10);
-
-          downloadUrl = signedUrlData?.signedUrl ?? null;
-        }
+        const downloadUrl =
+          item.evidence_type === 'file'
+            ? await signRecordFile(
+                supabaseAdmin.storage.from(KPI_EVIDENCE_BUCKET),
+                item.content,
+                evidenceKeyPrefix(item.submitted_by, kpiId),
+                60 * 10
+              )
+            : null;
 
         return {
           ...item,
@@ -102,7 +126,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const body = await request.json().catch(() => null);
-    const parsed = createKPIEvidenceSchema.safeParse(body);
+    const parsed = createKPIEvidenceJsonSchema.safeParse(body);
 
     if (!parsed.success) {
       return NextResponse.json(
@@ -138,13 +162,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       content: parsed.data.content,
       label: parsed.data.label || null,
     };
-
-    // For file evidence, extract file metadata from the content URL
-    if (parsed.data.evidenceType === 'file' && body.fileName) {
-      insertPayload.file_name = body.fileName;
-      insertPayload.file_size = body.fileSize || null;
-      insertPayload.mime_type = body.mimeType || null;
-    }
 
     const { data: evidence, error: insertError } = await supabaseAdmin
       .from('kpi_evidence')
@@ -220,11 +237,14 @@ export async function DELETE(
 
     // Matches OKR evidence: the uploaded file goes with the record. The row is already
     // hidden, so a failed removal only leaves an unreachable file in the private bucket.
-    if (evidence.evidence_type === 'file' && evidence.content) {
-      const { error: removeError } = await supabaseAdmin.storage
-        .from(KPI_EVIDENCE_BUCKET)
-        .remove([evidence.content]);
-      if (removeError) console.error('Failed to remove KPI evidence file:', removeError.message);
+    // Only a key under this KPI's own evidence folder is removed.
+    if (evidence.evidence_type === 'file') {
+      const { error: removeError } = await removeRecordFile(
+        supabaseAdmin.storage.from(KPI_EVIDENCE_BUCKET),
+        evidence.content,
+        evidenceKeyPrefix(evidence.submitted_by, ids.data.kpiId)
+      );
+      if (removeError) console.error('Failed to remove KPI evidence file:', removeError);
     }
 
     return NextResponse.json({ success: true });

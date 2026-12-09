@@ -1,7 +1,8 @@
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { logActivity } from '@/lib/audit';
 import { paTaskAttachmentCreateSchema } from '@/lib/schemas/pa-task.schema';
-import { NextRequest, NextResponse } from 'next/server';
+import { signRecordFile, uploadRecordFile } from '@/lib/storage/record-storage.server';
+import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { getPaTaskAuthedContext, getPaTaskWriteErrorMessage } from '../../_lib';
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -15,12 +16,25 @@ const ALLOWED_MIME_TYPES = new Set([
   'text/plain',
 ]);
 
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf', '.doc', '.docx', '.txt']);
+const ALLOWED_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.txt',
+]);
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 200;
+const PA_TASK_ATTACHMENTS_BUCKET = 'pa-task-attachments';
 
 function normalizeAttachmentTitle(value: string | null | undefined): string {
-  return String(value ?? '').trim().slice(0, MAX_TITLE_LENGTH);
+  return String(value ?? '')
+    .trim()
+    .slice(0, MAX_TITLE_LENGTH);
 }
 
 async function resolveAttachmentTitle(
@@ -64,7 +78,9 @@ async function resolveAttachmentTitle(
 function getAttachmentFileError(file: File): string | null {
   const fileName = file.name.toLowerCase();
   const hasAllowedMime = ALLOWED_MIME_TYPES.has(file.type.toLowerCase());
-  const hasAllowedExtension = Array.from(ALLOWED_EXTENSIONS).some((extension) => fileName.endsWith(extension));
+  const hasAllowedExtension = Array.from(ALLOWED_EXTENSIONS).some((extension) =>
+    fileName.endsWith(extension)
+  );
 
   if (!hasAllowedMime && !hasAllowedExtension) {
     return 'Unsupported file type. Allowed: JPG, JPEG, PNG, WEBP, GIF, PDF, DOC, DOCX, and TXT.';
@@ -77,10 +93,7 @@ function getAttachmentFileError(file: File): string | null {
   return null;
 }
 
-async function ensureTaskExists(
-  supabaseAdmin: { from: (table: string) => any },
-  taskId: string
-) {
+async function ensureTaskExists(supabaseAdmin: { from: (table: string) => any }, taskId: string) {
   const { data, error } = await supabaseAdmin
     .from('pa_tasks')
     .select('id')
@@ -136,13 +149,14 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
           return attachment;
         }
 
-        const { data: signedData, error: signedError } = await supabaseAdmin.storage
-          .from('pa-task-attachments')
-          .createSignedUrl(attachment.storage_path, 60 * 10);
-
         return {
           ...attachment,
-          signed_url: signedError ? null : signedData?.signedUrl ?? null,
+          signed_url: await signRecordFile(
+            supabaseAdmin.storage.from(PA_TASK_ATTACHMENTS_BUCKET),
+            attachment.storage_path,
+            [id],
+            60 * 10
+          ),
         };
       })
     );
@@ -191,19 +205,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json({ error: fileValidationError }, { status: 400 });
       }
 
-      const resolvedTitle = await resolveAttachmentTitle(supabaseAdmin, id, 'file', title, file.name);
+      const resolvedTitle = await resolveAttachmentTitle(
+        supabaseAdmin,
+        id,
+        'file',
+        title,
+        file.name
+      );
 
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storagePath = `${id}/${crypto.randomUUID()}-${safeName}`;
-      const { error: uploadError } = await supabaseAdmin.storage
-        .from('pa-task-attachments')
-        .upload(storagePath, file, {
-          contentType: file.type,
-          upsert: false,
-        });
+      const storagePath = await uploadRecordFile(
+        supabaseAdmin.storage.from(PA_TASK_ATTACHMENTS_BUCKET),
+        [id],
+        file
+      );
 
-      if (uploadError) {
-        console.error('Failed to upload PA task attachment file:', uploadError);
+      if (!storagePath) {
+        console.error('Failed to upload PA task attachment file');
         return NextResponse.json({ error: 'Failed to upload file' }, { status: 500 });
       }
 
@@ -223,7 +240,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       data = insertResult.data;
       error = insertResult.error;
       if (error || !data) {
-        await supabaseAdmin.storage.from('pa-task-attachments').remove([storagePath]);
+        await supabaseAdmin.storage.from(PA_TASK_ATTACHMENTS_BUCKET).remove([storagePath]);
       }
     } else {
       const rawBody = await request.text();
@@ -247,30 +264,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         );
       }
 
-      const insertResult =
-        parsed.data.attachmentType === 'link'
-          ? await insertQuery
-              .insert({
-                pa_task_id: id,
-                attachment_type: 'link',
-                title: await resolveAttachmentTitle(supabaseAdmin, id, 'link', parsed.data.title),
-                url: parsed.data.url,
-                created_by: user.id,
-              })
-              .select('*')
-              .single()
-          : await insertQuery
-              .insert({
-                pa_task_id: id,
-                attachment_type: 'file',
-                title: await resolveAttachmentTitle(supabaseAdmin, id, 'file', parsed.data.title, parsed.data.storagePath),
-                storage_path: parsed.data.storagePath,
-                file_size_bytes: parsed.data.fileSizeBytes ?? null,
-                mime_type: parsed.data.mimeType ?? null,
-                created_by: user.id,
-              })
-              .select('*')
-              .single();
+      const insertResult = await insertQuery
+        .insert({
+          pa_task_id: id,
+          attachment_type: 'link',
+          title: await resolveAttachmentTitle(supabaseAdmin, id, 'link', parsed.data.title),
+          url: parsed.data.url,
+          created_by: user.id,
+        })
+        .select('*')
+        .single();
 
       data = insertResult.data;
       error = insertResult.error;
