@@ -38,7 +38,7 @@ Get a reviewed branch through CI and, when the task includes release, into produ
 1. **Pre-PR gates** (`.github/skills/feature-kickoff/SKILL.md` "Before opening the PR"):
    - A `CHANGELOG.md` entry if `apps/`, `packages/`, or `supabase/migrations/` changed.
    - A PR title in the exact format from that section: an allowed type (no `ci`; use `chore(ci)`), a required scope, and a lowercase subject, for example `feat(uhp): add email column`.
-   - Run the Biome command from that section on the changed files and fix errors with `biome format --write`.
+   - Run `pnpm precheck` (the same script CI runs). If it fails, run `pnpm precheck --fix`, commit the fixes and rerun it until the last line reads `precheck: PASSED`.
    - Follow `.github/pull_request_template.md`. List the validation layers, the review rounds, any remaining Should-fix follow-ups, and whether security review ran.
 2. **CI:** watch the checks (`gh pr checks --watch`). For each failure, read the log (`gh run view --log-failed`), name the root cause, and route the fix to its owner. Do not rerun a failure without a reason.
 3. **Production gates**, for any merge into `main` and any production migration (`AGENTS.md` "Supabase Environments", `CLAUDE.md` "Environment Safety"). Before **any** production write, including the merge itself, record evidence (the command, its result, and the commit SHA, in the PR or `task-tracker.md`) that **every** gate passed:
