@@ -54,6 +54,15 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - real-stack `e2e/integration/uhp-read-only-writes.spec.ts`: 9 passed, 0 failed, 0 skipped (read-only, write-level and admin users, at 1440x900 and 390x844, with inspected screenshots and no console errors)
     - `pnpm test:rls`: 20 passed
     - `pnpm ui:guard` passed after the merge
+  - After the merge (`e1c41dce`; implementer standards check needed no changes; verifier `a650b644`), local:
+    - vitest `tests/api/uhp-*` and `tests/lib/uhp-*`: 222 passed, 0 failed, 0 skipped
+    - `pnpm test:rls`: 46 passed
+    - real-stack `uhp-read-only-writes.spec.ts`: 9 passed
+    - real-stack `uhp-contact-import.spec.ts` (PR1): 3 passed when run alone; the first run timed out at login on a cold compile, which also caused 2 skips
+    - race SQL with `PGPASSWORD`: 6 of 6 passed
+    - web typecheck and `pnpm ui:guard` passed
+    - Every touched control uses its standard primitive's `disabled` state. The legacy `Input type="file"` pickers were only wrapped in a `canWrite` check and not refactored
+  - Review: round 1 pending
 
 ### Deferred
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
