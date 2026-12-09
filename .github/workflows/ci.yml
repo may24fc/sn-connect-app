@@ -68,6 +68,9 @@ jobs:
       - name: E2E spec hygiene
         run: pnpm e2e:hygiene
 
+      - name: UI guard (no new raw form controls in apps/web)
+        run: pnpm ui:guard
+
       - name: Type checking
         run: pnpm typecheck
         env:
