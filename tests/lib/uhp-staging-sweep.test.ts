@@ -1,0 +1,219 @@
+import {
+  type StagingListEntry,
+  type StagingSweepStorage,
+  UHP_STAGING_MAX_AGE_MS,
+  UHP_STAGING_SCOPE,
+  isAuthorizedCronRequest,
+  isOlderThanMaxAge,
+  isSweepableUhpStagedPath,
+  sweepUhpStagedUploads,
+} from '@/lib/storage/uhp-staging-sweep';
+import { describe, expect, it, vi } from 'vitest';
+
+const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const NOW = new Date('2026-12-10T12:00:00.000Z');
+const OLD = new Date(NOW.getTime() - 25 * 3600_000).toISOString();
+const YOUNG = new Date(NOW.getTime() - 3600_000).toISOString();
+
+describe('constants', () => {
+  it('uses the uhp scope and a 24h window', () => {
+    expect(UHP_STAGING_SCOPE).toBe('uhp');
+    expect(UHP_STAGING_MAX_AGE_MS).toBe(86_400_000);
+  });
+});
+
+describe('isSweepableUhpStagedPath', () => {
+  const u = uid(1);
+  const f = uid(2);
+  it('accepts a UHP path', () => {
+    expect(isSweepableUhpStagedPath(`${u}/uhp/${f}-shot.png`)).toBe(true);
+    expect(isSweepableUhpStagedPath(`${u}/uhp/${f}-a_b.c-d.PNG`)).toBe(true);
+  });
+  it.each([
+    ['unscoped', `${uid(1)}/${uid(2)}-a.png`],
+    ['non-uuid first segment', `user-1/uhp/${uid(2)}-a.png`],
+    ['uhp in wrong position', `${uid(1)}/${uid(2)}-a.png/uhp`],
+    ['uhp as first segment', `uhp/${uid(1)}/${uid(2)}-a.png`],
+    ['deeper path', `${uid(1)}/uhp/x/${uid(2)}-a.png`],
+    ['dot-dot', `${uid(1)}/uhp/../${uid(2)}-a.png`],
+    ['dot-dot filename', `${uid(1)}/uhp/${uid(2)}-..`.replace('-..', '-/../x')],
+    ['other feature folder', `${uid(1)}/receipts/${uid(2)}-a.png`],
+    ['look-alike folder', `${uid(1)}/uhp2/${uid(2)}-a.png`],
+    ['uppercase scope', `${uid(1)}/UHP/${uid(2)}-a.png`],
+    ['non-uuid file prefix', `${uid(1)}/uhp/abc-a.png`],
+    ['empty name', `${uid(1)}/uhp/${uid(2)}-`],
+    ['bad chars in name', `${uid(1)}/uhp/${uid(2)}-a b.png`],
+    ['empty string', ''],
+    ['trailing newline', `${uid(1)}/uhp/${uid(2)}-a.png\n`],
+  ])('rejects %s', (_label, p) => {
+    expect(isSweepableUhpStagedPath(p)).toBe(false);
+  });
+});
+
+describe('isOlderThanMaxAge', () => {
+  it('is true only when strictly older than 24h', () => {
+    expect(isOlderThanMaxAge(new Date(NOW.getTime() - 24 * 3600_000 - 1).toISOString(), NOW)).toBe(
+      true
+    );
+    expect(isOlderThanMaxAge(new Date(NOW.getTime() - 24 * 3600_000).toISOString(), NOW)).toBe(
+      false
+    );
+    expect(isOlderThanMaxAge(YOUNG, NOW)).toBe(false);
+  });
+  it('is false for missing or invalid timestamps', () => {
+    expect(isOlderThanMaxAge(null, NOW)).toBe(false);
+    expect(isOlderThanMaxAge(undefined, NOW)).toBe(false);
+    expect(isOlderThanMaxAge('', NOW)).toBe(false);
+    expect(isOlderThanMaxAge('not-a-date', NOW)).toBe(false);
+  });
+});
+
+describe('isAuthorizedCronRequest', () => {
+  it('accepts the exact bearer secret', () => {
+    expect(isAuthorizedCronRequest('Bearer s3cret', 's3cret')).toBe(true);
+  });
+  it.each([
+    ['no secret configured', 'Bearer x', undefined],
+    ['empty secret configured', 'Bearer ', ''],
+    ['missing header', null, 's3cret'],
+    ['wrong secret', 'Bearer nope', 's3cret'],
+    ['wrong length secret', 'Bearer s3cret-longer', 's3cret'],
+    ['wrong scheme', 'Basic s3cret', 's3cret'],
+    ['bare secret', 's3cret', 's3cret'],
+  ])('rejects %s', (_l, header, secret) => {
+    expect(isAuthorizedCronRequest(header, secret)).toBe(false);
+  });
+});
+
+function listEntries(store: Map<string, string | null>, prefix: string): StagingListEntry[] {
+  const entries = new Map<string, StagingListEntry>();
+  for (const [p, created] of store) {
+    const rest = prefix === '' ? p : p.startsWith(`${prefix}/`) ? p.slice(prefix.length + 1) : null;
+    if (rest === null) continue;
+    const seg = rest.split('/')[0] ?? '';
+    const isFolder = prefix === '' || rest.includes('/');
+    entries.set(
+      seg,
+      isFolder ? { name: seg, id: null } : { name: seg, id: `id-${seg}`, created_at: created }
+    );
+  }
+  return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** In-memory fake bucket with real paging semantics. */
+function fakeStorage(objects: { path: string; created_at: string | null }[]) {
+  const store = new Map(objects.map((o) => [o.path, o.created_at]));
+  const removeCalls: string[][] = [];
+  const failRemoveFor = new Set<string>();
+  const failListPrefix = new Set<string>();
+  const storage: StagingSweepStorage = {
+    async list(prefix, { limit, offset }) {
+      if (failListPrefix.has(prefix)) return { data: null, error: new Error('list failed') };
+      const all = listEntries(store, prefix);
+      return { data: all.slice(offset, offset + limit), error: null };
+    },
+    async remove(paths) {
+      removeCalls.push(paths);
+      if (paths.some((p) => failRemoveFor.has(p))) return { error: new Error('remove failed') };
+      for (const p of paths) store.delete(p);
+      return { error: null };
+    },
+  };
+  return { storage, store, removeCalls, failRemoveFor, failListPrefix };
+}
+
+const uhp = (u: string, n: number, created: string | null = OLD) => ({
+  path: `${u}/uhp/${uid(100000 + n)}-f${n}.png`,
+  created_at: created,
+});
+
+describe('sweepUhpStagedUploads', () => {
+  it('deletes old UHP objects and never touches others', async () => {
+    const u = uid(1);
+    const unscoped = { path: `${u}/${uid(900)}-b.png`, created_at: OLD };
+    const young = uhp(u, 2, YOUNG);
+    const nullAge = uhp(u, 3, null);
+    const other = { path: `${u}/receipts/${uid(901)}-c.png`, created_at: OLD };
+    const old = uhp(u, 1);
+    const f = fakeStorage([old, unscoped, young, nullAge, other]);
+    f.store.set('not-a-uuid/uhp/x', OLD);
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW });
+    expect(res).toEqual({ foldersScanned: 1, candidates: 1, deleted: 1, failed: 0, capped: false });
+    expect(f.removeCalls.flat()).toEqual([old.path]);
+    expect(f.store.has(unscoped.path)).toBe(true);
+    expect(f.store.has(young.path)).toBe(true);
+    expect(f.store.has(nullAge.path)).toBe(true);
+    expect(f.store.has(other.path)).toBe(true);
+  });
+
+  it('pages >100 root folders and >100 objects in one folder, skipping none', async () => {
+    const objs = [];
+    for (let i = 1; i <= 250; i++) objs.push(uhp(uid(i), i));
+    const big = uid(1000);
+    for (let i = 0; i < 250; i++) objs.push(uhp(big, 5000 + i));
+    const f = fakeStorage(objs);
+    const res = await sweepUhpStagedUploads(f.storage, {
+      now: NOW,
+      maxDeletions: 10_000,
+      maxFolders: 10_000,
+    });
+    expect(res.foldersScanned).toBe(251);
+    expect(res.candidates).toBe(500);
+    expect(res.deleted).toBe(500);
+    expect(res.failed).toBe(0);
+    expect(res.capped).toBe(false);
+    expect(f.store.size).toBe(0);
+    expect(Math.max(...f.removeCalls.map((c) => c.length))).toBeLessThanOrEqual(100);
+  });
+
+  it('caps at maxDeletions', async () => {
+    const f = fakeStorage(Array.from({ length: 30 }, (_, i) => uhp(uid(1), i)));
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW, maxDeletions: 10 });
+    expect(res.deleted).toBe(10);
+    expect(res.capped).toBe(true);
+    expect(f.store.size).toBe(20);
+  });
+
+  it('caps at maxFolders', async () => {
+    const f = fakeStorage(Array.from({ length: 10 }, (_, i) => uhp(uid(i + 1), i)));
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW, maxFolders: 3 });
+    expect(res.foldersScanned).toBe(3);
+    expect(res.capped).toBe(true);
+    expect(f.store.size).toBe(7);
+  });
+
+  it('counts a failed remove chunk and keeps going', async () => {
+    const objs = Array.from({ length: 5 }, (_, i) => uhp(uid(1), i));
+    const f = fakeStorage(objs);
+    f.failRemoveFor.add(objs.map((o) => o.path)[0] ?? '');
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW });
+    expect(res.failed).toBe(5);
+    expect(res.deleted).toBe(0);
+    expect(res.candidates).toBe(5);
+  });
+
+  it('counts a folder list error as one failure and skips that folder', async () => {
+    const f = fakeStorage([uhp(uid(1), 1), uhp(uid(2), 2)]);
+    f.failListPrefix.add(`${uid(1)}/uhp`);
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW });
+    expect(res.failed).toBe(1);
+    expect(res.deleted).toBe(1);
+  });
+
+  it('throws on a root list error', async () => {
+    const f = fakeStorage([]);
+    f.failListPrefix.add('');
+    await expect(sweepUhpStagedUploads(f.storage, { now: NOW })).rejects.toBeDefined();
+  });
+
+  it('never calls remove when nothing is eligible', async () => {
+    const f = fakeStorage([
+      uhp(uid(1), 1, YOUNG),
+      { path: `${uid(1)}/${uid(2)}-a.png`, created_at: OLD },
+    ]);
+    const remove = vi.spyOn(f.storage, 'remove');
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW });
+    expect(remove).not.toHaveBeenCalled();
+    expect(res.deleted).toBe(0);
+  });
+});
