@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend import API) shipped to production on 2026-12-09 (PR #34). PR0 (block writes by read-only workspace users) is in progress on `fix/uhp-read-only-writes`. PR2 (import UI) is next after PR0.
+Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. PR1 (backend import API) shipped to production on 2026-12-09 (PR #34). PR0 (block writes by read-only workspace users) shipped 2026-12-09 (PR #36). PR2 (screenshot import UI) is in progress on `feat/uhp-outreach-import-pr2`.
 
 - Implementation plan: [plan.md](plan.md). The decisions are in §0.1 and the phases in §7.
 - Related: the Outreach Tracker Email column task is tracked in [../ultimate-health-project/task-tracker.md](../ultimate-health-project/task-tracker.md), not here.
@@ -47,8 +47,7 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - GitGuardian flagged the published local-stack default login in `tests/sql/uhp-child-row-race.sql`; the user accepted it as a false positive. Gate evidence is in the PR #34 comment.
     - Evidence level: deployed, with the routes probed in production. The import flow itself is verified locally only, because there is no UI yet (PR2).
 
-### In Progress
-- [ ] PR0: block read-only `workspace_user` grants from creating or editing UHP clients, activities, notes and attachments (8 write handlers return 403 through `canWriteUhp`), and hide or disable the write controls in the tracker and detail dialog - approved by the user 2026-12-09, started on branch `fix/uhp-read-only-writes` from `origin/main`; merged `origin/main` at `e1c41dce` (PR1 and ui:guard #35), and the duplicate `canWriteUhp` resolved itself. Real workspace JWTs were already blocked by middleware ("This workspace is read-only"), so this adds a second layer of defense. Also covers the follow-up: `tests/sql/uhp-child-row-race.sql` reads the password from `PGPASSWORD` and limits cleanup to the clients it created
+- [x] PR0: block read-only `workspace_user` grants from creating or editing UHP clients, activities, notes and attachments (8 write handlers return 403 through `canWriteUhp`), and hide or disable the write controls in the tracker and detail dialog - shipped 2026-12-09 (PR #36, squash `53d12530`, pinned to head `04f244fd`); approved by the user 2026-12-09, built on branch `fix/uhp-read-only-writes` from `origin/main`; merged `origin/main` at `e1c41dce` (PR1 and ui:guard #35), and the duplicate `canWriteUhp` resolved itself. Real workspace JWTs were already blocked by middleware ("This workspace is read-only"), so this adds a second layer of defense. Also covers the follow-up: `tests/sql/uhp-child-row-race.sql` reads the password from `PGPASSWORD` and limits cleanup to the clients it created
   - Validation before the merge (implementer `5540aa84`, verifier `13021998`), local:
     - vitest `tests/api/uhp-*`: 101 passed, 0 failed, 0 skipped
     - real-stack `e2e/integration/uhp-read-only-writes.spec.ts`: 9 passed, 0 failed, 0 skipped (read-only, write-level and admin users, at 1440x900 and 390x844, with inspected screenshots and no console errors)
@@ -73,12 +72,20 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
     - code-review round 2 Should-fix: the spec teardown doesn't remove Storage objects if an upload unexpectedly succeeds
     - security Nits: `canWrite` defaults to `true`; the race-script password appears on the command line (now fixed by `\getenv`)
     - out-of-scope gaps for read-only users: `send-telegram` and `volume-points` writes
+  - CI fix (`04f244fd`): the read-only denial unit tests timed out in CI on multipart parsing; they now use a prebuilt form (55 of 55, about 2.6 s). CI on `04f244fd` was green except GitGuardian.
+  - Production release, 2026-12-09, run from the parent session:
+    - GitGuardian: reviewed as non-secrets (`e1c41dce` carries PR1's local default, `a650b644` is a placeholder); the note is on #36
+    - merged with `--match-head-commit`; portal deployment `dpl_Dy41gfeEFyQGaWKfgvVqoNuAy1Gq` is LIVE
+    - unauthenticated probes: `GET /api/uhp/clients` returns 401, and `/uhp/clients` returns 307 to login
+    - Evidence level: the read-only 403 behaviour is deployed and verified locally (real-stack 9 of 9). The production check with a real read-only user is left to the user.
+
+### In Progress
+- [ ] PR2: screenshot import UI (`UhpContactImportDialog`, review grid, defaults bar, duplicate actions, confirm, attaching screenshots, undo panel, `24FC` source default) - started 2026-12-09 on branch `feat/uhp-outreach-import-pr2` from `origin/main` `53d12530`; contract in plan.md §12
 
 ### Deferred
 - [ ] Follow-ups from PR1 review (non-blocking): a concurrent fresh-`batchId` claim by two users; an UPDATE of `client_id` onto an archived client getting past the INSERT-only trigger; `uhp_client_attachments` provenance being writable through PostgREST (pre-existing) - recorded in the PR #34 description; resume condition: user prioritises hardening
 - [ ] `volume-points` write routes also lack `canWriteUhp`. This predates PR0, isn't client data, and middleware blocks real workspace sessions; found by the PR0 security review. Resume condition: user approves extending the read-only block
 - [ ] Read-only users can still see the Send Telegram report button, and `/api/uhp/clients/send-telegram` has no `canWriteUhp` check. Middleware blocks real workspace sessions. Found by the PR0 verifier, outside PR0's approved scope; resume condition: user approves extending the read-only block to outbound sends
-- [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
 - [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
 - [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
 - [ ] Later: background extraction and staging table, indexed `phone_key`, batched attachment endpoint - not needed at 20-50 contacts a day (plan.md §7); resume condition: batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429
@@ -112,3 +119,4 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 
   Validation n/a (docs only). Risks: default-on outreach adds imported new rows to today's metrics and digest; read-only workspace users can still write through Add client and import until PR0; the `uploads` and shared extraction budgets are near capacity at 50 screenshots in one hour.
 - 2026-12-09 (PR1 shipped, PR0 started): PR1 passed two review rounds plus a narrow, user-approved confirmation pass on the round-2 Blocker fix (no Blockers remained). The parent session applied the three migrations to production after a clean linked dry run, then merged #34 and probed the routes. PR0 is branched from `origin/main` with the identical `canWriteUhp` helper; implementation and real-stack and browser verification passed before merging main in. Remaining: PR0 standards check against the new UI table, re-runs, review, release; then PR2. Risks: the Send Telegram button for read-only users (deferred); the PR1 hardening follow-ups.
+- 2026-12-09 (PR0 shipped, PR2 started): PR0 shipped after code review rounds 1 and 2 and security round 1, all with no Blockers left, plus a CI test-infrastructure fix. The parent session ran the merge and the probes. PR2 started from `origin/main` `53d12530` with the UI contract in plan.md §12 (lazy-loaded dialog, server-confirmed commit, undo in a result panel because toasts have no actions). Risks: the default-on outreach counting for imported rows (decision 4); model accuracy on screenshots.
