@@ -48,6 +48,11 @@ function sharesAnyKey(left: ContactKeys, right: ContactKeys): boolean {
   return left.name === right.name || sharesStrongKey(left, right);
 }
 
+/** True when two rows share a name, email or phone key. */
+export function uhpImportRowsShareKey(left: UhpImportRowInput, right: UhpImportRowInput): boolean {
+  return sharesAnyKey(contactKeys(left), contactKeys(right));
+}
+
 /**
  * Matches each row against existing clients and against earlier rows in the same batch.
  * Strong (email or phone) matches are listed before name-only matches, then capped.

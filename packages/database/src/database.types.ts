@@ -13349,6 +13349,14 @@ export type Database = {
         }
         Returns: number
       }
+      uhp_undo_client_import: {
+        Args: {
+          p_batch_id: string
+          p_actor_id: string
+          p_is_admin: boolean
+        }
+        Returns: Json
+      }
       uhp_vp_monthly_actuals: {
         Args: Record<PropertyKey, never>
         Returns: {

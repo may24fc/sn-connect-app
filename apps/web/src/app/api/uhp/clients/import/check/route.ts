@@ -1,8 +1,7 @@
 import { uhpClientImportCheckSchema } from '@/lib/schemas/uhp.schema';
-import type { UhpClientContact } from '@/lib/uhp';
 import { classifyUhpImportRows } from '@/lib/uhp-import';
 import { type NextRequest, NextResponse } from 'next/server';
-import { canWriteUhp, requireUhpModule } from '../../../_lib';
+import { canWriteUhp, loadUhpClientContacts, requireUhpModule } from '../../../_lib';
 
 export const runtime = 'nodejs';
 
@@ -22,16 +21,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Phone formats vary in migrated data, so matching happens in app code, as in POST /clients.
-  const { data, error } = await auth.context.admin
-    .from('uhp_clients')
-    .select('id, name, email, phone')
-    .is('deleted_at', null)
-    .limit(10000);
-  if (error) {
-    console.error('Failed to load UHP clients for import check:', error.message);
+  const existing = await loadUhpClientContacts(auth.context.admin);
+  if (!existing) {
     return NextResponse.json({ error: 'Failed to check for duplicates' }, { status: 500 });
   }
-  const existing: Array<UhpClientContact> = data ?? [];
   return NextResponse.json({ data: classifyUhpImportRows(parsed.data.rows, existing) });
 }
