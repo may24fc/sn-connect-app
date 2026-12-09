@@ -55,6 +55,7 @@ export function UhpImportResultPanel({
   canUndo,
   mutationBusy,
   mayHaveSaved,
+  screenshots,
   onUndo,
 }: {
   counts: UhpImportCommitCounts;
@@ -69,6 +70,8 @@ export function UhpImportResultPanel({
   mutationBusy: boolean;
   /** An attempt this session had an unknown outcome: never claim that nothing was saved. */
   mayHaveSaved: boolean;
+  /** The session imports screenshots (not a spreadsheet). */
+  screenshots: boolean;
   onUndo: () => void;
 }) {
   const items: Array<[string, number]> = [
@@ -145,7 +148,11 @@ export function UhpImportResultPanel({
         ))}
       </dl>
       <div className="space-y-1 text-sm" aria-live="polite">
-        <UhpImportResultNotesList notes={notes} />
+        <UhpImportResultNotesList
+          notes={notes}
+          screenshots={screenshots}
+          mayHaveSaved={mayHaveSaved}
+        />
         {uploading && (
           <p className="flex items-center gap-1.5 text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -221,9 +228,28 @@ function NoteBlock({
 }
 
 /** What the counts alone don't say: kept values, missing screenshots, missing outreach. */
-function UhpImportResultNotesList({ notes }: { notes: UhpImportResultNotes }) {
+function UhpImportResultNotesList({
+  notes,
+  screenshots,
+  mayHaveSaved,
+}: {
+  notes: UhpImportResultNotes;
+  /** Screenshot imports attach screenshots; spreadsheet imports have none to mention. */
+  screenshots: boolean;
+  mayHaveSaved: boolean;
+}) {
+  // Spreadsheet rows never had a screenshot, so the note says only what happened to the client.
+  const lead = (count: number) =>
+    screenshots ? `Screenshot not attached for ${contacts(count)}: ` : `${contacts(count)}: `;
   return (
     <>
+      {mayHaveSaved && (
+        <NoteBlock
+          testId="uhp-import-may-have-saved"
+          tone="warning"
+          message="An earlier attempt got no answer, so some contacts may have been saved by it. The tracker list has been refreshed; check it before importing these contacts again."
+        />
+      )}
       {notes.outreachNotLogged > 0 && (
         <NoteBlock
           testId="uhp-import-outreach-not-logged"
@@ -245,7 +271,7 @@ function UhpImportResultNotesList({ notes }: { notes: UhpImportResultNotes }) {
         <NoteBlock
           testId="uhp-import-not-attached"
           tone="info"
-          message={`Screenshot not attached for ${contacts(notes.unchanged.length)}: Update existing found no blank phone or email to fill, so the existing client was left unchanged.`}
+          message={`${lead(notes.unchanged.length)}Update existing found no blank phone or email to fill, so the existing client was left unchanged.`}
           names={notes.unchanged}
         />
       )}
@@ -253,7 +279,7 @@ function UhpImportResultNotesList({ notes }: { notes: UhpImportResultNotes }) {
         <NoteBlock
           testId="uhp-import-not-attached-retry"
           tone="info"
-          message={`Screenshot not attached for ${contacts(notes.unchangedAfterRetry.length)}: Update existing found no blank phone or email to fill this time. An earlier attempt was interrupted and may already have filled them; open the client to check.`}
+          message={`${lead(notes.unchangedAfterRetry.length)}Update existing found no blank phone or email to fill this time. An earlier attempt was interrupted and may already have filled them; open the client to check.`}
           names={notes.unchangedAfterRetry}
         />
       )}

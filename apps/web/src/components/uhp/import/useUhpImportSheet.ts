@@ -47,8 +47,8 @@ export function useUhpImportSheet({
     state,
     readFile: (file: File) => void readFile(file),
     reject: (reason: string) => setState({ status: 'idle', error: reason }),
-    /** A file was chosen at some point this session, so the source tabs lock. */
-    touched: state.status !== 'idle' || state.error !== null,
+    /** A file is being read or was read; a refused file leaves the tabs unlocked. */
+    accepted: state.status !== 'idle',
     reading: state.status === 'reading',
   };
 }

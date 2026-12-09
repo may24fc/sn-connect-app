@@ -28,6 +28,7 @@ import {
   markUhpImportRowUnchecked,
   mergeUhpImportNotes,
   runWithConcurrency,
+  uhpImportCommitFailureMessage,
   uhpImportRowProblem,
   uhpImportUndoMessage,
 } from '@/lib/uhp-import-client';
@@ -78,6 +79,8 @@ import { useClientDetailFocus } from './import/useClientDetailFocus';
 import { useUhpImportSheet } from './import/useUhpImportSheet';
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
+const UHP_IMPORT_UNDO_UNCERTAIN =
+  'No answer came back, so the import may have been undone. The tracker list has been refreshed; check it before trying again.';
 
 const INITIAL_DEFAULTS: UhpImportDefaults = {
   status: 'Prospect',
@@ -258,8 +261,12 @@ export function UhpContactImportDialog({
     onImported();
   }
 
-  /** A mutation's outcome is unknown: the page may be stale, and rows may have been saved. */
+  /**
+   * A mutation's outcome is unknown: rows may have been saved or removed. The tracker refreshes
+   * now, and once more when the session ends, in case the write lands after this refresh.
+   */
   function recordUncertain(kind: 'commit' | 'undo') {
+    notifyImported();
     refreshOwedRef.current = true;
     if (kind === 'commit') setMayHaveSaved(true);
   }
@@ -268,7 +275,11 @@ export function UhpContactImportDialog({
   const committing = mutation === 'commit';
   const busy = mutation !== null;
   const hasUnconfirmed = rows.length > 0 || extracting || sheet.reading;
-  const sourceLocked = files.length > 0 || rows.length > 0 || totals !== null || sheet.touched;
+  // Only accepted input locks the source (plan §13.7, rule 8): queued, reading, read, empty or
+  // failed screenshots, a spreadsheet being read or read, rows, or a result. Files refused by
+  // the drop zone, the browser checks or the server do not.
+  const acceptedFiles = files.some((file) => file.status !== 'rejected');
+  const sourceLocked = acceptedFiles || rows.length > 0 || totals !== null || sheet.accepted;
   const acceptedCount = files.filter((file) => file.status !== 'rejected').length;
   const canAddFiles = acceptedCount < UHP_IMPORT_MAX_FILES && !committing;
 
@@ -509,7 +520,12 @@ export function UhpContactImportDialog({
     if (!response.ok) {
       // Rows stay, and a retry reuses the same batch id.
       if (response.uncertain) recordUncertain('commit');
-      setCommitError(response.error);
+      setCommitError(
+        uhpImportCommitFailureMessage(response.error, {
+          uncertain: response.uncertain,
+          mayHaveSaved,
+        })
+      );
       return;
     }
     const outcome = recordCommit(rowsAtCommit, response.data, mayHaveSaved);
@@ -559,7 +575,10 @@ export function UhpContactImportDialog({
       if (!response.ok) {
         // 409 carries "The undo window has passed".
         if (response.uncertain) recordUncertain('undo');
-        setUndo({ status: 'error', message: response.error });
+        setUndo({
+          status: 'error',
+          message: response.uncertain ? UHP_IMPORT_UNDO_UNCERTAIN : response.error,
+        });
         return;
       }
       setUndo({ status: 'done', message: uhpImportUndoMessage(response.data) });
@@ -649,6 +668,7 @@ export function UhpContactImportDialog({
             canUndo={undoable}
             mutationBusy={busy}
             mayHaveSaved={mayHaveSaved}
+            screenshots={source === 'screenshot'}
             onUndo={() => void undoImport()}
           />
         )}

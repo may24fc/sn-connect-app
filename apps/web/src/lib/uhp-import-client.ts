@@ -706,13 +706,13 @@ export function addUhpImportCounts(
 
 export type UhpImportOutcomeTone = 'saved' | 'partial' | 'attention' | 'none';
 
-export const UHP_IMPORT_SAVED_OR_ON_FILE = 'Contacts saved or already on file';
+export const UHP_IMPORT_MAY_HAVE_SAVED = 'Contacts may have been saved';
 
 /**
- * The result panel heading. "Saved" counts clients this batch wrote, including rows an
- * earlier attempt saved; conflicts are the latest attempt's. `mayHaveSaved`: an attempt in this
- * session had an unknown outcome, so rows that now read as unchanged may have been written by
- * it; the heading then never claims that nothing was saved.
+ * The result panel heading, from confirmed facts only (plan §13.7, rule 7). "Saved" counts
+ * clients the server confirmed this batch holds: created, updated, and saved by an earlier
+ * attempt. `mayHaveSaved`: an attempt this session had an unknown outcome, so when nothing is
+ * confirmed the heading says contacts may have been saved, never that none were.
  */
 export function uhpImportResultHeading(
   counts: UhpImportCommitCounts,
@@ -722,12 +722,29 @@ export function uhpImportResultHeading(
   title: string;
 } {
   const saved = counts.created + counts.updated + counts.alreadyImported;
-  const savedOrOnFile = saved > 0 || Boolean(options.mayHaveSaved);
-  if (savedOrOnFile && counts.conflicts) return { tone: 'partial', title: 'Import partly saved' };
+  if (saved && counts.conflicts) return { tone: 'partial', title: 'Import partly saved' };
   if (saved) return { tone: 'saved', title: 'Import saved' };
-  if (savedOrOnFile) return { tone: 'saved', title: UHP_IMPORT_SAVED_OR_ON_FILE };
+  if (options.mayHaveSaved) {
+    return { tone: counts.conflicts ? 'attention' : 'none', title: UHP_IMPORT_MAY_HAVE_SAVED };
+  }
   if (counts.conflicts) return { tone: 'attention', title: 'Nothing saved yet' };
   return { tone: 'none', title: 'No clients changed' };
+}
+
+export const UHP_IMPORT_COMMIT_UNCERTAIN =
+  'No answer came back, so some contacts may have been saved. Try again; no contact will be saved twice.';
+
+/**
+ * What a failed Confirm says. An unknown outcome may have saved rows; a refusal after an earlier
+ * unknown outcome must not read as if nothing was ever saved.
+ */
+export function uhpImportCommitFailureMessage(
+  error: string,
+  options: { uncertain: boolean; mayHaveSaved: boolean }
+): string {
+  if (options.uncertain) return UHP_IMPORT_COMMIT_UNCERTAIN;
+  if (options.mayHaveSaved) return `${error} An earlier attempt may have saved some contacts.`;
+  return error;
 }
 
 /** Details the result panel lists beneath the counts. Names live in memory only. */

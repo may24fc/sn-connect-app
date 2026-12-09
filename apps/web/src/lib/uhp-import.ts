@@ -129,7 +129,7 @@ export function buildUhpFillBlankPatch(
 }
 
 // ---------------------------------------------------------------------------
-// Spreadsheet import (plan §13.2 and §13.6). Pure: the browser imports this file.
+// Spreadsheet import (plan §13.2, §13.6, §13.7). Pure: the browser imports this file.
 // ---------------------------------------------------------------------------
 
 export const UHP_IMPORT_SHEET_MAX_BYTES = 5 * 1024 * 1024;
@@ -137,15 +137,23 @@ export const UHP_IMPORT_SHEET_MAX_ZIP_ENTRIES = 200;
 export const UHP_IMPORT_SHEET_MAX_INFLATED_BYTES = 10 * 1024 * 1024;
 /** Each returned value is cut to this length to bound the response. */
 export const UHP_IMPORT_SHEET_MAX_VALUE_LENGTH = 1000;
+/** Text kept per cell or shared string while reading; anything past it is dropped. */
+export const UHP_IMPORT_SHEET_MAX_CELL_TEXT = 10_000;
+/** The header row may use columns 1-200 only. */
+export const UHP_IMPORT_SHEET_MAX_HEADER_COLUMNS = 200;
+/** Cells in any one row (XLSX `c` elements, CSV fields). */
+export const UHP_IMPORT_SHEET_MAX_ROW_CELLS = 16_384;
 const MAX_IGNORED_COLUMNS = 20;
 const MAX_IGNORED_COLUMN_LENGTH = 100;
 
 export const UHP_IMPORT_SHEET_ERRORS = {
   wrongType: 'Use a CSV or XLSX file.',
+  oneFile: 'Upload one CSV or XLSX file.',
   empty: 'The file is empty.',
   tooLarge: 'The file must be 5 MB or smaller.',
   unreadable: 'Could not read this file. Check that it is a CSV or XLSX file and try again.',
   tooComplex: 'This workbook is too complex to read. Save it as CSV and try again.',
+  tooManyColumns: `The header row has more than ${UHP_IMPORT_SHEET_MAX_HEADER_COLUMNS} columns. Remove the extra columns and try again.`,
   noNameColumn: 'No name column found. Use a header such as Name, Phone, Email.',
   tooManyRows: `This file has more than ${UHP_IMPORT_MAX_ROWS} contacts. Split it and import each part.`,
   noContacts: 'No contacts found in this file.',
@@ -171,7 +179,7 @@ export function isUhpImportSheetMimeAllowed(kind: UhpImportSheetKind, mimeType: 
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this strips.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
-const BIDI_CONTROLS = /[‪-‮⁦-⁩]/g;
+const BIDI_CONTROLS = /[\u202a-\u202e\u2066-\u2069]/g;
 
 /**
  * Cell text as stored: control characters become a space, bidi controls are dropped, runs of
@@ -186,60 +194,19 @@ export function cleanUhpImportText(value: string): string {
     .slice(0, UHP_IMPORT_SHEET_MAX_VALUE_LENGTH);
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 /**
- * `exceljs` never applies number formats. A format of only zeros pads to its length, so a
- * mobile stored as a number keeps its leading 0; anything else is `String(n)`, never an exponent.
+ * A number cell's text from the literal `<v>` (plan §13.7): a plain integer is kept as written,
+ * so it is never rounded, and zero-padded to `padLength` when the cell's format is all zeros.
+ * Any other number is `String(Number(v))`; text that is not a number is blank.
  */
-export function uhpImportNumberText(value: number, numFmt?: string | null): string {
-  if (!Number.isFinite(value)) return '';
-  const text = String(value);
-  if (/e/i.test(text)) return '';
-  if (numFmt && /^0+$/.test(numFmt) && Number.isSafeInteger(value) && value >= 0) {
-    return text.padStart(numFmt.length, '0');
+export function uhpImportNumberText(literal: string, padLength: number | null): string {
+  const text = literal.trim();
+  if (/^[+-]?\d+$/.test(text)) {
+    const digits = text.replace(/^\+/, '');
+    return padLength && !digits.startsWith('-') ? digits.padStart(padLength, '0') : digits;
   }
-  return text;
-}
-
-function dateText(value: Date): string {
-  return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10);
-}
-
-function richText(value: unknown): string | null {
-  if (!(isObject(value) && Array.isArray(value.richText))) return null;
-  return value.richText
-    .map((run: unknown) => (isObject(run) && typeof run.text === 'string' ? run.text : ''))
-    .join('');
-}
-
-function objectCellText(value: Record<string, unknown>, numFmt?: string | null): string {
-  const rich = richText(value);
-  if (rich !== null) return rich;
-  // A formula gives its cached result only, read by the same rules; never the formula text.
-  if ('formula' in value || 'sharedFormula' in value) {
-    return 'result' in value ? rawCellText(value.result, numFmt) : '';
-  }
-  // A hyperlink gives its text, never the link.
-  if ('hyperlink' in value) return rawCellText(value.text, numFmt);
-  // Errors (`{ error }`) and anything unknown are blank.
-  return '';
-}
-
-function rawCellText(value: unknown, numFmt?: string | null): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number') return uhpImportNumberText(value, numFmt);
-  if (value instanceof Date) return dateText(value);
-  if (isObject(value)) return objectCellText(value, numFmt);
-  // Booleans, null and undefined are blank.
-  return '';
-}
-
-/** An `exceljs` cell value as text (plan §13.6). Never evaluates anything. */
-export function uhpImportCellText(value: unknown, numFmt?: string | null): string {
-  return cleanUhpImportText(rawCellText(value, numFmt));
+  const value = Number(text);
+  return text && Number.isFinite(value) ? String(value) : '';
 }
 
 type SheetField = 'name' | 'phone' | 'email' | 'firstName' | 'lastName';
@@ -275,7 +242,7 @@ function headerField(header: string): SheetField | null {
 
 export type UhpImportSheetColumns = { name: string; phone: string | null; email: string | null };
 
-/** Column indexes for each field: one name column, or a first name + last name pair. */
+/** Column indexes (0-based) for each field: one name column, or a first + last name pair. */
 export type UhpImportSheetLayout = {
   name: ReadonlyArray<number>;
   phone: number | null;
@@ -301,9 +268,19 @@ function nameColumns(found: Map<SheetField, number>): Array<number> | null {
   return first !== undefined && last !== undefined ? [first, last] : null;
 }
 
+/** The columns a layout reads (0-based). Every other column is only checked for blankness. */
+export function uhpImportMappedColumns(
+  layout: Pick<UhpImportSheetLayout, 'name' | 'phone' | 'email'>
+): Array<number> {
+  return [...layout.name, layout.phone, layout.email].filter(
+    (index): index is number => index !== null
+  );
+}
+
 /**
- * Maps a header row. The first column matching a field wins; every other non-empty header is
- * returned as ignored. Null when there is no name column (nor a first + last name pair).
+ * Maps a header row of cleaned cells (at most 200, see `UHP_IMPORT_SHEET_MAX_HEADER_COLUMNS`).
+ * The first column matching a field wins; every other non-empty header is returned as ignored.
+ * Null when there is no name column (nor a first + last name pair).
  */
 export function mapUhpImportSheetHeader(
   headers: ReadonlyArray<string>
@@ -313,16 +290,14 @@ export function mapUhpImportSheetHeader(
   if (!name) return null;
   const phone = found.get('phone') ?? null;
   const email = found.get('email') ?? null;
-  const used = new Set<number>([...name, ...(phone === null ? [] : [phone])]);
-  if (email !== null) used.add(email);
+  const layout = { name, phone, email };
+  const used = new Set(uhpImportMappedColumns(layout));
   const ignoredColumns = headers
     .filter((header, index) => header && !used.has(index))
     .slice(0, MAX_IGNORED_COLUMNS)
     .map((header) => header.slice(0, MAX_IGNORED_COLUMN_LENGTH));
   return {
-    name,
-    phone,
-    email,
+    ...layout,
     columns: {
       name: name.map((index) => headers[index] ?? '').join(' + '),
       phone: phone === null ? null : (headers[phone] ?? null),
@@ -330,6 +305,11 @@ export function mapUhpImportSheetHeader(
     },
     ignoredColumns,
   };
+}
+
+/** True when a header row uses a column past the 200-column limit. */
+export function uhpImportHeaderTooWide(lastNonBlankColumn: number): boolean {
+  return lastNonBlankColumn >= UHP_IMPORT_SHEET_MAX_HEADER_COLUMNS;
 }
 
 export type UhpImportSheetRow = { name: string; phone: string; email: string };
@@ -345,8 +325,12 @@ export type UhpImportSheetResult =
   | { ok: true; data: UhpImportSheetData }
   | { ok: false; error: string };
 
-function rowFromCells(layout: UhpImportSheetLayout, cells: ReadonlyArray<string>) {
-  const at = (index: number | null) => (index === null ? '' : (cells[index] ?? ''));
+/** A data row's fields from its cleaned mapped cells; first + last names join with a space. */
+export function uhpImportRowFromCells(
+  layout: UhpImportSheetLayout,
+  cellAt: (index: number) => string
+): UhpImportSheetRow {
+  const at = (index: number | null) => (index === null ? '' : cellAt(index));
   return {
     name: cleanUhpImportText(layout.name.map(at).filter(Boolean).join(' ')),
     phone: at(layout.phone),
@@ -354,37 +338,61 @@ function rowFromCells(layout: UhpImportSheetLayout, cells: ReadonlyArray<string>
   };
 }
 
-const isBlankCells = (cells: ReadonlyArray<string>) => cells.every((cell) => !cell);
+export type UhpImportRowDecision = 'ignore' | 'skip' | 'keep' | 'too_many';
 
 /**
- * Reads cleaned cell text rows (from CSV or the first worksheet). The first non-blank row is
- * the header. Rows that are entirely blank are ignored; rows with other data but no name,
- * phone or email are skipped and counted in `skippedBlankRows` (plan §13.6). Rows with no
- * name are kept so the grid can ask for one. Iteration stops at contact 51.
+ * The one row rule for CSV and XLSX (plan §13.6, §13.7): an entirely blank row is ignored; a
+ * row with other data but no name, phone or email is skipped and counted; a row past the 50th
+ * contact ends the read with the row-limit error.
  */
-export function readUhpImportSheetRows(
-  source: Iterable<ReadonlyArray<string>>
-): UhpImportSheetResult {
-  let layout: UhpImportSheetLayout | null = null;
-  const rows: Array<UhpImportSheetRow> = [];
-  let skippedBlankRows = 0;
-  for (const cells of source) {
-    if (isBlankCells(cells)) continue;
-    if (!layout) {
-      layout = mapUhpImportSheetHeader(cells);
-      if (!layout) return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.noNameColumn };
-      continue;
-    }
-    const row = rowFromCells(layout, cells);
-    if (!(row.name || row.phone || row.email)) {
-      skippedBlankRows += 1;
-      continue;
-    }
-    if (rows.length >= UHP_IMPORT_MAX_ROWS) {
-      return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.tooManyRows };
-    }
-    rows.push(row);
+export function decideUhpImportRow(
+  hasData: boolean,
+  hasMappedData: boolean,
+  kept: number
+): UhpImportRowDecision {
+  if (!hasData) return 'ignore';
+  if (!hasMappedData) return 'skip';
+  return kept >= UHP_IMPORT_MAX_ROWS ? 'too_many' : 'keep';
+}
+
+function lastNonBlank(cells: ReadonlyArray<string>): number {
+  for (let index = cells.length - 1; index >= 0; index -= 1) if (cells[index]) return index;
+  return -1;
+}
+
+type RowsState = {
+  layout: UhpImportSheetLayout | null;
+  rows: Array<UhpImportSheetRow>;
+  skippedBlankRows: number;
+};
+
+/** Handles one cleaned row; returns an error to stop the read. */
+function takeRow(state: RowsState, cells: ReadonlyArray<string>): string | null {
+  const last = lastNonBlank(cells);
+  if (last < 0) return null;
+  if (!state.layout) {
+    if (uhpImportHeaderTooWide(last)) return UHP_IMPORT_SHEET_ERRORS.tooManyColumns;
+    state.layout = mapUhpImportSheetHeader(cells);
+    return state.layout ? null : UHP_IMPORT_SHEET_ERRORS.noNameColumn;
   }
+  const row = uhpImportRowFromCells(state.layout, (index) => cells[index] ?? '');
+  const decision = decideUhpImportRow(
+    true,
+    Boolean(row.name || row.phone || row.email),
+    state.rows.length
+  );
+  if (decision === 'too_many') return UHP_IMPORT_SHEET_ERRORS.tooManyRows;
+  if (decision === 'skip') state.skippedBlankRows += 1;
+  if (decision === 'keep') state.rows.push(row);
+  return null;
+}
+
+/** The final result once every row is read. */
+export function finishUhpImportSheet(
+  layout: UhpImportSheetLayout | null,
+  rows: Array<UhpImportSheetRow>,
+  skippedBlankRows: number
+): UhpImportSheetResult {
   if (!(layout && rows.length)) return { ok: false, error: UHP_IMPORT_SHEET_ERRORS.noContacts };
   return {
     ok: true,
@@ -395,4 +403,21 @@ export function readUhpImportSheetRows(
       skippedBlankRows,
     },
   };
+}
+
+/**
+ * Reads rows of cleaned cells, consumed lazily (CSV). The first non-blank row is the header.
+ * Rows that are entirely blank are ignored; rows with other data but no name, phone or email
+ * are skipped and counted in `skippedBlankRows`. Rows with no name are kept so the grid can
+ * ask for one. Reading stops at the 51st contact.
+ */
+export function readUhpImportSheetRows(
+  source: Iterable<ReadonlyArray<string>>
+): UhpImportSheetResult {
+  const state: RowsState = { layout: null, rows: [], skippedBlankRows: 0 };
+  for (const cells of source) {
+    const error = takeRow(state, cells);
+    if (error) return { ok: false, error };
+  }
+  return finishUhpImportSheet(state.layout, state.rows, state.skippedBlankRows);
 }
