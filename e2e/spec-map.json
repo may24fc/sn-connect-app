@@ -6,6 +6,7 @@
     "e2e/sfo-workspace-navigation.spec.ts",
     "e2e/uhp-call-toggle.spec.ts",
     "e2e/uhp-custom-date-range.spec.ts",
+    "e2e/uhp-import-ui.spec.ts",
     "e2e/uhp-volume-points-quarter.spec.ts",
     "e2e/uhp-vp-monthly-chart.spec.ts",
     "e2e/uhp-vp-standards.spec.ts",
@@ -67,6 +68,18 @@
         "apps/web/src/components/uhp/UhpClientDetailDialog.tsx"
       ],
       "specs": ["e2e/integration/uhp-read-only-writes.spec.ts"],
+      "layers": ["integration"]
+    },
+    {
+      "paths": [
+        "apps/web/src/components/uhp/UhpContactImportDialog.tsx",
+        "apps/web/src/components/uhp/import/**",
+        "apps/web/src/components/uhp/UhpClientTrackerPage.tsx",
+        "apps/web/src/components/uhp/UhpSourceSelect.tsx",
+        "apps/web/src/lib/uhp-import-client.ts",
+        "apps/web/src/lib/uhp-screenshots.ts"
+      ],
+      "specs": ["e2e/uhp-import-ui.spec.ts", "e2e/integration/uhp-import-ui.spec.ts"],
       "layers": ["integration"]
     },
     {
