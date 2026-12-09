@@ -18,17 +18,25 @@ function req(headers: Record<string, string> = {}) {
 }
 
 const SECRET = randomUUID();
+const maybeSingle = vi.fn();
+const chain: Record<string, unknown> = { maybeSingle };
+for (const m of ['select', 'eq', 'order', 'limit']) chain[m] = vi.fn(() => chain);
+const never = () => new Promise<never>(() => {});
+const authed = () => req({ authorization: `Bearer ${SECRET}` });
+const rootOffsets = () =>
+  list.mock.calls.filter((c) => c[0] === '').map((c) => (c[1] as { offset: number }).offset);
 
 describe('GET /api/cron/uhp-staging-sweep', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.CRON_SECRET = SECRET;
     insert.mockResolvedValue({ error: null });
+    maybeSingle.mockResolvedValue({ data: null, error: null });
     remove.mockResolvedValue({ error: null });
     list.mockResolvedValue({ data: [], error: null });
     vi.mocked(createSupabaseAdminClient).mockReturnValue({
       storage: { from: vi.fn(() => ({ list, remove })) },
-      from: vi.fn(() => ({ insert })),
+      from: vi.fn(() => ({ insert, ...chain })),
     } as unknown as ReturnType<typeof createSupabaseAdminClient>);
   });
 
@@ -86,5 +94,73 @@ describe('GET /api/cron/uhp-staging-sweep', () => {
     insert.mockResolvedValue({ error: { message: 'boom' } });
     const res = await GET(req({ authorization: `Bearer ${SECRET}` }));
     expect(res.status).toBe(200);
+  });
+
+  describe('resume cursor', () => {
+    it('feeds the stored nextOffset into the sweep', async () => {
+      maybeSingle.mockResolvedValue({ data: { metadata: { nextOffset: 7 } }, error: null });
+      list.mockImplementation(async (prefix: string, o: { offset: number }) => ({
+        data: prefix === '' && o.offset === 7 ? [{ name: 'junk', id: null }] : [],
+        error: null,
+      }));
+      const res = await GET(authed());
+      expect(res.status).toBe(200);
+      expect(rootOffsets()[0]).toBe(7);
+    });
+
+    it.each([
+      ['negative', -1],
+      ['string', '5'],
+      ['float', 1.5],
+      ['null', null],
+    ])('uses 0 for %s metadata', async (_l, v) => {
+      maybeSingle.mockResolvedValue({ data: { metadata: { nextOffset: v } }, error: null });
+      await GET(authed());
+      expect(rootOffsets().every((o) => o === 0)).toBe(true);
+      expect(rootOffsets().length).toBeGreaterThan(0);
+    });
+
+    it('uses 0 when the cursor read errors', async () => {
+      maybeSingle.mockResolvedValue({ data: null, error: { message: 'boom' } });
+      const res = await GET(authed());
+      expect(res.status).toBe(200);
+      expect(rootOffsets().every((o) => o === 0)).toBe(true);
+    });
+
+    it('records nextOffset in the audit metadata and the response', async () => {
+      const res = await GET(authed());
+      const body = JSON.stringify(await res.json());
+      expect(body).toContain('nextOffset');
+      const row = insert.mock.calls[0]?.[0];
+      const r = Array.isArray(row) ? row[0] : row;
+      expect(r.metadata).toHaveProperty('nextOffset');
+    });
+  });
+
+  describe('hung requests', () => {
+    it('does not hang on a hung audit insert', async () => {
+      vi.useFakeTimers();
+      try {
+        insert.mockImplementation(never);
+        const p = GET(authed());
+        await vi.advanceTimersByTimeAsync(6000);
+        expect((await p).status).toBe(200);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not hang on a hung cursor read and falls back to 0', async () => {
+      vi.useFakeTimers();
+      try {
+        maybeSingle.mockImplementation(never);
+        const p = GET(authed());
+        await vi.advanceTimersByTimeAsync(6000);
+        expect((await p).status).toBe(200);
+        expect(rootOffsets().every((o) => o === 0)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

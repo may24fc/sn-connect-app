@@ -141,7 +141,14 @@ describe('sweepUhpStagedUploads', () => {
     const f = fakeStorage([old, unscoped, young, nullAge, other]);
     f.store.set('not-a-uuid/uhp/x', OLD);
     const res = await sweepUhpStagedUploads(f.storage, { now: NOW });
-    expect(res).toEqual({ foldersScanned: 1, candidates: 1, deleted: 1, failed: 0, capped: false });
+    expect(res).toEqual({
+      foldersScanned: 1,
+      candidates: 1,
+      deleted: 1,
+      failed: 0,
+      capped: false,
+      nextOffset: 0,
+    });
     expect(f.removeCalls.flat()).toEqual([old.path]);
     expect(f.store.has(unscoped.path)).toBe(true);
     expect(f.store.has(young.path)).toBe(true);
@@ -159,6 +166,7 @@ describe('sweepUhpStagedUploads', () => {
       now: NOW,
       maxDeletions: 10_000,
       maxFolders: 10_000,
+      maxPerFolder: 10_000,
     });
     expect(res.foldersScanned).toBe(251);
     expect(res.candidates).toBe(500);
@@ -243,5 +251,137 @@ describe('sweepUhpStagedUploads', () => {
     });
     expect(res.capped).toBe(false);
     expect(res.deleted).toBe(1);
+  });
+
+  describe('resume across runs', () => {
+    it('makes progress across capped runs until the last folder is swept, then wraps to 0', async () => {
+      const objs = [1, 2, 3, 4].map((n) => uhp(uid(n), n, YOUNG));
+      const target = uhp(uid(5), 5);
+      objs.push(target);
+      objs.push({ path: `${uid(1)}/${uid(950)}-u.png`, created_at: OLD });
+      const f = fakeStorage(objs);
+      let startOffset = 0;
+      let runs = 0;
+      let last = { nextOffset: -1, capped: false };
+      while (f.store.has(target.path) && runs < 3) {
+        runs++;
+        last = await sweepUhpStagedUploads(f.storage, { now: NOW, maxFolders: 2, startOffset });
+        if (runs === 1) {
+          expect(last.capped).toBe(true);
+          expect(last.nextOffset).toBe(2);
+        }
+        startOffset = last.nextOffset;
+      }
+      expect(f.store.has(target.path)).toBe(false);
+      expect(runs).toBeLessThanOrEqual(3);
+      expect(last.nextOffset).toBe(0);
+      expect(f.store.size).toBe(5);
+    });
+
+    it('advances the offset past a non-UUID root entry', async () => {
+      const aged = (name: string) => ({
+        data: [{ name, id: 'x', created_at: OLD }] as StagingListEntry[],
+        error: null,
+      });
+      const listed: string[] = [];
+      const storage: StagingSweepStorage = {
+        async list(prefix, { offset }) {
+          if (prefix === '') {
+            const root: StagingListEntry[] = [
+              { name: 'junk-folder', id: null },
+              { name: uid(1), id: null },
+              { name: uid(2), id: null },
+            ];
+            return { data: root.slice(offset, offset + 100), error: null };
+          }
+          listed.push(prefix);
+          return aged(`${uid(100)}-a.png`);
+        },
+        async remove() {
+          return { error: null };
+        },
+      };
+      const res = await sweepUhpStagedUploads(storage, { now: NOW, maxFolders: 1 });
+      expect(listed).toEqual([`${uid(1)}/uhp`]);
+      expect(res.capped).toBe(true);
+      expect(res.nextOffset).toBe(2);
+    });
+
+    it('restarts once from 0 when startOffset is past the end', async () => {
+      const old = uhp(uid(1), 1);
+      const f = fakeStorage([old, uhp(uid(2), 2)]);
+      const res = await sweepUhpStagedUploads(f.storage, { now: NOW, startOffset: 50 });
+      expect(res.deleted).toBe(2);
+      expect(res.nextOffset).toBe(0);
+      expect(f.store.has(old.path)).toBe(false);
+    });
+  });
+
+  it('caps one folder with maxPerFolder so it cannot take the whole run', async () => {
+    const a = uid(1);
+    const b = uid(2);
+    const objs = Array.from({ length: 500 }, (_, i) => uhp(a, i));
+    const bObj = uhp(b, 9000);
+    const f = fakeStorage([...objs, bObj]);
+    const res = await sweepUhpStagedUploads(f.storage, { now: NOW, maxPerFolder: 200 });
+    expect(res.deleted).toBe(201);
+    expect(res.capped).toBe(true);
+    expect(f.store.has(bObj.path)).toBe(false);
+    expect(f.store.size).toBe(300);
+  });
+
+  it('stops mid-folder when the deadline passes during pagination and points at that folder', async () => {
+    const objs = [
+      uhp(uid(1), 1, YOUNG),
+      ...Array.from({ length: 250 }, (_, i) => uhp(uid(2), i + 10)),
+    ];
+    const f = fakeStorage(objs);
+    let calls = 0;
+    const counting: StagingSweepStorage = {
+      list: (prefix, o) => {
+        calls++;
+        return f.storage.list(prefix, o);
+      },
+      remove: (paths) => f.storage.remove(paths),
+    };
+    const res = await sweepUhpStagedUploads(counting, {
+      now: NOW,
+      deadline: 3,
+      clock: () => calls,
+    });
+    expect(res.capped).toBe(true);
+    expect(res.nextOffset).toBe(1);
+    expect(f.store.size).toBe(251);
+  });
+
+  describe('hung storage calls', () => {
+    const never = () => new Promise<never>(() => {});
+
+    it('returns within the budget when a folder list hangs', async () => {
+      const f = fakeStorage([uhp(uid(1), 1)]);
+      const storage: StagingSweepStorage = {
+        list: (prefix, o) => (prefix === '' ? f.storage.list(prefix, o) : never()),
+        remove: f.storage.remove,
+      };
+      const t0 = Date.now();
+      const res = await sweepUhpStagedUploads(storage, { now: NOW, deadline: Date.now() + 80 });
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(res.capped).toBe(true);
+      expect(res.deleted).toBe(0);
+      expect(res.nextOffset).toBe(0);
+    });
+
+    it('counts a hung remove as failed and stops the run', async () => {
+      const objs = [uhp(uid(1), 1), uhp(uid(2), 2)];
+      const f = fakeStorage(objs);
+      const storage: StagingSweepStorage = { list: f.storage.list, remove: () => never() };
+      const t0 = Date.now();
+      const res = await sweepUhpStagedUploads(storage, { now: NOW, deadline: Date.now() + 80 });
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(res.capped).toBe(true);
+      expect(res.failed).toBe(1);
+      expect(res.deleted).toBe(0);
+      expect(f.store.size).toBe(2);
+    });
   });
 });
