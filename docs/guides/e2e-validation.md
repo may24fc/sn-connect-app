@@ -18,8 +18,9 @@ flowchart LR
   B --> C[ui-mocked specs]
   B --> D[real-stack specs]
   B --> E[rls tests]
-  C & D & E --> F[CI: E2E and RLS job on a fresh local Supabase]
-  F --> G[Merge to main]
+  C & D & E --> P[PR: Vercel preview + CI quality/unit/packages]
+  P --> G[Merge to main]
+  G --> F[CI: build + E2E and RLS on a fresh local Supabase, post-merge]
   G --> H[Deploy]
   H --> I[verify:prod read-only]
 ```
@@ -47,7 +48,7 @@ pnpm test:e2e:smoke
 
 ### CI
 
-[ci.yml](../../.github/workflows/ci.yml) runs on pushes and PRs to `main` and `dev`. The `E2E and RLS` job starts a fresh local Supabase (every migration applied to an empty database), seeds the sample accounts, then runs `test:rls`, `test:e2e:smoke`, and `test:e2e:integration`. `CI Success` gates on quality (Biome on new files, a non-blocking Biome report on modified files because of the pre-existing backlog, spec hygiene, typecheck), the web build, and that job. Unit tests are reported and become gating when `UNIT_TESTS_REQUIRED` is set to `'true'`.
+[ci.yml](../../.github/workflows/ci.yml) runs on pushes and PRs to `main` and `dev`, and on manual dispatch. On PRs it runs only quality, unit tests, package builds, and the security audit (a few minutes). `Build Web App` and `E2E and RLS` run only on pushes (after merge) and manual dispatch, as a non-blocking safety net: the web build is covered on PRs by the Vercel preview checks, and browser evidence comes from the local Playwright runs this guide requires. The `E2E and RLS` job starts a fresh local Supabase (every migration applied to an empty database), seeds the sample accounts, then runs `test:rls`, `test:e2e:smoke`, and `test:e2e:integration`. `CI Success` gates on quality (Biome on new files, a non-blocking Biome report on modified files because of the pre-existing backlog, spec hygiene, typecheck), the web build, and that job; on PRs the two skipped jobs count as passing. Unit tests are reported and become gating when `UNIT_TESTS_REQUIRED` is set to `'true'`.
 
 CI reports results but does not block merges or direct pushes (team decision, 2026-12-02). To enforce it later, a repository admin adds `CI Success` as a required status check for `main` (Settings → Branches); this also blocks direct pushes to `main` unless admins bypass.
 
@@ -71,8 +72,8 @@ Do not run end-to-end flows that write data against production. Production holds
 
 ```mermaid
 flowchart TD
-  PR[PR] -->|CI: fresh local Supabase| L[rls + ui-mocked smoke + real-stack]
-  L --> M[Merge to main]
+  PR[PR] -->|local runs + Vercel preview| M[Merge to main]
+  M -->|CI post-merge: fresh local Supabase| L[rls + ui-mocked smoke + real-stack]
   M --> PP[Deploy to preprod: same commit, preprod env]
   PP --> MIG[Migrations applied to preprod project by supabase-migrations-deploy]
   MIG --> FULL[Full real-stack suite + rls against preprod]
