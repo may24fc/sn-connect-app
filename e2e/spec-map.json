@@ -1,5 +1,17 @@
 {
-  "$comment": "Maps changed paths to validation. `pnpm e2e:affected` also matches app route/component folders to specs that visit the same route automatically; add rules here for shared code that has no route of its own. Layers: smoke (mock-auth @smoke specs), integration (real-stack specs), rls (tests/rls).",
+  "$comment": "Maps changed paths to validation. `pnpm e2e:affected` also matches app route/component folders to specs that visit the same route automatically; add rules here for shared code that has no route of its own. Layers: smoke (mock-auth @smoke specs), integration (real-stack specs), rls (tests/rls). `realAuthSpecs` lists specs that open a route whose server-side gate (requireUhpModule, getFinanceContext, marketing/SFO contexts) needs a real Supabase session; they 404 or redirect under mock auth. `pnpm e2e:affected` prints them with PLAYWRIGHT_MOCK_AUTH=false (seed local accounts with `pnpm e2e:seed`), and e2e/fixtures fails them fast if run under mock auth.",
+  "realAuthSpecs": [
+    "e2e/finance-redesign.spec.ts",
+    "e2e/sfo-pricing-lookup.spec.ts",
+    "e2e/sfo-workspace-navigation.spec.ts",
+    "e2e/uhp-call-toggle.spec.ts",
+    "e2e/uhp-custom-date-range.spec.ts",
+    "e2e/uhp-volume-points-quarter.spec.ts",
+    "e2e/uhp-vp-monthly-chart.spec.ts",
+    "e2e/uhp-vp-standards.spec.ts",
+    "e2e/uhp-wellness-evaluation.spec.ts",
+    "e2e/ui-consistency.spec.ts"
+  ],
   "rules": [
     {
       "paths": [

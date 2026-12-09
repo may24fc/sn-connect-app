@@ -6,8 +6,14 @@ import type { E2EOptions } from './e2e/fixtures';
  * The server never sees a session, so `/api/` calls must be stubbed with `page.route`.
  * Passing specs prove UI behavior only; use `playwright.integration.config.ts` for the
  * real Next.js + local Supabase stack.
+ *
+ * Specs listed in `e2e/spec-map.json` `realAuthSpecs` open routes whose server-side gate
+ * needs a real session; run them with `PLAYWRIGHT_MOCK_AUTH=false`. That mode starts a
+ * separate server (port 3004, dist dir `.next-playwright-real`) so it never reuses a
+ * mock-auth server on 3002.
  */
-const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? '3002');
+const mockAuth = process.env.PLAYWRIGHT_MOCK_AUTH !== 'false';
+const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? (mockAuth ? '3002' : '3004'));
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
 
@@ -39,5 +45,6 @@ export default defineConfig<E2EOptions>({
     url: baseURL,
     reuseExistingServer: !isCI,
     timeout: 180_000,
+    env: { PLAYWRIGHT_WEB_PORT: String(webPort) },
   },
 });

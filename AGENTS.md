@@ -20,9 +20,15 @@ Rules:
 For now, treat **local** and **production** as the only active Supabase targets.
 
 - Use the local Supabase stack for development, migration validation, and manual testing.
-- For a user-requested feature intended for release, apply production migrations and deploy without asking for a separate production approval once the required local tests, build or preview checks, migration validation, and production configuration checks pass. If a gate fails or required access is unavailable, fix it or report the specific blocker; do not claim the release is live.
+- For a user-requested feature intended for release, apply production migrations and deploy without asking for a separate production approval once the required local tests, build or preview checks, migration validation, and production configuration checks pass, and `supabase db push --linked --dry-run` lists only the feature's own migrations. If a gate fails or required access is unavailable, fix it or report the specific blocker; do not claim the release is live.
 - Do not target, switch to, deploy to, or validate against staging unless the user explicitly asks to resume staging work.
 - Before any database-changing command, state the target environment and use an explicit local or production command/path rather than relying on an implicit linked project.
+
+## Worktrees and Feature Kickoff
+
+- For feature-sized work, follow `.github/skills/feature-kickoff/SKILL.md` to size the work and pick the agent split.
+- Paseo runs `paseo.json` `worktree.setup` once in each new worktree: `pnpm install`, then `node scripts/worktree/setup-env.mjs`, which copies `.env.local.localdev` from the source checkout to `.env.local` (root, `apps/web`, and `apps/www` if present) only when missing, and refuses non-local Supabase URLs.
+- Paseo reads `paseo.json` from the base branch, so changes take effect for worktrees created after they merge to `main`. To rerun manually, set `PASEO_SOURCE_CHECKOUT_PATH` to the main checkout and run the script from the worktree root.
 
 ## Cross-Cutting Frontend Rollouts
 
@@ -108,7 +114,7 @@ When asked whether a change is live or works in production, use the `verify-prod
 
 ## Existing UI Components
 
-Before any UI change, read the installed `reuse-existing-ui` skill (`$CODEX_HOME/skills/reuse-existing-ui/SKILL.md`, or `~/.codex/skills/reuse-existing-ui/SKILL.md` when `CODEX_HOME` is unset). Inspect `packages/ui/src/index.ts`, relevant shared components, and comparable screens. Reuse existing controls and patterns where they fit instead of rebuilding them with raw HTML and ad hoc classes. Apply this to new screens and edits of existing screens.
+Before any UI change, read the `reuse-existing-ui` skill (`.github/skills/reuse-existing-ui/SKILL.md`). Inspect `packages/ui/src/index.ts`, relevant shared components, and comparable screens. Reuse existing controls and patterns where they fit instead of rebuilding them with raw HTML and ad hoc classes. Apply this to new screens and edits of existing screens.
 
 ## UI/UX Reference Review
 
@@ -150,8 +156,9 @@ Every browser check proves one of two different things. Label each one in tracke
 ### Running and reporting
 
 - Agents may start a local dev server when that is the most direct way to run Playwright. Do not target production or staging; use local Supabase.
-  - Control Hub: `pnpm dev:web` (port 3001) or `pnpm dev:web:e2e` (port 3002, mock auth enabled). Public site: `pnpm dev` (port 3000). The Playwright configs start their own servers (3002 mock, 3003 real-stack with a separate `.next-playwright-integration` dist dir).
-  - `pnpm dev:web:e2e` and the default Playwright config delete `apps/web/.next` on start; do not run them while another web dev server is using that directory.
+  - Control Hub: `pnpm dev:web` (port 3001) or `pnpm dev:web:e2e` (port 3002, mock auth enabled). Public site: `pnpm dev` (port 3000). The Playwright configs start their own servers, each with its own persistent dist dir: 3002 mock (`.next-playwright`), 3004 real auth via `PLAYWRIGHT_MOCK_AUTH=false` (`.next-playwright-real`), 3003 real-stack (`.next-playwright-integration`).
+  - These dist dirs are reused between runs and cleared only when the auth mode or a `NEXT_PUBLIC_*` value changes. They never touch the `.next` used by `pnpm dev:web`, so Playwright can run alongside it.
+  - Specs listed in `e2e/spec-map.json` `realAuthSpecs` sign in with seeded local accounts and need `PLAYWRIGHT_MOCK_AUTH=false`; `pnpm e2e:affected` prints the right command. Use `test.use({ fixedNow })` from `e2e/fixtures` for date-dependent specs.
   - Reuse a server that is already running on the port. Stop any server you started before ending the session.
 - Drive the changed screen with the Playwright tool or MCP available in the session, or with a focused spec under `e2e/` (for example `pnpm exec playwright test e2e/<spec>.spec.ts`). Do not run all E2E specs when one route or focused spec covers the change. Existing audit specs: `e2e/web-ui-audit.spec.ts`, `e2e/www-ui-audit.spec.ts`, `e2e/ui-consistency-agent/`.
 - For critical or cross-cutting flows, audit beyond a smoke test:
