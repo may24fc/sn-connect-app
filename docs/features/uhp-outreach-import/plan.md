@@ -916,3 +916,33 @@ Research on `exceljs` 4.4.0 showed that its streaming reader has the same proble
 - Zip entry names must be printable ASCII.
 - Extra caps: XML depth 64, 100 attributes per element, 1,000 relationships and sheets, 1,000 number formats, 65,536 cell styles.
 - A repeated sheet name, `sheetId` or `r:id`, or a repeated relationship `Id`, is rejected.
+
+### 13.8 XLSX dropped: PR3 ships CSV only (user decision, 2026-12-09)
+
+**Decision.** The user chose to ship CSV only and to **stop XLSX entirely**. No XLSX follow-up PR is planned. This replaces the XLSX parts of §13.2 and §13.5-§13.7.
+
+**Why.**
+- Review round 2 on `bc566ec4` cleared every round-1 Blocker. It found 3 new Blockers in the custom XLSX reader:
+  - unbounded zero-padding work from a huge number format;
+  - LibreOffice data descriptors rejected;
+  - package-root (`/xl/...`) rels targets from the Open XML SDK rejected.
+- The rule from the parent was that reader Blockers after round 2 go to the user, not to a third round.
+- Making a hand-written zip and SpreadsheetML reader both safe and compatible with real producer output had cost two review rounds. CSV has no zip and no XML, and covers the import need.
+
+**What PR3 now contains:**
+- `POST /api/uhp/clients/import/parse-sheet` accepts **CSV only**: the `.csv` extension, a CSV MIME allowlist, and content that is not a zip and decodes as fatal UTF-8.
+- It keeps the bounded incremental CSV reader, the one-file raw multipart check before any Storage read, and the 5 MB and 50-row limits.
+- The dialog has the Spreadsheet tab for CSV, plus the PR2 follow-ups in §13.4.
+- **Removed completely,** not just disabled: the zip walk, the SpreadsheetML reader, the XLSX MIME types, accept types and copy, the XLSX constants and errors, their tests and fixtures, and the XLSX mentions in the docs. Dead security-sensitive parsing code must not ship.
+- The tab is labelled **Spreadsheet** and reads CSV; its copy tells the user to save the sheet as CSV.
+
+**Should-fixes kept from round 2** (CSV-relevant):
+1. **Refresh ordering.** After an uncertain commit, only the latest tracker refresh may apply. A completion claim is made only after that refresh succeeds.
+2. **Rejection versus retryable failure.** A file the server refuses as invalid input (4xx validation) counts as a rejection and never locks the source tabs, the same as a browser-side rejection. Only accepted input locks them (§13.7 rule 8).
+3. **The timing test.** Assert the CSV stopping boundary directly; no wall-clock threshold.
+
+Not applicable after the drop: the `_x000D_` escapes and the tokenizer close-tag matching (both XLSX only).
+
+**Out of scope here:** the staging-resolver path-canonicalization Blocker found in round 2. It is pre-existing in `resolveStagedFormData` and is handled by the parent as a separate hotfix.
+
+**Review:** one narrow re-check of the delta from `bc566ec4`, with both Codex lanes. It confirms that the XLSX removal is complete and that the 3 Should-fixes are correct. A Blocker stops the pipeline and goes to the parent.
