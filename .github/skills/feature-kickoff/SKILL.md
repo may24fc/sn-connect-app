@@ -1,6 +1,6 @@
 ---
 name: feature-kickoff
-description: "Use when implementing a feature from a plan, or for any feature-sized SN Connect request. Sizes the work, then either runs it as a single agent or sets up a Paseo worktree workspace with implementer, verifier, and read-only researcher lanes. Triggers: build this feature, implement the plan, start phase N, kick off feature work."
+description: "Use when implementing a feature from a plan, or for any feature-sized SN Connect request. Sizes the work, then either runs it as a single agent or sets up a Paseo worktree workspace with the agent team pipeline (planner, implementer, verifier, code-reviewer, security-reviewer, releaser). Triggers: build this feature, implement the plan, start phase N, kick off feature work, agent team."
 argument-hint: "Feature slug and the plan, tracker, or request to implement"
 user-invocable: true
 disable-model-invocation: false
@@ -12,7 +12,7 @@ Decide the agent split yourself; do not ask the user to choose it.
 
 ## 1. Size the work first
 
-- **Small and localized** (one area, no API, database, migration, or auth change): run it as a single agent in the current workspace. No split, no new workspace. Stop reading here.
+- **Small and localized** (one area, no API, database, migration, or auth change): implement it as a single agent in the current workspace, then run `code-reviewer` (step 4) on the diff and pass the step 6 gates before the PR. No new workspace; skip steps 2, 3, 5, and 7.
 - **Otherwise**: continue with the steps below.
 
 ## 2. Kickoff checklist
@@ -25,15 +25,35 @@ Decide the agent split yourself; do not ask the user to choose it.
 
 - `create_workspace` with `isolation: "worktree"`, `mode: "branch-off"`, `baseBranch: "origin/main"` (explicit; a bare `main` may resolve to a stale local branch), and `branchName: "feat/<slug>"` or `"chore/<slug>"`.
 - Start every agent **in that workspace**: `create_agent` with its `workspaceId`, so the agents appear there and not in the parent workspace.
-- Prefer named profiles: `list_profiles`, pick `implementer` / `verifier` / `researcher` by their notes, and copy the profile's provider, model, `modeId`, `thinkingOptionId`, `systemPrompt`, and options into `create_agent`. If no profiles exist, fall back to `list_providers` / `list_models` and say so in your report.
+- Prefer named profiles: `list_profiles`, pick the profile named after each role (`planner`, `implementer`, `verifier`, `code-reviewer`, ...), and copy the profile's provider, model, `modeId`, `thinkingOptionId`, `systemPrompt`, and options into `create_agent`. If no profiles exist, fall back to `list_providers` / `list_models` and say so in your report.
 
-## 4. Default lanes
+## 4. Team and pipeline
 
-1. **Implementer**: owns the source files for the feature.
-2. **Verifier**: owns Playwright specs and tests, env and test-infrastructure fixes, browser screenshots, and the validation entries in `docs/features/<slug>/task-tracker.md`.
-3. **Researcher/planner** (read-only): investigates the next phase or open questions. Makes no edits.
+Roles live in `.github/agents/` (team, sizes, and Paseo profile settings: [`.github/agents/README.md`](../../agents/README.md)):
 
-Add a second implementer only when the file sets are disjoint, for example a migration + API lane and a UI lane.
+`planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if risky) → fixes → releaser`
+
+- [`planner`](../../agents/planner.md) writes `plan.md`; [`implementer`](../../agents/implementer.md) owns the source files; [`verifier`](../../agents/verifier.md) owns specs, tests, and tracker validation entries; [`code-reviewer`](../../agents/code-reviewer.md) and [`security-reviewer`](../../agents/security-reviewer.md) are read-only; [`releaser`](../../agents/releaser.md) runs the gates in step 6.
+- There is one implementer. Parallelism comes from the verifier, planner, and reviewer lanes running alongside it.
+
+Team size by change type:
+
+- **Small:** implementer + code-reviewer.
+- **Hotfix:** implementer + verifier + code-reviewer.
+- **Feature:** the full pipeline.
+- **Read-only question:** planner or researcher only.
+
+**Quota rule:**
+
+- Codex is review-only (`code-reviewer`). Claude does all planning, implementation, testing, and release work.
+- Before launching, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, prefer Sonnet profiles for non-critical lanes and tell the user.
+- If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus.
+- Profiles cap thinking at medium. Raise it only for one run on an unusually risky PR.
+
+**Review gate:**
+
+- No PR opens until code-reviewer reports no Blockers, or after 2 rounds with the remaining Should-fix items listed in the PR as follow-ups.
+- security-reviewer is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
 
 ## 5. Rules for every lane
 

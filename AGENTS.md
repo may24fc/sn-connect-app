@@ -27,6 +27,7 @@ For now, treat **local** and **production** as the only active Supabase targets.
 ## Worktrees and Feature Kickoff
 
 - For feature-sized work, follow `.github/skills/feature-kickoff/SKILL.md` to size the work and pick the agent split.
+- Agent team roles (planner, implementer, verifier, code-reviewer, security-reviewer, releaser, maintainer), the pipeline, and the Paseo profile settings are in `.github/agents/README.md`.
 - Paseo runs `paseo.json` `worktree.setup` once in each new worktree: `pnpm install`, then `node scripts/worktree/setup-env.mjs`, which copies `.env.local.localdev` from the source checkout to `.env.local` (root, `apps/web`, and `apps/www` if present) only when missing, and refuses non-local Supabase URLs.
 - Paseo reads `paseo.json` from the base branch, so changes take effect for worktrees created after they merge to `main`. To rerun manually, set `PASEO_SOURCE_CHECKOUT_PATH` to the main checkout and run the script from the worktree root.
 

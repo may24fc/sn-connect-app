@@ -19,6 +19,7 @@ Agent instructions, shared skills, Paseo worktree auto-setup, persistent Playwri
 - [x] Route real-auth specs correctly - 2026-12-09; `e2e/spec-map.json` `realAuthSpecs`, `scripts/e2e/affected-specs.mjs` (prints the `PLAYWRIGHT_MOCK_AUTH=false` command), `scripts/e2e/check-spec-hygiene.mjs`, `e2e/fixtures/index.ts` (fixture specs fail fast under mock auth instead of timing out on a 404)
 - [x] Remove `.github/workflows/vercel-deploy.yml` - 2026-12-09; it needed `VERCEL_TOKEN`/`VERCEL_ORG_ID`/`VERCEL_PROJECT_ID` secrets that were never configured, so it failed on every run since 2026-07, and became visible on PRs after `ad44f77c` retargeted it to `main`. Deploys use the Vercel GitHub integration. `.github/workflows/README.md` notes the removal; the older Vercel setup guides in `.github/workflows/` and `docs/deployment/` are marked historical but not rewritten
 - [x] Update the `.next` wipe notes in `AGENTS.md` and `CLAUDE.md` to the new dist dirs, real-auth routing, and `fixedNow` - 2026-12-09; diff reviewed
+- [x] Version the SDLC agent team roles so Claude Code, Codex, and Paseo agents read the same definitions. Pipeline `planner → implementer ∥ verifier → code-reviewer (+ security-reviewer) → fixes → releaser`; one implementer; Codex review-only; thinking capped at medium; 2-round review gate - 2026-12-09; `.github/agents/README.md`, `planner.md`, `researcher.md`, `implementer.md`, `verifier.md`, `code-reviewer.md`, `security-reviewer.md`, `releaser.md`, `maintainer.md`; `.github/skills/feature-kickoff/SKILL.md` (team pipeline, team sizes, quota rule, review gate), `.claude/skills/feature-kickoff/SKILL.md` (description), `AGENTS.md` ("Worktrees and Feature Kickoff" pointer). Validation: diff review, link/path checks. Paseo profiles are entered by the user in the Paseo UI
 
 ### In Progress
 
@@ -27,6 +28,7 @@ Agent instructions, shared skills, Paseo worktree auto-setup, persistent Playwri
 - [ ] Migrate `e2e/uhp-call-toggle.spec.ts` to `e2e/fixtures` + `fixedNow` - it was fixed on `feat/uhp-outreach-import` (PR #25) with a raw `page.clock.setFixedTime`; resume after both branches merge
 - [ ] Other date-sensitive specs (found by code reading; not changed or run): `uhp-vp-monthly-chart` ("Dec 2026 Not reported", likely breaks in 2027), `uhp-vp-standards` (`Q4 2026` option), `payout-schedule-verification` (hand-faked `Date`; could use `fixedNow`) - resume when one fails or is next touched
 - [ ] Rewrite or delete the historical Vercel GitHub Actions setup guides (`.github/workflows/DEPLOYMENT_*.md`, `SETUP_COMPLETE.md`, `VERCEL_SETUP.md`, `docs/deployment/*`) - low value; resume if they mislead someone
+- [ ] Paseo maintainer schedules - optional; user deferred on 2026-12-09; resume when the user asks
 
 ### Skipped
 - [ ] Paseo `scripts` services (e.g. a `web` dev server) in `paseo.json` - dev ports are hard-coded and cannot bind `$PASEO_PORT` with a cross-platform command; reconsider if the dev scripts accept a port from the environment
