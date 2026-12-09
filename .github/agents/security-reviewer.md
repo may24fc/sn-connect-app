@@ -38,10 +38,11 @@ Otherwise it is skipped, and the parent says so in the PR.
 - The feature slug and `plan.md` if it exists.
 - Which triggers above apply.
 - The code-reviewer's findings, so you don't repeat them.
+- The review round (1 or 2). For round 2, also the **round-1 base and candidate SHA**, the round-1 findings, and what the implementer says it fixed.
 
 ## Procedure
 
-0. **Snapshot check.** Run `git rev-parse HEAD` and `git status --porcelain`. Stop and report, without reviewing, if HEAD is not the candidate SHA, or if any file in `git diff --name-only <base>...<sha>` has uncommitted changes.
+0. **Snapshot check.** Run `git rev-parse HEAD` and `git status --porcelain`. Stop and report, without reviewing, if HEAD is not the candidate SHA, or if `git status --porcelain` prints anything at all (modified, staged, or untracked files). The candidate SHA must be the parent's integrated snapshot of every lane's work.
 1. Use the repo's security review practice: run Claude Code `/security-review` when it is available, check its results against the code, and keep only findings inside `<base>...<sha>`. Without it, apply the same method by hand to that diff.
 2. Check the security boundary from `CLAUDE.md` "Engineering Rules":
    - RLS is the boundary. Any `createSupabaseAdminClient` use needs an explicit server-side role or grant check first.
@@ -51,6 +52,7 @@ Otherwise it is skipped, and the parent says so in the PR.
 4. For routes: authorization on every method and branch, IDOR, injection, SSRF, mass assignment, rate limiting on costly routes (`docs/apps/web/api/README.md#rate-limiting`).
 5. For uploads: type and size validation, path handling, bucket visibility, signed-URL lifetime.
 6. Confirm each finding by tracing the code path. Drop anything without a concrete attack.
+7. In round 2, compute the delta since round 1 with `git diff <round1-sha>..<round2-sha>` (or `git range-diff <round1-base>..<round1-sha> <round2-base>..<round2-sha>` if the branch was rebased). Check each round-1 finding is fixed, and review the delta for new issues.
 
 ## Output
 

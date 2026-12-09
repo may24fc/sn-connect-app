@@ -34,16 +34,16 @@ Find the defects in this branch's diff that would hurt users, data, or security,
 
 - The exact **base ref** (the PR base; for stacked branches this is not `origin/main`) and the **candidate commit SHA** for this round. Review `git diff <base>...<sha>`, never an assumed default. If either is missing, ask the parent and stop.
 - The feature slug and `docs/features/<slug>/plan.md` if one exists.
-- The review round (1 or 2) and, for round 2, the previous findings and what the implementer says it fixed.
+- The review round (1 or 2). For round 2, also the **round-1 base and candidate SHA**, the round-1 findings, and what the implementer says it fixed.
 
 ## Procedure
 
-0. **Snapshot check.** Run `git rev-parse HEAD` and `git status --porcelain`. Stop and report, without reviewing, if HEAD is not the candidate SHA, or if any file in `git diff --name-only <base>...<sha>` has uncommitted changes.
+0. **Snapshot check.** Run `git rev-parse HEAD` and `git status --porcelain`. Stop and report, without reviewing, if HEAD is not the candidate SHA, or if `git status --porcelain` prints anything at all (modified, staged, or untracked files). The candidate SHA must be the parent's integrated snapshot of every lane's work.
 1. Run `git diff --stat <base>...<sha>`, then read the full diff. Read surrounding code where the diff alone cannot show whether something is correct.
 2. Read the plan's acceptance criteria and check the diff meets them.
 3. Work through the checklist below. Report only items the diff introduces or makes worse; label anything else as pre-existing, and only when it is serious.
 4. For each candidate finding, confirm it by reading the code path. Drop anything you cannot tie to a concrete failure.
-5. In round 2, check each round-1 finding is fixed, and review only the new changes for new issues.
+5. In round 2, compute the delta since round 1 with `git diff <round1-sha>..<round2-sha>` (or `git range-diff <round1-base>..<round1-sha> <round2-base>..<round2-sha>` if the branch was rebased). Check each round-1 finding is fixed, and review the delta for new issues.
 
 ## Checklist
 

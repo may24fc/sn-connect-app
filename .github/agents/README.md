@@ -26,8 +26,9 @@ planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if r
 - The planner never writes files; the parent saves its plan to `docs/features/<slug>/plan.md`.
 - The verifier writes specs from the plan's acceptance criteria while the implementer builds.
 - There is always exactly one implementer. Parallelism comes from the verifier, planner, and reviewer lanes, not from extra implementers.
-- **Review snapshot:** the implementer commits its work (and each round's fixes) before handoff. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate commit SHA.
+- **Review snapshot:** before every review handoff, the parent integrates and commits **all** lane deliverables (implementer code, verifier specs and tests, tracker entries); each lane commits its own files first, or hands them to the parent. That integrated commit is the candidate SHA. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate SHA, plus the round-1 base and SHA in round 2. Reviewers stop if `git status --porcelain` is not empty.
 - **Review gate:** a PR never opens with an unresolved Blocker from any required reviewer (`code-reviewer`, and `security-reviewer` when required). At most 2 rounds; after round 2, remaining Blockers stop the pipeline and go to the user. Only Should-fix items may move into the PR description as follow-ups.
+- **Merging into `main` is a production deployment** (the Vercel GitHub integration deploys `main`; see `.github/workflows/README.md`). All five production gates in [`releaser.md`](releaser.md) need recorded evidence before the merge. Migrations must be backward compatible with the live code and are pushed to production before the dependent code merges. The releaser merges only after the user authorizes the merge of that PR.
 - `security-reviewer` is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
 
 ## Team size by change type

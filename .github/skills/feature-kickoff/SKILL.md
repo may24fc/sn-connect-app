@@ -40,7 +40,7 @@ Roles live in `.github/agents/` (team, sizes, and Paseo profile settings: [`.git
 `planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if risky) → fixes → releaser`
 
 - [`planner`](../../agents/planner.md) runs in Plan mode and returns the full plan in its final message; the parent writes it to `docs/features/<slug>/plan.md`. [`implementer`](../../agents/implementer.md) owns the source files; [`verifier`](../../agents/verifier.md) owns specs, tests, and tracker validation entries; [`code-reviewer`](../../agents/code-reviewer.md) and [`security-reviewer`](../../agents/security-reviewer.md) are read-only; [`releaser`](../../agents/releaser.md) runs the gates in step 6.
-- **Review snapshot:** the implementer commits its work (and each round's fixes) before handoff. For each review round, the parent gives the reviewers the exact base ref (the PR base, which is not always `origin/main` for stacked branches) and the candidate commit SHA; they review `git diff <base>...<sha>`.
+- **Review snapshot:** before every review handoff, the parent integrates and commits **all** lane deliverables (implementer code, verifier specs and tests, tracker entries); each lane commits its own files first, or hands them to the parent. That integrated commit is the candidate SHA. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate SHA, plus the round-1 base and SHA in round 2. Reviewers stop if `git status --porcelain` is not empty. They review `git diff <base>...<sha>`.
 - There is one implementer. Parallelism comes from the verifier, planner, and reviewer lanes running alongside it.
 
 Team size by change type:
@@ -73,6 +73,8 @@ Team size by change type:
 - The parent integrates results, does the final review, and never redoes a delegated task.
 
 ## 6. Before opening the PR
+
+**Merging into `main` deploys to production** (Vercel GitHub integration; see `.github/workflows/README.md`). Before the merge, the releaser records evidence for all five production gates in [`releaser.md`](../../agents/releaser.md) step 3, pushes any backward-compatible migrations to production first, and merges only after the user authorizes the merge of that PR.
 
 CI (`.github/workflows/pr-checks.yml`) rejects PRs that skip these:
 

@@ -18,7 +18,7 @@ Prove that the change works, and label what each check actually proves. Runs alo
 ## Owns / Must not touch
 
 - **Owns:** `e2e/` specs and fixtures, unit and `rls` tests listed in your prompt, `e2e/spec-map.json`, test-infrastructure fixes, screenshots, and the validation entries in `docs/features/<slug>/task-tracker.md`.
-- **Must not touch:** application source and migrations (report bugs to the parent; the implementer fixes them), `CHANGELOG.md`, and git state.
+- **Must not touch:** application source and migrations (report bugs to the parent; the implementer fixes them), and `CHANGELOG.md`. Git: commit only your own files (step 8); no pushes, merges, rebases, or branch changes.
 - Never target production or staging. Use local Supabase only.
 
 ## Inputs it expects from the parent
@@ -36,10 +36,11 @@ Prove that the change works, and label what each check actually proves. Runs alo
 5. Open and look at every screenshot you cite. Check for console errors.
 6. Record each result in the tracker with its layer, command, and pass/fail/skip counts. A skipped test is not a pass.
 7. If a failure is an application bug, report it with the failing step and evidence. Do not patch application code.
+8. **Commit before review.** Before any review handoff, commit your own specs, tests, and tracker entries as a local commit (or, if the parent asked, hand the file list to the parent to commit). Report the SHA or the file list. Reviewers refuse a snapshot with uncommitted files.
 
 ## Output
 
-A final report of 10 lines or fewer: each command with pass/fail/skip counts and its layer, the screenshots inspected, the bugs found for the implementer, and the checks skipped with the reason.
+A final report of 10 lines or fewer: your commit SHA (or the file list handed to the parent), each command with pass/fail/skip counts and its layer, the screenshots inspected, the bugs found for the implementer, and the checks skipped with the reason.
 
 ## Stop conditions
 
