@@ -29,7 +29,14 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
       - unit and mocked API: vitest, 94 passed, 0 failed, 0 skipped
       - rls: `pnpm test:rls`, 46 passed, 0 failed, 0 skipped. It denies direct provenance writes and RPC execution to `authenticated` and `anon`, and runs the real undo function scenarios.
       - real-stack: `pnpm test:e2e:integration e2e/integration/uhp-contact-import.spec.ts`, 3 passed, 0 failed, 0 skipped. Undo keeps a client that has another user's attachment.
-    - Review: round 2 pending
+    - Round 2 review on `bdac03da`: security-reviewer found no Blockers and confirmed every round-1 item fixed. code-reviewer confirmed the round-1 fixes but found 1 new Blocker: a note, activity or attachment insert that waits on undo's lock still succeeds on the archived client. It also found 1 Should-fix: two users submitting a fresh batch at the same moment. Merged `origin/main` at `b832aa6e`. The fix is in plan.md §11.10.
+    - Round-2 fix (`8075954e` code, `c36cd6a8` test), local Supabase:
+      - Migration `20261209000003` adds `BEFORE INSERT` triggers that require a live client under a `FOR SHARE` lock, and replaces the undo function to lock in `ORDER BY id`.
+      - two-session SQL: `tests/sql/uhp-child-row-race.sql`, 6 of 6 passed (activities, attachments and notes, in both lock orders)
+      - unit and mocked API: vitest, 94 passed, 0 failed, 0 skipped
+      - rls: `pnpm test:rls`, 46 passed, 0 failed, 0 skipped
+      - real-stack: `pnpm test:e2e:integration e2e/integration/uhp-contact-import.spec.ts`, 3 passed, 0 failed, 0 skipped
+    - Review: confirmation pass on the round-2 fix pending (a third review pass, authorized under the parent's "fix it" instruction)
 
 ### Deferred
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
