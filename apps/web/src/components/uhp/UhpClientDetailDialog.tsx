@@ -121,6 +121,9 @@ async function json<T>(response: Response): Promise<T> {
   return payload;
 }
 
+/** Leaves Radix's own close focus (back to the trigger) in place. */
+function keepDefaultCloseFocus(): void {}
+
 export function UhpClientDetailDialog({
   clientId,
   open,
@@ -129,6 +132,7 @@ export function UhpClientDetailDialog({
   onOpenChange,
   onChanged,
   onDelete,
+  onCloseAutoFocus = keepDefaultCloseFocus,
 }: {
   clientId: string | null;
   open: boolean;
@@ -138,6 +142,8 @@ export function UhpClientDetailDialog({
   onOpenChange: (open: boolean) => void;
   onChanged: () => void;
   onDelete: (client: { id: string; name: string }) => void;
+  /** Optional: where focus goes on close, e.g. back into the import dialog that opened it. */
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { addToast } = useToast();
   const queryClient = useQueryClient();
@@ -426,7 +432,10 @@ export function UhpClientDetailDialog({
   const data = detail.data?.data;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto">
+      <DialogContent
+        className="max-h-[90vh] max-w-4xl overflow-y-auto"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         <DialogHeader>
           <DialogTitle>{data?.client.name ?? 'Client details'}</DialogTitle>
           <DialogDescription>

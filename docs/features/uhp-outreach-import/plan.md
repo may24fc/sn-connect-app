@@ -668,3 +668,60 @@ This migration only adds things. It is backward compatible with the live code: t
 **Test.** A deterministic two-session regression test on local Supabase, run in both lock orders:
 - undo first, then a child insert: the insert fails and no child row is written
 - a child insert first, then undo: undo keeps the client
+
+## 12. PR2 contract: screenshot import UI (2026-12-09)
+
+PR2 builds the browser side of the import, on top of the shipped PR1 API (§11) and PR0's read-only guard. Screenshots only; CSV/XLSX import is PR3. Where this section is more specific than §2-§4, it wins.
+
+### 12.1 Entry point
+- On the tracker page header, add an **Import contacts** `Button` (`variant="outline"`) next to **Add client**. It is shown only when `canWrite`, the server-computed flag from PR0.
+- It opens a new `UhpContactImportDialog` (`apps/web/src/components/uhp/UhpContactImportDialog.tsx`), loaded lazily with `next/dynamic` so the tracker's first-load bundle doesn't grow.
+- Use the standard `Dialog`. It is wide on desktop and full-height on mobile.
+- The page passes `onImported` (which calls the existing `loadClients()` and `refreshMetrics()`) and `sourceOptions`.
+
+### 12.2 Upload and extraction
+- **Upload:** a `FileDropZone` with `multiple`, `accept="image/png,image/jpeg,image/webp"`, `maxFiles={20}` and `maxSizeMB={10}`, plus Ctrl+V paste inside the dialog through `imageFromClipboard`. Validate each file with `validateUhpScreenshot`, and show rejected files with the reason. At most 20 files per batch.
+- **Extraction:** call the existing `extractUhpContact(file)` for each file, **at most 3 at a time**. Each file has a status: queued, reading, done, no details found, or failed with **Retry**.
+- **Rows:** each successful extraction becomes **one row**, with `clientKey = crypto.randomUUID()` and `name`, `phone` and `email` pre-filled. The `channel` the extractor also returns is ignored (decision 1). A file where name, phone and email all come back empty shows "No details found" and creates no row.
+- **Low-confidence fields:** a field with confidence below 0.6 gets a visible hint (text plus an icon, not colour alone).
+- **Errors:** show 429 and 502 messages per file. A 429 shows the server's "try again in N minutes" text.
+
+### 12.3 Review grid
+- **Columns:** Action, Name (required), Phone, Email, Match, and a screenshot thumbnail (object URL, revoked on unmount). Use the `tableHeaderClassName` and `tableHeadTextClassName` helpers, plus `Input` and `Select`.
+- **Mobile (390px):** stacked cards instead of the table.
+- **Defaults bar, applied to the whole batch:**
+  - Status: `Select` from `UHP_CLIENT_STATUS_VALUES`, default `Prospect`
+  - Client type: `Select` with a "No type" item (no empty-string item), default none
+  - Lead owner: `Input`, default empty
+  - Source: `UhpSourceSelect`, default `24FC`
+  - "Already reached out": `Checkbox`, default on. Its helper text says each new row counts as an outreach attempt today.
+- **`24FC` default:** add `24FC` to `UHP_CLIENT_SOURCE_DEFAULTS` in `apps/web/src/lib/uhp.ts`. This moved here from PR1.
+- **Duplicate check:** `POST /api/uhp/clients/import/check` with all rows runs when an extraction wave settles and when the user clicks **Re-check**. Editing a row's name, phone or email marks the row "needs re-check" until the next check.
+- **Row actions, following §4.** The defaults are:
+
+  | Match | Default | Options |
+  |---|---|---|
+  | None | Create | Create, Skip |
+  | Strong | Skip | Skip, Update existing |
+  | Name only | Skip | Skip, Update existing, Add as new (sends `create` with `confirmNameMatch: true`) |
+  | Duplicate of an earlier batch row | Skip | Skip only |
+
+  When **Update existing** has more than one match, a `Select` picks `targetClientId`. Each match shows its name and phone or email, plus an **Open existing** button that reuses the page's client detail dialog through a callback prop.
+
+### 12.4 Confirm, attach and undo
+- **Commit:** `POST /api/uhp/clients/import` with one `batchId = crypto.randomUUID()` per dialog session, kept across retries, `importSource: 'screenshot'`, the defaults, and every row with its action.
+  - The **Confirm** button is disabled while extractions are running, when any non-skip row has no name, or while a check is in flight.
+  - **This is a server-confirmed mutation, not optimistic.** Update the UHP row in `docs/apps/web/architecture/optimistic-ui.md`.
+- **Results:**
+  - Rows in `created`, `updated`, `unchanged` or `alreadyImported` leave the grid.
+  - `conflicts` rows stay, showing their reason in plain words, so the user can change the action and confirm again with the same `batchId`.
+  - `skipped` rows leave the grid.
+- **Screenshots:** after the commit, upload each created or updated row's screenshot with the existing `uploadUhpScreenshot(clientId, file)`, at most 3 at a time. If any fail, show a warning toast with the count.
+- **Result panel and undo:** call `onImported()`, then show a result panel inside the dialog with the counts (created, updated, skipped, conflicts) and an **Undo import** button. The toast primitive has no action slot, so Undo lives in the panel.
+  - Undo calls `DELETE /api/uhp/clients/import/<batchId>` and reports "Removed N clients; kept M that were already changed". Then call `onImported()` again.
+  - Show the 409 window-passed message if it applies.
+- **Personal data and closing:** nothing is stored in localStorage or sessionStorage. A `beforeunload` warning is active while there are unconfirmed rows, and closing the dialog with unconfirmed rows asks for confirmation through the existing confirm-dialog pattern.
+
+### 12.5 Rules
+- **Standards:** follow the reuse-existing-ui standards table, and `pnpm ui:guard` must pass, so no raw form controls. Also need labels on every control, keyboard reachability, and focus that stays in the dialog.
+- **No latency claim:** no existing request path changes, and the dialog is lazy-loaded.

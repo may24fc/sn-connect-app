@@ -32,6 +32,8 @@ export const UHP_CLIENT_SOURCE_DEFAULTS = [
   'Referral',
   'Website',
   'Event',
+  // The bulk import's default source (UHP_IMPORT_DEFAULT_SOURCE), offered before the first import.
+  '24FC',
 ] as const;
 
 /** Defaults first, then other sources in alphabetical order, deduplicated case-insensitively. */

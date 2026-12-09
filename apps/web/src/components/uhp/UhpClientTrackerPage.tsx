@@ -38,6 +38,8 @@ import {
   Card,
   CardContent,
   Checkbox,
+  Dialog,
+  DialogTrigger,
   Input,
   Label,
   Select,
@@ -50,7 +52,17 @@ import {
   useToast,
 } from '@hr-portal/ui';
 import { format } from 'date-fns';
-import { AlertTriangle, ExternalLink, ImageUp, Loader2, Plus, RefreshCw, Send } from 'lucide-react';
+import {
+  AlertTriangle,
+  ExternalLink,
+  ImageUp,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Send,
+  Upload,
+} from 'lucide-react';
+import dynamic from 'next/dynamic';
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -63,6 +75,67 @@ import { UhpAccessManagerButton } from './UhpAccessManagerDialog';
 import { UhpClientDetailDialog } from './UhpClientDetailDialog';
 import { UhpSourceSelect } from './UhpSourceSelect';
 import { UhpWorkspaceHeader } from './UhpWorkspaceHeader';
+
+const loadImportDialog = () => import('./UhpContactImportDialog');
+// Loaded on demand so the import UI does not grow the tracker's first-load bundle.
+const UhpContactImportDialog = dynamic(
+  () => loadImportDialog().then((module) => module.UhpContactImportDialog),
+  { ssr: false }
+);
+/** Starts fetching the dialog's chunk on hover or focus, before the click. */
+function preloadImportDialog() {
+  void loadImportDialog();
+}
+
+/**
+ * The Import contacts button and its dialog. The Dialog root and trigger stay mounted, so
+ * Radix returns focus to the trigger on close; the lazy session content mounts only while
+ * open, so every open starts a fresh batch.
+ */
+function UhpImportContactsButton({
+  sourceOptions,
+  onImported,
+  onOpenClient,
+}: {
+  sourceOptions: ReadonlyArray<string>;
+  onImported: () => void;
+  onOpenClient: (clientId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  // The session registers here so Escape, outside clicks and the X can ask before discarding.
+  const closeRequestRef = useRef<(() => void) | null>(null);
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setOpen(true);
+        else if (closeRequestRef.current) closeRequestRef.current();
+        else setOpen(false);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button
+          variant="outline"
+          data-testid="uhp-import-open"
+          onPointerEnter={preloadImportDialog}
+          onFocus={preloadImportDialog}
+        >
+          <Upload className="mr-2 h-4 w-4" /> Import contacts
+        </Button>
+      </DialogTrigger>
+      {open && (
+        <UhpContactImportDialog
+          closeRequestRef={closeRequestRef}
+          onClose={() => setOpen(false)}
+          sourceOptions={sourceOptions}
+          onImported={onImported}
+          onOpenClient={onOpenClient}
+        />
+      )}
+    </Dialog>
+  );
+}
 
 type Client = {
   id: string;
@@ -233,6 +306,20 @@ export function UhpClientTrackerPage({
   const [saving, setSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  // Set only when the import dialog opens a client, so closing the detail returns there.
+  const detailReturnFocusRef = useRef<HTMLElement | null>(null);
+  const openClientFromImport = useCallback((clientId: string) => {
+    const focused = document.activeElement;
+    detailReturnFocusRef.current = focused instanceof HTMLElement ? focused : null;
+    setSelectedClientId(clientId);
+  }, []);
+  const returnFocusFromDetail = useCallback((event: Event) => {
+    const target = detailReturnFocusRef.current;
+    detailReturnFocusRef.current = null;
+    if (!target?.isConnected) return;
+    event.preventDefault();
+    target.focus();
+  }, []);
   const [duplicateCheck, setDuplicateCheck] = useState<{
     payload: CreateClientPayload;
     matches: Array<UhpClientContact>;
@@ -607,9 +694,16 @@ export function UhpClientTrackerPage({
               {sendingTelegram ? 'Sending report...' : 'Send Telegram report'}
             </Button>
             {canWrite && (
-              <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
-                <Plus className="mr-2 h-4 w-4" /> Add client
-              </Button>
+              <>
+                <UhpImportContactsButton
+                  sourceOptions={sourceOptions}
+                  onImported={() => void Promise.all([loadClients(), refreshMetrics()])}
+                  onOpenClient={openClientFromImport}
+                />
+                <Button onClick={() => (showForm ? closeForm() : setShowForm(true))}>
+                  <Plus className="mr-2 h-4 w-4" /> Add client
+                </Button>
+              </>
             )}
           </div>
         }
@@ -1116,6 +1210,7 @@ export function UhpClientTrackerPage({
         sourceOptions={sourceOptions}
         canWrite={canWrite}
         onChanged={() => void Promise.all([loadClients(), refreshMetrics()])}
+        onCloseAutoFocus={returnFocusFromDetail}
         onDelete={(client) => {
           setSelectedClientId(null);
           setDeleteTarget(client);
