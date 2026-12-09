@@ -909,3 +909,10 @@ Research on `exceljs` 4.4.0 showed that its streaming reader has the same proble
   - at most 51 non-blank data rows
 - **Tests:** a malformed-input table covering each round-1 Blocker class, truncated zips, and every local-versus-central mismatch, with each case asserted as rejected. Harmless features (huge merges, validations or defined names) go in an "accepted" table.
 - **If round 2 finds a Blocker in the reader itself,** it goes to the parent, not to a third round. Shipping CSV-only first would be the user's call.
+
+**Implementation decisions on `15169119` (lead, 2026-12-09):**
+- An XLSX date cell yields its serial number as text. There is no date-format detection, because dates do not belong in name, phone or email columns, and detection would add parser surface.
+- Text over 10,000 characters is rejected, not truncated.
+- Zip entry names must be printable ASCII.
+- Extra caps: XML depth 64, 100 attributes per element, 1,000 relationships and sheets, 1,000 number formats, 65,536 cell styles.
+- A repeated sheet name, `sheetId` or `r:id`, or a repeated relationship `Id`, is rejected.
