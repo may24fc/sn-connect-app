@@ -15,6 +15,16 @@ Planned. The product owner answered all ten open questions on 2026-12-09, and th
 
 ### In Progress
 - [ ] PR1: migration (`import_batch_id`, `import_source`, `import_row_key`), `apps/web/src/lib/uhp-import.ts` helpers, and the check, commit (create / update / skip) and undo routes, plus regenerated types - started 2026-12-09 on branch `feat/uhp-outreach-import-pr1` with the agent team; contract in plan.md §11. `24FC` in the source dropdown moved to PR2 because it changes UI
+  - Validation 2026-12-09 on `1c87629b` (code `ede52419`), all against local Supabase:
+    - unit and mocked API: `pnpm exec vitest run tests/lib/uhp-import.test.ts tests/lib/uhp-duplicates.test.ts tests/api/uhp-client-import-route.test.ts`, 75 passed, 0 failed, 0 skipped
+    - rls: `pnpm test:rls`, 32 passed, 0 failed, 0 skipped (`tests/rls/uhp-clients.rls.test.ts` is 12 of them)
+    - real-stack: `pnpm test:e2e:integration e2e/integration/uhp-contact-import.spec.ts`, 2 passed, 0 failed, 0 skipped (the first attempt timed out on a cold compile; the warm rerun passed)
+    - web typecheck passed
+    - Denied roles: no `client_tracker` grant gets 403, a read-only `workspace_user` gets 403 on all three routes, and the seeded employee gets 403 in real-stack. RLS denies an ungranted employee and anon.
+    - Migration `20261209000001` applied locally only.
+    - Biome: complexity warnings only on the commit and undo handlers and the test fake. CRLF-only format differences are normalized by git.
+    - Not run: the full integration suite, and any production command. No latency claim, since no existing path changed.
+    - Review: pending (code-reviewer and security-reviewer, round 1)
 
 ### Deferred
 - [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
