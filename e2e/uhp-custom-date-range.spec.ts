@@ -1,8 +1,19 @@
-import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './fixtures';
 
-test.use({ timezoneId: 'Asia/Manila' });
+// Signs in with the seeded local Supabase admin and /uhp/clients 404s without a server
+// session, so run with real auth:
+//   PLAYWRIGHT_MOCK_AUTH=false pnpm exec playwright test e2e/uhp-custom-date-range.spec.ts
+test.use({
+  timezoneId: 'Asia/Manila',
+  // Date pickers open on today's month (maxDate = today), so freeze the browser clock in
+  // October 2026 to keep the October day cells below rendered.
+  fixedNow: '2026-10-15T04:00:00.000Z',
+  // The error-state step intentionally answers one metrics request with a stubbed 500.
+  allowedResponses: [/^500 GET \/api\/uhp\/clients\/metrics$/],
+});
 
-async function signIn(page: import('@playwright/test').Page) {
+async function signIn(page: Page) {
   await page.goto('/login');
   await page.getByLabel('Email').fill('admin@example.com');
   await page.locator('#password').fill('password');
@@ -63,16 +74,30 @@ test('applies a custom inclusive metrics range without mobile overflow', async (
 
   await page.getByRole('combobox', { name: 'Metrics period' }).click();
   await page.getByRole('option', { name: 'Custom range' }).click();
-  await expect(page.getByText('Start date', { exact: true })).toBeVisible();
-  await expect(page.getByText('End date', { exact: true })).toBeVisible();
+  // The client list renders its own Start date / End date / Apply date range filter, so
+  // scope range controls to the nearest container of the metrics filter's start picker.
+  const metricsRange = page
+    .locator('#uhp-metrics-from')
+    .locator('xpath=ancestor::div[.//button[normalize-space(.)="Apply date range"]][1]');
+  await expect(metricsRange.getByText('Start date', { exact: true })).toBeVisible();
+  await expect(metricsRange.getByText('End date', { exact: true })).toBeVisible();
 
-  await page.getByText('Start date', { exact: true }).locator('..').getByRole('button').click();
+  await metricsRange
+    .getByText('Start date', { exact: true })
+    .locator('..')
+    .getByRole('button')
+    .click();
   await page.locator('[data-day="2026-10-05"] button').click();
-  await page.getByText('End date', { exact: true }).locator('..').getByRole('button').click();
+  await metricsRange
+    .getByText('End date', { exact: true })
+    .locator('..')
+    .getByRole('button')
+    .click();
   await page.locator('[data-day="2026-10-12"] button').click();
-  await page.getByRole('button', { name: 'Apply date range' }).click();
+  await metricsRange.getByRole('button', { name: 'Apply date range' }).click();
 
-  const metricsGrid = page.locator('[aria-live="polite"]');
+  // The result-filter chips are also a polite live region; the metric cards hold the counts.
+  const metricsGrid = page.locator('[aria-live="polite"]').filter({ hasText: 'Outreach attempts' });
   await expect(metricsGrid).toHaveAttribute('aria-busy', 'true');
   await expect(metricsGrid).toHaveAttribute('aria-busy', 'false');
   await expect.poll(() => metricRequests.length).toBeGreaterThanOrEqual(3);
@@ -87,7 +112,11 @@ test('applies a custom inclusive metrics range without mobile overflow', async (
   );
   await page.screenshot({ path: testInfo.outputPath('custom-range-mobile.png'), fullPage: true });
 
-  await page.getByText('Start date', { exact: true }).locator('..').getByRole('button').click();
+  await metricsRange
+    .getByText('Start date', { exact: true })
+    .locator('..')
+    .getByRole('button')
+    .click();
   await expect(page.locator('[data-day="2026-10-05"]')).toBeVisible();
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.screenshot({
@@ -98,9 +127,13 @@ test('applies a custom inclusive metrics range without mobile overflow', async (
 
   await page.keyboard.press('Escape');
   failNextMetricsRequest = true;
-  await page.getByText('End date', { exact: true }).locator('..').getByRole('button').click();
+  await metricsRange
+    .getByText('End date', { exact: true })
+    .locator('..')
+    .getByRole('button')
+    .click();
   await page.locator('[data-day="2026-10-13"] button').click();
-  await page.getByRole('button', { name: 'Apply date range' }).click();
+  await metricsRange.getByRole('button', { name: 'Apply date range' }).click();
   await expect(page.getByText('Could not refresh metrics')).toBeVisible();
   await expect(
     page.getByText('Outreach attempts', { exact: true }).locator('..').locator('p').last()

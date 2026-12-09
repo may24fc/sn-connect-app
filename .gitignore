@@ -75,8 +75,9 @@ aux
 com1
 lpt1
 
-# Local Claude/MCP config
-.claude/
+# Local Claude/MCP config (shared skill pointers in .claude/skills/ are tracked)
+.claude/*
+!.claude/skills/
 .mcp.json
 .playwright-mcp/
 

@@ -75,6 +75,11 @@ for (const rule of map.rules) {
     if (!fs.existsSync(path.join(rootDir, spec))) errors.push(`e2e/spec-map.json: missing ${spec}`);
   }
 }
+for (const spec of map.realAuthSpecs ?? []) {
+  if (!fs.existsSync(path.join(rootDir, spec))) {
+    errors.push(`e2e/spec-map.json realAuthSpecs: missing ${spec}`);
+  }
+}
 
 for (const spec of migrated) {
   console.info(`${spec} now passes; remove it from e2e/hygiene-baseline.json.`);

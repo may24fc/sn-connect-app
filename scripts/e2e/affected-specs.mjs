@@ -97,12 +97,21 @@ function matchFile(file, context) {
   return matched;
 }
 
-function report(files, specs, layers, unmapped) {
+function report(files, specs, layers, unmapped, realAuthSpecs) {
   const existingSpecs = [...specs].filter((spec) => fs.existsSync(path.join(rootDir, spec))).sort();
+  // Server-side page gates in these specs need a real local Supabase session.
+  const mockSpecs = existingSpecs.filter((spec) => !realAuthSpecs.has(spec));
+  const realSpecs = existingSpecs.filter((spec) => realAuthSpecs.has(spec));
   console.info(`Changed files: ${files.length} (base ${values.base})`);
   console.info('\nRun:');
-  if (existingSpecs.length > 0) {
-    console.info(`  pnpm exec playwright test ${existingSpecs.join(' ')}`);
+  if (mockSpecs.length > 0) {
+    console.info(`  pnpm exec playwright test ${mockSpecs.join(' ')}`);
+  }
+  if (realSpecs.length > 0) {
+    const specList = realSpecs.join(' ');
+    console.info(
+      `  PLAYWRIGHT_MOCK_AUTH=false pnpm exec playwright test ${specList}  # real auth (port 3004; run pnpm e2e:seed first)`
+    );
   }
   if (layers.has('smoke')) console.info('  pnpm test:e2e:smoke');
   if (layers.has('integration')) console.info('  pnpm test:e2e:integration');
@@ -132,7 +141,7 @@ function main() {
   const unmapped = files.filter(
     (file) => !matchFile(file, context) && /^(apps\/(web|www)|packages)\/.*\.(tsx?|css)$/.test(file)
   );
-  report(files, context.specs, context.layers, unmapped);
+  report(files, context.specs, context.layers, unmapped, new Set(context.map.realAuthSpecs ?? []));
 }
 
 main();

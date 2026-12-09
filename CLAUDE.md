@@ -19,51 +19,27 @@ SN Connect is a pnpm + Turborepo monorepo for the Control Hub internal portal (`
 ## Environment Safety
 
 - Use local Supabase for development and migration validation: `pnpm db:migrate:local`.
-- `pnpm db:migrate` runs `supabase db push` against the linked remote project, which is production. Never use it for local work; run it only when the user explicitly approves a production migration. Check `supabase migration list --local` and `--linked` before any migration command.
-- Target production only when explicitly requested. Do not use staging unless explicitly asked to resume staging work.
+- `pnpm db:migrate` runs `supabase db push` against the linked remote project, which is production. Never use it for local work or validation. Check `supabase migration list --local` and `--linked` before any migration command.
+- Production migrations for a user-requested feature intended for release need no separate approval once the release gates in `AGENTS.md` "Supabase Environments" pass: migrations applied and tested locally, then `supabase db push --linked --dry-run` lists only this feature's migrations. If the dry run lists anything else, stop and report it.
+- Otherwise target production only when explicitly requested. Do not use staging unless explicitly asked to resume staging work.
 - Backfill scripts are dry-run by default. Never run an `:apply` command against production without explicit approval.
 - Before changing client mutation or cache behavior, read `docs/apps/web/architecture/optimistic-ui.md` and classify the mutation as optimistic or server-confirmed.
+- Playwright builds into its own `apps/web/.next-playwright*` dist dirs and no longer deletes the `.next` used by `pnpm dev:web`. Specs in `e2e/spec-map.json` `realAuthSpecs` need `PLAYWRIGHT_MOCK_AUTH=false`.
 
-## UI Verification With Playwright
+## Process Rules (single source: `AGENTS.md`)
 
-Every UI change must be audited and verified in a real browser with Playwright before it is reported as done. Type-checks and unit tests do not count. Full procedure: "UI Verification With Playwright" in `AGENTS.md`.
+Scale process to the change. These `AGENTS.md` sections are authoritative; do not apply them more strictly than written:
 
-- Agents may spawn a local dev server to run Playwright (`pnpm dev:web` :3001, `pnpm dev:web:e2e` :3002 with mock auth, `pnpm dev` :3000). Local Supabase only. Reuse a server already on the port, and stop any server you started.
-- `pnpm dev:web:e2e` deletes `apps/web/.next` on start; do not run it while another web dev server is using that directory.
-- Audit the changed route per affected role: no console errors or failed requests, the changed interaction end to end (including empty, loading, and error states), desktop and mobile viewports, and screenshots you actually look at.
-- Add or update a spec in `e2e/` when a critical user flow changes. Import `test` from `e2e/fixtures`; run focused specs with `pnpm exec playwright test e2e/<spec>.spec.ts`. `pnpm e2e:affected` lists the specs and layers for the current change set.
-- Mock-auth specs (`ui-mocked`) prove UI behavior only; the server has no session and APIs are stubbed. API, auth, migration, or RLS changes also need `pnpm test:e2e:integration` (`real-stack`) or `pnpm test:rls` coverage of the changed path, including the denied role. Run `pnpm e2e:seed` against local Supabase first.
-- If browser verification is impossible, state why and the command to run later. Do not mark the task `Done`. A skipped test is not a pass.
-- Record routes, roles, viewports, the spec or command used, the validation layer, and pass/fail/skip counts in the feature's `task-tracker.md`.
+- Validation depth: "Proportional Validation".
+- Browser checks, validation layers (`ui-mocked`, `real-stack`, `rls`), and spec conventions: "UI Verification With Playwright".
+- `docs/features/<slug>/task-tracker.md`: "Feature Task Tracking" (substantive feature work only).
+- `docs/features/<slug>/optimization.md`: "Feature Optimization Records".
+- Latency numbers: "Latency Measurement" (when latency is the goal or a speed claim is made).
+- Before UI changes: "Existing UI Components" (`.github/skills/reuse-existing-ui/SKILL.md`).
 
-## Feature Task Tracking
+## Feature Kickoff
 
-For every feature that is implemented, investigated, or deferred, maintain `docs/features/<feature-slug>/task-tracker.md`.
-
-- Read the tracker before continuing a feature, and update it before ending the session.
-- Each task is exactly one of `Done`, `In Progress`, `Deferred`, `Skipped`, or `Blocked`.
-- `Done` entries include date, changed paths, and validation. Deferred, skipped, and blocked entries include the reason and resume condition.
-- Add a dated session-history entry with decisions, validation, remaining work, and known risks.
-- Trackers record factual handoff state; they do not replace `CHANGELOG.md`, ADRs, or implementation documentation.
-
-## Feature Optimization Records
-
-For feature-level optimization work, maintain `docs/features/<feature-slug>/optimization.md` alongside the task tracker.
-
-- Use it for audited, planned, implemented, and deferred improvements to performance, latency, reliability, complexity, bundle size, database cost, or user-flow friction.
-- Read it before resuming optimization work; update it before ending the session.
-- Each entry records status, evidence/problem, solution or plan, relevant code/test paths, validation, and a resume condition when deferred.
-- Include a linked code map and a dated change log. Use concise Mermaid diagrams for multi-stage, cross-layer, or security/performance tradeoff flows when they improve Markdown preview comprehension.
-- Keep `optimization.md` and `task-tracker.md` linked and factually consistent; the tracker remains the authoritative task-status handoff.
-
-## Latency Measurement
-
-Any fix that can affect latency must be measured; these numbers are required evidence. Follow `.github/skills/measure-latency/SKILL.md` and `docs/guides/latency-measurement.md`.
-
-- Capture `pnpm performance:latency --label before` before editing, rerun with `--label after`, and use `--compare` for the delta.
-- Record p50/p95 before/after/delta with date, commit, environment, role, and sample count in `optimization.md`; summarize the headline delta in the tracker.
-- Use `apps/web/src/lib/observability/timing.ts` for phase timing. Never log PII or record IDs.
-- Never claim "faster" without numbers. If measurement is impossible, record the reason and the resume command; do not mark the task `Done`.
+- For feature-sized work, follow `.github/skills/feature-kickoff/SKILL.md`.
 
 ## Essential Commands
 
@@ -84,7 +60,7 @@ pnpm supabase:start
 pnpm supabase:status
 pnpm db:migrate:local  # local stack only
 pnpm db:generate       # types from the local stack
-pnpm db:migrate        # PRODUCTION push via linked project; explicit approval only
+pnpm db:migrate        # PRODUCTION push via linked project; release step only, after gates pass
 ```
 
 ## Known Risks

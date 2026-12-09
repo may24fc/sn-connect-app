@@ -4,40 +4,9 @@ This directory contains automated workflows for continuous integration, deployme
 
 ## Workflows Overview
 
-### 1. Vercel Deployment (`vercel-deploy.yml`)
+### 1. Vercel Deployment (removed 2026-12-09)
 
-**Trigger:**
-- Push to `master` (Production deployment)
-- Pull Requests to `master` (Preview deployment)
-- Only when relevant files change (apps/web, packages, pnpm-lock.yaml)
-
-**Jobs:**
-- **Quality Checks**: Type checking and linting
-- **Build Packages**: Builds shared UI packages in monorepo
-- **Deploy Preview**: Deploys to Vercel preview environment (PRs)
-- **Deploy Production**: Deploys to Vercel production environment (master)
-- **PR Comments**: Posts deployment status and preview URLs to PRs
-- **GitHub Deployments**: Creates deployment records via GitHub API
-
-**Features:**
-- Automatic preview deployments for every PR
-- Production deployments on merge to master
-- Smart caching for pnpm dependencies
-- Path filtering to avoid unnecessary runs
-- Detailed PR comments with preview URLs
-- Automatic comment updates on subsequent pushes
-- GitHub Deployments API integration
-- Monorepo-aware build process
-
-**Estimated Duration:** 5-10 minutes
-
-**Required Secrets:**
-- `VERCEL_TOKEN` - Vercel authentication token
-- `VERCEL_ORG_ID` - Vercel organization ID
-- `VERCEL_PROJECT_ID` - Vercel project ID
-
-**Setup Guide:**
-See [Vercel Deployment Setup](#vercel-deployment-setup) section below for detailed configuration instructions.
+`vercel-deploy.yml` was deleted. It needed `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` secrets that were never configured, so it failed on every run. Preview and production deploys are handled by the **Vercel GitHub integration** (the `Vercel – sn-connect-portal` / `Vercel – sn-connect-www` checks on each PR). The Vercel setup guides in this directory and `docs/deployment/` that describe the GitHub Actions deploy path are historical.
 
 ---
 
