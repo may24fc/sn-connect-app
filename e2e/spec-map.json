@@ -110,6 +110,17 @@
       "layers": ["smoke"]
     },
     {
+      "paths": [
+        "apps/web/src/app/api/uhp/clients/import/**",
+        "apps/web/src/lib/uhp-import.ts",
+        "apps/web/src/lib/uhp.ts",
+        "apps/web/src/lib/schemas/uhp.schema.ts",
+        "supabase/migrations/*_add_import_batch_to_uhp_clients.sql"
+      ],
+      "specs": ["e2e/integration/uhp-contact-import.spec.ts"],
+      "layers": ["integration", "rls"]
+    },
+    {
       "paths": ["apps/web/src/components/tickets/**"],
       "specs": ["e2e/tickets.spec.ts", "e2e/ticket-resolution-telegram-share.spec.ts"],
       "layers": ["smoke"]
