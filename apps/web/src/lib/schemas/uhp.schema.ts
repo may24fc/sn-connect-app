@@ -6,6 +6,7 @@ import {
   UHP_REMINDER_TYPES,
   UHP_VP_CATEGORY_VALUES,
 } from '@/lib/uhp';
+import { UHP_IMPORT_DEFAULT_SOURCE, UHP_IMPORT_MAX_ROWS } from '@/lib/uhp-import';
 import { z } from 'zod';
 
 const optionalText = z.string().trim().min(1).max(300).nullable().optional();
@@ -55,6 +56,77 @@ export const uhpClientCreateSchema = uhpClientSchema.extend({
   logInitialOutreach: z.boolean().default(false),
   outreachChannel: optionalText,
 });
+
+const importClientKey = z.string().trim().min(1).max(64);
+
+function uniqueClientKeys(rows: ReadonlyArray<{ clientKey: string }>): boolean {
+  return new Set(rows.map((row) => row.clientKey)).size === rows.length;
+}
+
+const uniqueClientKeysMessage = { message: 'Row keys must be unique' };
+
+// OCR and spreadsheet output may be imperfect, so the check accepts any email-like text.
+export const uhpClientImportCheckSchema = z.object({
+  rows: z
+    .array(
+      z.object({
+        clientKey: importClientKey,
+        name: z.string().trim().min(1).max(300),
+        email: z.string().trim().max(320).nullable().optional(),
+        phone: z.string().trim().max(30).nullable().optional(),
+      })
+    )
+    .min(1)
+    .max(UHP_IMPORT_MAX_ROWS)
+    .refine(uniqueClientKeys, uniqueClientKeysMessage),
+});
+
+const uhpClientImportRowSchema = z
+  .object({
+    clientKey: importClientKey,
+    action: z.enum(['create', 'update', 'skip']),
+    targetClientId: z.string().uuid().optional(),
+    confirmNameMatch: z.boolean().default(false),
+    name: uhpClientSchema.shape.name,
+    email: uhpClientSchema.shape.email,
+    phone: uhpClientSchema.shape.phone,
+  })
+  .superRefine((row, ctx) => {
+    if (row.action === 'update' && !row.targetClientId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['targetClientId'],
+        message: 'Choose the client to update',
+      });
+    }
+    if (row.action !== 'update' && row.targetClientId !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['targetClientId'],
+        message: 'Only update rows can name a client to update',
+      });
+    }
+  });
+
+export const uhpClientImportSchema = z.object({
+  batchId: z.string().uuid(),
+  importSource: z.enum(['screenshot', 'spreadsheet']),
+  defaults: z
+    .object({
+      status: z.enum(UHP_CLIENT_STATUS_VALUES).default('Prospect'),
+      clientType: z.enum(UHP_CLIENT_TYPE_VALUES).nullable().default(null),
+      leadOwner: optionalText.default(null),
+      sourceName: optionalText.default(UHP_IMPORT_DEFAULT_SOURCE),
+      logInitialOutreach: z.boolean().default(true),
+    })
+    .default({}),
+  rows: z
+    .array(uhpClientImportRowSchema)
+    .min(1)
+    .max(UHP_IMPORT_MAX_ROWS)
+    .refine(uniqueClientKeys, uniqueClientKeysMessage),
+});
+export type UhpClientImportInput = z.infer<typeof uhpClientImportSchema>;
 
 export const uhpClientActivitySchema = z.object({
   activityType: z.enum(UHP_ACTIVITY_TYPE_VALUES).default('Interaction'),

@@ -10649,6 +10649,9 @@ export type Database = {
           due_date: string | null
           email: string | null
           id: string
+          import_batch_id: string | null
+          import_row_key: string | null
+          import_source: string | null
           instagram_url: string | null
           interest_state: string
           interest_state_at: string | null
@@ -10687,6 +10690,9 @@ export type Database = {
           due_date?: string | null
           email?: string | null
           id?: string
+          import_batch_id?: string | null
+          import_row_key?: string | null
+          import_source?: string | null
           instagram_url?: string | null
           interest_state?: string
           interest_state_at?: string | null
@@ -10725,6 +10731,9 @@ export type Database = {
           due_date?: string | null
           email?: string | null
           id?: string
+          import_batch_id?: string | null
+          import_row_key?: string | null
+          import_source?: string | null
           instagram_url?: string | null
           interest_state?: string
           interest_state_at?: string | null

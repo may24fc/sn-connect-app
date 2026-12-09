@@ -26,6 +26,13 @@ export function hasUhpModuleAccess(context: UhpAuthedContext, module: UhpModule)
   return isUhpAdmin(context.role) || context.grantedModules.includes(module);
 }
 
+/** UHP workspace users with read-only workspace access cannot write. */
+export function canWriteUhp(
+  context: Pick<UhpAuthedContext, 'role' | 'workspaceAccessLevel'>
+): boolean {
+  return !(context.role === 'workspace_user' && context.workspaceAccessLevel !== 'write');
+}
+
 export async function getUhpAuthedContext(): Promise<
   { ok: true; context: UhpAuthedContext } | { ok: false; status: number; error: string }
 > {
