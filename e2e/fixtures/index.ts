@@ -216,6 +216,33 @@ export const test = base.extend<Fixtures & E2EOptions>({
   },
 });
 
+/**
+ * Playwright treats an array whose second element is an object as a `[value, { option }]`
+ * fixture tuple, and a RegExp is an object. So `test.use({ allowedResponses: [/a/, /b/] })`
+ * reaches the fixture as the bare RegExp `/a/` (the second pattern is read as options), and
+ * the guard crashes with "allowedResponses.some is not a function". Wrapping each RegExp
+ * list in an explicit tuple makes arrays of any length reach the fixture unchanged.
+ * Only `test.use` needs this; config-level `use` already wraps overrides itself.
+ */
+const REGEXP_LIST_OPTIONS = ['allowedConsoleErrors', 'allowedResponses'] as const;
+
+type UseFixtures = Parameters<typeof test.use>[0];
+
+function isRegExpList(value: unknown): value is Array<RegExp> {
+  return Array.isArray(value) && value.every((item) => item instanceof RegExp);
+}
+
+const playwrightUse = test.use;
+// Replacing `test.use` moves the reported source location of load errors to this file.
+test.use = (fixtures: UseFixtures) => {
+  const wrapped: Record<string, unknown> = { ...fixtures };
+  for (const name of REGEXP_LIST_OPTIONS) {
+    const value = wrapped[name];
+    if (isRegExpList(value)) wrapped[name] = [value, { option: true }];
+  }
+  playwrightUse(wrapped as UseFixtures);
+};
+
 export { expect };
 
 interface A11yOptions {
