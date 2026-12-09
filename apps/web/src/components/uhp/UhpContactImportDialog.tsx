@@ -34,6 +34,7 @@ import {
   uhpImportUndoMessage,
 } from '@/lib/uhp-import-client';
 import {
+  extractUhpContact,
   imageFromClipboard,
   uploadUhpScreenshot,
   validateUhpScreenshot,
@@ -70,7 +71,6 @@ import {
   checkUhpImportRows,
   commitUhpImport,
   emptyUhpImportResult,
-  extractUhpImportContact,
   isUhpClientLive,
   undoUhpImport,
 } from './import/requests';
@@ -352,19 +352,19 @@ export function UhpContactImportDialog({
     // Queued work for a closed dialog is dropped rather than spending the extraction budget.
     if (!mountedRef.current) return;
     updateFile(entry.id, { status: 'reading', message: null });
-    const response = await extractUhpImportContact(entry.file);
-    if (!mountedRef.current) return;
-    if (!response.ok) {
-      // The route's message, including 429 "try again in N minutes" and the 502 text. A file
-      // the server refused (a 400 such as an empty image) is rejected like a browser-side
-      // refusal: no Retry and no tab lock. Other failures keep the file and its Retry.
-      updateFile(entry.id, {
-        status: response.rejected ? 'rejected' : 'failed',
-        message: response.error,
-      });
+    let contact: Awaited<ReturnType<typeof extractUhpContact>>;
+    try {
+      contact = await extractUhpContact(entry.file);
+    } catch (error) {
+      // Every server or network failure can be retried: a 400 may be a staging failure, not
+      // the file (plan §13.8). Known file problems are refused earlier, in the browser. The
+      // most specific text is shown: staging's own (its 429 "try again in N minutes"), the
+      // route's, or the generic fallback.
+      const message = error instanceof Error ? error.message : 'Could not read the screenshot.';
+      if (mountedRef.current) updateFile(entry.id, { status: 'failed', message });
       return;
     }
-    const contact = response.contact;
+    if (!mountedRef.current) return;
     if (isEmptyUhpExtraction(contact)) {
       updateFile(entry.id, {
         status: 'empty',

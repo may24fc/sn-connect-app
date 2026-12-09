@@ -1,9 +1,9 @@
 import type { UhpImportReviewRow } from '@/lib/uhp-import-client';
 
 /**
- * queued → reading → done | empty | failed (Retry) | rejected. A file is rejected by the drop
- * zone, the browser checks, or the server refusing it (a 4xx such as an empty image); a
- * rejected file is never retried and never locks the source tabs.
+ * queued → reading → done | empty | failed (Retry). `rejected` files never reach the queue:
+ * the drop zone or the browser checks (type, size, empty file, count) refused them, so they
+ * never lock the source tabs. Every server or network failure is `failed` and can be retried.
  */
 export type UhpImportFileStatus = 'queued' | 'reading' | 'done' | 'empty' | 'failed' | 'rejected';
 

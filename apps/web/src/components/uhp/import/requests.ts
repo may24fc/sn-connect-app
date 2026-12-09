@@ -11,7 +11,6 @@ import {
   readUhpImportSheetResult,
   readUhpImportUndoResult,
 } from '@/lib/uhp-import-client';
-import type { ExtractedUhpContact } from '@/lib/uhp-screenshots';
 
 /** Calls to the shipped PR1 import routes. Errors carry the server's own `{ error }` text. */
 
@@ -49,58 +48,6 @@ async function requestJson<T>(
     ok: false,
     error: readUhpImportError(payload, fallback),
     uncertain: response.ok || response.status >= 500,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Screenshot extraction: a refused file versus a failure worth retrying (plan §13.8).
-// ---------------------------------------------------------------------------
-
-const SCREENSHOT_FAILED = 'Could not read the screenshot.';
-/** Answers that refuse the file itself (bad, empty, too large or wrong type). */
-const FILE_REFUSED_STATUSES = new Set([400, 413, 415, 422]);
-
-export type UhpImportExtraction =
-  | { ok: true; contact: ExtractedUhpContact }
-  /** `rejected`: the server refused the file; otherwise (429, 5xx, network) it can be retried. */
-  | { ok: false; error: string; rejected: boolean };
-
-const textOrNull = (value: unknown) => (typeof value === 'string' ? value : null);
-
-function readExtractedContact(payload: unknown): ExtractedUhpContact | null {
-  if (typeof payload !== 'object' || payload === null) return null;
-  const data: unknown = (payload as Record<string, unknown>).data;
-  if (typeof data !== 'object' || data === null) return null;
-  const record = data as Record<string, unknown>;
-  return {
-    name: textOrNull(record.name),
-    phone: textOrNull(record.phone),
-    email: textOrNull(record.email),
-    channel: textOrNull(record.channel),
-  };
-}
-
-/** Stages one screenshot and reads a contact from it. The error is the route's own text. */
-export async function extractUhpImportContact(file: File): Promise<UhpImportExtraction> {
-  let response: Response;
-  try {
-    const formData = new FormData();
-    formData.append('file', file);
-    response = await fetch('/api/uhp/clients/extract-contact', {
-      method: 'POST',
-      body: await stageFormDataFiles(formData),
-    });
-  } catch {
-    // Staging or the network failed: the file itself was not refused.
-    return { ok: false, error: SCREENSHOT_FAILED, rejected: false };
-  }
-  const payload: unknown = await response.json().catch(() => null);
-  const contact = response.ok ? readExtractedContact(payload) : null;
-  if (contact) return { ok: true, contact };
-  return {
-    ok: false,
-    error: readUhpImportError(payload, SCREENSHOT_FAILED),
-    rejected: FILE_REFUSED_STATUSES.has(response.status),
   };
 }
 
