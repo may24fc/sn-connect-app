@@ -51,15 +51,16 @@ Get a reviewed branch through CI and, when the task includes release, into produ
    If any gate is missing, failed, or recorded for a different commit, stop and report which one. Do not proceed on partial evidence.
    - Before every database-changing command, state the target environment ("Target: production (linked project)") and use the explicit `--linked` or local command, never an implicit default.
    - Never run backfill `:apply` commands against production without explicit approval.
-4. **Release order** (only after every step-3 gate has evidence). If you run as a Paseo agent rather than the top-level session, stop here and report the head SHA and gate evidence. The top-level session runs (b) to (d) from the main checkout, because worktrees are not linked to production (feature-kickoff skill, section 6).
+4. **Release order** (only after every step-3 gate has evidence). If you run as a Paseo agent rather than the top-level session, stop here and report the head SHA and gate evidence. The top-level session runs (b) to (e) from the main checkout, because worktrees are not linked to production (feature-kickoff skill, section 6).
    - (a) Migrations must be backward compatible with the currently deployed code (expand/contract): add columns, tables, or policies; never drop or rename anything the live code uses in the same release. If a migration is destructive, stop: the contract step ships in a later release, after the code no longer uses the old shape.
    - (b) Apply the production migration with the gated `supabase db push --linked` **before** merging the code that depends on it.
    - (c) Merge the PR under the merge conditions in "Owns / Must not touch".
-   - (d) Follow `.github/skills/verify-production/SKILL.md` (`pnpm verify:prod`). Report each claim as verified in production, deployed but verified locally, or unverified.
+   - (d) If the merged diff touches `supabase/functions/**`, deploy the edge functions. Nothing else deploys them: merging does not, and CI only type-checks them. From the main checkout, on the merged commit, run `pnpm check:edge -- --all` first (it must pass at the baseline), then deploy exactly the changed functions, or every function if `supabase/functions/_shared/**` or the root `supabase/functions/deno.json` changed: `pnpm exec supabase functions deploy <name> --project-ref <ref> --no-verify-jwt` (see `docs/deployment/EDGE_FUNCTIONS.md`; `--no-verify-jwt` is required for n8n callers). Skip this step when no function changed. Record the deployed list for the report.
+   - (e) Follow `.github/skills/verify-production/SKILL.md` (`pnpm verify:prod`). Report each claim as verified in production, deployed but verified locally, or unverified.
 
 ## Output
 
-A final report of 10 lines or fewer: the gates passed, the PR URL, the CI status, the migrations applied (if any), and the production verification result with its evidence level.
+A final report of 10 lines or fewer: the gates passed, the PR URL, the CI status, the migrations applied (if any), the edge functions deployed (if any, by name), and the production verification result with its evidence level.
 
 ## Stop conditions
 

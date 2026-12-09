@@ -307,13 +307,66 @@ jobs:
       # Dependency review is paused until GitHub reports the dependency graph
       # as enabled for this repository. Keep pnpm audit visible above.
 
-  # Job 7: Summary and status check (reports only; not a required check by team decision).
+  # Job 7: Type-check the Supabase edge functions with deno (`pnpm typecheck` does not cover them).
+  # The job always runs so CI Success can depend on it, but the steps after the change check
+  # run only when supabase/functions/** changed. `pnpm precheck` skips this check in CI.
+  edge-functions:
+    name: Edge Functions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find the base and edge function changes
+        id: edge
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          else
+            BASE="${{ github.event.before }}"
+            if ! git cat-file -e "$BASE" 2>/dev/null; then BASE="HEAD~1"; fi
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          if git diff --quiet "$BASE"...HEAD -- supabase/functions; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        if: steps.edge.outputs.changed == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        # No pnpm cache: this job never installs, so the cache post-step has no store to save.
+        if: steps.edge.outputs.changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Deno
+        if: steps.edge.outputs.changed == 'true'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Type-check edge functions (pnpm check:edge)
+        if: steps.edge.outputs.changed == 'true'
+        run: BASE="${{ steps.edge.outputs.base }}" pnpm check:edge
+
+  # Job 8: Summary and status check (reports only; not a required check by team decision).
   # build-web and e2e are skipped on pull_request by design, so `skipped` counts as success
   # there; on push and workflow_dispatch they must succeed.
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [quality, test, build-packages, build-web, e2e, security]
+    needs: [quality, test, build-packages, build-web, e2e, security, edge-functions]
     if: always()
 
     steps:
@@ -325,6 +378,7 @@ jobs:
           }
           if [[ "${{ needs.quality.result }}" != "success" ]] || \
              [[ "${{ needs.build-packages.result }}" != "success" ]] || \
+             [[ "${{ needs.edge-functions.result }}" != "success" ]] || \
              ! post_merge_ok "${{ needs.build-web.result }}" || \
              ! post_merge_ok "${{ needs.e2e.result }}" || \
              [[ "${{ env.UNIT_TESTS_REQUIRED }}" == "true" && "${{ needs.test.result }}" != "success" ]] || \
@@ -346,4 +400,5 @@ jobs:
           echo "| Build packages | ${{ needs.build-packages.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Build (post-merge only) | ${{ needs.build-web.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| E2E and RLS (post-merge only) | ${{ needs.e2e.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Edge functions | ${{ needs.edge-functions.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Security | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY

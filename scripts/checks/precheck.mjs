@@ -12,6 +12,9 @@
  * Every step runs even after a failure, so one run shows every problem. Decide pass or fail from
  * the exit code or the last line (`precheck: PASSED` / `precheck: FAILED (...)`), never from
  * trimmed output. Checks cover committed changes (`<base>...HEAD`); commit before running.
+ *
+ * The `edge-functions` step type-checks changed `supabase/functions/**` with deno. Without deno
+ * on PATH it prints a skip line and passes, so install deno to get the same result as CI.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -115,6 +118,13 @@ const steps = [
   ['e2e-hygiene', true, () => run('pnpm', ['e2e:hygiene'])],
   ['ui-guard', true, () => run('pnpm', ['ui:guard'])],
   ['credentials', true, () => run('pnpm', ['check:credentials'], { BASE: base })],
+  // Skips with a notice when deno is not installed. CI runs this check in its own job, which
+  // installs deno, so the Code Quality job leaves it out.
+  [
+    'edge-functions',
+    true,
+    () => (process.env.GITHUB_ACTIONS ? 0 : run('pnpm', ['check:edge'], { BASE: base })),
+  ],
 ];
 if (withTypecheck) {
   steps.push([
