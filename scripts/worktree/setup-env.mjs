@@ -46,7 +46,7 @@ function readSupabaseHost(filePath) {
 const sourceRoot = process.env.PASEO_SOURCE_CHECKOUT_PATH;
 if (!sourceRoot) {
   fail(
-    'PASEO_SOURCE_CHECKOUT_PATH is not set. Run this from Paseo worktree setup, or set it to the main checkout path.',
+    'PASEO_SOURCE_CHECKOUT_PATH is not set. Run this from Paseo worktree setup, or set it to the main checkout path.'
   );
 }
 const worktreeRoot = path.resolve(process.env.PASEO_WORKTREE_PATH || process.cwd());
@@ -62,12 +62,16 @@ for (const { dir, required } of TARGETS) {
 
   if (existsSync(dest)) {
     const host = readSupabaseHost(dest);
-    const note = host && LOCAL_HOSTS.has(host) ? '' : ' (WARNING: existing file does not point at local Supabase)';
+    const note =
+      host && LOCAL_HOSTS.has(host)
+        ? ''
+        : ' (WARNING: existing file does not point at local Supabase)';
     plan.push({ dest, action: 'skip', note });
     continue;
   }
   if (!existsSync(source)) {
-    if (required) fail(`Missing ${source}. Create it in the source checkout with local Supabase settings.`);
+    if (required)
+      fail(`Missing ${source}. Create it in the source checkout with local Supabase settings.`);
     plan.push({ dest, action: 'none', note: ` (no ${SOURCE_FILE} in source)` });
     continue;
   }
