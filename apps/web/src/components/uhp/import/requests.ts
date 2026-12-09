@@ -133,7 +133,7 @@ export async function parseUhpImportSheet(
   try {
     const formData = new FormData();
     formData.append('file', file);
-    body = await stageFormDataFiles(formData);
+    body = await stageFormDataFiles(formData, { scope: 'uhp' });
   } catch (error) {
     // Staging's own 429 or failure text.
     const message =
