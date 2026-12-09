@@ -90,3 +90,6 @@ lpt1
 
 # Stray Graphify output when run from apps/ (the canonical graph is the root graphify-out/)
 apps/graphify-out/
+# Graphify's local cache (AST cache, query stamps). `graphify query` rewrites it, which dirtied
+# worktrees for read-only agents; the graph itself (graphify-out/graph.json etc.) stays tracked.
+graphify-out/cache/

@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test';
 import {
   type VolumePointMonthTarget,
   resolveVolumePointTargets,
   summarizeVolumePointCategories,
 } from '../apps/web/src/lib/uhp-volume-points';
+import { expect, test } from './fixtures';
 
 const initialTargets = [
   { category: 'personal', target_vp: 500, forecast_vp: 500 },
@@ -13,7 +13,26 @@ const initialTargets = [
   { category: 'distributor', target_vp: 100, forecast_vp: 100 },
 ];
 
-test.use({ timezoneId: 'Asia/Manila' });
+// Dev-only Radix generated-id hydration warning (`id="radix-_R_..."` differs between server and
+// client). Matches only when every `+`/`-` diff line in the message is a Radix `id`/`aria-controls`;
+// a mismatch in any other attribute (for example a month that differs because of `fixedNow`)
+// still fails the test.
+const RADIX_ID_HYDRATION =
+  /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
+
+// "Today" is pinned to Dec 2026 so the default period and the "Q4 2026" quarter option do not
+// depend on the real date. Only the browser clock is pinned.
+// The spec injects 500s on the summary load and the targets save to exercise the error paths.
+test.use({
+  timezoneId: 'Asia/Manila',
+  fixedNow: '2026-12-09T04:00:00.000Z',
+  allowedConsoleErrors: [RADIX_ID_HYDRATION],
+  // One regex on purpose: Playwright reads a two-element array whose second item is an object as a
+  // fixture `[value, options]` tuple, so two regexes here would be misparsed.
+  allowedResponses: [
+    /^500 (?:GET \/api\/uhp\/volume-points\/summary|PUT \/api\/uhp\/volume-points\/targets)$/,
+  ],
+});
 
 for (const email of ['super-admin@example.com', 'admin@example.com']) {
   test(`edits reusable standards and month overrides as ${email}`, async ({ page }, testInfo) => {

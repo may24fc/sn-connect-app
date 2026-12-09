@@ -1,6 +1,21 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
-test.use({ timezoneId: 'Asia/Manila' });
+// Dev-only Radix generated-id hydration warning (`id="radix-_R_..."` differs between server and
+// client). Matches only when every `+`/`-` diff line in the message is a Radix `id`/`aria-controls`;
+// a mismatch in any other attribute (for example a month that differs because of `fixedNow`)
+// still fails the test.
+const RADIX_ID_HYDRATION =
+  /^A tree hydrated but some attributes(?![\s\S]*\n\s*[+-] {2,}(?!(?:id|aria-controls)="radix-)\S)[\s\S]*\n\s*[+-] {2,}(?:id|aria-controls)="radix-/;
+
+// "Today" is pinned to Dec 2026 so the chart's year list (current and previous year) and the
+// "Dec 2026 Not reported" row do not depend on the real date. Only the browser clock is pinned.
+// The spec injects one 500 on the summary route to exercise the Retry path.
+test.use({
+  timezoneId: 'Asia/Manila',
+  fixedNow: '2026-12-09T04:00:00.000Z',
+  allowedConsoleErrors: [RADIX_ID_HYDRATION],
+  allowedResponses: [/^500 GET \/api\/uhp\/volume-points\/summary$/],
+});
 
 for (const email of ['super-admin@example.com', 'admin@example.com']) {
   test(`shows historical VP and tracked months without double-counting as ${email}`, async ({

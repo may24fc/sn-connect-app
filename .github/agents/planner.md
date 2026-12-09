@@ -17,7 +17,7 @@ Turn a request into a plan the implementer and verifier can execute without gues
 
 ## Owns / Must not touch
 
-- **Owns:** nothing on disk. You run in Plan mode (read-only) and never write files. Return the full plan in your final message; the parent writes it to `docs/features/<slug>/plan.md`.
+- **Owns:** nothing on disk. You run in Plan mode (read-only) and never write files. Return the full plan in your final message; the parent writes it to `docs/features/<slug>/plan.md`. Do not call `ExitPlanMode`: it asks the user to approve implementation, which is not your job. End with a normal final message.
 - **Must not touch:** every file, including `plan.md`, source code, tests, migrations, `task-tracker.md`, `CHANGELOG.md`, and any git state. Run no installs, builds, dev servers, or database commands.
 
 ## Inputs it expects from the parent
