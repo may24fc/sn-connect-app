@@ -8,7 +8,7 @@ Approved by the user 2026-12-09. Size: Hotfix (security). Branch `fix/audit-logs
 
 ## Impact research (4 Codex `researcher` agents + 1 catalog query)
 
-**Result: 0 of 40 write sites break under an actor-pinned policy.**
+**Result: 0 of about 240 write sites break under an actor-pinned policy.** The roughly 40 direct writers are in the table below. Round-1 code review found that the first pass missed the shared helper's callers: the api route files that write only through `logActivity` (`apps/web/src/lib/audit.ts`). A second pass with 4 more Codex researchers covered all 199 `logActivity` calls in 119 files: 79 use the RLS user client with `userId` = the same session's `auth.getUser()` id, 120 use the admin client, and 0 break. `logActivity` never sets `performed_at`, so the column default `now()` applies.
 
 | Group | Sites | Client / role | `performed_by` | Verdict |
 |---|---|---|---|---|
@@ -58,4 +58,5 @@ Backward compatible with the live code (no writer depends on the removed permiss
 ## Follow-ups (pre-existing, out of scope)
 
 - Several service-role writers fail silently today: they omit NOT NULL `operation` (`evaluate-resume.ts:327`, `apps/www/.../applications/route.ts:229`, edge functions), send a non-existent `changes` column (`generate-embeddings`, `transcribe-recording`), or pass non-UUID `record_id` (`cleanup-soft-deleted`). Those audit rows are lost.
+- `apps/web/src/app/api/webhooks/wise/route.ts:197` passes `userId: 'system'` to the uuid `performed_by` column, so every Wise webhook audit row is lost today (admin client; not affected by this change).
 - `apps/www/src/app/api/applications/route.ts:47-57` rate-limit query references a missing `created_at` column and returns 0 on error, so the public form's rate limit fails open (inferred; needs confirmation).
