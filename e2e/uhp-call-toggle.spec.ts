@@ -1,6 +1,7 @@
 import { type Page, expect, test } from '@playwright/test';
 
 const clientId = 'client-call-test';
+const longEmail = 'a.very.long.outreach.contact.address.for.truncation@example-wellness-clinic.com';
 test.use({ timezoneId: 'Asia/Manila' });
 
 async function signIn(page: Page) {
@@ -45,8 +46,8 @@ test('Outreach result filters and row toggles work on desktop and mobile', async
     lead_owner: 'Ariana',
     source_name: 'Downline',
     source_url: null,
-    email: null,
-    phone: null,
+    email: 'call.test@example.com',
+    phone: '+63 900 000 0000',
     migration_review_required: false,
     updated_at: '2026-10-23T01:00:00.000Z',
   });
@@ -56,6 +57,7 @@ test('Outreach result filters and row toggles work on desktop and mobile', async
       ...client(),
       id: 'client-replied-test',
       name: 'Replied Client',
+      email: longEmail,
       replied: true,
       replied_at: '2026-11-05T01:00:00.000Z',
     },
@@ -156,6 +158,9 @@ test('Outreach result filters and row toggles work on desktop and mobile', async
   });
 
   await signIn(page);
+  // The date pickers open on the current month; pin "today" inside November 2026 so the
+  // range picks below stay valid regardless of when the spec runs.
+  await page.clock.setFixedTime(new Date('2026-11-15T12:00:00+08:00'));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/uhp/clients');
   await page.getByRole('button', { name: 'Send Telegram report' }).click();
@@ -215,6 +220,23 @@ test('Outreach result filters and row toggles work on desktop and mobile', async
     'WE Form',
     'WE Call',
   ]);
+  const ownerIndex = headers.indexOf('Owner');
+  expect(headers.slice(ownerIndex, ownerIndex + 3)).toEqual(['Owner', 'Email', 'Phone']);
+  const callTestRow = page.locator('tbody tr', { hasText: 'Call Test Client' });
+  await expect(callTestRow.locator('td').nth(ownerIndex + 1)).toHaveText('call.test@example.com');
+  await expect(callTestRow.locator('td').nth(ownerIndex + 2)).toHaveText('+63 900 000 0000');
+  const longEmailCell = page
+    .locator('tbody tr', { hasText: 'Replied Client' })
+    .locator('td')
+    .nth(ownerIndex + 1)
+    .locator('span');
+  await expect(longEmailCell).toHaveAttribute('title', longEmail);
+  expect(await longEmailCell.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  await callTestRow
+    .locator('td')
+    .nth(ownerIndex + 1)
+    .scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('contact-columns-desktop.png') });
   const weFormToggle = page.getByRole('checkbox', { name: 'WE Form: Call Test Client' });
   const weCallToggle = page.getByRole('checkbox', { name: 'WE Call: Call Test Client' });
   await expect(weFormToggle).not.toBeChecked();
@@ -235,5 +257,10 @@ test('Outreach result filters and row toggles work on desktop and mobile', async
   await expect(weCallToggle).toBeChecked();
   await weCallToggle.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath('call-column-mobile.png') });
+  await longEmailCell.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('contact-columns-mobile.png') });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true
+  );
   expect(errors).toEqual([]);
 });

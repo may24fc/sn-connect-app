@@ -1,0 +1,53 @@
+# UHP Outreach Import Task Tracker
+
+## Current Status
+
+Planned. The product owner answered all ten open questions on 2026-12-09, and the plan has been revised to match. Implementation has not started and is waiting for approval to begin PR1.
+
+- Implementation plan: [plan.md](plan.md). The decisions are in §0.1 and the phases in §7.
+- Related: the Outreach Tracker Email column task is tracked in [../ultimate-health-project/task-tracker.md](../ultimate-health-project/task-tracker.md), not here.
+
+## Tasks
+
+### Done
+- [x] Read-only research and implementation plan - 2026-12-09; docs/features/uhp-outreach-import/plan.md; validation: n/a (docs only)
+- [x] Record the product owner's answers and revise the plan - 2026-12-09; docs/features/uhp-outreach-import/plan.md, docs/features/uhp-outreach-import/task-tracker.md; validation: n/a (docs only)
+
+### In Progress
+
+### Deferred
+- [ ] PR1: append-only migration (`import_batch_id`, `import_source`), `apps/web/src/lib/uhp-import.ts` helpers, `24FC` source default, and the check, commit (create / update / skip) and undo routes, plus regenerated types - not started (plan.md §4-§7); resume condition: user approves starting implementation
+- [ ] PR2: `UhpContactImportDialog` for screenshots (reuses the existing `extract-contact` and attachment routes), review grid, defaults bar, duplicate actions, undo toast, and the optimistic-ui and API README rate-limit doc updates - depends on PR1 and on the uncommitted `UhpClientTrackerPage.tsx` edits being merged (plan.md §2, §7); resume condition: PR1 merged
+- [ ] PR3: CSV/XLSX import through a `parse-sheet` route (column mapping with `apps/web/src/lib/finance/csv.ts` and `exceljs`, no AI) - depends on PR1 and PR2 (plan.md §3.2, §7); resume condition: PR2 merged
+- [ ] PR4: cron that deletes `upload-staging` objects older than 24 hours - pre-existing retention gap, independent of PR1-PR3 (plan.md §1.6, §7); resume condition: user approves the cron
+- [ ] PR0 (optional): block read-only `workspace_user` grants from writing to UHP clients - the product owner chose to follow the existing Manage access model, so this pre-existing gap is out of the import's scope (plan.md §1.10, §3.5); resume condition: owner approves fixing the read-only write gap
+- [ ] Later: background extraction and staging table, indexed `phone_key`, batched attachment endpoint - not needed at 20-50 contacts a day (plan.md §7); resume condition: batches regularly exceed 50 files, extraction times out, `uhp_clients` exceeds about 10k rows, or `uploads` returns 429
+
+### Skipped
+- [ ] Multi-contact and handle/profile-URL extraction - the product owner wants only name, phone and email, one contact per screenshot (plan.md §0.1, decision 1); reconsider when screenshots of lists with many contacts need importing
+- [ ] PDF/DOCX import - the product owner uses CSV/XLSX only (plan.md §0.1, decision 2); reconsider when PDF or DOCX sources are requested
+
+### Blocked
+
+## Session History
+- 2026-12-09: Read-only research on the request to import outreach contacts from screenshots and documents. Found the existing single-screenshot path, which uses OpenAI `gpt-4o-mini` vision, upload staging that deletes files after reading, and name/email/phone duplicate matching. The Anthropic SDK is not used in `apps/web`. Recommended per-file synchronous extraction with the review state kept in browser memory (no server-side staging table), plus one append-only migration for `import_batch_id`/`import_source`. Wrote [plan.md](plan.md). No code, migrations or tests were changed; validation n/a (docs only). Remaining: product-owner answers to the open questions, then PR0-PR5. Risks: model accuracy on dense list screenshots; outreach metrics inflated by imported rows; read-only workspace users can create clients through the existing `POST /api/uhp/clients` (pre-existing); orphaned staged uploads are never deleted (pre-existing).
+- 2026-12-09 (product-owner answers): Recorded the decisions:
+  - Extract only name, phone and email, one contact per social-profile or chat-header screenshot.
+  - Spreadsheets are CSV/XLSX.
+  - Imported rows default to Prospect, no client type, no lead owner, source `24FC`, outreach on.
+  - Existing contacts are skipped or updated.
+  - Screenshots are kept on the client.
+  - Bulk OpenAI processing is approved with no consent step.
+  - Access follows the existing Manage access model.
+  - 20 files or 50 rows per batch; 24-hour undo.
+
+  Revised the plan:
+  - Screenshots reuse the existing `extract-contact` and attachment routes, so no new AI code is needed.
+  - Spreadsheets use the existing `parseCsv` and `exceljs` helpers.
+  - Updates fill blank phone and email fields only.
+  - Name-only matches also offer Add as new.
+  - Updated rows get no outreach activity.
+  - Undo removes created rows and their screenshots, but doesn't reverse updates.
+  - Phases renumbered to PR0-PR4.
+
+  Validation n/a (docs only). Risks: default-on outreach adds imported new rows to today's metrics and digest; read-only workspace users can still write through Add client and import until PR0; the `uploads` and shared extraction budgets are near capacity at 50 screenshots in one hour.

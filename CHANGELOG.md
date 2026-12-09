@@ -53,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **UHP Outreach Tracker: Email and Phone columns** — The client table's combined Contact column is now separate Email and Phone columns after Owner. Long emails truncate with the full address on hover. Display only; no API or database change.
 - **BSB Approval Register** — Source entries now use compact responsive cards with pagination, removing the wide table scroll. Intake failures show specific parser length or passage-limit details when available.
 - **BSB source privacy** — The approval register lists source metadata without note text. Draft passages load only after the reviewing admin's current direct Google Doc permission and source version are checked. Import and approval also require that admin's direct Doc access.
 

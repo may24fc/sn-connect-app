@@ -139,7 +139,7 @@ const PERIOD_OPTIONS = [
 ] as const;
 
 const CLIENTS_PER_PAGE = 10;
-const TABLE_COLUMNS = 13;
+const TABLE_COLUMNS = 14;
 const emptyOutreachResultCounts = { replied: 0, declined: 0, weForm: 0 };
 
 function defaultCustomMetricsRange(now = new Date()): CustomMetricsRange {
@@ -870,14 +870,15 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
           </div>
           {/* Columns keep their natural width and the table scrolls sideways instead of squeezing. */}
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[116rem] whitespace-nowrap text-left text-sm">
+            <table className="w-full min-w-[128rem] whitespace-nowrap text-left text-sm">
               <thead className={`${tableHeaderClassName} ${tableHeadTextClassName}`}>
                 <tr>
                   <th className="px-4 py-3">Client</th>
                   <th className="px-4 py-3">Type</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Owner</th>
-                  <th className="px-4 py-3">Contact</th>
+                  <th className="px-4 py-3">Email</th>
+                  <th className="px-4 py-3">Phone</th>
                   <th className="px-4 py-3">Call</th>
                   <th className="px-4 py-3">Replied</th>
                   <th className="px-4 py-3">Interest</th>
@@ -939,8 +940,18 @@ export function UhpClientTrackerPage({ isAdmin = false }: { isAdmin?: boolean })
                       </td>
                       <td className="px-4 py-3">{client.lead_owner ?? '—'}</td>
                       <td className="px-4 py-3 text-muted-foreground">
-                        {client.email ?? client.phone ?? '—'}
+                        {client.email ? (
+                          <span
+                            className="inline-block max-w-[18rem] truncate align-bottom"
+                            title={client.email}
+                          >
+                            {client.email}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
                       </td>
+                      <td className="px-4 py-3 text-muted-foreground">{client.phone ?? '—'}</td>
                       <td
                         className="px-4 py-3"
                         onClick={(event) => event.stopPropagation()}
