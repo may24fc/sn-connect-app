@@ -38,6 +38,12 @@ const EMAILS: Record<Persona, string> = {
 };
 const userIds: Partial<Record<Persona, string>> = {};
 let clientId = '';
+let attachmentId = '';
+// 1x1 transparent PNG.
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64'
+);
 
 async function createWorkspaceUser(persona: Persona, level: 'read' | 'write', gated: boolean) {
   const email = EMAILS[persona];
@@ -106,6 +112,15 @@ async function countRows(table: 'uhp_client_notes' | 'uhp_client_activities') {
   return count ?? 0;
 }
 
+async function readAttachment() {
+  const { data, error } = await service
+    .from('uhp_client_attachments')
+    .select('id, deleted_at')
+    .eq('client_id', clientId);
+  if (error) throw error;
+  return data as Array<{ id: string; deleted_at: string | null }>;
+}
+
 async function countClientsNamed(name: string) {
   const { count, error } = await service
     .from('uhp_clients')
@@ -136,6 +151,19 @@ test.describe('UHP read-only workspace writes', { tag: '@real-stack' }, () => {
       .single();
     if (error) throw error;
     clientId = data.id as string;
+    const { data: attachment, error: attachmentError } = await service
+      .from('uhp_client_attachments')
+      .insert({
+        client_id: clientId,
+        storage_path: `e2e-read-only/${RUN}.png`,
+        file_name: 'fixture.png',
+        mime_type: 'image/png',
+        file_size: PNG.length,
+      })
+      .select('id')
+      .single();
+    if (attachmentError) throw attachmentError;
+    attachmentId = attachment.id as string;
     await createWorkspaceUser('gatedRead', 'read', true);
     await createWorkspaceUser('ungatedRead', 'read', false);
     await createWorkspaceUser('write', 'write', true);
@@ -144,6 +172,7 @@ test.describe('UHP read-only workspace writes', { tag: '@real-stack' }, () => {
   test.afterAll(async () => {
     await service.from('uhp_client_notes').delete().eq('client_id', clientId);
     await service.from('uhp_client_activities').delete().eq('client_id', clientId);
+    await service.from('uhp_client_attachments').delete().eq('client_id', clientId);
     await service.from('uhp_clients').delete().in('name', [CLIENT_NAME, NEW_CLIENT_NAME]);
     for (const id of Object.values(userIds)) {
       if (!id) continue;
@@ -207,7 +236,9 @@ test.describe('UHP read-only workspace writes', { tag: '@real-stack' }, () => {
       client: await readClient(),
       notes: await countRows('uhp_client_notes'),
       activities: await countRows('uhp_client_activities'),
+      attachments: await readAttachment(),
     };
+    const screenshot = () => ({ file: { name: 'shot.png', mimeType: 'image/png', buffer: PNG } });
 
     const attempts = [
       page.request.post('/api/uhp/clients', { data: { name: NEW_CLIENT_NAME } }),
@@ -217,6 +248,9 @@ test.describe('UHP read-only workspace writes', { tag: '@real-stack' }, () => {
       page.request.post(`/api/uhp/clients/${clientId}/notes`, { data: { title: 'Nope' } }),
       page.request.post(`/api/uhp/clients/${clientId}/activities`, { data: { title: 'Nope' } }),
       page.request.delete(`/api/uhp/clients/${clientId}`),
+      page.request.post(`/api/uhp/clients/${clientId}/attachments`, { multipart: screenshot() }),
+      page.request.delete(`/api/uhp/clients/${clientId}/attachments/${attachmentId}`),
+      page.request.post('/api/uhp/clients/extract-contact', { multipart: screenshot() }),
     ];
     for (const response of await Promise.all(attempts)) {
       expect(response.status()).toBe(403);
@@ -226,6 +260,9 @@ test.describe('UHP read-only workspace writes', { tag: '@real-stack' }, () => {
     expect(await readClient()).toEqual(before.client);
     expect(await countRows('uhp_client_notes')).toBe(before.notes);
     expect(await countRows('uhp_client_activities')).toBe(before.activities);
+    // The fixture attachment is still live and no screenshot row was added.
+    expect(await readAttachment()).toEqual(before.attachments);
+    expect(before.attachments).toEqual([{ id: attachmentId, deleted_at: null }]);
     expect(await countClientsNamed(NEW_CLIENT_NAME)).toBe(0);
   });
 

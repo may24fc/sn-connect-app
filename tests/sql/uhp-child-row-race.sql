@@ -9,12 +9,12 @@
 --
 --   PGPASSWORD=<local supabase_admin password> psql \
 --     "postgresql://supabase_admin@127.0.0.1:55322/postgres" \
---     -v ON_ERROR_STOP=1 -v pgpass="$PGPASSWORD" -f tests/sql/uhp-child-row-race.sql
+--     -v ON_ERROR_STOP=1 -f tests/sql/uhp-child-row-race.sql
 --
 -- supabase_admin is the local superuser, which dblink needs to open sessions. No password is
--- stored in this file: psql reads PGPASSWORD for its own connection, and the script passes the
--- same value (via -v pgpass) to the dblink sessions it opens back to the server's internal
--- port 5432. It aborts unless the seeded sample accounts exist (a fingerprint of the local
+-- stored in this file: psql reads PGPASSWORD for its own connection, and the script reads the
+-- same variable itself (\getenv, psql 15+) for the dblink sessions it opens back to the
+-- server's internal port 5432. It refuses to run when PGPASSWORD is unset or empty. It aborts unless the seeded sample accounts exist (a fingerprint of the local
 -- database).
 --
 -- How it works: the orchestrating session drives three dblink backends. `adm` runs in
@@ -27,19 +27,25 @@
 
 \set ON_ERROR_STOP on
 
+\getenv pgpass PGPASSWORD
 \if :{?pgpass}
+  SELECT (:'pgpass' = '') AS pgpass_empty \gset
 \else
-  \echo 'Pass the password: PGPASSWORD=... psql ... -v pgpass="$PGPASSWORD" -f tests/sql/uhp-child-row-race.sql'
-  DO $$ BEGIN RAISE EXCEPTION 'pgpass is required (-v pgpass="$PGPASSWORD")'; END $$;
+  \set pgpass_empty true
+\endif
+\if :pgpass_empty
+  \echo 'PGPASSWORD must be set to the local supabase_admin password: PGPASSWORD=... psql "<url>" -f tests/sql/uhp-child-row-race.sql'
+  DO $$ BEGIN RAISE EXCEPTION 'PGPASSWORD is unset or empty'; END $$;
 \endif
 -- Session-local setting read by the DO block below; never written to a file or the database.
 SELECT set_config('race.pgpass', :'pgpass', false) \gset
 
 DO $race$
 DECLARE
-  conn_str constant text := format(
-    'host=127.0.0.1 port=5432 dbname=postgres user=supabase_admin password=%s',
-    current_setting('race.pgpass'));
+  -- libpq conninfo value: single-quoted, with backslash and single quote backslash-escaped.
+  conn_str constant text :=
+    'host=127.0.0.1 port=5432 dbname=postgres user=supabase_admin password=''' ||
+    replace(replace(current_setting('race.pgpass'), '\', '\\'), '''', '\''') || '''';
   v_ids uuid[] := ARRAY[]::uuid[];
   v_created_ext boolean := false;
   v_actor uuid;
