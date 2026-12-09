@@ -2,6 +2,24 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-09: audit_logs insert policy (#45), lead retro
+
+- **Phase times:** about 36 min from kickoff to green CI (`a33088b0`). The parent then did the production push and the merge (`97a9b232`); that wait wasn't measured. Research 6, plan 1, implement ∥ verify 4 (including the pre-migration red run), code review round 1 about 2 (estimate), research-gap pass and test fixes 6, security round 1 about 2 (estimate), fix loop 3, narrow security round 2 about 2 (estimate), PR 1, CI 4 (min). No phase took over 10 min, and there was no user wait.
+- **Team:** Opus `implementer`, Sonnet verifier. Codex `code-reviewer` ran 1 round; `security-reviewer-2` ran 2 rounds and hit no limit. Each reviewer worked in a detached worktree pinned to the candidate SHA, deleted after its round.
+- **Implementer pick:** Opus by the rule (RLS and a migration). But the plan pinned the exact SQL, so the lane was mechanical (4 min, no judgement calls), and `implementer-2` would likely have done. The hard decisions (actor pin, time window, revokes, the BYPASSRLS check on the definer owner) were made by the lead before handoff.
+- **Research to Codex: 8 researchers** (4 at kickoff, 4 for the gap), 0 limits, about 240 write sites traced.
+  - It paid off: zero call sites needed to move.
+  - It surfaced FORCE RLS plus the definer-owned writers, which I settled with one inline catalog query (`rolbypassrls = t`), and the default `TRUNCATE` grant.
+  - It found 4 pre-existing silent audit losses and a probable fail-open rate limit, all listed in the PR.
+- **Avoidable:**
+  - **A research gap, about 7 min.** I built the researchers' file lists from a grep for `audit_logs`. That missed the 199 `logActivity` calls in 119 files, and code review round 1 caught it.
+  - **A false verifier claim, about 2 min.** A `performed_by` null assertion was reported but never written. Security review caught it.
+- **Necessary:** security round 1. It tightened the future-dated upper bound and added `lock_timeout` for the production push.
+- **Changes (made in this PR):**
+  - Kickoff working rules: impact research covers writers through shared helpers, and a policy change is proven red, then green.
+  - `verifier.md` step 9: every claim in a report maps to an assertion in the committed diff.
+- **Proposed to the parent:** when the plan pins the exact SQL, allow `implementer-2` for an RLS or migration lane.
+
 ## 2026-12-09: UHP import PR4 (#42), lead retro
 
 - **Phase times:** about 41 min from start to merge (`ab3885a6`). Design and §14 contract about 5 (estimate), implement ∥ verify 7, review round 1 4, fix loop 1 4, review round 2 2, fix loop 2 4, narrow re-check 1, releaser and CI 7, waiting for the merge 4 (min). No phase took over 10 min, and there was no user wait.
