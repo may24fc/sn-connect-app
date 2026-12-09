@@ -895,3 +895,17 @@ Research on `exceljs` 4.4.0 showed that its streaming reader has the same proble
 - A CSV of millions of tiny rows stops early.
 
 **Docs:** the API README states that staged files left after a 403 or 429 stay until PR4's sweeper ships.
+
+**Hard limits (parent guardrails, 2026-12-09), all enforced while reading:**
+- **Zip:** the central directory is authoritative. Each local header must match its central entry in name, method, flags, CRC, compressed size and uncompressed size.
+- **Zip rejects:** data descriptors, zip64, encryption, methods other than stored or deflate, absolute paths, `..` segments, backslashes, and names equal after case-fold and `/` normalization.
+- **Inflate:** check the entry count and the declared total of 10 MB or less before inflating anything, then inflate with `maxOutputLength` and require the exact size.
+- **XML:** single- and double-quoted attributes take one code path. DOCTYPE and ENTITY are rejected. There is no defined-name handling.
+- **Reading limits:**
+  - at most 200 header columns
+  - at most 16,384 cells per row
+  - at most 10,000 characters per cell or shared string while tokenizing, with values then truncated to 1,000 characters for output
+  - at most 100,000 `<si>` scanned
+  - at most 51 non-blank data rows
+- **Tests:** a malformed-input table covering each round-1 Blocker class, truncated zips, and every local-versus-central mismatch, with each case asserted as rejected. Harmless features (huge merges, validations or defined names) go in an "accepted" table.
+- **If round 2 finds a Blocker in the reader itself,** it goes to the parent, not to a third round. Shipping CSV-only first would be the user's call.
