@@ -817,3 +817,30 @@ Deferred, still in the tracker: the lightweight client-existence endpoint (scree
 - **Browser pass (PR2 retro rule):** run the full browser pass **once, after the review gate closes**, with unit tests in between. The first audit covers every spreadsheet result state at 1440 and **390**: idle, reading, parsed, each error, conflicts, saved, and undone.
 - `pnpm ui:guard`, web typecheck, Biome and `pnpm e2e:hygiene` must pass. **No credential literals** in any committed file.
 - **Docs:** add parse-sheet to the Bulk imports row in `docs/apps/web/api/README.md#rate-limiting`. Parsing reads only and writes nothing, so `optimistic-ui.md` doesn't change. No latency claim: no existing path changes.
+
+### 13.6 Design-check changes (security-reviewer, 2026-12-09; these replace the earlier §13.2 text where they differ)
+
+**General rule:** the preflight must bound **everything `exceljs` allocates**, not just the bytes. `xlsx.load` parses every part and every worksheet, so the caps apply to the whole workbook, not only to the first sheet.
+
+- **Zip parsing must agree with JSZip** (Blocker 2):
+  - Find the end-of-central-directory record by scanning backward for the last signature. The record plus its comment must end exactly at EOF, and `cdOffset + cdSize` must equal the record's offset.
+  - Single disk only. Reject zip64: any 0xFFFF or 0xFFFFFFFF field, or a zip64 locator.
+  - Every local header must have a valid signature, and the same name, method and flags as its central entry.
+  - Inflate from the local data start, using the central `compressedSize` and the remaining budget as `maxOutputLength`. Reject if the inflated size differs from the declared size.
+- **Budget:** `UHP_IMPORT_SHEET_MAX_INFLATED_BYTES` drops to **10 MB** (Should-fix 3).
+- **Structure caps** in every `xl/worksheets/*.xml` (Blocker 1), checked on the inflated UTF-8 text:
+  - Reject `<col>` with `max` > 16384 or `min` > `max`.
+  - Reject a total `mergeCell` area over 10,000 cells.
+  - Reject a total `dataValidation` `sqref` area over 10,000 cells.
+  - Reject any row number or cell reference past `XFD1048576`.
+  - The user-facing message is "This workbook is too complex to read. Save it as CSV and try again."
+- **XML parts** (Nit 7): keep the `<!DOCTYPE`/`<!ENTITY` rejection as defense in depth. Also reject XML parts that have a UTF-16 BOM or NUL bytes.
+- **Row cap** (Should-fix 3): "stop at row 51" applies to the row iteration after `load`. The preflight caps are what bound the parse. Add one unit test that a workbook at the caps parses successfully.
+- **Cell to text** (Should-fix 4 and 5), replacing the earlier rule where they differ:
+  - Replace control characters (C0, including tab, CR, LF and NUL; DEL; C1) with a space, collapse runs of spaces, and drop the bidi controls U+202A-202E and U+2066-2069. Keep `+ = - @` as they are.
+  - `exceljs` never applies number formats. For a number, if the cell's `numFmt` matches `^0+$`, left-pad it with zeros to the format's length (Australian mobiles stored as numbers keep their leading 0). Otherwise use `String(n)` for safe integers.
+  - A formula's cached `result` goes through the same rules (it can be a number, a date, rich text or an error).
+- **Staging** (Should-fix 6): `resolveStagedFormData` downloads the staged object before the 5 MB check. Accept this as residual risk: the bucket caps objects at 50 MB, and `bulkImports` limits the rate. Never log the resolve error, because its message contains the file name.
+- **Counting** (Nit 8): `skippedBlankRows` counts rows that have other data but no name, phone or email. Fully blank CSV lines are dropped by `parseCsv` and are not counted. Document this in the helper.
+- **Documentation** (Nit 9): the API README notes that `bulkImports` is shared, so one spreadsheet import uses two tokens (parse and commit). A 403 or 429 before the staged file is read leaves the staged object to PR4's sweeper.
+- **Dependencies:** no new dependency. `exceljs` 4.4.0 is maintenance-only. `jszip` 3.10.1 has the CVE-2022-48285 fix, and that path-traversal bug doesn't apply anyway because nothing is written to disk. The reviewer knows of no `saxes` CVE. `unzipper` is not used by `load`. This came from reading the installed code; there was no network check.
