@@ -64,7 +64,7 @@ $$;
 
 -- -----------------------------------------------------------------------------
 -- 1) intern_daily_logs.attachments
---    Each element: { filePath } that is an http(s) link or
+--    Each element: { filePath } that is a link (has a URL scheme) or
 --    <internship_id>/<log uuid>/<file>.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_intern_daily_log_attachment_keys()
@@ -102,7 +102,9 @@ BEGIN
 
     file_path := attachment ->> 'filePath';
 
-    CONTINUE WHEN file_path ~* '^https?://';
+    -- A value with a URL scheme is a link, never a storage key (':' is not a
+    -- valid key character), so it cannot address an object.
+    CONTINUE WHEN file_path ~ '^[A-Za-z][A-Za-z0-9+.-]*:';
 
     IF split_part(file_path, '/', 1) <> NEW.internship_id::text
       OR split_part(file_path, '/', 2)

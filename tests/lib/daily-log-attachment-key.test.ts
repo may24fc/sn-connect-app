@@ -40,9 +40,11 @@ describe('isDailyLogAttachmentKey', () => {
     expect(isDailyLogAttachmentKey(undefined, INTERNSHIP)).toBe(false);
   });
 
-  it('recognises only http(s) values as links', () => {
+  it('recognises values with a URL scheme as links and keys as not links', () => {
     expect(isDailyLogLinkPath('https://example.test/page')).toBe(true);
+    expect(isDailyLogLinkPath('ftp://example.test/file')).toBe(true);
     expect(isDailyLogLinkPath(ownKey())).toBe(false);
+    expect(isDailyLogLinkPath(`${OTHER_INTERNSHIP}/${LOG}/a.pdf`)).toBe(false);
   });
 });
 
