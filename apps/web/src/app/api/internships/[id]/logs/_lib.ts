@@ -52,7 +52,7 @@ export async function signDailyLogAttachments(
 
 /**
  * Removes the stored files of the given attachments for one log. A file is removed
- * only when its key sits in this internship's folder and no other log lists it.
+ * only when its key sits in this log's own folder and no other log lists it.
  */
 export async function removeDailyLogAttachments(
   adminClient: AdminClient,
@@ -73,7 +73,7 @@ export async function removeDailyLogAttachments(
       jsonArrayField: 'filePath',
       rowId: logId,
       key,
-      prefix: key.split('/').slice(0, 2),
+      prefix: [internshipId, logId],
     });
     if (error) {
       console.error('Failed to remove a daily log attachment');

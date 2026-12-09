@@ -2,6 +2,7 @@ import { isEmployeeDocumentKey } from '@/lib/storage/employee-document-key';
 import { resolveOwnedEmployeeDocument } from '@/lib/storage/employee-document.server';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { extractReceiptFromImage, extractReceiptFromText } from '@hr-portal/ai';
+import { NonRetriableError } from 'inngest';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { inngest } from '../client';
 
@@ -185,7 +186,8 @@ export const processExpenseReceipt = inngest.createFunction(
       const extraction = await step.run('extract-receipt', async () => {
         const receiptKey = await resolveEntryReceiptKey(adminClient, expenseEntryId);
         if (!receiptKey || receiptKey !== filePath) {
-          throw new Error('Receipt does not belong to this expense entry');
+          // The entry's receipt cannot change between attempts, so retrying cannot help.
+          throw new NonRetriableError('Receipt does not belong to this expense entry');
         }
 
         const { data, error } = await adminClient.storage

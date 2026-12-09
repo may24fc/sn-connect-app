@@ -71,13 +71,21 @@ export const internshipActionSchema = z.discriminatedUnion('action', [
 
 export const internDailyLogStatusSchema = z.enum(['draft', 'submitted']);
 
+/** External proof links: http(s) only, the only links the daily log views open. */
+const dailyLogLinkSchema = z
+  .string()
+  .trim()
+  .url()
+  .max(2048)
+  .refine((value) => /^https?:\/\//i.test(value), { message: 'Use an http(s) link' });
+
 export const createInternDailyLogSchema = z.object({
   logDate: isoDateSchema,
   hoursWorked: z.coerce.number().min(0.25).max(24),
   projectEntries: z.array(dailyLogProjectEntrySchema).min(1).max(20),
   blockers: stringListSchema.optional(),
   nextSteps: stringListSchema.optional(),
-  attachmentLinks: z.array(z.string().trim().url().max(2048)).max(20).optional(),
+  attachmentLinks: z.array(dailyLogLinkSchema).max(20).optional(),
   retainedAttachments: z.array(dailyLogAttachmentPersistedSchema).optional(),
   status: internDailyLogStatusSchema.default('submitted'),
 });
@@ -90,7 +98,7 @@ export const updateInternDraftLogSchema = z.object({
   projectEntries: z.array(dailyLogProjectEntrySchema).min(1).max(20).optional(),
   blockers: stringListSchema.optional(),
   nextSteps: stringListSchema.optional(),
-  attachmentLinks: z.array(z.string().trim().url().max(2048)).max(20).optional(),
+  attachmentLinks: z.array(dailyLogLinkSchema).max(20).optional(),
   retainedAttachments: z.array(dailyLogAttachmentPersistedSchema).optional(),
   status: internDailyLogStatusSchema.optional(),
 });

@@ -40,9 +40,9 @@ describe('isDailyLogAttachmentKey', () => {
     expect(isDailyLogAttachmentKey(undefined, INTERNSHIP)).toBe(false);
   });
 
-  it('recognises values with a URL scheme as links and keys as not links', () => {
+  it('recognises only http(s) values as links', () => {
     expect(isDailyLogLinkPath('https://example.test/page')).toBe(true);
-    expect(isDailyLogLinkPath('ftp://example.test/file')).toBe(true);
+    expect(isDailyLogLinkPath('ftp://example.test/file')).toBe(false);
     expect(isDailyLogLinkPath(ownKey())).toBe(false);
     expect(isDailyLogLinkPath(`${OTHER_INTERNSHIP}/${LOG}/a.pdf`)).toBe(false);
   });
@@ -109,11 +109,12 @@ describe('daily log attachment storage operations', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it('never removes links or keys outside the internship folder', async () => {
+  it('never removes links or keys outside this log folder', async () => {
     await removeDailyLogAttachments(
       admin,
       [
         attachment('https://example.test/page', 'text/uri-list'),
+        attachment(ownKey(OTHER_LOG)),
         attachment(`${OTHER_INTERNSHIP}/${LOG}/a.pdf`),
         attachment(`${INTERNSHIP}/a.pdf`),
       ],

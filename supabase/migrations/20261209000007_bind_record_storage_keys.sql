@@ -14,12 +14,14 @@
 -- Approach per table:
 --   * intern_daily_logs: log creation still inserts with the user session, so
 --     writes stay allowed but every attachment element is checked by a trigger.
---     The intern draft self-update policy is dropped: draft edits go through
---     the API with the service role.
+--     The intern self-write policies (draft self-update, and the older own-row
+--     FOR ALL policy) are dropped: draft edits go through the API with the
+--     service role; own reads and inserts stay covered by the select and
+--     insert policies.
 --   * project_documentations: every write goes through the API with the
---     service role, so direct INSERT/UPDATE is removed. Direct object writes,
---     reads and removals in the bucket are removed too (the API signs URLs).
---     A trigger also checks file keys if a session write is ever re-granted.
+--     service role, so direct INSERT/UPDATE is removed. (Bucket object
+--     policies are handled by 20261209000006.) A trigger also checks file
+--     keys if a session write is ever re-granted.
 --   * documents: metadata creation still inserts with the user session, so the
 --     key is checked by a trigger against the row's employee and type folder.
 --   * expense_entries: a trigger requires that a referenced receipt document
@@ -33,7 +35,7 @@
 --
 -- Rollback (only if a legitimate session-scoped writer breaks): drop the four
 --   triggers and functions below and re-create the dropped policies from
---   20260317000001 and 20260602000002.
+--   20260218100001, 20260317000001 and 20260602000002.
 -- =============================================================================
 
 SET LOCAL lock_timeout = '5s';
@@ -53,6 +55,31 @@ AS $$
     AND p_segment !~ '^\.+$';
 $$;
 
+-- Whole-key check, same rule as isRecordStorageKey in the app: the key splits on
+-- '/' into exactly the prefix segments followed by one safe file segment. Empty
+-- segments (from '//' or a trailing '/') never match.
+CREATE OR REPLACE FUNCTION public.is_record_storage_key(p_key text, p_prefix text[])
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public
+AS $$
+  SELECT coalesce(
+    p_key IS NOT NULL
+      AND cardinality(p_prefix) > 0
+      AND cardinality(string_to_array(p_key, '/')) = cardinality(p_prefix) + 1
+      AND (string_to_array(p_key, '/'))[1:cardinality(p_prefix)] = p_prefix
+      AND NOT EXISTS (
+        SELECT 1 FROM unnest(p_prefix) AS segment
+        WHERE NOT public.is_safe_storage_key_segment(segment)
+      )
+      AND public.is_safe_storage_key_segment(
+        (string_to_array(p_key, '/'))[cardinality(p_prefix) + 1]
+      ),
+    false
+  );
+$$;
+
 CREATE OR REPLACE FUNCTION public.is_user_session_write()
 RETURNS boolean
 LANGUAGE sql
@@ -64,7 +91,7 @@ $$;
 
 -- -----------------------------------------------------------------------------
 -- 1) intern_daily_logs.attachments
---    Each element: { filePath } that is a link (has a URL scheme) or
+--    Each element: { filePath } that is an http(s) link or
 --    <internship_id>/<log uuid>/<file>.
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_intern_daily_log_attachment_keys()
@@ -75,6 +102,7 @@ AS $$
 DECLARE
   attachment jsonb;
   file_path text;
+  log_folder text;
 BEGIN
   IF NOT public.is_user_session_write() THEN
     RETURN NEW;
@@ -102,15 +130,16 @@ BEGIN
 
     file_path := attachment ->> 'filePath';
 
-    -- A value with a URL scheme is a link, never a storage key (':' is not a
-    -- valid key character), so it cannot address an object.
-    CONTINUE WHEN file_path ~ '^[A-Za-z][A-Za-z0-9+.-]*:';
+    -- An http(s) link is never a storage key (':' is not a valid key character).
+    CONTINUE WHEN file_path ~* '^https?://';
 
-    IF split_part(file_path, '/', 1) <> NEW.internship_id::text
-      OR split_part(file_path, '/', 2)
+    log_folder := split_part(file_path, '/', 2);
+
+    IF log_folder
         !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-      OR NOT public.is_safe_storage_key_segment(split_part(file_path, '/', 3))
-      OR split_part(file_path, '/', 4) <> '' THEN
+      OR NOT public.is_record_storage_key(
+        file_path, ARRAY[NEW.internship_id::text, log_folder]
+      ) THEN
       RAISE EXCEPTION 'attachment file is not in this internship''s folder'
         USING ERRCODE = '42501';
     END IF;
@@ -127,6 +156,7 @@ CREATE TRIGGER enforce_intern_daily_log_attachment_keys
   EXECUTE FUNCTION public.enforce_intern_daily_log_attachment_keys();
 
 DROP POLICY IF EXISTS intern_daily_logs_self_update_draft_policy ON public.intern_daily_logs;
+DROP POLICY IF EXISTS intern_daily_logs_own_policy ON public.intern_daily_logs;
 
 -- -----------------------------------------------------------------------------
 -- 2) project_documentations.content (file rows): <project_id>/<submitted_by>/<file>
@@ -154,11 +184,9 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF NEW.content IS NULL
-    OR split_part(NEW.content, '/', 1) <> NEW.project_id::text
-    OR split_part(NEW.content, '/', 2) <> NEW.submitted_by::text
-    OR NOT public.is_safe_storage_key_segment(split_part(NEW.content, '/', 3))
-    OR split_part(NEW.content, '/', 4) <> '' THEN
+  IF NOT public.is_record_storage_key(
+    NEW.content, ARRAY[NEW.project_id::text, NEW.submitted_by::text]
+  ) THEN
     RAISE EXCEPTION 'documentation file is not in this project''s folder'
       USING ERRCODE = '42501';
   END IF;
@@ -172,10 +200,6 @@ CREATE TRIGGER enforce_project_documentation_file_key
   BEFORE INSERT OR UPDATE ON public.project_documentations
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_project_documentation_file_key();
-
-DROP POLICY IF EXISTS project_documentations_storage_insert ON storage.objects;
-DROP POLICY IF EXISTS project_documentations_storage_select ON storage.objects;
-DROP POLICY IF EXISTS project_documentations_storage_delete ON storage.objects;
 
 -- -----------------------------------------------------------------------------
 -- 3) documents.file_path: <employee_id>/<document type>/<file>
@@ -202,11 +226,8 @@ BEGIN
 
   folder := split_part(coalesce(NEW.file_path, ''), '/', 2);
 
-  IF NEW.file_path IS NULL
-    OR NEW.employee_id IS NULL
-    OR split_part(NEW.file_path, '/', 1) <> NEW.employee_id::text
-    OR NOT public.is_safe_storage_key_segment(split_part(NEW.file_path, '/', 3))
-    OR split_part(NEW.file_path, '/', 4) <> ''
+  IF NEW.employee_id IS NULL
+    OR NOT public.is_record_storage_key(NEW.file_path, ARRAY[NEW.employee_id::text, folder])
     OR (TG_OP = 'INSERT' AND folder <> NEW.document_type::text)
     OR NOT (folder = ANY (enum_range(NULL::public.document_type)::text[])) THEN
     RAISE EXCEPTION 'document file is not in this employee''s folder'
@@ -252,10 +273,7 @@ BEGIN
     WHERE d.id = NEW.receipt_document_id
       AND d.deleted_at IS NULL
       AND d.employee_id = NEW.employee_id
-      AND split_part(d.file_path, '/', 1) = NEW.employee_id::text
-      AND split_part(d.file_path, '/', 2) = 'other'
-      AND public.is_safe_storage_key_segment(split_part(d.file_path, '/', 3))
-      AND split_part(d.file_path, '/', 4) = ''
+      AND public.is_record_storage_key(d.file_path, ARRAY[NEW.employee_id::text, 'other'])
   ) THEN
     RAISE EXCEPTION 'receipt document does not belong to this expense''s employee'
       USING ERRCODE = '42501';

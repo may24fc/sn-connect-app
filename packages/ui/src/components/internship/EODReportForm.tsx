@@ -793,14 +793,20 @@ export function EODReportForm({
                         attachment.filePath.startsWith('http') ? (
                           <p className="text-xs text-muted-foreground">Link attachment</p>
                         ) : null}
-                        <a
-                          href={attachment.signedUrl ?? attachment.filePath}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="truncate font-medium text-zinc-900 hover:text-primary dark:text-zinc-100"
-                        >
-                          {attachment.fileName}
-                        </a>
+                        {attachment.signedUrl ? (
+                          <a
+                            href={attachment.signedUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="truncate font-medium text-zinc-900 hover:text-primary dark:text-zinc-100"
+                          >
+                            {attachment.fileName}
+                          </a>
+                        ) : (
+                          <p className="truncate font-medium text-muted-foreground">
+                            {attachment.fileName} (unavailable)
+                          </p>
+                        )}
                         {attachment.mimeType === 'text/uri-list' ||
                         attachment.filePath.startsWith('http') ? null : (
                           <p className="text-xs text-muted-foreground">

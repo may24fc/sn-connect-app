@@ -181,16 +181,25 @@ export function EODAttachmentGallery({
         <ul className="space-y-2">
           {links.map((link) => (
             <li key={link.id}>
-              <a
-                href={link.filePath}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm hover:bg-muted"
-              >
-                <Link2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-medium">{link.fileName}</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              </a>
+              {link.signedUrl ? (
+                <a
+                  href={link.signedUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm hover:bg-muted"
+                >
+                  <Link2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate font-medium">{link.fileName}</span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                </a>
+              ) : (
+                <span className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
+                  <Link2 className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {link.fileName} (unavailable)
+                  </span>
+                </span>
+              )}
             </li>
           ))}
         </ul>

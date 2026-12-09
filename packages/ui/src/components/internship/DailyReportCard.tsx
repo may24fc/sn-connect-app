@@ -150,17 +150,26 @@ export function DailyReportCard({
                 Proof Attachments
               </div>
               <div className="space-y-2 pl-6">
-                {attachments.map((attachment) => (
-                  <a
-                    key={attachment.id}
-                    href={attachment.signedUrl ?? attachment.filePath}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block rounded-lg border border-border bg-muted/20 px-3 py-2 text-sm font-medium hover:bg-muted/40"
-                  >
-                    {attachment.fileName}
-                  </a>
-                ))}
+                {attachments.map((attachment) =>
+                  attachment.signedUrl ? (
+                    <a
+                      key={attachment.id}
+                      href={attachment.signedUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block rounded-lg border border-border bg-muted/20 px-3 py-2 text-sm font-medium hover:bg-muted/40"
+                    >
+                      {attachment.fileName}
+                    </a>
+                  ) : (
+                    <p
+                      key={attachment.id}
+                      className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-sm font-medium text-muted-foreground"
+                    >
+                      {attachment.fileName} (unavailable)
+                    </p>
+                  )
+                )}
               </div>
             </div>
           )}

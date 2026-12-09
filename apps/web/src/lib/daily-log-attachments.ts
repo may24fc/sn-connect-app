@@ -64,10 +64,7 @@ export function isDailyLogAttachmentKey(key: unknown, internshipId: string): key
   );
 }
 
-/**
- * True when the stored value is an external link (it has a URL scheme) rather than a
- * storage key. A key segment can never contain ':', so a link never addresses an object.
- */
+/** True when the stored value is an external http(s) link rather than a storage key. */
 export function isDailyLogLinkPath(filePath: unknown): boolean {
-  return typeof filePath === 'string' && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(filePath);
+  return typeof filePath === 'string' && /^https?:\/\//i.test(filePath);
 }
