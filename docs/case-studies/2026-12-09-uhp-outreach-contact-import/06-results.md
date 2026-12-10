@@ -87,7 +87,7 @@ These are the retros' own conclusions, most already applied as repo rules:
 
 ## Follow-up fix: model output in error messages (2026-12-10)
 
-Writing this case study turned up the log leak above, and the fix shipped as a small follow-up PR.
+Writing this case study turned up the log leak above. The fix is a small follow-up PR (`fix/ai-parse-errors-no-content`).
 It's a good example of a careful-looking log line that still leaked.
 
 **The trap.** The route did the right thing on paper. Its comment says
@@ -115,15 +115,28 @@ Source: packages/ai/src/contact.ts:78-85
   }
 ```
 
-Fixing it here rather than in each route means every caller (the UHP route, the expense routes,
-the Inngest receipt job, and the BSB intake) is safe at once, including callers that don't exist yet.
+Fixing it here rather than in each route covers every caller of these three parsers at once:
+the UHP route, the expense routes, the Inngest receipt job, invoice OCR and the Telegram project
+intake. That includes callers that don't exist yet.
+
+**What it does not cover.** The fix covers the three `JSON.parse` catches only. Errors thrown
+earlier, inside the OpenAI SDK, can still contain provider-supplied text, and some callers pass
+such errors to logs, API responses, reviewer notes or Inngest failures. Separately, the expense
+flow writes successfully parsed receipt fields (vendor, total) to audit metadata and Inngest step
+results. The code review of this fix raised both as pre-existing, so they are tracked as a
+separate follow-up: map provider failures to fixed error codes, and keep audit and step output to
+operational fields.
 
 **The test.** `tests/lib/ai-extraction-parse-errors.test.ts` feeds each extractor malformed
 output that starts with fictional personal and financial data (`Jane Doe jane.doe@example.com total
-1,234.56 AUD`) and checks that none of it appears in the thrown message. On the old code all 5 cases
-failed, and the received message showed the leak: `Failed to parse contact extraction JSON: Unexpected
-token 'J', "Jane Doe j"... is not valid JSON`. After the fix, 5/5 pass. The `tests/lib` and
-`tests/api` suites pass too (153 files, 1,327 tests), as does `pnpm typecheck`.
+1,234.56 AUD`) to all four entry points (contact, intake, receipt from text, receipt from an image).
+Each case asserts the *entire* message, for example `Failed to parse contact extraction JSON
+(SyntaxError)`, so anything appended to it also fails. The first version only checked a prefix plus
+the absence of a few fragments; the code review pointed out that this would miss new text appended
+to the message. On the old code all 4 cases fail, and the received message shows the leak: `Failed to
+parse contact extraction JSON: Unexpected token 'J', "Jane Doe j"... is not valid JSON`. After the
+fix, 4/4 pass. The `tests/lib` and `tests/api` suites pass too (153 files, 1,327 tests, run before
+the test was tightened), as does `pnpm typecheck`.
 
 **The lesson for reviewers.** When a log line prints `error.message`, ask where the message was
 built, not just where it is logged. The safe form is the one `parse-sheet/route.ts` already uses: a

@@ -18,10 +18,11 @@ const {
 const MALFORMED_OUTPUT = 'Jane Doe jane.doe@example.com total 1,234.56 AUD';
 const LEAKED_FRAGMENTS = ['Jane', 'jane.doe', '1,234'];
 
-function expectNoModelOutput(error: unknown, label: RegExp) {
+function expectNoModelOutput(error: unknown, expected: string) {
   expect(error).toBeInstanceOf(Error);
   const message = (error as Error).message;
-  expect(message).toMatch(label);
+  // The whole message is fixed, so nothing can be appended to it.
+  expect(message).toBe(expected);
   for (const fragment of LEAKED_FRAGMENTS) expect(message).not.toContain(fragment);
 }
 
@@ -44,34 +45,27 @@ describe('AI extraction parse errors never carry model output', () => {
     const error = await caught(
       extractContactFromImage('aGVsbG8=', 'image/png', { apiKey: 'test-key' })
     );
-    expectNoModelOutput(error, /^Failed to parse contact extraction JSON/);
+    expectNoModelOutput(error, 'Failed to parse contact extraction JSON (SyntaxError)');
   });
 
   it('project intake extraction', async () => {
     const error = await caught(
       extractProjectIntake('Build a sample dashboard', { apiKey: 'test-key' })
     );
-    expectNoModelOutput(error, /^Failed to parse intake JSON/);
+    expectNoModelOutput(error, 'Failed to parse intake JSON (SyntaxError)');
   });
 
   it('receipt extraction from text', async () => {
     const error = await caught(
       extractReceiptFromText('Sample Cafe receipt', { apiKey: 'test-key' })
     );
-    expectNoModelOutput(error, /^Failed to parse receipt extraction JSON/);
+    expectNoModelOutput(error, 'Failed to parse receipt extraction JSON (SyntaxError)');
   });
 
   it('receipt extraction from an image', async () => {
     const error = await caught(
       extractReceiptFromImage('aGVsbG8=', 'image/png', { apiKey: 'test-key' })
     );
-    expectNoModelOutput(error, /^Failed to parse receipt extraction JSON/);
-  });
-
-  it('keeps the parser error type for debugging', async () => {
-    const error = await caught(
-      extractContactFromImage('aGVsbG8=', 'image/png', { apiKey: 'test-key' })
-    );
-    expect((error as Error).message).toContain('SyntaxError');
+    expectNoModelOutput(error, 'Failed to parse receipt extraction JSON (SyntaxError)');
   });
 });
