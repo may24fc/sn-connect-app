@@ -11,7 +11,6 @@ import { getAdminClient, getAllowedKnowledgeAccessLevels, getAuthedSupabase } fr
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? '';
-const CACHE_SIMILARITY_THRESHOLD = 0.95;
 const EMBEDDING_MATCH_THRESHOLD = 0.25;
 const EMBEDDING_MATCH_COUNT = 8;
 const FAST_MODEL = 'gpt-4o-mini'; // Cheap: routing + low-complexity generation
@@ -91,63 +90,6 @@ async function generateQueryEmbedding(openai: OpenAI, text: string): Promise<num
     input: text,
   });
   return response.data[0]?.embedding ?? [];
-}
-
-// Stage 1: Semantic Cache Lookup
-async function lookupCache(
-  adminClient: ReturnType<typeof getAdminClient>,
-  queryEmbedding: number[]
-): Promise<{ response_text: string; source_citations: unknown; id: string } | null> {
-  const { data, error } = await adminClient.rpc('match_query_cache', {
-    query_embedding: queryEmbedding,
-    similarity_threshold: CACHE_SIMILARITY_THRESHOLD,
-    max_results: 1,
-  });
-
-  if (error || !data || data.length === 0) return null;
-
-  const hit = data[0];
-
-  // Bump hit count asynchronously via raw SQL increment
-  adminClient
-    .rpc('increment_cache_hit_count' as 'match_query_cache', { cache_id: hit.id } as never)
-    .then(() => {});
-
-  return { response_text: hit.response_text, source_citations: hit.source_citations, id: hit.id };
-}
-
-// Cache access-level gate — returns false if the cached result used any
-// soft-deleted knowledge sources OR admin-only sources the user can't access.
-async function isCacheHitAllowed(
-  adminClient: ReturnType<typeof getAdminClient>,
-  sourceCitations: unknown,
-  isAdminRole: boolean
-): Promise<boolean> {
-  const citations = Array.isArray(sourceCitations)
-    ? (sourceCitations as Array<Record<string, unknown>>)
-    : [];
-  if (citations.length === 0) return true;
-
-  const sourceIds = citations
-    .map((c) => c.sourceId as string)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0);
-  if (sourceIds.length === 0) return true;
-
-  const { data } = await adminClient
-    .from('knowledge_sources')
-    .select('id, access_level, deleted_at, is_active')
-    .in('id', sourceIds);
-
-  const rows = (data ?? []) as Array<{ id: string; access_level: string; deleted_at: string | null; is_active: boolean }>;
-
-  // If any cited source was deleted or deactivated, reject this cache hit
-  if (rows.length < sourceIds.length) return false; // source row missing entirely
-  if (rows.some((s) => s.deleted_at !== null || !s.is_active)) return false;
-
-  // If any source is admin-only, this cache hit is not safe for non-admins
-  if (!isAdminRole && rows.some((s) => s.access_level === 'admin')) return false;
-
-  return true;
 }
 
 // Stage 2: Complexity Router
@@ -249,27 +191,6 @@ function extractSourceCitations(matches: EmbeddingMatch[]): Citation[] {
   }));
 }
 
-// Stage 5: Cache the response (async, fire-and-forget)
-function cacheResponse(
-  adminClient: ReturnType<typeof getAdminClient>,
-  queryText: string,
-  queryEmbedding: number[],
-  responseText: string,
-  sourceCitations: unknown
-): void {
-  adminClient
-    .from('query_cache')
-    .insert({
-      query_text: queryText,
-      query_embedding: JSON.stringify(queryEmbedding),
-      response_text: responseText,
-      source_citations: sourceCitations,
-    })
-    .then(({ error }) => {
-      if (error) console.error('Failed to cache query response:', error);
-    });
-}
-
 // ─── Main Handler ────────────────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
   try {
@@ -286,7 +207,6 @@ export async function POST(request: NextRequest) {
     // admin / super_admin / hr / cos / ceo → all sources
     // employee / associate → only sources marked access_level = 'all'
     const allowedAccessLevels = getAllowedKnowledgeAccessLevels(role);
-    const isAdminRole = allowedAccessLevels.includes('admin');
 
     const body = await request.json().catch(() => null);
     const parsed = chatMessageSchema.safeParse(body);
@@ -369,7 +289,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // ── Stage 1: Semantic Cache ──
+      // ── Stage 1: Query embedding (used for retrieval) ──
       let queryEmbedding: number[];
       try {
         queryEmbedding = await generateQueryEmbedding(openai, searchQuery);
@@ -378,26 +298,6 @@ export async function POST(request: NextRequest) {
         requestSpan.end();
         console.error('Embedding generation failed:', embeddingError);
         return NextResponse.json({ error: 'Failed to process query' }, { status: 500 });
-      }
-
-      try {
-        const cacheHit = await lookupCache(adminClient, queryEmbedding);
-        if (cacheHit) {
-          const cacheAllowed = await isCacheHitAllowed(adminClient, cacheHit.source_citations, isAdminRole);
-          if (cacheAllowed) {
-            const cachedCitations = Array.isArray(cacheHit.source_citations)
-              ? (cacheHit.source_citations as Citation[])
-              : [];
-            requestSpan.setAttribute('ai.chat.cache_hit', true);
-            requestSpan.setAttribute('ai.chat.outcome', 'cache_hit');
-            requestSpan.setOutput('text', cacheHit.response_text);
-            requestSpan.end();
-            return streamSingleResponse(cacheHit.response_text, cachedCitations, conversationId);
-          }
-          // Admin-only content in cache — fall through to role-filtered full pipeline
-        }
-      } catch {
-        // Cache miss or error — continue to full pipeline
       }
 
       // ── Stage 2: Complexity Router ──
@@ -558,12 +458,6 @@ export async function POST(request: NextRequest) {
                   encoder.encode(`data: ${JSON.stringify({ type: 'done', conversationId: conversationId || null })}\n\n`)
                 );
 
-                // ── Stage 5: Cache the response (async) ──
-                // Only cache if we had real context matches — never cache refusal/fallback responses
-                if (fullResponse.length > 0 && contextMatches.length > 0) {
-                  cacheResponse(adminClient, latestUserMessage, queryEmbedding, fullResponse, sourceCitations);
-                }
-
                 // ── Persist assistant message if conversationId is provided ──
                 if (conversationId && fullResponse.length > 0) {
                   supabase
@@ -632,7 +526,7 @@ export async function POST(request: NextRequest) {
 }
 
 /**
- * Streams a single pre-built response (used for cache hits and PII refusals).
+ * Streams a single pre-built response (used for PII refusals).
  */
 function streamSingleResponse(
   text: string,
