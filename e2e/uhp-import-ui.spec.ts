@@ -117,6 +117,8 @@ type Harness = {
   extractCalls: Array<string>;
   checkBodies: Array<Array<CheckRow>>;
   commits: Array<CommitBody>;
+  /** Check and commit requests in the order they arrived. */
+  order: Array<'check' | 'commit'>;
   undoUrls: Array<string>;
   attachmentUploads: Array<string>;
   trackerClients: Array<ExistingClient>;
@@ -262,6 +264,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     extractCalls: [],
     checkBodies: [],
     commits: [],
+    order: [],
     undoUrls: [],
     attachmentUploads: [],
     trackerClients: [{ ...STRONG }, { ...NAME_ONLY }],
@@ -372,6 +375,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     const { rows } = route.request().postDataJSON() as { rows: Array<CheckRow> };
     const call = harness.checkBodies.length;
     harness.checkBodies.push(rows);
+    harness.order.push('check');
     await options.checkGates?.[call]?.wait;
     const custom = options.check?.(rows, call);
     const seen = new Map<string, string>();
@@ -398,6 +402,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     const index = harness.commits.length;
     const custom = replies[Math.min(index, replies.length - 1)];
     harness.commits.push(body);
+    harness.order.push('commit');
     await options.commitGates?.[index]?.wait;
     const reply = custom ? custom(body) : applyCommit(harness, createdByBatch, body);
     // Status 0 stands for a reply that never arrived: the browser sees an aborted request.
@@ -2592,7 +2597,12 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
 
       const prompt = page.getByTestId('uhp-import-email-confirm');
       await expect(prompt).toBeVisible();
-      await expect(prompt).toContainText('1 contact will be saved without an email');
+      await expect(
+        prompt.getByRole('heading', { name: 'Import with invalid emails?' })
+      ).toBeVisible();
+      await expect(prompt).toContainText(
+        '1 contact will be saved without an email. Import anyway?'
+      );
       // Nothing was approved, so the prompt has no "as typed" part.
       await expect(prompt).not.toContainText('as typed');
       await capture('import-soft-email-confirm');
@@ -2787,6 +2797,109 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       expect(harness.checkBodies[1]?.map((r) => r.email)).toEqual([SHARED, SHARED]);
       await expect(reviewRow(dialog, 1)).toContainText('Duplicate of contact 1');
       await expect(reviewRow(dialog, 0)).not.toContainText('Duplicate of');
+    });
+
+    test('Keep stays reversible on a row that defaulted to Skip after a same-batch match', async ({
+      page,
+    }) => {
+      const SHARED = 'shared.skip@example';
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Aaa', phone: '', email: SHARED },
+        { name: 'Soft Bbb', phone: '', email: SHARED },
+      ]);
+      const second = reviewRow(dialog, 1);
+      await expect(second).toHaveAttribute('data-check-state', 'checked');
+      await keepToggle(reviewRow(dialog, 0)).click();
+      await keepToggle(second).click();
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(second).toContainText('Duplicate of contact 1');
+      // Its only action is now Skip, so the action control has nothing to offer ...
+      await expect(second).toHaveAttribute('data-choice', 'skip');
+      await expect(second.getByTestId('uhp-import-row-action')).toBeDisabled();
+      // ... yet the toggle is still there, still pressed, and turns the email off again.
+      await expect(keepToggle(second)).toBeVisible();
+      await expect(keepToggle(second)).toHaveAttribute('aria-pressed', 'true');
+      await keepToggle(second).click();
+      await expect(keepToggle(second)).toHaveAttribute('aria-pressed', 'false');
+      await expect(second).toHaveAttribute('data-check-state', 'stale');
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(second).toHaveAttribute('data-check-state', 'checked');
+      expect(harness.checkBodies.at(-1)?.map((r) => r.email ?? null)).toEqual([SHARED, null]);
+      await expect(second).toContainText('New contact');
+      await expect(second).toHaveAttribute('data-choice', 'create');
+    });
+
+    test('Keep stays reversible on a row that defaulted to Skip after an existing-client match', async ({
+      page,
+    }) => {
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Dup', phone: '', email: OWNER.email },
+      ]);
+      const row = reviewRow(dialog, 0);
+      await keepToggle(row).click();
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(row).toContainText('Phone or email already on file');
+      await expect(row).toHaveAttribute('data-choice', 'skip');
+      await expect(keepToggle(row)).toHaveAttribute('aria-pressed', 'true');
+      await keepToggle(row).click();
+      await expect(keepToggle(row)).toHaveAttribute('aria-pressed', 'false');
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(row).toHaveAttribute('data-check-state', 'checked');
+      expect(harness.checkBodies.at(-1)?.[0]?.email ?? null).toBeNull();
+      await expect(row).toContainText('New contact');
+      await expect(row).toHaveAttribute('data-choice', 'create');
+    });
+
+    test('Import right after Keep re-checks first; a kept email that matches an existing client sends no commit', async ({
+      page,
+    }) => {
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Dup', phone: '', email: OWNER.email },
+      ]);
+      const row = reviewRow(dialog, 0);
+      await expect(row).toHaveAttribute('data-choice', 'create');
+      expect(harness.order).toEqual(['check']);
+
+      await keepToggle(row).click();
+      await expect(row).toHaveAttribute('data-check-state', 'stale');
+      // Straight to Import, without pressing Re-check.
+      await dialog.getByTestId('uhp-import-confirm').click();
+
+      // The check runs again, with the kept email, and it found the owner ...
+      await expect.poll(() => harness.checkBodies.length).toBe(2);
+      expect(harness.checkBodies[1]?.[0]?.email).toBe(OWNER.email);
+      await expect(row).toHaveAttribute('data-check-state', 'checked');
+      await expect(row).toContainText('Phone or email already on file');
+      await expect(row).toHaveAttribute('data-choice', 'skip');
+      // ... so the row is back with the user: nothing was saved on the old "New contact" answer.
+      await expect(page.getByTestId('uhp-import-result')).toHaveCount(0);
+      await expect(page.getByTestId('uhp-import-email-confirm')).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+      expect(harness.order).toEqual(['check', 'check']);
+      expect(harness.commits).toHaveLength(0);
+    });
+
+    test('Import right after Keep, when the re-check changes nothing, checks first and then saves', async ({
+      page,
+    }) => {
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Aaa', phone: '', email: LOOSE_A },
+      ]);
+      const row = reviewRow(dialog, 0);
+      await keepToggle(row).click();
+      await expect(row).toHaveAttribute('data-check-state', 'stale');
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+
+      // The sequence is check, check, commit: never a commit before the re-check answered.
+      expect(harness.order).toEqual(['check', 'check', 'commit']);
+      expect(harness.checkBodies[1]?.[0]?.email).toBe(LOOSE_A);
+      expect(harness.commits).toHaveLength(1);
+      expect((harness.commits[0] as CommitBody).rows[0]).toMatchObject({
+        action: 'create',
+        email: LOOSE_A,
+        emailApproved: true,
+      });
     });
 
     test('the commit carries the same effective email the check used', async ({ page }) => {

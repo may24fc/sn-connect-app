@@ -1241,7 +1241,7 @@ describe('footer reason and email confirmation', () => {
 
   it('leaves out the approved part when none is approved, and uses the singular', () => {
     const text = uhpImportEmailConfirmation(attention([row({ email: LOOSE })]));
-    expect(text).toContain('1 contact will be saved without an email');
+    expect(text).toContain('1 contact will be saved without an email. Import anyway?');
     expect(text).not.toContain('as typed');
   });
 });
@@ -1301,6 +1301,11 @@ describe('the effective email (what is matched and what is saved)', () => {
       expect(commitRows([entry])[0]).toMatchObject({ email: null });
       expect(commitRows([entry])[0]).not.toHaveProperty('emailApproved');
     }
+  });
+
+  it('keeps offering Keep on a Skip row, so a kept email can be turned off again', () => {
+    const skipped = row({ email: 'jane@example', emailApproved: true, choice: 'skip' });
+    expect(canApproveUhpImportEmail(skipped)).toBe(true);
   });
 
   it('keeps offering Keep for plain ASCII oddities', () => {
