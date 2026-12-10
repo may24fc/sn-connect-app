@@ -925,7 +925,7 @@ describe('a real fetch through @vercel/otel', () => {
 
     // The instrumentation really did record every value sent, so the redaction is doing the work.
     const rawText = JSON.stringify(realRaw.getFinishedSpans().map((s) => [s.name, s.attributes]));
-    for (const sentinel of [SENTINEL_FILTER]) {
+    for (const sentinel of [SENTINEL_FILTER, SENTINEL_FRAGMENT]) {
       expect(rawText, `the raw span should carry ${sentinel}`).toContain(sentinel);
     }
 

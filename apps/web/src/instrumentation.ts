@@ -6,16 +6,24 @@ export async function register() {
     return;
   }
 
-  const { LangWatchExporter } = await import('langwatch/observability');
+  const { FilterableBatchSpanProcessor, LangWatchExporter } = await import(
+    'langwatch/observability'
+  );
 
   registerOTel({
     serviceName: 'sn-connect-web',
-    // Every span goes through the redacting exporter: fetch URLs carry Supabase filter values,
-    // server spans carry the request's query string, storage URLs carry object keys.
-    traceExporter: new RedactingSpanExporter(
-      new LangWatchExporter({
-        apiKey: process.env.LANGWATCH_API_KEY,
-      })
-    ),
+    // The only way a span leaves the process is through the redacting exporter. Passing
+    // `spanProcessors` is what turns off @vercel/otel's default `auto` processors, which would
+    // otherwise also export the original, unredacted span: to the Vercel runtime (Observability
+    // and trace drains), to a local collector when VERCEL_OTEL_ENDPOINTS is set, and to an OTLP
+    // collector when OTEL_EXPORTER_OTLP_ENDPOINT is set. Do not add `traceExporter` or another
+    // processor here without wrapping its exporter in RedactingSpanExporter.
+    // The empty filter list leaves LangWatch's own filtering (HTTP request spans) to its exporter.
+    spanProcessors: [
+      new FilterableBatchSpanProcessor(
+        new RedactingSpanExporter(new LangWatchExporter({ apiKey: process.env.LANGWATCH_API_KEY })),
+        []
+      ),
+    ],
   });
 }
