@@ -11,6 +11,7 @@
  *
  *   node scripts/case-studies/check.mjs docs/case-studies/2026-12-10-example
  *   node scripts/case-studies/check.mjs <folder> --root <repo checkout> --links
+ *   node scripts/case-studies/check.mjs docs/case-studies/patterns --links   (catalog: no required files)
  *
  * Exits 1 when any error is found. Warnings (long excerpts) do not fail the run.
  */
@@ -180,7 +181,8 @@ async function main() {
     console.error(`folder not found: ${options.folder}`);
     process.exit(2);
   }
-  for (const name of REQUIRED_FILES) {
+  const isCatalog = path.basename(options.folder) === 'patterns';
+  for (const name of isCatalog ? [] : REQUIRED_FILES) {
     if (!fs.existsSync(path.join(options.folder, name))) report.error(name, 'required file missing');
   }
 
