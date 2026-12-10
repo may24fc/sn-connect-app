@@ -95,6 +95,7 @@ const SENTINEL_CHUNK = 'SENTINEL_CHUNK_2b9e';
 const SENTINEL_TITLE = 'SENTINEL_TITLE_5d41';
 const SENTINEL_ANSWER = 'SENTINEL_ANSWER_c08f';
 const SENTINEL_HISTORY = 'SENTINEL_HISTORY_91ad';
+const SOURCE_ID = '7b0c2f4e-3a51-4d8e-9c1a-5e6f7a8b9c0d';
 const ALL_SENTINELS = [SENTINEL_QUESTION, SENTINEL_CHUNK, SENTINEL_TITLE, SENTINEL_ANSWER];
 
 const QUESTION = `How many leave days apply under ${SENTINEL_QUESTION}?`;
@@ -116,10 +117,10 @@ function fakeAdminClient() {
           id: 'chunk-1',
           chunk_text: `Fictional policy text ${SENTINEL_CHUNK}.`,
           similarity: 0.9,
-          source_id: 'src-1',
+          source_id: SOURCE_ID,
           source_title: SENTINEL_TITLE,
           chunk_index: 3,
-          metadata: { source_id: 'src-1' },
+          metadata: { source_id: SOURCE_ID },
         },
       ],
       error: null,
@@ -218,7 +219,7 @@ describe('POST /api/ai/chat trace redaction', () => {
       expect(calls(RAG_SPAN, 'setOutput').map((r) => r.args)).toEqual([
         [
           'json',
-          { matchCount: 1, sources: [{ sourceId: 'src-1', chunkIndex: 3, similarity: 0.9 }] },
+          { matchCount: 1, sources: [{ sourceId: SOURCE_ID, chunkIndex: 3, similarity: 0.9 }] },
         ],
       ]);
 
