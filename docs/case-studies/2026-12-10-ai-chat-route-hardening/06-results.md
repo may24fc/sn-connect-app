@@ -7,7 +7,7 @@
 | #67, conversation ownership | Merged (`e9dcf149`). Route code only, no migration. |
 | PR1, answer-cache removal | Merged as #69 (`b7611fda`), with files 03–07 of this study. |
 | PR2, drop the cache functions | `20261210000003_drop_ai_answer_cache_functions.sql`. Function-only; ships through the migration release gates (see F1). |
-| Drop the `query_cache` table | Waiting on a decision from the product owner. It deletes 14 expired production rows. |
+| Drop the `query_cache` table | Approved by the product owner on 2026-12-11. `20261211000001_drop_query_cache_table.sql` (see F1). |
 
 The temporary `AI_CHAT_SUPER_ADMIN_ONLY` gate is still on. Today only super-admins reach these routes.
 The exposure described in `01-problem.md` grows to every role when the gate is lifted, so both fixes
@@ -87,7 +87,13 @@ The `query_cache` table, its trigger, policy and indexes are untouched.
   migration, then the push.
 - **Not in this PR:** `database.types.ts` still lists the two functions. The generated file has drifted
   from the schema across many earlier migrations (+846 lines on regeneration), so refreshing it is a
-  separate PR (F8). Dropping the `query_cache` table still waits on the product owner.
+  separate PR (F8).
+- **The table, afterwards:** once the product owner approved deleting the rows, `20261211000001_drop_query_cache_table.sql`
+  dropped `query_cache` itself. A local inventory found no views, foreign keys or function bodies that
+  depend on it, so the migration uses no `CASCADE` and fails instead if another environment differs.
+  The trigger's shared `handle_updated_at()` function, used by 69 triggers, is kept.
+  `tests/rls/ai-rpc-execute.rls.test.ts` checks that the table is gone even for the service role: red
+  before the migration (1 failed, 6 passed), green 7/7 after. Full `pnpm test:rls`: 161/161.
 
 er's approval.
 
