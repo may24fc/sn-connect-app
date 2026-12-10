@@ -9,9 +9,14 @@
  *   3. Hygiene: secrets, non-example email addresses, and deployment URLs.
  *   4. Links (with --links): every http(s) URL must answer with a 2xx or 3xx status.
  *
+ * After a study's PR merges, pin its excerpts to the merge commit so later changes to the quoted
+ * files don't make it fail: `--pin <sha>` appends `@ <sha>` to every unpinned Source line whose
+ * excerpt matches the file at that commit, and reports the ones that don't (left unpinned).
+ *
  *   node scripts/case-studies/check.mjs docs/case-studies/2026-12-10-example
  *   node scripts/case-studies/check.mjs <folder> --root <repo checkout> --links
  *   node scripts/case-studies/check.mjs docs/case-studies/patterns --links   (catalog: no required files)
+ *   node scripts/case-studies/check.mjs <folder> --pin <merge commit sha>
  *
  * Exits 1 when any error is found. Warnings (long excerpts) do not fail the run.
  */
@@ -56,15 +61,20 @@ const SAFE_EMAIL_DOMAINS = /(^|\.)(example\.(com|org|net)|test|invalid|localhost
 const URL_PATTERN = /https?:\/\/[^\s<>()`"'\]]+/g;
 
 function parseArgs(argv) {
-  const options = { folder: null, root: process.cwd(), links: false };
+  const options = { folder: null, root: process.cwd(), links: false, pin: null, pinned: 0 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--links') options.links = true;
     else if (arg === '--root') options.root = path.resolve(argv[++i] ?? '.');
+    else if (arg === '--pin') options.pin = argv[++i] ?? '';
     else if (!options.folder) options.folder = arg;
   }
   if (!options.folder) {
-    console.error('usage: check.mjs <case-study folder> [--root <repo>] [--links]');
+    console.error('usage: check.mjs <case-study folder> [--root <repo>] [--links] [--pin <sha>]');
+    process.exit(2);
+  }
+  if (options.pin !== null && !/^[0-9a-f]{7,40}$/.test(options.pin)) {
+    console.error('--pin needs a commit sha (7-40 lowercase hex characters)');
     process.exit(2);
   }
   options.folder = path.resolve(options.root, options.folder);
@@ -148,6 +158,54 @@ function checkFence(doc, lines, index, block, root, report) {
     report.error(where, `${block.language || 'code'} block has no Source or Illustrative marker`);
 }
 
+function previousNonBlankIndex(lines, index) {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (lines[i].trim() !== '') return i;
+  }
+  return -1;
+}
+
+/**
+ * Pins one unpinned excerpt to `sha` when it matches the file at that commit. Returns the new
+ * marker line, or null when the excerpt is already pinned, has no marker, or does not match.
+ */
+function pinFence(doc, lines, index, block, options, report) {
+  const markerIndex = previousNonBlankIndex(lines, index);
+  const marker = markerIndex === -1 ? '' : lines[markerIndex].trim();
+  const source = marker.match(SOURCE_MARKER);
+  if (!source || source[4]) return null;
+  const probe = {
+    errors: 0,
+    error() {
+      this.errors += 1;
+    },
+    warn() {},
+  };
+  const pinned = [...source];
+  pinned[4] = options.pin;
+  checkSourceExcerpt(`${doc}:${index + 1}`, pinned, block.body, options.root, probe);
+  if (probe.errors > 0) {
+    report.error(`${doc}:${index + 1}`, `excerpt does not match at ${options.pin}; not pinned`);
+    return null;
+  }
+  lines[markerIndex] = `${marker} @ ${options.pin}`;
+  return lines[markerIndex];
+}
+
+/** Rewrites a study file so every matching unpinned excerpt names the commit it was checked at. */
+function pinExcerpts(doc, absolute, options, report) {
+  const lines = fs.readFileSync(absolute, 'utf8').split('\n');
+  let count = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const block = readFence(lines, i);
+    if (!block) continue;
+    if (pinFence(doc, lines, i, block, options, report)) count += 1;
+    i = block.end;
+  }
+  if (count > 0) fs.writeFileSync(absolute, lines.join('\n'));
+  return count;
+}
+
 function checkExcerpts(doc, lines, root, report) {
   for (let i = 0; i < lines.length; i += 1) {
     const block = readFence(lines, i);
@@ -216,6 +274,8 @@ function checkFolder(options, report, urls) {
     .sort();
   for (const name of docs) {
     const doc = path.relative(options.root, path.join(options.folder, name)).replaceAll('\\', '/');
+    if (options.pin)
+      options.pinned += pinExcerpts(doc, path.join(options.folder, name), options, report);
     const lines = fs.readFileSync(path.join(options.folder, name), 'utf8').split('\n');
     checkExcerpts(doc, lines, options.root, report);
     checkHygiene(doc, lines, report);
@@ -260,6 +320,7 @@ async function main() {
 
   const fetched = options.links ? '' : ' (not fetched; pass --links)';
   print(`Checked ${fileCount} files, ${urls.size} unique links${fetched}.`);
+  if (options.pin) print(`Pinned ${options.pinned} excerpts to ${options.pin}.`);
   if (warnings.length) print(`\nWarnings (${warnings.length}):\n${warnings.join('\n')}`);
   if (errors.length) {
     print(`\nErrors (${errors.length}):\n${errors.join('\n')}`);

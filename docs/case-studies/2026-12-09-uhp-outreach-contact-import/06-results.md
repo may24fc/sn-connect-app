@@ -103,7 +103,7 @@ function below it kept to the same rule. Nothing checked that.
 
 **The fix: sanitize where the sensitive text first appears.** Keep only the error *type*:
 
-Source: packages/ai/src/contact.ts:78-85
+Source: packages/ai/src/contact.ts:78-85 @ a0c922a8
 ```ts
   try {
     parsed = JSON.parse(content) as Record<string, unknown>;

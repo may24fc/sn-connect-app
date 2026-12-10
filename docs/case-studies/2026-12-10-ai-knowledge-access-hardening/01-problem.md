@@ -98,7 +98,7 @@ the chat UI, not the data.
 When the knowledge tables were created, the read policy for every signed-in user checked
 only that a source was active and not deleted:
 
-Source: supabase/migrations/20260221000011_create_knowledge_tables.sql:88-96
+Source: supabase/migrations/20260221000011_create_knowledge_tables.sql:88-96 @ 7e761704
 ```sql
 -- SELECT: All authenticated users can read active knowledge sources
 CREATE POLICY knowledge_sources_select_authenticated_policy
@@ -126,7 +126,7 @@ chunk.
 The same migration that created the `ai-knowledge` bucket let any signed-in user read
 any object in it:
 
-Source: supabase/migrations/20260311000001_add_knowledge_sources_columns.sql:87-94
+Source: supabase/migrations/20260311000001_add_knowledge_sources_columns.sql:87-94 @ 7e761704
 ```sql
 -- Authenticated users can read knowledge files
 CREATE POLICY "ai_knowledge_authenticated_select"
@@ -148,7 +148,7 @@ admin-only file.
 The current retrieval function takes the allowed access levels as a **parameter**, and
 its default is the most permissive value:
 
-Source: supabase/migrations/20260319000001_return_source_title_from_embeddings.sql:11-16
+Source: supabase/migrations/20260319000001_return_source_title_from_embeddings.sql:11-16 @ 7e761704
 ```sql
 CREATE OR REPLACE FUNCTION public.match_knowledge_embeddings(
   query_embedding vector(1536),

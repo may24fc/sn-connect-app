@@ -25,7 +25,7 @@ failures come only from the cache.
 **Ownership: no write, no model call.** The test names the three filters, so dropping any one of
 them fails it:
 
-Source: tests/api/ai-chat-route.test.ts:155-166
+Source: tests/api/ai-chat-route.test.ts:155-166 @ b7611fda
 ```ts
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: 'Conversation not found' });
@@ -45,7 +45,7 @@ Source: tests/api/ai-chat-route.test.ts:155-166
 database as another real user. Admin plays that user because it's the role closest to the
 super-admin owner, so ownership is the only explanation for a denial:
 
-Source: tests/rls/ai-conversation-writes.rls.test.ts:87-97
+Source: tests/rls/ai-conversation-writes.rls.test.ts:87-97 @ b7611fda
 ```ts
   it("denies inserting a message into another user's conversation", async () => {
     const before = await messageRoles(liveId);
@@ -63,7 +63,7 @@ Source: tests/rls/ai-conversation-writes.rls.test.ts:87-97
 **Which client writes.** After the rebase, PR1's persistence test models both clients and asserts
 that the service role never touches a conversation table:
 
-Source: tests/api/ai-chat-cache-removal.test.ts:519-533
+Source: tests/api/ai-chat-cache-removal.test.ts:519-533 @ b7611fda
 ```ts
         const rlsMessages = world.inserts.filter(
           (i) => i.client === 'rls' && i.table === 'ai_messages'
@@ -86,7 +86,7 @@ Source: tests/api/ai-chat-cache-removal.test.ts:519-533
 every role. The test imports the real `getAllowedKnowledgeAccessLevels` rather than a copy, so a
 change to the rule fails here:
 
-Source: tests/api/ai-chat-cache-removal.test.ts:460-472
+Source: tests/api/ai-chat-cache-removal.test.ts:460-472 @ b7611fda
 ```ts
     it.each([
       ['employee', ['all']],
