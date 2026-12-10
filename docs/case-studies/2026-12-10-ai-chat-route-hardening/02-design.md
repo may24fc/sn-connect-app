@@ -98,15 +98,17 @@ server-side history.
 
 With approval, the only read was counts and dates from `query_cache` (no question or answer text):
 
-- **14 rows** in total, written between 2026-06-26 and 2026-11-25. Nothing deletes expired rows, so
-  this is the cache's lifetime write count.
-- **0 reuses:** every `hit_count` is still at its default of 1.
+- **14 retained rows,** written between 2026-06-26 and 2026-11-25. Expiry never deletes rows, but deleting a
+  knowledge source also deleted the cache rows that cited it (`sources/[id]/route.ts`). So this is what
+  *survived*, not a lifetime write count. Writes and hit counts on rows removed that way are unknown.
+- **0 recorded reuses on the retained rows:** every `hit_count` is still at its default of 1.
 - **0 rows still live:** all 14 have expired, so none can be served today.
 
 The planner checked that the zero can be trusted. The increment call is well formed. The lookup and
 the increment run as the same function owner under the same RLS, so a hit can't be served without
 being counted. The one remaining gap is a serverless freeze dropping the fire-and-forget update. Even
-if every row had been reused once, the saving would have been about **$0.01–$0.22**.
+if every retained row had been reused once, the saving would have been about **$0.01–$0.22**. Rows lost to
+source deletes could raise that a little, but sources are rarely deleted, and the risk side doesn't change.
 
 ### Chosen design: D, remove the cache
 

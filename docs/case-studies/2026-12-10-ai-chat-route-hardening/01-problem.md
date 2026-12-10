@@ -65,7 +65,8 @@ Why it is worse than a stray message: the unified route loads the last 10 saved 
 conversation (`unified-chat/route.ts:206-212`) and gives them to the model as trusted history. A planted
 "assistant" message becomes part of the victim's future prompts. That is a **stored prompt injection**: hostile
 instructions stored in data the model will later read as its own context. The unified route does check ownership
-(`unified-chat/route.ts:176-183`). The legacy route, which anyone signed in can call directly, does not.
+(`unified-chat/route.ts:176-183`). The legacy route does not, and it can be called directly by anyone the chat
+flag allows. Today that's only super-admins; once the flag is lifted, it's every signed-in user.
 
 ### Gap 2: the answer cache can serve one user's answer to another
 
@@ -80,16 +81,15 @@ gets that answer back.
 
 ### Gap 3: cache poisoning through client-supplied history
 
-This is the most serious cache gap, and it was found while checking Gap 2. The request schema accepts a `messages`
-array whose turns may have `role: 'assistant'` (`ai.schema.ts:3-8`, `:14`). Two conditions disagree:
+This is the most serious cache gap, and it was found while checking Gap 2. The request schema accepts
+client-supplied history, including turns labelled as the assistant's (`ai.schema.ts:3-8`, `:14`). The rule that
+decides whether history shapes the cache key is not the same as the rule that decides whether the model sees
+that history. So a caller can steer the model's answer with invented history while the answer is still
+cached as the reply to an ordinary question (`chat/route.ts:545-549`). For up to 7 days, anyone asking that
+question gets the steered answer, with real-looking citations from the knowledge base. The exact request
+shape is kept out of this document; the tests in the cache-removal PR encode it.
 
-- history only changes the cache key when there are **more than 2** messages (`chat/route.ts:346`),
-- the model sees earlier turns whenever there is **more than 1** (`:440`).
-
-So a request with exactly two messages, a made-up assistant turn and then an ordinary question, produces an
-answer steered by the made-up turn. That answer is cached under the ordinary question's embedding (`:545-549`). For
-up to 7 days, anyone asking that question gets the planted answer, with real-looking citations from the knowledge
-base. One user can write the "official" answer for everyone.
+One user can write the "official" answer for everyone.
 
 ### Gap 4: cached answers outlive edits to their sources
 
