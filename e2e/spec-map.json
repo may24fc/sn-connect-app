@@ -101,6 +101,14 @@
     },
     {
       "paths": [
+        "apps/web/src/app/api/ai/chat/**",
+        "apps/web/src/app/api/ai/sources/**"
+      ],
+      "specs": ["e2e/integration/ai-knowledge-chat.spec.ts"],
+      "layers": ["integration"]
+    },
+    {
+      "paths": [
         "apps/web/src/app/(app)/ai-chat/**",
         "apps/web/src/contexts/AIChatAccessContext.tsx"
       ],

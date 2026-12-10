@@ -67,7 +67,9 @@ interface CacheRow {
   response_text: string;
   source_citations: unknown;
 }
-interface InsertedRow {
+/** A write recorded against one of the two fake Supabase clients. */
+interface WriteRecord {
+  client: 'admin' | 'rls';
   table: string;
   row: Record<string, unknown>;
 }
@@ -83,8 +85,12 @@ interface World {
   rpcNames: Array<string>;
   /** Arguments of every `match_knowledge_embeddings` (retrieval) call. */
   retrievalArgs: Array<Record<string, unknown>>;
+  /** Tables queried through the service-role (admin) client. */
   fromTables: Array<string>;
-  inserts: Array<InsertedRow>;
+  /** Tables queried through the caller's RLS-scoped client. */
+  rlsTables: Array<string>;
+  inserts: Array<WriteRecord>;
+  updates: Array<WriteRecord>;
   /** Messages sent to each streamed (answer-generating) OpenAI call. */
   generations: Array<Array<OpenAiMessage>>;
   /** Maps text to its embedding. Override to simulate near-identical embeddings. */
@@ -123,7 +129,9 @@ function makeWorld(): World {
     rpcNames: [],
     retrievalArgs: [],
     fromTables: [],
+    rlsTables: [],
     inserts: [],
+    updates: [],
     generations: [],
     embed: hashEmbedding,
     generate: (messages) =>
@@ -133,17 +141,24 @@ function makeWorld(): World {
 
 /** Chainable stand-in for a PostgREST builder; awaiting it resolves to `result()`. */
 function builder(
+  client: 'admin' | 'rls',
   table: string,
   result: () => unknown,
   onInsert?: (row: Record<string, unknown>) => void
 ) {
   const b: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'in', 'is', 'update', 'delete', 'contains']) {
+  for (const method of ['select', 'eq', 'in', 'is', 'delete', 'contains']) {
     b[method] = vi.fn(() => b);
   }
+  b.maybeSingle = vi.fn(async () => result());
+  b.single = vi.fn(async () => result());
   b.insert = vi.fn((row: Record<string, unknown>) => {
-    world.inserts.push({ table, row });
+    world.inserts.push({ client, table, row });
     onInsert?.(row);
+    return b;
+  });
+  b.update = vi.fn((row: Record<string, unknown>) => {
+    world.updates.push({ client, table, row });
     return b;
   });
   // biome-ignore lint/suspicious/noThenProperty: Supabase query builders are awaitable.
@@ -158,6 +173,7 @@ function fakeAdminClient() {
       world.fromTables.push(table);
       if (table === 'query_cache') {
         return builder(
+          'admin',
           table,
           () => ({ data: null, error: null }),
           (row) =>
@@ -172,7 +188,7 @@ function fakeAdminClient() {
       if (table === 'knowledge_sources') {
         // Used by the old access gate: every cited source is live and readable by everyone.
         const ids = new Set(world.chunks.map((c) => c.source_id));
-        return builder(table, () => ({
+        return builder('admin', table, () => ({
           data: [...ids].map((id) => ({
             id,
             access_level: 'all',
@@ -182,7 +198,7 @@ function fakeAdminClient() {
           error: null,
         }));
       }
-      return builder(table, () => ({ data: null, error: null }));
+      return builder('admin', table, () => ({ data: null, error: null }));
     }),
     rpc: vi.fn((name: string, args: Record<string, unknown>) => {
       world.rpcNames.push(name);
@@ -214,9 +230,26 @@ function fakeAdminClient() {
   };
 }
 
-function signInAs(userId: string, role: string) {
+/**
+ * The caller's RLS-scoped client. `ai_conversations` resolves to the conversation the caller
+ * owns (or nothing); every other table accepts writes, as RLS would for an owner.
+ */
+function fakeRlsClient(ownedConversationId: string | null) {
+  return {
+    from: vi.fn((table: string) => {
+      world.rlsTables.push(table);
+      const owned = table === 'ai_conversations' && ownedConversationId;
+      return builder('rls', table, () => ({
+        data: owned ? { id: ownedConversationId } : null,
+        error: null,
+      }));
+    }),
+  };
+}
+
+function signInAs(userId: string, role: string, ownedConversationId: string | null = null) {
   mocks.getAuthedSupabase.mockResolvedValue({
-    supabase: { from: vi.fn() },
+    supabase: fakeRlsClient(ownedConversationId),
     user: { id: userId },
     role,
     error: null,
@@ -475,12 +508,42 @@ describe('POST /api/ai/chat has no answer cache', () => {
       expect(row.metadata.cache_hit).toBe(false);
     });
 
-    it('persists the user and assistant messages when a conversationId is given', async () => {
+    describe('conversation persistence goes through the caller RLS client', () => {
       const conversationId = '11111111-1111-4111-8111-111111111111';
-      const { events } = await ask({ message: QUESTION, conversationId });
-      expect(events.at(-1)).toMatchObject({ type: 'done', conversationId });
-      const saved = world.inserts.filter((i) => i.table === 'ai_messages').map((i) => i.row.role);
-      expect(saved).toEqual(['user', 'assistant']);
+
+      it('writes the user message, the title and the assistant message with the RLS client only', async () => {
+        signInAs('user-a', 'admin', conversationId);
+        const { events } = await ask({ message: QUESTION, conversationId });
+        expect(events.at(-1)).toMatchObject({ type: 'done', conversationId });
+
+        const rlsMessages = world.inserts.filter(
+          (i) => i.client === 'rls' && i.table === 'ai_messages'
+        );
+        expect(rlsMessages.map((i) => i.row.role)).toEqual(['user', 'assistant']);
+        expect(rlsMessages.every((i) => i.row.conversation_id === conversationId)).toBe(true);
+        expect(rlsMessages.every((i) => i.row.created_by === 'user-a')).toBe(true);
+        expect(
+          world.updates.filter((u) => u.client === 'rls' && u.table === 'ai_conversations')
+        ).toHaveLength(1);
+
+        // The service-role client never touches the conversation tables.
+        expect(world.inserts.filter((i) => i.client === 'admin')).toEqual([]);
+        expect(world.updates.filter((u) => u.client === 'admin')).toEqual([]);
+        expect(world.fromTables).not.toContain('ai_messages');
+        expect(world.fromTables).not.toContain('ai_conversations');
+      });
+
+      it('returns 404 for a conversation the caller does not own, before any rate limit, model call or write', async () => {
+        signInAs('user-a', 'admin', null);
+        const { response } = await ask({ message: QUESTION, conversationId });
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: 'Conversation not found' });
+        expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+        expect(mocks.embed).not.toHaveBeenCalled();
+        expect(mocks.chat).not.toHaveBeenCalled();
+        expect(world.inserts).toEqual([]);
+        expect(world.updates).toEqual([]);
+      });
     });
 
     it('returns 500 and starts no retrieval or generation when the embedding call fails', async () => {
