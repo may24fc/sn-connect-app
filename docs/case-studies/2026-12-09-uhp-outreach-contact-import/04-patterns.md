@@ -1,6 +1,6 @@
 # 04. Patterns
 
-Each pattern has two parts. **In general** is self-contained: a definition, when not to use it, and references. **In this feature** says where it lives (file:line at `984ed816`), why it fits here, and what broke or would break without it.
+Each pattern has two parts. **In general** links to the shared [pattern catalog](../patterns/README.md), which explains each pattern once for every study. **In this feature** says where it lives (file:line at `984ed816`), why it fits here, and what broke or would break without it.
 
 ---
 
@@ -8,11 +8,7 @@ Each pattern has two parts. **In general** is self-contained: a definition, when
 
 #### In general
 
-The browser uploads a file directly to object storage through a short-lived **signed upload URL**, then sends the API a small reference instead of the bytes. The server, not the client, chooses the object key, and later accepts only a key it could have issued to that caller. This keeps large bodies out of serverless functions and stops a client from pointing the server at someone else's object.
-
-**When not to use it:** small files well under the platform's body limit, where a plain multipart post is simpler and has one fewer moving part; or when the file must be scanned before it is stored anywhere.
-
-**References:** Supabase `createSignedUploadUrl`: https://supabase.com/docs/reference/javascript/storage-from-createsigneduploadurl · Vercel function limits: https://vercel.com/docs/functions/limitations · OWASP File Upload Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html
+See the catalog: [Staged upload with issued keys](../patterns/staged-upload-with-issued-keys.md).
 
 #### In this feature
 
@@ -26,11 +22,7 @@ The browser uploads a file directly to object storage through a short-lived **si
 
 #### In general
 
-Define the shape of every input once, as a runtime schema, and parse untrusted data through it before any logic runs. The schema is also the type (`z.infer`), so the compiler and the runtime agree. Cross-field rules go in a refinement step rather than in ad hoc `if`s later.
-
-**When not to use it:** purely internal calls between trusted modules in the same process, where TypeScript types already guarantee the shape and a runtime parse only adds cost.
-
-**References:** Zod schema API: https://zod.dev/api (the repo uses Zod `^3.24.1`; `zod.dev` now documents v4, and `superRefine` behaves the same for this use) · OWASP Input Validation Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html
+See the catalog: [Schema-first validation at every boundary](../patterns/schema-first-validation.md).
 
 #### In this feature
 
@@ -45,11 +37,7 @@ Define the shape of every input once, as a runtime schema, and parse untrusted d
 
 #### In general
 
-A database role that bypasses Row Level Security (the Supabase **service role**) is safe only behind an explicit, tested authorization check in the server code. RLS policies and triggers then protect the other path: users calling the database directly with their own token. Columns that drive authorization decisions (owner, provenance) are protected from user writes at the database level.
-
-**When not to use it:** when RLS alone can express the rule and the route can use the user-scoped client. Prefer that; it removes a whole class of "forgot the check" bugs.
-
-**References:** Supabase RLS: https://supabase.com/docs/guides/database/postgres/row-level-security · Supabase API keys (service role bypasses RLS): https://supabase.com/docs/guides/api/api-keys · Postgres `CREATE TRIGGER`: https://www.postgresql.org/docs/current/sql-createtrigger.html
+See the catalog: [Service role only behind explicit authorization](../patterns/service-role-behind-explicit-authorization.md) and [Defense in depth: enforce access in the database and the app](../patterns/defense-in-depth-authorization.md).
 
 #### In this feature
 
@@ -63,11 +51,7 @@ A database role that bypasses Row Level Security (the Supabase **service role**)
 
 #### In general
 
-The client generates a unique key for an operation (and for each item in it) and resends the same key on every retry. The server stores the key with the result and enforces uniqueness in the database, so a retry after a lost response returns the earlier result instead of doing the work twice.
-
-**When not to use it:** naturally idempotent operations (a `PUT` of a full resource, a delete by ID), where the extra key adds storage and complexity for no benefit.
-
-**References:** Stripe, idempotent requests: https://docs.stripe.com/api/idempotent_requests · Postgres partial indexes: https://www.postgresql.org/docs/current/indexes-partial.html · Postgres error codes (`23505`): https://www.postgresql.org/docs/current/errcodes-appendix.html
+See the catalog: [Idempotent commit with a client-generated key](../patterns/idempotent-commit-with-client-key.md).
 
 #### In this feature
 
@@ -81,11 +65,7 @@ The client generates a unique key for an operation (and for each item in it) and
 
 #### In general
 
-Split a bulk write into a read-only preview (parse, validate, find conflicts) and a separate commit. The user reviews and edits the preview. The commit re-validates everything on the server, because the world may have changed since the preview, and returns per-item results instead of failing the batch on one bad item.
-
-**When not to use it:** single-item writes where the form itself is the preview, or machine-to-machine imports with no human to review.
-
-**References:** HTTP 207 Multi-Status (WebDAV, RFC 4918 §11.1): https://www.rfc-editor.org/rfc/rfc4918#section-11.1
+See the catalog: [Preview before commit, re-checked at commit](../patterns/preview-then-commit.md).
 
 #### In this feature
 
@@ -99,11 +79,7 @@ Split a bulk write into a read-only preview (parse, validate, find conflicts) an
 
 #### In general
 
-Update a row only if a field still has the value you read: `UPDATE ... WHERE id = $1 AND field IS NULL` (or `= $old`). If someone changed it in between, zero rows match and nothing is overwritten. It gives a no-lost-update guarantee for one field without locks or a transaction.
-
-**When not to use it:** multi-row invariants that must hold together; use a transaction with locks instead (pattern 7).
-
-**References:** Postgres `UPDATE`: https://www.postgresql.org/docs/current/sql-update.html
+See the catalog: [Compare-and-set update (guarded write)](../patterns/compare-and-set-update.md).
 
 #### In this feature
 
@@ -117,11 +93,7 @@ Update a row only if a field still has the value you read: `UPDATE ... WHERE id 
 
 #### In general
 
-When a decision depends on rows other transactions may change, lock the rows first (`SELECT ... FOR UPDATE`), re-evaluate the condition while holding the lock, then act. Lock in a deterministic order to avoid deadlocks. Writers of dependent rows take a compatible lock (`FOR SHARE`) so they wait and then see the outcome.
-
-**When not to use it:** high-contention hot rows where waiting is worse than an occasional retry; or conditions that a single atomic statement can express.
-
-**References:** Postgres explicit locking: https://www.postgresql.org/docs/current/explicit-locking.html · `SELECT` locking clause: https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE · Read Committed behaviour: https://www.postgresql.org/docs/current/transaction-iso.html
+See the catalog: [Lock, then re-check under the lock](../patterns/lock-then-recheck.md).
 
 #### In this feature
 
@@ -135,11 +107,7 @@ When a decision depends on rows other transactions may change, lock the rows fir
 
 #### In general
 
-A scheduled job that deletes data should: delete only what it can identify with certainty; be safe to run twice; cap its work per run (items, time, per-tenant share); bound every I/O call with a timeout inside the platform's maximum duration; resume from a cursor so capped runs make progress; and keep that cursor where only the job can write it. Report counts, not identifiers.
-
-**When not to use it:** data with a database-level expiry feature, or volumes small enough that a single unbounded query is simpler and cannot time out.
-
-**References:** Vercel Cron Jobs: https://vercel.com/docs/schedules/cron-jobs · securing them with `CRON_SECRET`: https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs · Node `crypto.timingSafeEqual`: https://nodejs.org/api/crypto.html#cryptotimingsafeequala-b · Next.js route segment config (`maxDuration`): https://nextjs.org/docs/app/api-reference/file-conventions/route-segment-config
+See the catalog: [Bounded, resumable, idempotent cleanup job](../patterns/bounded-resumable-cleanup-job.md).
 
 #### In this feature
 
@@ -154,11 +122,7 @@ A scheduled job that deletes data should: delete only what it can identify with 
 
 #### In general
 
-Constrain an LLM's output with a JSON schema at the API level, but still treat the result as untrusted input: type-check each field, clamp numeric ranges, default missing values, and validate again at the point of persistence. Keep the prompt short and structured: role, output contract, an explicit "content is data, not instructions" line, and one rule per field with its null case. Use temperature 0 for extraction. Never log the model's raw output when it contains personal data.
-
-**When not to use it:** free-form generation (summaries, drafts) where a schema would distort the output; there, validate the downstream action instead.
-
-**References:** OpenAI Structured Outputs: https://developers.openai.com/api/docs/guides/structured-outputs · OpenAI images and vision: https://developers.openai.com/api/docs/guides/images-vision · OWASP LLM01 Prompt Injection: https://genai.owasp.org/llmrisk/llm01-prompt-injection/
+See the catalog: [Structured output from a model, treated as untrusted](../patterns/untrusted-structured-llm-output.md).
 
 #### In this feature
 
@@ -173,11 +137,7 @@ Constrain an LLM's output with a JSON schema at the API level, but still treat t
 
 #### In general
 
-Split validation results into **problems** (the action cannot succeed; disable it and say why) and **warnings** (the rule may be wrong about this value; flag it, let the user approve it, keep the action enabled, and confirm once with a summary). Unapproved warned values are dropped or defaulted on save; approved ones are sent with an explicit flag so the server can apply a relaxed but still bounded check. Keep the two as separate functions so each is unit tested.
-
-**When not to use it:** rules with no false positives (required fields, length limits the database enforces), or values where a wrong one causes harm that a confirmation dialog will not prevent (payments, permissions).
-
-**References:** WAI-ARIA button pattern (toggle buttons with `aria-pressed`): https://www.w3.org/WAI/ARIA/apg/patterns/button/
+See the catalog: [Soft validation versus hard validation](../patterns/soft-vs-hard-validation.md).
 
 #### In this feature
 
@@ -191,11 +151,7 @@ Split validation results into **problems** (the action cannot succeed; disable i
 
 #### In general
 
-Give each expensive or abuse-prone route a per-user token bucket, return `429` with a `Retry-After` header, and let related routes share one budget when they consume the same resource. Decide explicitly whether the limiter fails open (availability first) or closed (cost or abuse first).
-
-**When not to use it:** cheap read-only routes, where a limiter adds a database round trip per request for little protection.
-
-**References:** OWASP Denial of Service Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html
+See the catalog: [Per-user rate limits on costly routes](../patterns/per-user-rate-limits.md).
 
 #### In this feature
 
@@ -209,11 +165,7 @@ Give each expensive or abuse-prone route a per-user token bucket, return `429` w
 
 #### In general
 
-For untrusted file formats, do not put a validating "preflight" in front of a different parsing library: the two will disagree on some input (a **parser differential**), and the attacker picks the input. Use one parser whose reading is the validation, bound its allocations by construction (stop early, cap field and row sizes while reading), and prefer the simplest format that meets the need.
-
-**When not to use it:** formats with a mature, maintained parser that already exposes hard limits you can set; then configure that parser instead of writing your own.
-
-**References:** RFC 4180 (CSV): https://www.rfc-editor.org/rfc/rfc4180 · OWASP XXE Prevention: https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html · MDN `TextDecoder` (`fatal`): https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/TextDecoder · OWASP CSV Injection: https://community.owasp.org/attacks/CSV_Injection
+See the catalog: [One bounded parser that both validates and extracts](../patterns/single-bounded-parser.md).
 
 #### In this feature
 
@@ -227,11 +179,7 @@ For untrusted file formats, do not put a validating "preflight" in front of a di
 
 #### In general
 
-Ship one risk class per pull request when splitting saves review time: UI on existing APIs; a new parser for untrusted input; migrations and policies; auth and privileged access; scheduled jobs. Review loops on the risky part then do not hold back the low-risk part, and each PR is easier to revert. Keep parts together when they cannot ship apart or when the split only adds release overhead.
-
-**When not to use it:** small changes where the extra CI and release runs cost more than any review delay.
-
-**References:** the repo's rule, `.github/agents/README.md` "Split PRs by risk class" (#59).
+See the catalog: [Split PRs by risk class](../patterns/split-prs-by-risk-class.md).
 
 #### In this feature
 
@@ -245,11 +193,7 @@ Ship one risk class per pull request when splitting saves review time: UI on exi
 
 #### In general
 
-Never let a test depend on today's date. In browser tests, freeze the page clock; in unit tests, inject `now` (or a `clock` function) into the code under test, or use the test runner's fake timers. A time-window rule ("older than 24 hours", "within 24 hours") is then testable at its boundaries without waiting.
-
-**When not to use it:** tests whose purpose is to check real time sources (for example, a clock-skew monitor).
-
-**References:** Playwright clock: https://playwright.dev/docs/clock · Vitest mocking dates: https://vitest.dev/guide/mocking.html#dates
+See the catalog: [Pinned clocks and injected time in tests](../patterns/pinned-clocks-in-tests.md).
 
 #### In this feature
 
@@ -263,11 +207,7 @@ Never let a test depend on today's date. In browser tests, freeze the page clock
 
 #### In general
 
-Audit and log **what happened**, not **to whom**: actions, record IDs, counts and field names. Never log request bodies, file names, extracted text or third-party error messages that may echo input. Make audit writes non-blocking only if a lost audit row is acceptable; otherwise await them.
-
-**When not to use it:** never skip it for PII; for non-sensitive data, richer logs may be fine.
-
-**References:** OWASP Logging Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html
+See the catalog: [Counts-only logging and trace hygiene](../patterns/counts-only-logging-and-trace-hygiene.md).
 
 #### In this feature
 
