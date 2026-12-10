@@ -1,9 +1,16 @@
 import { insertAuditRow } from '@/lib/audit';
 import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
+import {
+  isTraceContentEnabled,
+  sanitizeErrorForTrace,
+  traceNumber,
+  traceUuid,
+  unwrapTraceError,
+} from '@/lib/observability/trace-content';
 import { chatMessageSchema } from '@/lib/schemas/ai.schema';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
-import type { LangWatchSpanRAGContext } from 'langwatch/observability';
+import type { LangWatchSpan, LangWatchSpanRAGContext } from 'langwatch/observability';
 import { getLangWatchTracer } from 'langwatch/observability';
 import OpenAI from 'openai';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -45,6 +52,8 @@ interface EmbeddingMatch {
   id: string;
   content: string;
   similarity: number;
+  /** The RPC's `source_id` column when it is a UUID. The only source id that is ever traced. */
+  traceSourceId: string | null;
   metadata: {
     source_id: string;
     source_title: string;
@@ -58,9 +67,9 @@ interface ComplexityResult {
 }
 
 interface UsageMetrics {
-  promptTokens?: number;
-  completionTokens?: number;
-  totalTokens?: number;
+  promptTokens?: number | undefined;
+  completionTokens?: number | undefined;
+  totalTokens?: number | undefined;
 }
 
 // ─── PII Detection ──────────────────────────────────────────────────────────
@@ -108,8 +117,12 @@ async function classifyComplexity(openai: OpenAI, query: string): Promise<Comple
 
     const text = response.choices[0]?.message?.content ?? '';
     const parsed = JSON.parse(text) as ComplexityResult;
+    // Both values reach a span, so each is checked: the model can reply with any JSON.
     if (parsed.complexity === 'low' || parsed.complexity === 'high') {
-      return parsed;
+      return {
+        complexity: parsed.complexity,
+        requires_analysis: typeof parsed.requires_analysis === 'boolean' ? parsed.requires_analysis : false,
+      };
     }
   } catch {
     // Fall back to low complexity on parse failure
@@ -142,6 +155,7 @@ async function retrieveContext(
       id: row.id as string,
       content: row.chunk_text as string,
       similarity: row.similarity as number,
+      traceSourceId: traceUuid(row.source_id),
       metadata: {
         source_id: (meta.source_id as string) ?? (row.source_id as string),
         source_title: (row.source_title as string) ?? (meta.title as string) ?? (meta.source_title as string) ?? 'Unknown Source',
@@ -170,6 +184,32 @@ function buildLangWatchRagContexts(matches: EmbeddingMatch[]): LangWatchSpanRAGC
     chunk_id: `${match.metadata.source_id}:${match.metadata.chunk_index}`,
     content: match.content,
   }));
+}
+
+/**
+ * `withActiveSpan` copies a thrown error's message into the span status and records the exception
+ * (message and stack) on its own. Provider and database errors often echo the prompt or the rows,
+ * so with content capture off the error is replaced inside the callback by one with a fixed
+ * message. The route's catch blocks unwrap it, so logs and client responses are unchanged.
+ */
+function withTracedSpan<T>(
+  name: string,
+  captureContent: boolean,
+  run: (span: LangWatchSpan) => Promise<T>
+): Promise<T> {
+  return langWatchTracer.withActiveSpan(name, async (span) => {
+    try {
+      return await run(span);
+    } catch (error) {
+      throw sanitizeErrorForTrace(error, captureContent);
+    }
+  });
+}
+
+/** Records a caught error on a span. With content capture off only a fixed message is recorded. */
+function recordTraceException(span: LangWatchSpan, error: unknown, captureContent: boolean): void {
+  const safe = sanitizeErrorForTrace(error, captureContent);
+  span.recordException(safe instanceof Error ? safe : new Error(String(safe)));
 }
 
 interface Citation {
@@ -248,9 +288,13 @@ export async function POST(request: NextRequest) {
     const limited = await enforceRateLimit(RATE_LIMITS.aiChat, user.id);
     if (limited) return limited;
 
+    // Spans record metadata only unless content capture is explicitly on (server env switch).
+    const captureContent = isTraceContentEnabled();
+
     const requestSpan = langWatchTracer.startSpan('ai-chat-request');
     requestSpan.setType('workflow');
-    requestSpan.setInput('text', latestUserMessage);
+    requestSpan.setAttribute('ai.chat.question_chars', latestUserMessage.length);
+    if (captureContent) requestSpan.setInput('text', latestUserMessage);
     requestSpan.setAttribute('langwatch.user.id', user.id);
     requestSpan.setAttribute('ai.chat.include_source_citations', includeSourceCitations !== false);
     requestSpan.setAttribute('ai.chat.allowed_access_levels', JSON.stringify(allowedAccessLevels));
@@ -294,7 +338,7 @@ export async function POST(request: NextRequest) {
       try {
         queryEmbedding = await generateQueryEmbedding(openai, searchQuery);
       } catch (embeddingError) {
-        requestSpan.recordException(embeddingError instanceof Error ? embeddingError : new Error(String(embeddingError)));
+        recordTraceException(requestSpan, embeddingError, captureContent);
         requestSpan.end();
         console.error('Embedding generation failed:', embeddingError);
         return NextResponse.json({ error: 'Failed to process query' }, { status: 500 });
@@ -306,9 +350,11 @@ export async function POST(request: NextRequest) {
       requestSpan.setAttribute('ai.chat.requires_analysis', complexity.requires_analysis);
 
       // ── Stage 3: Vector Retrieval ──
-      const contextMatches = await langWatchTracer.withActiveSpan('supabase-pgvector-retrieval', async (ragSpan) => {
+      const contextMatches = await withTracedSpan('supabase-pgvector-retrieval', captureContent, async (ragSpan) => {
         ragSpan.setType('rag');
-        ragSpan.setInput('text', searchQuery);
+        if (captureContent) ragSpan.setInput('text', searchQuery);
+        ragSpan.setAttribute('rag.query_chars', searchQuery.length);
+        ragSpan.setAttribute('rag.query_includes_history', searchQuery !== latestUserMessage);
         ragSpan.setAttribute('langwatch.user.id', user.id);
         ragSpan.setAttribute('rag.source', 'supabase_pgvector');
         ragSpan.setAttribute('rag.match_count', EMBEDDING_MATCH_COUNT);
@@ -319,19 +365,21 @@ export async function POST(request: NextRequest) {
         }
 
         const matches = await retrieveContext(adminClient, queryEmbedding, allowedAccessLevels);
-        const ragContexts = buildLangWatchRagContexts(matches);
-
-        if (ragContexts.length > 0) {
-          ragSpan.setRAGContexts(ragContexts);
+        if (captureContent) {
+          const ragContexts = buildLangWatchRagContexts(matches);
+          if (ragContexts.length > 0) {
+            ragSpan.setRAGContexts(ragContexts);
+          }
         }
 
+        // Ids, positions and scores only, each validated. Source titles can name restricted documents.
         ragSpan.setOutput('json', {
           matchCount: matches.length,
           sources: matches.map((match) => ({
-            sourceId: match.metadata.source_id,
-            sourceTitle: match.metadata.source_title,
-            chunkIndex: match.metadata.chunk_index,
-            similarity: match.similarity,
+            sourceId: match.traceSourceId,
+            ...(captureContent ? { sourceTitle: match.metadata.source_title } : {}),
+            chunkIndex: traceNumber(match.metadata.chunk_index),
+            similarity: traceNumber(match.similarity),
           })),
         });
 
@@ -399,10 +447,15 @@ export async function POST(request: NextRequest) {
             }
 
             await otelContext.with(traceContext, async () => {
-              await langWatchTracer.withActiveSpan('openai-rag-generation', async (llmSpan) => {
+              await withTracedSpan('openai-rag-generation', captureContent, async (llmSpan) => {
                 llmSpan.setType('llm');
                 llmSpan.setRequestModel(selectedModel);
-                llmSpan.setInput('chat_messages', conversationMessages);
+                if (captureContent) llmSpan.setInput('chat_messages', conversationMessages);
+                llmSpan.setAttribute('ai.chat.prompt_message_count', conversationMessages.length);
+                llmSpan.setAttribute(
+                  'ai.chat.prompt_chars',
+                  conversationMessages.reduce((total, m) => total + m.content.length, 0)
+                );
                 llmSpan.setAttribute('langwatch.user.id', user.id);
                 llmSpan.setAttribute('langwatch.gen_ai.streaming', true);
                 llmSpan.setAttribute('ai.chat.retrieved_context_count', contextMatches.length);
@@ -427,9 +480,9 @@ export async function POST(request: NextRequest) {
                   const text = chunk.choices[0]?.delta?.content ?? '';
                   if (chunk.usage) {
                     usageMetrics = {
-                      promptTokens: chunk.usage.prompt_tokens ?? undefined,
-                      completionTokens: chunk.usage.completion_tokens ?? undefined,
-                      totalTokens: chunk.usage.total_tokens ?? undefined,
+                      promptTokens: traceNumber(chunk.usage.prompt_tokens) ?? undefined,
+                      completionTokens: traceNumber(chunk.usage.completion_tokens) ?? undefined,
+                      totalTokens: traceNumber(chunk.usage.total_tokens) ?? undefined,
                     };
                   }
 
@@ -441,7 +494,8 @@ export async function POST(request: NextRequest) {
                   }
                 }
 
-                llmSpan.setOutput('text', fullResponse);
+                if (captureContent) llmSpan.setOutput('text', fullResponse);
+                llmSpan.setAttribute('ai.chat.answer_chars', fullResponse.length);
                 if (usageMetrics.promptTokens !== undefined || usageMetrics.completionTokens !== undefined) {
                   llmSpan.setMetrics({
                     ...(usageMetrics.promptTokens !== undefined
@@ -494,14 +548,15 @@ export async function POST(request: NextRequest) {
 
                 requestSpan.setAttribute('ai.chat.cache_hit', false);
                 requestSpan.setAttribute('ai.chat.outcome', 'generated');
-                requestSpan.setOutput('text', fullResponse);
+                requestSpan.setAttribute('ai.chat.answer_chars', fullResponse.length);
+                if (captureContent) requestSpan.setOutput('text', fullResponse);
               });
             });
 
             controller.close();
             requestSpan.end();
           } catch (streamError) {
-            requestSpan.recordException(streamError instanceof Error ? streamError : new Error(String(streamError)));
+            recordTraceException(requestSpan, streamError, captureContent);
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify({ type: 'error', message: 'Stream processing failed' })}\n\n`)
             );
@@ -520,7 +575,7 @@ export async function POST(request: NextRequest) {
       });
     });
   } catch (error) {
-    console.error('Unexpected error in POST /api/ai/chat:', error);
+    console.error('Unexpected error in POST /api/ai/chat:', unwrapTraceError(error));
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
