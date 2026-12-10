@@ -7,6 +7,7 @@ import {
   BasicTracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
+  type SpanExporter,
 } from '@opentelemetry/sdk-trace-base';
 import { registerOTel } from '@vercel/otel';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -402,6 +403,58 @@ describe('RedactingSpanExporter', () => {
     await exporter.shutdown();
 
     expect(calls).toEqual(['forceFlush', 'shutdown']);
+  });
+});
+
+describe('behind the real LangWatchExporter', () => {
+  it('sends an OTLP request that holds the span but not the filter, the key or the fragment', async () => {
+    const bodies: Array<Buffer> = [];
+    const stub = createServer((request, response) => {
+      const chunks: Array<Buffer> = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        bodies.push(Buffer.concat(chunks));
+        response.statusCode = 200;
+        response.end();
+      });
+    });
+    await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
+    const { LangWatchExporter } = await import('langwatch/observability');
+
+    const send = async (exporter: SpanExporter, spanName: string): Promise<void> => {
+      const sender = new BasicTracerProvider({
+        spanProcessors: [new SimpleSpanProcessor(exporter)],
+      });
+      const url = `https://${HOST}/storage/v1/object/sign/avatars/${SENTINEL_KEY}.png?token=${SENTINEL_TOKEN}&q=${SENTINEL_FILTER}#${SENTINEL_FRAGMENT}`;
+      sender
+        .getTracer('end-to-end')
+        .startSpan(spanName, { kind: SpanKind.CLIENT, attributes: { 'http.url': url } })
+        .end();
+      await sender.forceFlush();
+      await sender.shutdown();
+    };
+
+    try {
+      await send(new LangWatchExporter({ apiKey: 'test-key', endpoint }), 'control-span');
+      await send(
+        new RedactingSpanExporter(new LangWatchExporter({ apiKey: 'test-key', endpoint })),
+        'redacted-span'
+      );
+    } finally {
+      await new Promise<void>((resolve) => stub.close(() => resolve()));
+    }
+
+    const [control, wrapped] = bodies;
+    // The unwrapped exporter does put the values on the wire, so the wrapped one is doing the work.
+    expect(control?.toString('latin1')).toContain(SENTINEL_KEY);
+    expect(wrapped?.toString('latin1')).toContain('redacted-span');
+    expect(wrapped?.toString('latin1')).toContain(
+      `https://${HOST}/storage/v1/object/sign/avatars/<redacted>`
+    );
+    for (const sentinel of ALL_SENTINELS) {
+      expect(wrapped?.toString('latin1')).not.toContain(sentinel);
+    }
   });
 });
 

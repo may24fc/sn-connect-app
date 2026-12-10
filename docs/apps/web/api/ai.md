@@ -87,6 +87,8 @@ When `LANGWATCH_API_KEY` is set, the route records the `ai-chat-request`, `supab
 
 With content on, admin-only chunk text is readable by anyone with access to the LangWatch project, whatever their role in the app. Any new span added to this route must use the same switch. With capture off, no span field (attribute, input, output, status message or exception event) may hold a value derived from user content, retrieved content or model or provider output, unless it is validated as a number, a boolean, a known enum label or a UUID. Caught errors are therefore replaced on spans by a fixed message plus, at most, an allow-listed error class name (`TraceSanitizedError` in `trace-content.ts`); the route's logs and responses still use the original error.
 
+All spans from the Node.js runtime, not only this route's, also pass through `RedactingSpanExporter` before export, whatever the content switch says: query strings, fragments and credentials are stripped from URLs and request targets (including in span names and events), and storage URLs keep only the bucket and replace the object key with `<redacted>`.
+
 ---
 
 ## Knowledge Sources
