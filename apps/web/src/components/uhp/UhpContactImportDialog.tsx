@@ -5,6 +5,7 @@ import {
   EMPTY_UHP_IMPORT_NOTES,
   UHP_IMPORT_CONCURRENCY,
   UHP_IMPORT_MAX_FILES,
+  type UhpImportCheckBasis,
   type UhpImportCommitCounts,
   type UhpImportCommitOutcome,
   type UhpImportCommitResult,
@@ -27,10 +28,13 @@ import {
   isEmptyUhpExtraction,
   markUhpImportRowUnchecked,
   mergeUhpImportNotes,
+  needsUhpImportCheck,
   rowsAfterUhpImportCommit,
   runWithConcurrency,
   setUhpImportEmailApproved,
   summarizeUhpImportAttention,
+  uhpImportCheckBasis,
+  uhpImportCheckChangedRows,
   uhpImportCommitFailureMessage,
   uhpImportEmailConfirmation,
   uhpImportFooterReason,
@@ -221,6 +225,10 @@ export function UhpContactImportDialog({
   const [undoable, setUndoable] = useState(false);
   const [discard, setDiscard] = useState<{ returnFocusTo: HTMLElement | null } | null>(null);
   // Soft validation: Confirm with flagged emails asks once before saving.
+  // Set while Confirm waits for a check it started itself (see `checkThenConfirm`).
+  const [confirmAfterCheck, setConfirmAfterCheck] = useState(false);
+  const confirmBasisRef = useRef<UhpImportCheckBasis | null>(null);
+  const confirmFocusRef = useRef<HTMLElement | null>(null);
   const [emailPrompt, setEmailPrompt] = useState<{ returnFocusTo: HTMLElement | null } | null>(
     null
   );
@@ -432,16 +440,16 @@ export function UhpContactImportDialog({
     if (!body) {
       // Only nameless rows: nothing the server can check yet.
       markUnchecked();
-      return;
+      return false;
     }
     setChecking(true);
     const response = await checkUhpImportRows(body);
-    if (!mountedRef.current) return;
+    if (!mountedRef.current) return false;
     setChecking(false);
     if (!response.ok) {
       setCheckError(response.error);
       markUnchecked();
-      return;
+      return false;
     }
     const results = new Map(response.data.map((result) => [result.clientKey, result]));
     // Answers for a row edited since the request went out are ignored.
@@ -450,6 +458,7 @@ export function UhpContactImportDialog({
         applyUhpImportCheckToRow(row, versions.get(row.clientKey), results.get(row.clientKey))
       )
     );
+    return true;
   }, []);
 
   // Check duplicates when an extraction wave settles, and after a commit leaves conflicts.
@@ -577,7 +586,8 @@ export function UhpContactImportDialog({
 
   // Confirm (with its screenshot attach) and Undo share one lock, so they never overlap.
   async function confirmImport() {
-    if (!lock.acquire('commit')) return;
+    // Never saves a row on a stale check; Confirm and the prompt re-check first.
+    if (needsCheck || !lock.acquire('commit')) return;
     setMutation('commit');
     setCommitError(null);
     try {
@@ -623,15 +633,46 @@ export function UhpContactImportDialog({
   // The same rule the Confirm button follows, checked again when the prompt's Import is pressed.
   const canConfirm = !(blocked || hasProblem);
 
-  function requestConfirm() {
-    if (!canConfirm) return;
+  // A row whose check is out of date (Keep toggled or an email edited since) must not be saved
+  // on its old answer.
+  const needsCheck = rows.some(needsUhpImportCheck);
+
+  /** Asks about flagged emails once, or saves. Only called with every check current. */
+  function continueConfirm(returnFocusTo: HTMLElement | null) {
     if (attention.emailsToCheck === 0) {
       void confirmImport();
       return;
     }
-    const focused = document.activeElement;
-    setEmailPrompt({ returnFocusTo: focused instanceof HTMLElement ? focused : null });
+    setEmailPrompt({ returnFocusTo });
   }
+
+  /**
+   * Re-runs the check, then goes on only if it changed nothing the user was about to confirm.
+   * Otherwise the rows follow the usual choose-again flow and Confirm stays with the user.
+   */
+  async function checkThenConfirm() {
+    confirmBasisRef.current = uhpImportCheckBasis(rows);
+    if (await runCheck(rows)) setConfirmAfterCheck(true);
+    else confirmBasisRef.current = null;
+  }
+
+  function requestConfirm() {
+    if (!canConfirm) return;
+    const focused = document.activeElement;
+    confirmFocusRef.current = focused instanceof HTMLElement ? focused : null;
+    if (needsCheck) void checkThenConfirm();
+    else continueConfirm(confirmFocusRef.current);
+  }
+
+  // Runs on the render that has the check's answers; every condition is judged again there.
+  useEffect(() => {
+    if (!confirmAfterCheck || checking) return;
+    setConfirmAfterCheck(false);
+    const basis = confirmBasisRef.current;
+    confirmBasisRef.current = null;
+    if (!basis || !canConfirm || needsCheck || uhpImportCheckChangedRows(basis, rows)) return;
+    continueConfirm(confirmFocusRef.current);
+  });
 
   return (
     <DialogContent
@@ -770,7 +811,9 @@ export function UhpContactImportDialog({
         onImport={() => {
           setEmailPrompt(null);
           // Eligibility is judged again now; a second activation is refused by the lock.
-          if (canConfirm) void confirmImport();
+          if (!canConfirm) return;
+          if (needsCheck) void checkThenConfirm();
+          else void confirmImport();
         }}
       />
 

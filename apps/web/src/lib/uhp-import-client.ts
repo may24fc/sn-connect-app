@@ -353,6 +353,45 @@ export function applyUhpImportCheckToRow<T extends UhpImportReviewRow>(
   };
 }
 
+/** A row that Confirm would save, and whose check must be current first. */
+export function needsUhpImportCheck(row: UhpImportReviewRow): boolean {
+  return row.choice !== 'skip' && !row.decisionNeeded && row.checkState !== 'checked';
+}
+
+/** What the user saw for each row that Confirm would save, before a check ran for them. */
+export type UhpImportCheckBasis = Map<string, { choice: UhpImportRowChoice; match: string | null }>;
+
+export function uhpImportCheckBasis(rows: ReadonlyArray<UhpImportReviewRow>): UhpImportCheckBasis {
+  return new Map(
+    rows
+      .filter((row) => row.choice !== 'skip' && !row.decisionNeeded)
+      .map((row) => [
+        row.clientKey,
+        { choice: row.choice, match: row.match ? uhpImportMatchSignature(row.match) : null },
+      ])
+  );
+}
+
+/**
+ * True when a check changed what the user was about to confirm: a row's action moved (the
+ * default follows the matches), the matches it showed changed, or it needs a new decision.
+ * Such a check is shown, never silently followed by a save.
+ */
+export function uhpImportCheckChangedRows(
+  basis: UhpImportCheckBasis,
+  rows: ReadonlyArray<UhpImportReviewRow>
+): boolean {
+  return rows.some((row) => {
+    const before = basis.get(row.clientKey);
+    if (!before) return false;
+    return (
+      row.decisionNeeded !== null ||
+      row.choice !== before.choice ||
+      (before.match !== null && before.match !== uhpImportMatchSignature(row.match))
+    );
+  });
+}
+
 /**
  * Records a commit refusal and queues the row for re-check. A refused Update target means
  * the user must choose again; the row is not converted to another action.
@@ -493,11 +532,14 @@ export function uhpImportEmailState(
   return uhpImportEffectiveEmail(row) === null ? 'flagged' : 'approved';
 }
 
-/** A flagged or approved email the user can keep, i.e. one the relaxed check accepts. */
-export function canApproveUhpImportEmail(
-  row: Pick<UhpImportReviewRow, 'choice' | 'email' | 'emailApproved'>
-): boolean {
-  return uhpImportEmailState(row) !== 'ok' && isRelaxedUhpEmail(row.email.trim());
+/**
+ * An email the user can keep: it fails the strict check and the relaxed check accepts it. Not
+ * tied to the row's action, because a kept email is also sent for the duplicate check of a
+ * Skip row (e.g. one that defaulted to Skip because of a match), and the user must be able to
+ * un-keep it without editing the address.
+ */
+export function canApproveUhpImportEmail(row: Pick<UhpImportDraftRow, 'email'>): boolean {
+  return !validEmail(row.email) && isRelaxedUhpEmail(row.email.trim());
 }
 
 /** The non-blocking note for a row, or null. Rows waiting for a decision are not saved. */
@@ -603,7 +645,7 @@ export function uhpImportEmailConfirmation(attention: UhpImportAttention): strin
   const kept = attention.emailsApproved
     ? `; ${plural(attention.emailsApproved, 'approved email')} will be saved as typed`
     : '';
-  return `Some emails still look invalid. ${without}${kept}. Import anyway?`;
+  return `${without}${kept}. Import anyway?`;
 }
 
 /**

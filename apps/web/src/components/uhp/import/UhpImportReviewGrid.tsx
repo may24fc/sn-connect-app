@@ -2,7 +2,6 @@
 
 import {
   UHP_IMPORT_CHOICE_LABELS,
-  type UhpImportEmailState,
   type UhpImportField,
   type UhpImportFieldEdit,
   type UhpImportFocusField,
@@ -10,6 +9,7 @@ import {
   canApproveUhpImportEmail,
   uhpImportChoiceOptions,
   uhpImportConflictMessage,
+  uhpImportEffectiveEmail,
   uhpImportEmailState,
   uhpImportRowProblem,
   uhpImportRowProblemField,
@@ -253,7 +253,11 @@ function ReviewRow({
             required={field === 'name' && row.choice !== 'skip'}
             disabled={disabled}
             describedBy={joinIds(noteFor(field), field === 'email' ? warningId : undefined)}
-            emailState={field === 'email' && canApproveUhpImportEmail(row) ? emailState : null}
+            keepEmail={
+              field === 'email' && canApproveUhpImportEmail(row)
+                ? uhpImportEffectiveEmail(row) !== null
+                : null
+            }
             onEmailApproval={(approved) => onEmailApproval(row.clientKey, approved)}
             onChange={(value) => onEdit(row.clientKey, { [field]: value })}
           />
@@ -370,7 +374,7 @@ function FieldCell({
   required,
   disabled,
   describedBy: described,
-  emailState,
+  keepEmail,
   onEmailApproval,
   onChange,
 }: {
@@ -384,13 +388,13 @@ function FieldCell({
   disabled: boolean;
   /** Ids of the row's rendered note or warning about this field. */
   describedBy: string | undefined;
-  /** Set only for an email the user may keep: its strict-check state. */
-  emailState: UhpImportEmailState | null;
+  /** Set only for an email the user may keep: whether it is kept. Null shows no toggle. */
+  keepEmail: boolean | null;
   onEmailApproval: (approved: boolean) => void;
   onChange: (value: string) => void;
 }) {
   const hintId = `${id}-hint`;
-  const keep = emailState === 'approved';
+  const keep = keepEmail === true;
   const describedBy = joinIds(lowConfidence ? hintId : undefined, described);
   return (
     // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
@@ -411,7 +415,7 @@ function FieldCell({
         aria-describedby={describedBy}
         onChange={(event) => onChange(event.target.value)}
       />
-      {emailState && (
+      {keepEmail !== null && (
         <Button
           type="button"
           variant="outline"

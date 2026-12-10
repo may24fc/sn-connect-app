@@ -56,7 +56,7 @@ export function UhpImportEmailConfirmDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>Some emails look invalid</DialogTitle>
+          <DialogTitle>Import with invalid emails?</DialogTitle>
           <DialogDescription>{summary}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
