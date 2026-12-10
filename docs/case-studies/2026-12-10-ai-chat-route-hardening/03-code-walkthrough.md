@@ -44,7 +44,7 @@ Source: apps/web/src/app/api/ai/chat/route.ts:450-462 @ 984ed816
 rename and the assistant insert below it did too. The fix adds one query, placed before anything
 that costs money or writes:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:229-242
+Source: apps/web/src/app/api/ai/chat/route.ts:229-242 @ b7611fda
 ```ts
     // The id comes from the client: prove the caller owns a live conversation before any
     // model call or write. 404 either way, so another user's id is indistinguishable from none.
@@ -81,7 +81,7 @@ has an OpenAI key configured.
 The check proves ownership once. The writes then use the same RLS-scoped client, so the database
 checks again on every row:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:365-378
+Source: apps/web/src/app/api/ai/chat/route.ts:365-378 @ b7611fda
 ```ts
       // ── Persist user message if conversationId is provided ──
       // RLS-scoped: ai_messages/ai_conversations policies re-check ownership on every write.
@@ -140,7 +140,7 @@ Read it against the gaps in `01-problem.md`:
 
 After PR1 the stage is only the embedding, which retrieval still needs:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:292-301
+Source: apps/web/src/app/api/ai/chat/route.ts:292-301 @ b7611fda
 ```ts
       // ── Stage 1: Query embedding (used for retrieval) ──
       let queryEmbedding: number[];
@@ -157,7 +157,7 @@ Source: apps/web/src/app/api/ai/chat/route.ts:292-301
 With the cache's own gate gone, the retrieval RPC's `allowed_access_levels` argument is the route's
 only access filter. The database enforces it as well, since #63:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:126-131
+Source: apps/web/src/app/api/ai/chat/route.ts:126-131 @ b7611fda
 ```ts
   const { data, error } = await adminClient.rpc('match_knowledge_embeddings', {
     query_embedding: queryEmbedding,
@@ -186,7 +186,7 @@ message (§2) and writes the audit row.
 
 ## 5. Deleted: cache invalidation on source delete (PR1)
 
-Source: apps/web/src/app/api/ai/sources/[id]/route.ts:175-187
+Source: apps/web/src/app/api/ai/sources/[id]/route.ts:175-187 @ b7611fda
 ```ts
     // Clean up associated embeddings
     await adminClient.from('knowledge_embeddings').delete().eq('source_id', id);
@@ -215,7 +215,7 @@ remained, not a count of every write.
 `conversationId` into the metadata. The review applied the same rule to it: no client-supplied id
 reaches a service-role write unchecked.
 
-Source: apps/web/src/app/api/ai/suggestions/click/route.ts:30-42
+Source: apps/web/src/app/api/ai/suggestions/click/route.ts:30-42 @ b7611fda
 ```ts
     // The id comes from the client and is written with the service role, so record it only
     // when the caller owns a live conversation. The click itself is still tracked.

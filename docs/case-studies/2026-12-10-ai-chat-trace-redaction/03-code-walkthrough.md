@@ -19,7 +19,7 @@ off, a span field holds only a validated number, boolean, enum label or UUID.**
 
 ## 1. One switch, read per request
 
-Source: apps/web/src/lib/observability/trace-content.ts:12-19
+Source: apps/web/src/lib/observability/trace-content.ts:12-19 @ a0c922a8
 ```ts
 /**
  * Only the exact value `true` enables content capture; `1`, `TRUE` and anything else stay off. It
@@ -50,7 +50,7 @@ Source: apps/web/src/app/api/ai/chat/route.ts:251-254 @ b7611fda
 
 Now it always records the length, and records the text only when the switch is on:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:291-298
+Source: apps/web/src/app/api/ai/chat/route.ts:291-298 @ a0c922a8
 ```ts
     // Spans record metadata only unless content capture is explicitly on (server env switch).
     const captureContent = isTraceContentEnabled();
@@ -66,7 +66,7 @@ The same pattern covers the other sites. The LLM span records its prompt message
 character total, and the prompt itself only with the switch on (`route.ts:453-458`). The answer
 follows the same rule:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:497-498
+Source: apps/web/src/app/api/ai/chat/route.ts:497-498 @ a0c922a8
 ```ts
                 if (captureContent) llmSpan.setOutput('text', fullResponse);
                 llmSpan.setAttribute('ai.chat.answer_chars', fullResponse.length);
@@ -96,7 +96,7 @@ There are three problems in nine lines. A title can name a restricted document. 
 from the chunk's free-form JSON metadata, not from a typed column. And `chunk_index` and
 `similarity` were trusted to be numbers. After the change:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:375-384
+Source: apps/web/src/app/api/ai/chat/route.ts:375-384 @ a0c922a8
 ```ts
         // Ids, positions and scores only, each validated. Source titles can name restricted documents.
         ragSpan.setOutput('json', {
@@ -124,7 +124,7 @@ be exported, however carefully the route treated content.
 
 So the error is replaced at the only place that runs earlier, inside the callback:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:195-207
+Source: apps/web/src/app/api/ai/chat/route.ts:195-207 @ a0c922a8
 ```ts
 function withTracedSpan<T>(
   name: string,
@@ -143,7 +143,7 @@ function withTracedSpan<T>(
 
 The replacement carries a fixed message and, at most, an allow-listed class name:
 
-Source: apps/web/src/lib/observability/trace-content.ts:88-96
+Source: apps/web/src/lib/observability/trace-content.ts:88-96 @ a0c922a8
 ```ts
 export class TraceSanitizedError extends Error {
   readonly original: unknown;
@@ -176,7 +176,7 @@ risk it. Errors caught directly (embedding, stream) go through `recordTraceExcep
 
 Sanitizing for traces must not blind the server log. The outer catch unwraps:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:577-580
+Source: apps/web/src/app/api/ai/chat/route.ts:577-580 @ a0c922a8
 ```ts
   } catch (error) {
     console.error('Unexpected error in POST /api/ai/chat:', unwrapTraceError(error));

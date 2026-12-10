@@ -92,7 +92,7 @@ The `volume-points/targets` route already blocked `workspace_user` grants that a
 
 **Row Level Security (RLS)** is Postgres's per-row access check, evaluated for every query a user's token makes. The UHP policy grants access through a helper function:
 
-Source: supabase/migrations/20260923000002_create_uhp_workspace.sql:250-255
+Source: supabase/migrations/20260923000002_create_uhp_workspace.sql:250-255 @ a0c922a8
 ```sql
 ALTER TABLE public.uhp_clients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.uhp_clients FORCE ROW LEVEL SECURITY;

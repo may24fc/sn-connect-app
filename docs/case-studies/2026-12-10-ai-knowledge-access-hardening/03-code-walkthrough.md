@@ -27,7 +27,7 @@ never needs browser access to these objects.
 **Responsibility:** resolves the signed-in user and role for every AI route, maps the
 role to knowledge access levels, and hands out the service-role client.
 
-Source: apps/web/src/app/api/ai/_lib.ts:38-50
+Source: apps/web/src/app/api/ai/_lib.ts:38-50 @ 7e761704
 ```ts
 export function isAiAdmin(role: string | null): boolean {
   return role ? AI_ADMIN_ROLES.includes(role) : false;
@@ -66,7 +66,7 @@ calls it for knowledge answers, so this is the only retrieval path.
 The route authenticates, applies the release flag, and derives the access levels before
 touching the database:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:276-289
+Source: apps/web/src/app/api/ai/chat/route.ts:276-289 @ 7e761704
 ```ts
     const { user, role, error: authError } = await getAuthedSupabase();
 
@@ -91,7 +91,7 @@ comment is a small cleanup item.
 Retrieval passes those levels to the SECURITY DEFINER function through the
 **service-role** client:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:179-189
+Source: apps/web/src/app/api/ai/chat/route.ts:179-189 @ 7e761704
 ```ts
 async function retrieveContext(
   adminClient: ReturnType<typeof getAdminClient>,
@@ -113,7 +113,7 @@ owner anyway.
 
 The answer cache is looked up the same way:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:97-105
+Source: apps/web/src/app/api/ai/chat/route.ts:97-105 @ 7e761704
 ```ts
 async function lookupCache(
   adminClient: ReturnType<typeof getAdminClient>,
@@ -128,7 +128,7 @@ async function lookupCache(
 
 The only filter on a cache hit is a citation check done in the app:
 
-Source: apps/web/src/app/api/ai/chat/route.ts:141-150
+Source: apps/web/src/app/api/ai/chat/route.ts:141-150 @ 7e761704
 ```ts
   const rows = (data ?? []) as Array<{ id: string; access_level: string; deleted_at: string | null; is_active: boolean }>;
 
@@ -153,7 +153,7 @@ what conversation history shaped the answer. That is the remaining cache gap, co
 **Responsibility:** make the five AI SECURITY DEFINER functions callable only by
 `service_role`, remove the unfiltered overload, and pin `search_path`.
 
-Source: supabase/migrations/20261210000001_restrict_ai_rpc_execute.sql:1-14
+Source: supabase/migrations/20261210000001_restrict_ai_rpc_execute.sql:1-14 @ 7e761704
 ```sql
 -- The knowledge-retrieval, answer-cache and knowledge-version functions run as
 -- SECURITY DEFINER, so they bypass row-level security. Only the server calls them,
@@ -207,7 +207,7 @@ functions' ACLs (`{postgres=X/postgres,service_role=X/postgres}`).
 
 The grants back to the server:
 
-Source: supabase/migrations/20261210000001_restrict_ai_rpc_execute.sql:24-33
+Source: supabase/migrations/20261210000001_restrict_ai_rpc_execute.sql:24-33 @ 7e761704
 ```sql
 GRANT EXECUTE ON FUNCTION public.match_knowledge_embeddings(vector, double precision, integer, text[])
   TO service_role;
@@ -227,7 +227,7 @@ change.
 
 **Pinning each function's `search_path`:**
 
-Source: supabase/migrations/20261210000001_restrict_ai_rpc_execute.sql:35-44
+Source: supabase/migrations/20261210000001_restrict_ai_rpc_execute.sql:35-44 @ 7e761704
 ```sql
 ALTER FUNCTION public.match_knowledge_embeddings(vector, double precision, integer, text[])
   SET search_path = public, extensions;
@@ -258,7 +258,7 @@ five functions, and that the service role is not broken.
 PostgREST's generated types do not describe the overloads, so the test calls `rpc`
 through a narrowly typed cast instead of `any`:
 
-Source: tests/rls/ai-rpc-execute.rls.test.ts:45-50
+Source: tests/rls/ai-rpc-execute.rls.test.ts:45-50 @ 7e761704
 ```ts
 async function rpc(client: SupabaseClient, call: Call) {
   // The function names are checked at runtime; the generated types do not cover overloads.
@@ -271,7 +271,7 @@ async function rpc(client: SupabaseClient, call: Call) {
 The denial assertion covers both browser roles in one case. `anonClient()` is
 signed-out. Signing the same kind of client in makes it `authenticated`:
 
-Source: tests/rls/ai-rpc-execute.rls.test.ts:67-79
+Source: tests/rls/ai-rpc-execute.rls.test.ts:67-79 @ 7e761704
 ```ts
   it.each([...calls, ...unusedCalls].map((call) => [call.name, call]))(
     'refuses %s to signed-out and signed-in callers',
@@ -298,7 +298,7 @@ nothing, so a test that checked emptiness would prove nothing.
 
 The non-regression half checks only the three functions the app uses:
 
-Source: tests/rls/ai-rpc-execute.rls.test.ts:81-87
+Source: tests/rls/ai-rpc-execute.rls.test.ts:81-87 @ 7e761704
 ```ts
   it.each(calls.map((call) => [call.name, call]))(
     'still serves %s to the service role',
@@ -318,7 +318,7 @@ Source: tests/rls/ai-rpc-execute.rls.test.ts:81-87
 **Responsibility:** make the table policies enforce `access_level`, and make the
 `ai-knowledge` bucket server-only for reads. It changes policies only.
 
-Source: supabase/migrations/20261210000002_knowledge_access_level_rls.sql:20-31
+Source: supabase/migrations/20261210000002_knowledge_access_level_rls.sql:20-31 @ 7e761704
 ```sql
 SET LOCAL lock_timeout = '5s';
 
@@ -356,7 +356,7 @@ even where the first denies.
 
 The chunks policy mirrors the same three checks through the parent source:
 
-Source: supabase/migrations/20261210000002_knowledge_access_level_rls.sql:33-46
+Source: supabase/migrations/20261210000002_knowledge_access_level_rls.sql:33-46 @ 7e761704
 ```sql
 DROP POLICY IF EXISTS knowledge_embeddings_select_authenticated_policy ON public.knowledge_embeddings;
 CREATE POLICY knowledge_embeddings_select_authenticated_policy
@@ -382,7 +382,7 @@ changes later.
 
 Finally, the bucket:
 
-Source: supabase/migrations/20261210000002_knowledge_access_level_rls.sql:44-48
+Source: supabase/migrations/20261210000002_knowledge_access_level_rls.sql:44-48 @ 7e761704
 ```sql
         AND ks.access_level = 'all'
     )
@@ -406,7 +406,7 @@ so nothing that currently works is taken away.
 **Fixtures.** One source per edge case, created with the service client so their
 creation does not depend on the policies under test:
 
-Source: tests/rls/knowledge-access-level.rls.test.ts:24-38
+Source: tests/rls/knowledge-access-level.rls.test.ts:24-38 @ 7e761704
 ```ts
   all: { source_type: 'manual', content: 'all-level content', access_level: 'all' },
   admin: { source_type: 'txt', file_path: adminFilePath, access_level: 'admin' },
@@ -427,7 +427,7 @@ Source: tests/rls/knowledge-access-level.rls.test.ts:24-38
 
 Each fixture becomes a `knowledge_sources` row with a unique run ID in its title:
 
-Source: tests/rls/knowledge-access-level.rls.test.ts:76-88
+Source: tests/rls/knowledge-access-level.rls.test.ts:76-88 @ 7e761704
 ```ts
       const { data, error } = await service
         .from('knowledge_sources')
@@ -453,7 +453,7 @@ path (lines 66-71). `afterAll` removes chunks, sources and the file (lines 101-1
 rows, for example from `pnpm e2e:seed` or a developer's manual testing. The read helpers
 therefore filter to this run's IDs and compare sorted ID lists:
 
-Source: tests/rls/knowledge-access-level.rls.test.ts:51-62
+Source: tests/rls/knowledge-access-level.rls.test.ts:51-62 @ 7e761704
 ```ts
 async function readableSourceIds(client: SupabaseClient): Promise<Array<string>> {
   const { data } = await client.from('knowledge_sources').select('id').in('id', allIds());
@@ -475,7 +475,7 @@ error. So these tests assert the **exact set** of visible IDs. A test that only 
 
 **The employee assertion** (one case covers four hidden fixtures):
 
-Source: tests/rls/knowledge-access-level.rls.test.ts:110-116
+Source: tests/rls/knowledge-access-level.rls.test.ts:110-116 @ 7e761704
 ```ts
   it('shows an employee only the active all-level source and its chunks', async () => {
     const { client } = await signInAs('employee');
@@ -491,7 +491,7 @@ untouched admin policy still ORs in.
 
 **Storage denial for every role**, including admins, and through all three read paths:
 
-Source: tests/rls/knowledge-access-level.rls.test.ts:129-143
+Source: tests/rls/knowledge-access-level.rls.test.ts:129-143 @ 7e761704
 ```ts
   it.each<SampleRole>(['employee', 'admin', 'super_admin'])(
     'denies %s direct reads of the knowledge file in storage',
@@ -516,7 +516,7 @@ are checked.
 
 ## 7. `tests/rls/local-supabase.ts`: the harness
 
-Source: tests/rls/local-supabase.ts:18-25
+Source: tests/rls/local-supabase.ts:18-25 @ 7e761704
 ```ts
 export function anonClient(): SupabaseClient {
   return createClient(localEnv.url, localEnv.anonKey, clientOptions);

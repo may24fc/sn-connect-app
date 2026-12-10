@@ -22,7 +22,7 @@ Every test uses made-up strings that can't appear by accident: a sentinel questi
 source title, answer and error message. The assertion is that none of them appears in anything
 exported:
 
-Source: tests/api/ai-chat-trace-redaction-errors.test.ts:134-139
+Source: tests/api/ai-chat-trace-redaction-errors.test.ts:134-139 @ a0c922a8
 ```ts
 function expectNoSentinels(): void {
   const everything = exported();
@@ -37,7 +37,7 @@ attributes. That covers `exception.type`, `exception.message` and `exception.sta
 
 ## Failure paths, with the real tracer
 
-Source: tests/api/ai-chat-trace-redaction-errors.test.ts:216-230
+Source: tests/api/ai-chat-trace-redaction-errors.test.ts:216-230 @ a0c922a8
 ```ts
     it('generation fails before streaming', async () => {
       generate = async () => {
