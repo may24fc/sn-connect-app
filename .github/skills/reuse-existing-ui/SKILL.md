@@ -35,7 +35,18 @@ Use these. They come from the UI consistency audit (`docs/features/ui-consistenc
 | Page title | `PageTitle` / `PageHeader` (section eyebrow + one h1 size) | `packages/ui/src/layout/` |
 | Dialogs and side panels | `Dialog`, `SlidePanel` | `packages/ui/src/primitives/` |
 | Empty states | `EmptyState` | `packages/ui/src/components/empty-state.tsx` |
+| Soft validation (a value that may be a false positive) | Flag it, don't block: inline `Button` toggle (`variant="outline"`, `size="sm"`, `aria-pressed`) to approve; unapproved values are dropped or defaulted; the primary action stays enabled and asks for confirmation with a summary; hard problems still disable it, and the footer always says why (reason + `Show` link button). See "Soft validation" below | `apps/web/src/components/uhp/import/` (`UhpImportReviewGrid`, `UhpImportFooter`, `UhpImportEmailConfirmDialog`), rules in `apps/web/src/lib/uhp-import-client.ts` |
 
 ## Enforced in CI
 
 `pnpm ui:guard` (CI "Code Quality") fails when a change adds a raw `<button>`, `<input>`, `<select>`, or `<textarea>` in `apps/web`. `<input type="hidden">` is allowed. Files that predate the guard are listed with their counts in `scripts/ui/raw-controls-baseline.json`. A file may not go over its count, and you must lower the count when you convert controls. Never raise a count or add a file to the baseline. When a native element really is the better fit, put a JSX comment `ui-guard-allow: <reason>` on the line above it and repeat the reason in the change summary. `pnpm precheck` runs it with the other pre-push checks.
+
+## Soft validation
+
+Use this when a client-side check can reject values that are actually fine (an unusual email, a name with odd punctuation, OCR or CSV text a person can judge better than a regex). Reference implementation: the UHP contact import dialog (`apps/web/src/components/uhp/UhpContactImportDialog.tsx` and `apps/web/src/components/uhp/import/`), with its pure rules in `apps/web/src/lib/uhp-import-client.ts` (`uhpImportEmailState`, `summarizeUhpImportAttention`, `uhpImportFooterReason`).
+
+1. **Flag, don't block.** A value that may be a false positive gets a warning note (amber, existing note text) and never counts as a blocking problem. Keep blocking problems and warnings as two separate functions so the rule is unit tested.
+2. **Approve inline.** Put an `outline` / `sm` `Button` with `aria-pressed` beside the value ("Keep this email"). Editing the value resets the approval, so it always refers to the text the user looked at.
+3. **Unapproved values are dropped or defaulted.** On save the flagged value is not sent (the row is saved without it); an approved value is sent with an explicit flag (`emailApproved`), and the server applies a relaxed but bounded check to it. The client never sends a value the server would reject.
+4. **The primary action stays enabled and confirms.** While warnings remain, it opens a confirmation dialog (Cancel / primary action, not styled as destructive) with a summary: how many will be saved without the value and how many approved ones will be saved as typed. Cancel changes nothing.
+5. **Hard problems still disable the action, and the footer always says why.** Beside the counts show a short reason ("1 row needs attention: Add a name", or "2 emails need a look" for warnings) with a `Show` link button that scrolls to and focuses the first row concerned.

@@ -1,5 +1,6 @@
 'use client';
 
+import type { UhpImportFooterReason } from '@/lib/uhp-import-client';
 import { Button, DialogFooter } from '@hr-portal/ui';
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 
@@ -23,6 +24,8 @@ export function UhpImportFooter({
   confirmDisabled,
   closeDisabled,
   hasUnconfirmed,
+  reason,
+  onShowReason,
   onRecheck,
   onClose,
   onConfirm,
@@ -37,6 +40,10 @@ export function UhpImportFooter({
   confirmDisabled: boolean;
   closeDisabled: boolean;
   hasUnconfirmed: boolean;
+  /** Why Confirm is disabled (problem) or what still needs a look (email, Confirm enabled). */
+  reason: UhpImportFooterReason | null;
+  /** Scrolls to and focuses the row the reason is about. */
+  onShowReason: (reason: UhpImportFooterReason) => void;
   onRecheck: () => void;
   onClose: () => void;
   onConfirm: () => void;
@@ -48,15 +55,41 @@ export function UhpImportFooter({
   return (
     <DialogFooter className="gap-2 sm:items-center sm:space-x-0">
       {rowCount > 0 && (
-        <p className="text-xs text-muted-foreground sm:mr-auto" aria-live="polite">
-          {toImport} to save, {toSkip} to skip
-          {held > 0 && (
-            <span className="text-rose-700 dark:text-rose-400" data-testid="uhp-import-held">
-              {' · '}
-              {held} contact{held === 1 ? ' needs' : 's need'} a decision
-            </span>
+        <div className="space-y-1 sm:mr-auto">
+          <p className="text-xs text-muted-foreground" aria-live="polite">
+            {toImport} to save, {toSkip} to skip
+            {held > 0 && (
+              <span className="text-rose-700 dark:text-rose-400" data-testid="uhp-import-held">
+                {' · '}
+                {held} contact{held === 1 ? ' needs' : 's need'} a decision
+              </span>
+            )}
+          </p>
+          {reason && (
+            <p
+              className={`flex flex-wrap items-center gap-x-1 text-xs ${
+                reason.kind === 'problem'
+                  ? 'text-rose-700 dark:text-rose-400'
+                  : 'text-amber-800 dark:text-amber-300'
+              }`}
+              data-testid="uhp-import-footer-reason"
+              data-reason-kind={reason.kind}
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {reason.text}
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                className="h-auto p-0 text-xs"
+                data-testid="uhp-import-footer-show"
+                onClick={() => onShowReason(reason)}
+              >
+                Show
+              </Button>
+            </p>
           )}
-        </p>
+        </div>
       )}
       <Button
         type="button"

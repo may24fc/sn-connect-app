@@ -16,6 +16,7 @@ vi.mock('@/lib/api/rate-limit', async () => {
 
 import { enforceRateLimit, tooManyRequestsResponse } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
+import { uhpClientImportSchema } from '@/lib/schemas/uhp.schema';
 import { requireUhpModule } from '../../apps/web/src/app/api/uhp/_lib';
 import { DELETE as undo } from '../../apps/web/src/app/api/uhp/clients/import/[batchId]/route';
 import { POST as check } from '../../apps/web/src/app/api/uhp/clients/import/check/route';
@@ -1765,5 +1766,169 @@ describe('DELETE /api/uhp/clients/import/[batchId]', () => {
     expect(errorSpy).toHaveBeenCalled();
     for (const term of PII) expect(loggedText()).not.toContain(term);
     expect(vi.mocked(logActivity).mock.calls).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Approved emails: `emailApproved: true` swaps the strict email check for a relaxed, bounded one
+// ---------------------------------------------------------------------------
+
+describe('POST /api/uhp/clients/import: approved emails', () => {
+  // Not strictly valid (no top-level domain), but a plausible typo the user may keep.
+  const LOOSE = 'jane.loose@example';
+  const row = (overrides: Partial<CommitRow> & { emailApproved?: boolean }) => ({
+    clientKey: 'k1',
+    action: 'create' as const,
+    name: 'Loose Email',
+    ...overrides,
+  });
+  /** The 400 must come from the email field of row 0, not from some earlier check. */
+  const emailIssue = (body: unknown) => {
+    const parsed = uhpClientImportSchema.safeParse(body);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return [];
+    return parsed.error.issues.filter((i) => i.path.join('.') === 'rows.0.email');
+  };
+
+  it('rejects the strict-invalid email when it is not approved, naming the email field', async () => {
+    const fake = createFakeAdmin(seedTables());
+    authAs(fake);
+    const body = commitBody([row({ email: LOOSE })]);
+    const response = await callCommit(body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'Invalid import' });
+    expect(emailIssue(body).length).toBeGreaterThanOrEqual(1);
+    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+  });
+
+  it('rejects it when emailApproved is explicitly false', async () => {
+    authAs(createFakeAdmin(seedTables()));
+    const body = commitBody([row({ email: LOOSE, emailApproved: false })]);
+    expect((await callCommit(body)).status).toBe(400);
+    expect(emailIssue(body).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('accepts the same email when approved and saves it as typed', async () => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(commitBody([row({ email: LOOSE, emailApproved: true })]));
+    expect(response.status).toBe(201);
+    const saved = tables.uhp_clients.find((r) => r.import_row_key === 'k1');
+    expect(saved).toMatchObject({ name: 'Loose Email', email: LOOSE });
+    expect(saved).not.toHaveProperty('emailApproved');
+    expect(saved).not.toHaveProperty('email_approved');
+  });
+
+  it('still accepts a strictly valid email without the flag', async () => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(commitBody([row({ email: 'ok.person@example.com' })]));
+    expect(response.status).toBe(201);
+    expect(tables.uhp_clients.find((r) => r.import_row_key === 'k1')?.email).toBe(
+      'ok.person@example.com'
+    );
+  });
+
+  it.each([
+    ['whitespace inside', 'jane doe@example.com'],
+    ['a tab', 'jane\t@example.com'],
+    ['a control character', 'jane\u0007@example.com'],
+    ['a less-than sign', '<jane@example.com'],
+    ['a greater-than sign', 'jane@example.com>'],
+    ['a double quote', '"jane"@example.com'],
+    ['a single quote', "jane'@example.com"],
+    ['no @', 'jane.example.com'],
+    ['two @', 'jane@@example.com'],
+    ['two @ with text between', 'jane@x@example.com'],
+    ['nothing before the @', '@example.com'],
+    ['nothing after the @', 'jane@'],
+    ['a bidi control (U+202E)', 'jane\u202e@example.com'],
+    ['a C1 control (U+0085)', 'jane\u0085@example.com'],
+    ['a zero-width space (U+200B)', 'jane\u200b@example.com'],
+    ['a non-ASCII letter in the local part', 'j\u00e4ne@example.com'],
+    ['a non-ASCII letter in the domain', 'jane@ex\u00e4mple.com'],
+    ['a Kelvin sign that lowercases to an ASCII k', '\u212Aelvin@example.com'],
+    ['more than 320 characters', `${'a'.repeat(320)}@example.com`],
+  ])('rejects an approved email with %s, at the email field', async (_name, email) => {
+    const fake = createFakeAdmin(seedTables());
+    authAs(fake);
+    const body = commitBody([row({ email, emailApproved: true })]);
+    const response = await callCommit(body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'Invalid import' });
+    expect(emailIssue(body).length).toBeGreaterThanOrEqual(1);
+    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+  });
+
+  it.each([
+    ['a three-character email', 'a@b'],
+    ['an email at exactly 320 characters', `${'a'.repeat(100)}@${'b'.repeat(219)}`],
+  ])('accepts an approved email that is %s (the bounds are inclusive)', async (_name, email) => {
+    expect(email.length === 3 || email.length === 320).toBe(true);
+    authAs(createFakeAdmin(seedTables()));
+    const response = await callCommit(commitBody([row({ email, emailApproved: true })]));
+    expect(response.status).toBe(201);
+  });
+
+  it('trims an approved email before checking it', async () => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(
+      commitBody([row({ email: `  ${LOOSE}  `, emailApproved: true })])
+    );
+    expect(response.status).toBe(201);
+    expect(tables.uhp_clients.find((r) => r.import_row_key === 'k1')?.email).toBe(LOOSE);
+  });
+
+  it('approves per row: one approved row does not relax its neighbour', async () => {
+    const fake = createFakeAdmin(seedTables());
+    authAs(fake);
+    const body = commitBody([
+      row({ email: LOOSE, emailApproved: true }),
+      row({ clientKey: 'k2', name: 'Strict Neighbour', email: 'also.loose@example' }),
+    ]);
+    const response = await callCommit(body);
+    expect(response.status).toBe(400);
+    const parsed = uhpClientImportSchema.safeParse(body);
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues.map((i) => i.path.join('.'))).toEqual(['rows.1.email']);
+    }
+    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+  });
+
+  it('relies on a Kelvin sign really lowercasing to ASCII (the premise of the case above)', () => {
+    expect('\u212Aelvin@example.com'.toLowerCase()).toBe('kelvin@example.com');
+  });
+
+  it('refuses a Kelvin-sign address even though an ASCII twin already exists', async () => {
+    const tables = seedTables();
+    tables.uhp_clients?.push(
+      liveClient({ id: MISSING_ID, name: 'Kelvin Twin', email: 'kelvin@example.com' })
+    );
+    const fake = createFakeAdmin(tables);
+    authAs(fake);
+    const body = commitBody([
+      row({ email: '\u212Aelvin@example.com', emailApproved: true, name: 'Kelvin Imposter' }),
+    ]);
+    const response = await callCommit(body);
+    expect(response.status).toBe(400);
+    expect(emailIssue(body).length).toBeGreaterThanOrEqual(1);
+    expect(tables.uhp_clients.some((r) => r.name === 'Kelvin Imposter')).toBe(false);
+    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+  });
+
+  it.each([
+    ['consecutive dots', 'jane..doe@example'],
+    ['a leading dot', '.jane@example'],
+    ['a hyphen-led domain', 'jane@-example'],
+    ['a plus tag', 'jane+tag@example'],
+    ['ASCII punctuation', 'x!#$%&*/=?^_{|}~y@example'],
+  ])('still accepts an approved ASCII email with %s', async (_name, email) => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(commitBody([row({ email, emailApproved: true })]));
+    expect(response.status).toBe(201);
+    expect(tables.uhp_clients.find((r) => r.import_row_key === 'k1')?.email).toBe(email);
   });
 });

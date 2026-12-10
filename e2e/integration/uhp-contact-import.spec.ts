@@ -20,6 +20,8 @@ const RUN = randomUUID().slice(0, 8);
 const BATCH_ID = randomUUID();
 const DENIED_BATCH_ID = randomUUID();
 const SHOT_BATCH_ID = randomUUID();
+const EMAIL_BATCH_ID = randomUUID();
+const REFUSED_BATCH_ID = randomUUID();
 const NEW_NAME = `E2E Import New ${RUN}`;
 const UPDATE_NAME = `E2E Import Update ${RUN}`;
 const NAME_ONLY = `E2E Import NameOnly ${RUN}`;
@@ -49,12 +51,23 @@ test.describe('UHP contact import API', { tag: '@real-stack' }, () => {
     await service
       .from('audit_logs')
       .delete()
-      .in('record_id', [BATCH_ID, DENIED_BATCH_ID, SHOT_BATCH_ID]);
+      .in('record_id', [
+        BATCH_ID,
+        DENIED_BATCH_ID,
+        SHOT_BATCH_ID,
+        EMAIL_BATCH_ID,
+        REFUSED_BATCH_ID,
+      ]);
     // Activities cascade with the client.
     await service.from('uhp_clients').delete().eq('import_batch_id', BATCH_ID);
     await service.from('uhp_clients').delete().eq('import_batch_id', DENIED_BATCH_ID);
     // Attachments cascade with the client.
     await service.from('uhp_clients').delete().eq('import_batch_id', SHOT_BATCH_ID);
+    await service
+      .from('uhp_clients')
+      .delete()
+      .in('import_batch_id', [EMAIL_BATCH_ID, REFUSED_BATCH_ID]);
+    await service.from('uhp_clients').delete().like('name', `E2E Import Soft % ${RUN}`);
     await service.from('uhp_clients').delete().in('name', [UPDATE_NAME, NAME_ONLY, NEW_NAME]);
   });
 
@@ -327,6 +340,79 @@ test.describe('UHP contact import API', { tag: '@real-stack' }, () => {
       .eq('id', shot.id as string)
       .single();
     expect(keptShot?.deleted_at).toBeNull();
+  });
+
+  test('admin: a kept non-strict email is stored as typed, a not-kept one as null, and refusals store nothing', async ({
+    page,
+    loginAs,
+  }) => {
+    await loginAs('admin');
+    const keptName = `E2E Import Soft Kept ${RUN}`;
+    const droppedName = `E2E Import Soft Dropped ${RUN}`;
+    // No top-level domain: fails the strict check, passes the relaxed one.
+    const loose = `soft.kept.${RUN}@example`;
+    const post = (data: unknown) => page.request.post('/api/uhp/clients/import', { data });
+
+    const committed = await post({
+      batchId: EMAIL_BATCH_ID,
+      importSource: 'spreadsheet',
+      defaults: {},
+      rows: [
+        { clientKey: 'kept', action: 'create', name: keptName, email: loose, emailApproved: true },
+        // What the browser sends for a flagged email the user did not keep.
+        { clientKey: 'dropped', action: 'create', name: droppedName, email: null },
+      ],
+    });
+    expect(committed.status()).toBe(201);
+    const { data: stored, error } = await service
+      .from('uhp_clients')
+      .select('name, email')
+      .eq('import_batch_id', EMAIL_BATCH_ID);
+    if (error) throw error;
+    expect(Object.fromEntries((stored ?? []).map((r) => [r.name, r.email]))).toEqual({
+      [keptName]: loose,
+      [droppedName]: null,
+    });
+
+    // The same email without the flag is refused by the strict email check, and not stored.
+    const unapproved = await post({
+      batchId: REFUSED_BATCH_ID,
+      importSource: 'spreadsheet',
+      defaults: {},
+      rows: [
+        {
+          clientKey: 'plain',
+          action: 'create',
+          name: `E2E Import Soft Plain ${RUN}`,
+          email: loose,
+        },
+      ],
+    });
+    expect(unapproved.status()).toBe(400);
+    expect(await unapproved.json()).toMatchObject({ error: 'Invalid import' });
+
+    // A non-ASCII (bidi control) email is refused even when approved, so it fails the relaxed rule.
+    const bidi = await post({
+      batchId: REFUSED_BATCH_ID,
+      importSource: 'spreadsheet',
+      defaults: {},
+      rows: [
+        {
+          clientKey: 'bidi',
+          action: 'create',
+          name: `E2E Import Soft Bidi ${RUN}`,
+          email: 'soft\u202e@example',
+          emailApproved: true,
+        },
+      ],
+    });
+    expect(bidi.status()).toBe(400);
+    expect(await bidi.json()).toMatchObject({ error: 'Invalid import' });
+    const { data: refused } = await service
+      .from('uhp_clients')
+      .select('id')
+      .eq('import_batch_id', REFUSED_BATCH_ID);
+    expect(refused).toEqual([]);
   });
 
   test('denied: an employee without a UHP grant gets 403 from check, import and undo', async ({
