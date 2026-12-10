@@ -17,6 +17,8 @@ const {
 // its input in the error message, so an error that embeds that message would carry this into logs.
 const MALFORMED_OUTPUT = 'Jane Doe jane.doe@example.com total 1,234.56 AUD';
 const LEAKED_FRAGMENTS = ['Jane', 'jane.doe', '1,234'];
+// The OpenAI client is mocked, so this key is never sent anywhere.
+const FAKE_API_KEY = 'test-key'; // credential-check-allow: fake key for the mocked OpenAI client
 
 function expectNoModelOutput(error: unknown, expected: string) {
   expect(error).toBeInstanceOf(Error);
@@ -43,28 +45,28 @@ describe('AI extraction parse errors never carry model output', () => {
 
   it('contact extraction', async () => {
     const error = await caught(
-      extractContactFromImage('aGVsbG8=', 'image/png', { apiKey: 'test-key' })
+      extractContactFromImage('aGVsbG8=', 'image/png', { apiKey: FAKE_API_KEY })
     );
     expectNoModelOutput(error, 'Failed to parse contact extraction JSON (SyntaxError)');
   });
 
   it('project intake extraction', async () => {
     const error = await caught(
-      extractProjectIntake('Build a sample dashboard', { apiKey: 'test-key' })
+      extractProjectIntake('Build a sample dashboard', { apiKey: FAKE_API_KEY })
     );
     expectNoModelOutput(error, 'Failed to parse intake JSON (SyntaxError)');
   });
 
   it('receipt extraction from text', async () => {
     const error = await caught(
-      extractReceiptFromText('Sample Cafe receipt', { apiKey: 'test-key' })
+      extractReceiptFromText('Sample Cafe receipt', { apiKey: FAKE_API_KEY })
     );
     expectNoModelOutput(error, 'Failed to parse receipt extraction JSON (SyntaxError)');
   });
 
   it('receipt extraction from an image', async () => {
     const error = await caught(
-      extractReceiptFromImage('aGVsbG8=', 'image/png', { apiKey: 'test-key' })
+      extractReceiptFromImage('aGVsbG8=', 'image/png', { apiKey: FAKE_API_KEY })
     );
     expectNoModelOutput(error, 'Failed to parse receipt extraction JSON (SyntaxError)');
   });

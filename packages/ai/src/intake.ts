@@ -74,7 +74,7 @@ const RESPONSE_JSON_SCHEMA = {
 } as const;
 
 function getClient(apiKey?: string): OpenAI {
-  const key = apiKey || process.env['OPENAI_API_KEY'];
+  const key = apiKey || process.env.OPENAI_API_KEY;
   if (!key) {
     throw new Error('OPENAI_API_KEY is not configured');
   }
