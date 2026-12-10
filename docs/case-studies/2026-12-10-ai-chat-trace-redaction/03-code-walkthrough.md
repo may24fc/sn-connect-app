@@ -141,22 +141,31 @@ function withTracedSpan<T>(
 }
 ```
 
-The replacement carries a fixed message and the original class name, if that name is a plain
-identifier:
+The replacement carries a fixed message and, at most, an allow-listed class name:
 
-Source: apps/web/src/lib/observability/trace-content.ts:43-52
+Source: apps/web/src/lib/observability/trace-content.ts:88-96
 ```ts
 export class TraceSanitizedError extends Error {
   readonly original: unknown;
 
   constructor(original: unknown) {
     super('Error message withheld from traces (LANGWATCH_CAPTURE_CONTENT is off)');
-    this.name =
-      original instanceof Error && SAFE_ERROR_NAME.test(original.name) ? original.name : 'Error';
+    this.name = traceErrorName(original);
     this.original = original;
   }
 }
 ```
+
+The first version kept any name *shaped* like an identifier. Review round 2 pointed out that a
+class name is just a string: a dependency error whose `name` is a single-word title would export that
+word through `exception.type` and the stack header. `traceErrorName` (`trace-content.ts:64-78`) now
+returns a name only if it's in a fixed set (`TRACEABLE_ERROR_NAMES`, `:43-62`): JavaScript's built-in
+errors, the OpenAI SDK's error classes and `PostgrestError`. Anything else becomes `'Error'`.
+
+Building that list turned up one more surprise. `openai@4.104.0` never assigns `this.name`, so every
+SDK error reports `name === 'Error'`, and only `constructor.name` says `RateLimitError`. So
+`traceErrorName` checks `constructor.name` first, then `name`, both against the same set. Without
+that, every OpenAI failure would have shown in traces as a plain `Error`.
 
 It keeps the original on `.original` and deliberately doesn't use `cause`. OpenTelemetry doesn't
 export arbitrary properties, but some tooling walks the `cause` chain, and there's no reason to
