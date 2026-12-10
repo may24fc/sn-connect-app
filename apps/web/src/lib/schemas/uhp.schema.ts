@@ -81,6 +81,22 @@ export const uhpClientImportCheckSchema = z.object({
     .refine(uniqueClientKeys, uniqueClientKeysMessage),
 });
 
+/**
+ * The relaxed email check for an import row the user approved: some real addresses fail the
+ * strict `.email()` rule (internationalised or unusual formats), and CSV or OCR text is rarely
+ * perfect. Still bounded: 3-320 characters, exactly one `@` with text on both sides, and no
+ * whitespace, control characters or `<>"'`. It is only a safety net for text the user
+ * has looked at, never a validity claim.
+ */
+export function isRelaxedUhpEmail(value: string): boolean {
+  const email = value.trim();
+  if (email.length < 3 || email.length > 320) return false;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
+  if (/[\s\u0000-\u001f\u007f<>"']/.test(email)) return false;
+  const parts = email.split('@');
+  return parts.length === 2 && Boolean(parts[0]) && Boolean(parts[1]);
+}
+
 const uhpClientImportRowSchema = z
   .object({
     clientKey: importClientKey,
@@ -88,10 +104,21 @@ const uhpClientImportRowSchema = z
     targetClientId: z.string().uuid().optional(),
     confirmNameMatch: z.boolean().default(false),
     name: uhpClientSchema.shape.name,
-    email: uhpClientSchema.shape.email,
+    // Format is checked in `superRefine`, because it depends on `emailApproved`.
+    email: z.string().trim().max(320).nullable().optional(),
+    /** The user kept an email the strict check flags; the relaxed check applies instead. */
+    emailApproved: z.boolean().optional(),
     phone: uhpClientSchema.shape.phone,
   })
   .superRefine((row, ctx) => {
+    if (row.email !== null && row.email !== undefined) {
+      const valid = row.emailApproved
+        ? isRelaxedUhpEmail(row.email)
+        : uhpClientSchema.shape.email.safeParse(row.email).success;
+      if (!valid) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['email'], message: 'Invalid email' });
+      }
+    }
     if (row.action === 'update' && !row.targetClientId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

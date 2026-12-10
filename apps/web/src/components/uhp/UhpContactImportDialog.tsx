@@ -29,8 +29,11 @@ import {
   markUhpImportRowUnchecked,
   mergeUhpImportNotes,
   runWithConcurrency,
+  setUhpImportEmailApproved,
+  summarizeUhpImportAttention,
   uhpImportCommitFailureMessage,
-  uhpImportRowProblem,
+  uhpImportEmailConfirmation,
+  uhpImportFooterReason,
   uhpImportUndoMessage,
 } from '@/lib/uhp-import-client';
 import {
@@ -62,10 +65,11 @@ import {
 } from 'react';
 import { UhpImportDefaultsBar } from './import/UhpImportDefaultsBar';
 import { UhpImportDiscardDialog } from './import/UhpImportDiscardDialog';
+import { UhpImportEmailConfirmDialog } from './import/UhpImportEmailConfirmDialog';
 import { UhpImportFileList } from './import/UhpImportFileList';
 import { UhpImportAlert, UhpImportFooter } from './import/UhpImportFooter';
 import { UhpImportResultPanel, type UhpImportUndoState } from './import/UhpImportResultPanel';
-import { UhpImportReviewGrid } from './import/UhpImportReviewGrid';
+import { UhpImportReviewGrid, focusUhpImportField } from './import/UhpImportReviewGrid';
 import { UhpImportSheetPanel } from './import/UhpImportSheetPanel';
 import {
   checkUhpImportRows,
@@ -226,6 +230,10 @@ export function UhpContactImportDialog({
   const [undo, setUndo] = useState<UhpImportUndoState>({ status: 'idle' });
   const [undoable, setUndoable] = useState(false);
   const [discard, setDiscard] = useState<{ returnFocusTo: HTMLElement | null } | null>(null);
+  // Soft validation: Confirm with flagged emails asks once before saving.
+  const [emailPrompt, setEmailPrompt] = useState<{ returnFocusTo: HTMLElement | null } | null>(
+    null
+  );
   const [source, setSource] = useState<UhpImportSource>('screenshot');
   // Sticky for the session: once a commit's outcome was unknown (network failure, 5xx), it may
   // have saved rows, so later results never claim that nothing was saved (plan §13.4, 1).
@@ -613,8 +621,19 @@ export function UhpContactImportDialog({
 
   const held = rows.filter((row) => row.decisionNeeded !== null).length;
   const toImport = rows.filter((row) => row.choice !== 'skip' && !row.decisionNeeded).length;
-  const hasProblem = rows.some((row) => uhpImportRowProblem(row) !== null);
+  // Blocking problems disable Confirm; flagged emails only warn (soft validation).
+  const attention = summarizeUhpImportAttention(rows);
+  const hasProblem = attention.problems > 0;
   const blocked = !rows.length || extracting || checking || busy;
+
+  function requestConfirm() {
+    if (attention.emailsToCheck === 0) {
+      void confirmImport();
+      return;
+    }
+    const focused = document.activeElement;
+    setEmailPrompt({ returnFocusTo: focused instanceof HTMLElement ? focused : null });
+  }
 
   return (
     <DialogContent
@@ -711,6 +730,9 @@ export function UhpContactImportDialog({
               onEdit={(clientKey, edit) =>
                 updateRow(clientKey, (row) => editUhpImportRow(row, edit))
               }
+              onEmailApproval={(clientKey, approved) =>
+                updateRow(clientKey, (row) => setUhpImportEmailApproved(row, approved))
+              }
               onChoice={(clientKey, choice) =>
                 updateRow(clientKey, (row) => chooseUhpImportRowAction(row, choice))
               }
@@ -735,9 +757,22 @@ export function UhpContactImportDialog({
         confirmDisabled={blocked || hasProblem}
         closeDisabled={busy}
         hasUnconfirmed={hasUnconfirmed}
+        reason={uhpImportFooterReason(attention)}
+        onShowReason={(reason) => focusUhpImportField(reason.clientKey, reason.field)}
         onRecheck={() => void runCheck(rows)}
         onClose={requestClose}
-        onConfirm={() => void confirmImport()}
+        onConfirm={requestConfirm}
+      />
+
+      <UhpImportEmailConfirmDialog
+        open={emailPrompt !== null}
+        returnFocusTo={emailPrompt?.returnFocusTo ?? null}
+        summary={uhpImportEmailConfirmation(attention)}
+        onCancel={() => setEmailPrompt(null)}
+        onImport={() => {
+          setEmailPrompt(null);
+          void confirmImport();
+        }}
       />
 
       <UhpImportDiscardDialog

@@ -1,6 +1,7 @@
 import type { UhpImportSheetRow } from '@/lib/uhp-import';
 import {
   type UhpImportReviewRow,
+  cleanUhpImportEmail,
   lowConfidenceUhpFields,
   readUhpExtractionConfidence,
 } from '@/lib/uhp-import-client';
@@ -21,7 +22,7 @@ export function newUhpImportRow(
     // The extractor's `channel` is ignored (plan decision 1).
     name: contact.name?.trim() ?? '',
     phone: contact.phone?.trim() ?? '',
-    email: contact.email?.trim() ?? '',
+    email: cleanUhpImportEmail(contact.email ?? ''),
     // The route also returns per-field confidence, which the shared type does not declare.
     lowConfidence: lowConfidenceUhpFields(contact, readUhpExtractionConfidence(contact)),
     ...UNCHECKED,
@@ -52,7 +53,7 @@ export function newUhpImportSheetRows(rows: ReadonlyArray<UhpImportSheetRow>): A
     previewUrl: null,
     name: row.name,
     phone: row.phone,
-    email: row.email,
+    email: cleanUhpImportEmail(row.email),
     lowConfidence: [],
     ...UNCHECKED,
   }));

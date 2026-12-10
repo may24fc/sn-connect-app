@@ -2,12 +2,16 @@
 
 import {
   UHP_IMPORT_CHOICE_LABELS,
+  type UhpImportEmailState,
   type UhpImportField,
   type UhpImportFieldEdit,
   type UhpImportRowChoice,
+  canApproveUhpImportEmail,
   uhpImportChoiceOptions,
   uhpImportConflictMessage,
+  uhpImportEmailState,
   uhpImportRowProblem,
+  uhpImportRowWarning,
 } from '@/lib/uhp-import-client';
 import {
   Badge,
@@ -22,7 +26,7 @@ import {
   tableHeadTextClassName,
   tableHeaderClassName,
 } from '@hr-portal/ui';
-import { AlertTriangle, ExternalLink, Info, Loader2 } from 'lucide-react';
+import { AlertTriangle, Check, ExternalLink, Info, Loader2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { UhpImportRow } from './types';
 import type { UhpImportDetailOrigin } from './useClientDetailFocus';
@@ -42,8 +46,22 @@ const FIELD_LABELS: Record<UhpImportField, string> = {
   email: 'Email',
 };
 
+/** The id of a row's control, shared with the footer's Show button. */
+export function uhpImportFieldId(clientKey: string, field: UhpImportField | 'action'): string {
+  return `uhp-import-${clientKey}-${field}`;
+}
+
+/** Scrolls a row's control into view and focuses it. No-op when it is gone or disabled. */
+export function focusUhpImportField(clientKey: string, field: UhpImportField | 'action'): void {
+  const element = document.getElementById(uhpImportFieldId(clientKey, field));
+  if (!element) return;
+  element.scrollIntoView({ block: 'center' });
+  element.focus();
+}
+
 type RowHandlers = {
   onEdit: (clientKey: string, edit: UhpImportFieldEdit) => void;
+  onEmailApproval: (clientKey: string, approved: boolean) => void;
   onChoice: (clientKey: string, choice: UhpImportRowChoice) => void;
   onTarget: (clientKey: string, targetClientId: string) => void;
   onOpenClient: (clientId: string, origin: UhpImportDetailOrigin) => void;
@@ -114,6 +132,7 @@ function ReviewRow({
   checking,
   disabled,
   onEdit,
+  onEmailApproval,
   onChoice,
   onTarget,
   onOpenClient,
@@ -131,6 +150,8 @@ function ReviewRow({
   const problem = uhpImportRowProblem(row);
   // A pending decision is shown beside the action control instead.
   const rowNote = problem === row.decisionNeeded ? null : problem;
+  const warning = uhpImportRowWarning(row);
+  const emailState = uhpImportEmailState(row);
   const matches = row.match?.matches ?? [];
 
   return (
@@ -141,6 +162,7 @@ function ReviewRow({
       data-choice={row.choice}
       data-decision-needed={row.decisionNeeded ? 'true' : undefined}
       data-check-state={row.checkState}
+      data-email-state={emailState === 'ok' ? undefined : emailState}
       className="space-y-3 rounded-lg border p-3 md:space-y-0 md:rounded-none md:border-0 md:border-b md:last:border-b-0"
       aria-label={`Contact ${number}`}
     >
@@ -216,6 +238,8 @@ function ReviewRow({
             lowConfidence={row.lowConfidence.includes(field)}
             required={field === 'name' && row.choice !== 'skip'}
             disabled={disabled}
+            emailState={field === 'email' && canApproveUhpImportEmail(row) ? emailState : null}
+            onEmailApproval={(approved) => onEmailApproval(row.clientKey, approved)}
             onChange={(value) => onEdit(row.clientKey, { [field]: value })}
           />
         ))}
@@ -224,6 +248,7 @@ function ReviewRow({
           checking={checking}
           duplicateOfNumber={duplicateOfNumber}
           rowNote={rowNote}
+          warning={warning}
           onOpenClient={onOpenClient}
         />
         {withScreenshot && (
@@ -250,12 +275,14 @@ function MatchCell({
   checking,
   duplicateOfNumber,
   rowNote,
+  warning,
   onOpenClient,
 }: Pick<RowHandlers, 'onOpenClient'> & {
   row: UhpImportRow;
   checking: boolean;
   duplicateOfNumber: number | undefined;
   rowNote: string | null;
+  warning: string | null;
 }) {
   const matches = row.match?.matches ?? [];
   return (
@@ -294,12 +321,18 @@ function MatchCell({
         </ul>
       )}
       {/* Inside a cell, so the table semantics hold; this is the row's status column. */}
-      {(row.conflict || rowNote) && (
+      {(row.conflict || rowNote || warning) && (
         <div className="space-y-1 pt-1">
           {row.conflict && (
             <RowNote>Not saved: {uhpImportConflictMessage(row.conflict.reason)}</RowNote>
           )}
           {rowNote && <RowNote>{rowNote}</RowNote>}
+          {/* Soft validation: never blocks Confirm. */}
+          {warning && (
+            <RowNote tone="warning" id={`${uhpImportFieldId(row.clientKey, 'email')}-warning`}>
+              {warning}
+            </RowNote>
+          )}
         </div>
       )}
     </div>
@@ -315,6 +348,8 @@ function FieldCell({
   lowConfidence,
   required,
   disabled,
+  emailState,
+  onEmailApproval,
   onChange,
 }: {
   id: string;
@@ -325,9 +360,18 @@ function FieldCell({
   lowConfidence: boolean;
   required: boolean;
   disabled: boolean;
+  /** Set only for an email the user may keep: its strict-check state. */
+  emailState: UhpImportEmailState | null;
+  onEmailApproval: (approved: boolean) => void;
   onChange: (value: string) => void;
 }) {
   const hintId = `${id}-hint`;
+  const warningId = `${id}-warning`;
+  const keep = emailState === 'approved';
+  const describedBy =
+    [lowConfidence ? hintId : null, emailState === 'flagged' ? warningId : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
   return (
     // biome-ignore lint/a11y/useSemanticElements: ARIA table roles: a native table cannot reflow into the 390px cards
     <div className="space-y-1" role="cell">
@@ -344,9 +388,24 @@ function FieldCell({
         required={required}
         aria-required={required}
         disabled={disabled}
-        aria-describedby={lowConfidence ? hintId : undefined}
+        aria-describedby={describedBy}
         onChange={(event) => onChange(event.target.value)}
       />
+      {emailState && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="uhp-import-email-keep"
+          aria-pressed={keep}
+          disabled={disabled}
+          className={keep ? 'border-primary/40 bg-primary-muted text-primary' : undefined}
+          onClick={() => onEmailApproval(!keep)}
+        >
+          {keep && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+          Keep this email
+        </Button>
+      )}
       {lowConfidence && (
         <p
           id={hintId}
@@ -406,9 +465,20 @@ function MatchSummary({
   );
 }
 
-function RowNote({ children, id }: { children: ReactNode; id?: string }) {
+function RowNote({
+  children,
+  id,
+  tone = 'error',
+}: { children: ReactNode; id?: string; tone?: 'error' | 'warning' }) {
   return (
-    <p id={id} className="flex items-start gap-1.5 text-rose-700 dark:text-rose-400">
+    <p
+      id={id}
+      className={
+        tone === 'warning'
+          ? 'flex items-start gap-1.5 text-amber-800 dark:text-amber-300'
+          : 'flex items-start gap-1.5 text-rose-700 dark:text-rose-400'
+      }
+    >
       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span>{children}</span>
     </p>

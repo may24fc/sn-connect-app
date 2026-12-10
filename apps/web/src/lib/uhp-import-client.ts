@@ -1,4 +1,4 @@
-import { uhpClientSchema } from '@/lib/schemas/uhp.schema';
+import { isRelaxedUhpEmail, uhpClientSchema } from '@/lib/schemas/uhp.schema';
 import type { uhpClientImportCheckSchema, uhpClientImportSchema } from '@/lib/schemas/uhp.schema';
 import type { UHP_CLIENT_STATUS_VALUES, UHP_CLIENT_TYPE_VALUES, UhpClientContact } from '@/lib/uhp';
 import {
@@ -110,6 +110,25 @@ export function isEmptyUhpExtraction(contact: {
   return !(contact.name?.trim() || contact.phone?.trim() || contact.email?.trim());
 }
 
+const EMAIL_WRAPPERS = /^[<>"'“”‘’]+|[<>"'“”‘’]+$/g;
+
+/**
+ * Removes the noise CSV cells and OCR text put around an email, once, when a review row is
+ * built: surrounding space, quotes and `<>`, a leading `mailto:` (any case), and every address
+ * after the first when a cell holds several (split on `,`, `;` or whitespace). Only the domain
+ * is lower-cased. It never judges validity: an address that still fails the strict check is
+ * flagged in the grid, and what the user types afterwards is left alone.
+ */
+export function cleanUhpImportEmail(value: string): string {
+  const first = value.split(/[,;\s]+/).find((part) => part !== '') ?? '';
+  const email = first
+    .replace(EMAIL_WRAPPERS, '')
+    .replace(/^mailto:/i, '')
+    .replace(EMAIL_WRAPPERS, '');
+  const at = email.lastIndexOf('@');
+  return at < 0 ? email : `${email.slice(0, at)}@${email.slice(at + 1).toLowerCase()}`;
+}
+
 // ---------------------------------------------------------------------------
 // Row validation and request bodies
 // ---------------------------------------------------------------------------
@@ -120,6 +139,11 @@ export type UhpImportDraftRow = {
   name: string;
   phone: string;
   email: string;
+  /**
+   * The user kept an email the strict check flags (soft validation). Reset whenever the email
+   * is edited; absent means not approved.
+   */
+  emailApproved?: boolean;
   choice: UhpImportRowChoice;
   targetClientId: string | null;
 };
@@ -205,6 +229,8 @@ export function editUhpImportRow<T extends UhpImportReviewRow>(
   return {
     ...row,
     ...edit,
+    // The approval belongs to the text the user looked at.
+    emailApproved: 'email' in edit ? false : row.emailApproved,
     version: row.version + 1,
     checkState: row.checkState === 'pending' ? 'pending' : 'stale',
     // An edit is not a choice: an explicit one is kept on hold, never swapped for the default.
@@ -370,21 +396,160 @@ function validPhone(value: string): boolean {
   return phone === null || uhpClientSchema.shape.phone.safeParse(phone).success;
 }
 
-/** Why a row can't be saved as chosen, in plain words, or null when it can. Skip rows always can. */
-export function uhpImportRowProblem(row: UhpImportReviewRow): string | null {
-  if (row.decisionNeeded) return row.decisionNeeded;
+/** What a row needs from the user before it can be saved as chosen. */
+type UhpImportRowIssue = { message: string; field: UhpImportField | 'action' };
+
+function findRowProblem(row: UhpImportReviewRow): UhpImportRowIssue | null {
+  if (row.decisionNeeded) return { message: row.decisionNeeded, field: 'action' };
   if (row.choice === 'skip') return null;
-  if (!row.name.trim()) return 'Add a name';
-  if (!validName(row.name)) return 'Name is too long';
-  if (!validEmail(row.email)) return 'Check the email address';
-  if (!validPhone(row.phone)) return 'Phone number is too long';
+  if (!row.name.trim()) return { message: 'Add a name', field: 'name' };
+  if (!validName(row.name)) return { message: 'Name is too long', field: 'name' };
+  if (!validPhone(row.phone)) return { message: 'Phone number is too long', field: 'phone' };
   if (isUhpImportChoiceCurrent(row)) {
-    return row.choice === 'update' && !row.targetClientId ? 'Choose the client to update' : null;
+    return row.choice === 'update' && !row.targetClientId
+      ? { message: 'Choose the client to update', field: 'action' }
+      : null;
   }
   const label = UHP_IMPORT_CHOICE_LABELS[row.choice];
-  return row.checkState === 'checked'
-    ? `Choose ${label} again: the matches changed`
-    : `Re-check, then choose ${label} again`;
+  return {
+    message:
+      row.checkState === 'checked'
+        ? `Choose ${label} again: the matches changed`
+        : `Re-check, then choose ${label} again`,
+    field: 'action',
+  };
+}
+
+/**
+ * Why a row can't be saved as chosen, in plain words, or null when it can. Skip rows always can.
+ * Blocking only: a doubtful email is a warning (`uhpImportRowWarning`), not a problem.
+ */
+export function uhpImportRowProblem(row: UhpImportReviewRow): string | null {
+  return findRowProblem(row)?.message ?? null;
+}
+
+export const UHP_IMPORT_EMAIL_WARNING = 'Check the email address';
+
+/**
+ * Soft validation of the email (never blocks):
+ * - `ok`: blank, or passes the strict check (also every Skip row, which is not saved).
+ * - `flagged`: fails the strict check and the user has not kept it, so it is saved without one.
+ * - `approved`: fails the strict check, but the user kept it and the server's relaxed check
+ *   accepts it, so it is saved as typed.
+ */
+export type UhpImportEmailState = 'ok' | 'flagged' | 'approved';
+
+export function uhpImportEmailState(
+  row: Pick<UhpImportReviewRow, 'choice' | 'email' | 'emailApproved'>
+): UhpImportEmailState {
+  if (row.choice === 'skip' || validEmail(row.email)) return 'ok';
+  return row.emailApproved === true && isRelaxedUhpEmail(row.email.trim()) ? 'approved' : 'flagged';
+}
+
+/** A flagged or approved email the user can keep, i.e. one the relaxed check accepts. */
+export function canApproveUhpImportEmail(
+  row: Pick<UhpImportReviewRow, 'choice' | 'email' | 'emailApproved'>
+): boolean {
+  return uhpImportEmailState(row) !== 'ok' && isRelaxedUhpEmail(row.email.trim());
+}
+
+/** The non-blocking note for a row, or null. Rows waiting for a decision are not saved. */
+export function uhpImportRowWarning(row: UhpImportReviewRow): string | null {
+  if (row.decisionNeeded) return null;
+  return uhpImportEmailState(row) === 'flagged' ? UHP_IMPORT_EMAIL_WARNING : null;
+}
+
+/** Keeps or drops a flagged email. Not an edit: the check and the row's choice are untouched. */
+export function setUhpImportEmailApproved<T extends UhpImportReviewRow>(
+  row: T,
+  approved: boolean
+): T {
+  return { ...row, emailApproved: approved };
+}
+
+export type UhpImportAttention = {
+  /** Rows with a blocking problem; Confirm stays disabled while there are any. */
+  problems: number;
+  firstProblem: { clientKey: string; message: string; field: UhpImportField | 'action' } | null;
+  /** Flagged emails: those rows are saved without an email unless the user keeps it. */
+  emailsToCheck: number;
+  firstEmail: { clientKey: string } | null;
+  /** Approved emails that will be saved as typed. */
+  emailsApproved: number;
+};
+
+/** What the footer and the confirmation say about the review rows. Only rows that will be saved count. */
+export function summarizeUhpImportAttention(
+  rows: ReadonlyArray<UhpImportReviewRow>
+): UhpImportAttention {
+  const summary: UhpImportAttention = {
+    problems: 0,
+    firstProblem: null,
+    emailsToCheck: 0,
+    firstEmail: null,
+    emailsApproved: 0,
+  };
+  for (const row of rows) {
+    const problem = findRowProblem(row);
+    if (problem) {
+      summary.problems += 1;
+      summary.firstProblem ??= { clientKey: row.clientKey, ...problem };
+    }
+    if (row.decisionNeeded) continue;
+    const email = uhpImportEmailState(row);
+    if (email === 'flagged') {
+      summary.emailsToCheck += 1;
+      summary.firstEmail ??= { clientKey: row.clientKey };
+    } else if (email === 'approved') {
+      summary.emailsApproved += 1;
+    }
+  }
+  return summary;
+}
+
+export type UhpImportFooterReason = {
+  kind: 'problem' | 'email';
+  text: string;
+  /** The row and field the footer's Show button scrolls to and focuses. */
+  clientKey: string;
+  field: UhpImportField | 'action';
+};
+
+/**
+ * Why Confirm is disabled (a blocking problem) or what still needs a look (flagged emails,
+ * with Confirm enabled). Null when neither applies. A blocking problem always wins.
+ */
+export function uhpImportFooterReason(attention: UhpImportAttention): UhpImportFooterReason | null {
+  const { firstProblem, firstEmail } = attention;
+  if (firstProblem) {
+    const rows = attention.problems === 1 ? '1 row needs' : `${attention.problems} rows need`;
+    return {
+      kind: 'problem',
+      text: `${rows} attention: ${firstProblem.message}`,
+      clientKey: firstProblem.clientKey,
+      field: firstProblem.field,
+    };
+  }
+  if (firstEmail) {
+    const emails =
+      attention.emailsToCheck === 1 ? '1 email needs' : `${attention.emailsToCheck} emails need`;
+    return {
+      kind: 'email',
+      text: `${emails} a look`,
+      clientKey: firstEmail.clientKey,
+      field: 'email',
+    };
+  }
+  return null;
+}
+
+/** The prompt shown when Confirm is pressed while flagged emails remain. */
+export function uhpImportEmailConfirmation(attention: UhpImportAttention): string {
+  const without = `${plural(attention.emailsToCheck, 'contact')} will be saved without an email`;
+  const kept = attention.emailsApproved
+    ? `; ${plural(attention.emailsApproved, 'approved email')} will be saved as typed`
+    : '';
+  return `Some emails still look invalid. ${without}${kept}. Import anyway?`;
 }
 
 /**
@@ -417,6 +582,19 @@ export function toUhpImportCommitDefaults(
   };
 }
 
+/**
+ * An email the strict check flags is saved only when the user kept it; otherwise it is never
+ * sent, so the server has nothing to guess about.
+ */
+function commitEmailFields(
+  row: UhpImportReviewRow,
+  email: string | null
+): { email: string | null; emailApproved?: true } {
+  const state = uhpImportEmailState(row);
+  if (state === 'flagged') return { email: null };
+  return state === 'approved' ? { email, emailApproved: true } : { email };
+}
+
 function commitRow(row: UhpImportReviewRow): CommitRow | null {
   // Never sent while the user still has to choose; Confirm is blocked anyway.
   if (row.decisionNeeded) return null;
@@ -436,7 +614,7 @@ function commitRow(row: UhpImportReviewRow): CommitRow | null {
     };
   }
   if (!name) return null;
-  const base = { clientKey: row.clientKey, name, email, phone };
+  const base = { clientKey: row.clientKey, name, ...commitEmailFields(row, email), phone };
   const current = isUhpImportChoiceCurrent(row);
   if (row.choice === 'update') {
     // Never sent without a current, explicit target; the row stays in the grid instead.
