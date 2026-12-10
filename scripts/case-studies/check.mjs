@@ -32,7 +32,16 @@ const REQUIRED_FILES = [
 ];
 const SOURCE_MARKER = /^Source: `?([^\s`]+?):(\d+)-(\d+)`?(?:\s+@\s+`?([0-9a-f]{7,40})`?)?\s*$/;
 const ILLUSTRATIVE_MARKER = /^Illustrative \(not from the repo\):\s*$/;
-const UNMARKED_OK = new Set(['mermaid', 'bash', 'sh', 'shell', 'console', 'powershell', 'text', '']);
+const UNMARKED_OK = new Set([
+  'mermaid',
+  'bash',
+  'sh',
+  'shell',
+  'console',
+  'powershell',
+  'text',
+  '',
+]);
 const MAX_EXCERPT_LINES = 15;
 const HYGIENE_RULES = [
   { name: 'JWT or Supabase key', pattern: /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/ },
@@ -83,51 +92,68 @@ function previousNonBlank(lines, index) {
   return '';
 }
 
+/** Returns the fenced block that opens at `index`, or null when the line is not a fence. */
+function readFence(lines, index) {
+  const open = lines[index].match(/^(\s*)(`{3,}|~{3,})\s*([\w+-]*)/);
+  if (!open) return null;
+  const fence = open[2];
+  let end = index + 1;
+  while (end < lines.length && !lines[end].trimStart().startsWith(fence)) end += 1;
+  return { language: open[3].toLowerCase(), end, body: normalize(lines.slice(index + 1, end)) };
+}
+
+function loadSourceLines(root, file, sha) {
+  try {
+    return readSourceLines(root, file, sha);
+  } catch {
+    return null;
+  }
+}
+
+function checkSourceExcerpt(where, source, body, root, report) {
+  const [, file, startText, endText, sha] = source;
+  const start = Number(startText);
+  const last = Number(endText);
+  const fileLines = loadSourceLines(root, file, sha);
+  if (!fileLines) {
+    report.error(where, `source not found: ${file}${sha ? ` @ ${sha}` : ''}`);
+    return;
+  }
+  const expected = normalize(fileLines.slice(start - 1, last));
+  const mismatch = expected.findIndex((line, k) => line !== body[k]);
+  if (expected.length !== body.length || mismatch !== -1) {
+    const k = mismatch === -1 ? Math.min(expected.length, body.length) : mismatch;
+    report.error(
+      where,
+      `excerpt differs from ${file}:${start}-${last} at excerpt line ${k + 1}\n` +
+        `      expected: ${JSON.stringify(expected[k] ?? '<end of range>')}\n` +
+        `      found:    ${JSON.stringify(body[k] ?? '<end of excerpt>')}`
+    );
+  }
+}
+
+function checkFence(doc, lines, index, block, root, report) {
+  const where = `${doc}:${index + 1}`;
+  const marker = previousNonBlank(lines, index);
+  const source = marker.match(SOURCE_MARKER);
+  if (source) {
+    checkSourceExcerpt(where, source, block.body, root, report);
+    if (block.body.length > MAX_EXCERPT_LINES) {
+      report.warn(where, `excerpt is ${block.body.length} lines (aim for 5-${MAX_EXCERPT_LINES})`);
+    }
+    return;
+  }
+  const marked = ILLUSTRATIVE_MARKER.test(marker) || UNMARKED_OK.has(block.language);
+  if (!marked)
+    report.error(where, `${block.language || 'code'} block has no Source or Illustrative marker`);
+}
+
 function checkExcerpts(doc, lines, root, report) {
   for (let i = 0; i < lines.length; i += 1) {
-    const open = lines[i].match(/^(\s*)(`{3,}|~{3,})\s*([\w+-]*)/);
-    if (!open) continue;
-    const fence = open[2];
-    const language = open[3].toLowerCase();
-    let end = i + 1;
-    while (end < lines.length && !lines[end].trimStart().startsWith(fence)) end += 1;
-    const body = normalize(lines.slice(i + 1, end));
-    const where = `${doc}:${i + 1}`;
-    const marker = previousNonBlank(lines, i);
-    const source = marker.match(SOURCE_MARKER);
-
-    if (source) {
-      const [, file, startText, endText, sha] = source;
-      const start = Number(startText);
-      const last = Number(endText);
-      let fileLines;
-      try {
-        fileLines = readSourceLines(root, file, sha);
-      } catch {
-        fileLines = null;
-      }
-      if (!fileLines) {
-        report.error(where, `source not found: ${file}${sha ? ` @ ${sha}` : ''}`);
-      } else {
-        const expected = normalize(fileLines.slice(start - 1, last));
-        const mismatch = expected.findIndex((line, k) => line !== body[k]);
-        if (expected.length !== body.length || mismatch !== -1) {
-          const k = mismatch === -1 ? Math.min(expected.length, body.length) : mismatch;
-          report.error(
-            where,
-            `excerpt differs from ${file}:${start}-${last} at excerpt line ${k + 1}\n` +
-              `      expected: ${JSON.stringify(expected[k] ?? '<end of range>')}\n` +
-              `      found:    ${JSON.stringify(body[k] ?? '<end of excerpt>')}`
-          );
-        }
-      }
-      if (body.length > MAX_EXCERPT_LINES) {
-        report.warn(where, `excerpt is ${body.length} lines (aim for 5-${MAX_EXCERPT_LINES})`);
-      }
-    } else if (!ILLUSTRATIVE_MARKER.test(marker) && !UNMARKED_OK.has(language)) {
-      report.error(where, `${language || 'code'} block has no Source or Illustrative marker`);
-    }
-    i = end;
+    const block = readFence(lines, i);
+    if (!block) continue;
+    checkFence(doc, lines, i, block, root, report);
+    i = block.end;
   }
 }
 
@@ -138,7 +164,8 @@ function checkHygiene(doc, lines, report) {
       if (rule.pattern.test(line)) report.error(where, `possible ${rule.name}`);
     }
     for (const match of line.matchAll(EMAIL)) {
-      if (!SAFE_EMAIL_DOMAINS.test(match[1])) report.error(where, `real-looking email address (${match[1]})`);
+      if (!SAFE_EMAIL_DOMAINS.test(match[1]))
+        report.error(where, `real-looking email address (${match[1]})`);
     }
   });
 }
@@ -168,6 +195,52 @@ async function checkLink(url) {
   }
 }
 
+function collectUrls(doc, lines, urls) {
+  lines.forEach((line, index) => {
+    for (const match of line.matchAll(URL_PATTERN)) {
+      const url = match[0].replace(/[.,;:]+$/, '');
+      if (!urls.has(url)) urls.set(url, `${doc}:${index + 1}`);
+    }
+  });
+}
+
+function checkFolder(options, report, urls) {
+  const isCatalog = path.basename(options.folder) === 'patterns';
+  for (const name of isCatalog ? [] : REQUIRED_FILES) {
+    if (!fs.existsSync(path.join(options.folder, name)))
+      report.error(name, 'required file missing');
+  }
+  const docs = fs
+    .readdirSync(options.folder)
+    .filter((name) => name.endsWith('.md'))
+    .sort();
+  for (const name of docs) {
+    const doc = path.relative(options.root, path.join(options.folder, name)).replaceAll('\\', '/');
+    const lines = fs.readFileSync(path.join(options.folder, name), 'utf8').split('\n');
+    checkExcerpts(doc, lines, options.root, report);
+    checkHygiene(doc, lines, report);
+    collectUrls(doc, lines, urls);
+  }
+  return docs.length;
+}
+
+async function checkLinks(urls, report) {
+  const results = await Promise.all(
+    [...urls].map(async ([url, where]) => [url, where, await checkLink(url)])
+  );
+  for (const [url, where, status] of results) {
+    // 429 means the site rate-limited or challenged the checker, not that the page is gone.
+    if (status === 429)
+      report.warn(where, `link not checked (429, rate-limited or bot challenge): ${url}`);
+    else if (typeof status !== 'number' || status >= 400)
+      report.error(where, `link failed (${status}): ${url}`);
+  }
+}
+
+function print(text) {
+  process.stdout.write(`${text}\n`);
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const errors = [];
@@ -176,47 +249,23 @@ async function main() {
     error: (where, message) => errors.push(`  ${where}  ${message}`),
     warn: (where, message) => warnings.push(`  ${where}  ${message}`),
   };
-
   if (!fs.existsSync(options.folder)) {
     console.error(`folder not found: ${options.folder}`);
     process.exit(2);
   }
-  const isCatalog = path.basename(options.folder) === 'patterns';
-  for (const name of isCatalog ? [] : REQUIRED_FILES) {
-    if (!fs.existsSync(path.join(options.folder, name))) report.error(name, 'required file missing');
-  }
 
   const urls = new Map();
-  const docs = fs.readdirSync(options.folder).filter((name) => name.endsWith('.md')).sort();
-  for (const name of docs) {
-    const doc = path.relative(options.root, path.join(options.folder, name)).replaceAll('\\', '/');
-    const lines = fs.readFileSync(path.join(options.folder, name), 'utf8').split('\n');
-    checkExcerpts(doc, lines, options.root, report);
-    checkHygiene(doc, lines, report);
-    lines.forEach((line, index) => {
-      for (const match of line.matchAll(URL_PATTERN)) {
-        const url = match[0].replace(/[.,;:]+$/, '');
-        if (!urls.has(url)) urls.set(url, `${doc}:${index + 1}`);
-      }
-    });
-  }
+  const fileCount = checkFolder(options, report, urls);
+  if (options.links) await checkLinks(urls, report);
 
-  if (options.links) {
-    const results = await Promise.all([...urls].map(async ([url, where]) => [url, where, await checkLink(url)]));
-    for (const [url, where, status] of results) {
-      // 429 means the site rate-limited or challenged the checker, not that the page is gone.
-      if (status === 429) report.warn(where, `link not checked (429, rate-limited or bot challenge): ${url}`);
-      else if (typeof status !== 'number' || status >= 400) report.error(where, `link failed (${status}): ${url}`);
-    }
-  }
-
-  console.log(`Checked ${docs.length} files, ${urls.size} unique links${options.links ? '' : ' (not fetched; pass --links)'}.`);
-  if (warnings.length) console.log(`\nWarnings (${warnings.length}):\n${warnings.join('\n')}`);
+  const fetched = options.links ? '' : ' (not fetched; pass --links)';
+  print(`Checked ${fileCount} files, ${urls.size} unique links${fetched}.`);
+  if (warnings.length) print(`\nWarnings (${warnings.length}):\n${warnings.join('\n')}`);
   if (errors.length) {
-    console.log(`\nErrors (${errors.length}):\n${errors.join('\n')}`);
+    print(`\nErrors (${errors.length}):\n${errors.join('\n')}`);
     process.exit(1);
   }
-  console.log('\nNo errors.');
+  print('\nNo errors.');
 }
 
 await main();
