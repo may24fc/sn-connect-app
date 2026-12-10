@@ -1,7 +1,8 @@
 # 04 — Patterns
 
-Each pattern has two parts. **In general** is self-contained and could move to a shared
-catalog. **In this feature** ties it to the code in PRs #62 and #63.
+Each pattern has two parts. **In general** links to the shared
+[pattern catalog](../patterns/README.md), which explains each pattern once for every study.
+**In this feature** ties it to the code in PRs #62 and #63.
 
 ---
 
@@ -9,23 +10,7 @@ catalog. **In this feature** ties it to the code in PRs #62 and #63.
 
 #### In general
 
-Grant EXECUTE on a database function only to the roles that need to call it, and revoke
-the defaults. Postgres grants EXECUTE on every new function to `PUBLIC`, and platforms
-such as Supabase add direct grants to their API roles. An exposed function therefore
-becomes part of your public API the moment you create it. This matters most for
-SECURITY DEFINER functions, which run with the owner's rights and can bypass row-level
-security.
-
-**When not to use:** when a function really is meant to be called by end users, for
-example a helper used inside RLS policies, or an RPC designed for browser clients. Then
-make the function safe for any caller (SECURITY INVOKER, or internal checks on
-`auth.uid()`) instead of hiding it.
-
-**References:**
-- PostgreSQL, privileges and default `PUBLIC` grants: https://www.postgresql.org/docs/15/ddl-priv.html
-- PostgreSQL, `GRANT`: https://www.postgresql.org/docs/15/sql-grant.html
-- PostgreSQL, "Writing SECURITY DEFINER Functions Safely": https://www.postgresql.org/docs/15/sql-createfunction.html
-- OWASP Authorization Cheat Sheet ("Enforce Least Privileges"): https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+See the catalog: [Least-privilege function grants](../patterns/least-privilege-function-grants.md).
 
 #### In this feature
 
@@ -47,19 +32,7 @@ make the function safe for any caller (SECURITY INVOKER, or internal checks on
 
 #### In general
 
-A SECURITY DEFINER function resolves unqualified names through `search_path`. If that
-path comes from the caller and includes a schema the caller can write to, the caller can
-shadow a table, function or operator and have it run with the owner's privileges. Pin
-the path with `ALTER FUNCTION ... SET search_path = ...` to schemas untrusted roles cannot
-write to, or to `''` with fully qualified names everywhere.
-
-**When not to use:** a SECURITY INVOKER function that deliberately resolves names in the
-caller's context. That is rare and usually better done explicitly.
-
-**References:**
-- PostgreSQL, `CREATE FUNCTION` (SECURITY DEFINER section): https://www.postgresql.org/docs/15/sql-createfunction.html
-- Supabase, database functions ("Security definer vs invoker"): https://supabase.com/docs/guides/database/functions
-- Supabase linter, `0011_function_search_path_mutable`: https://supabase.com/docs/guides/database/database-linter?lint=0011_function_search_path_mutable
+See the catalog: [Pin `search_path` on SECURITY DEFINER functions](../patterns/pin-search-path-on-security-definer-functions.md).
 
 #### In this feature
 
@@ -80,19 +53,7 @@ caller's context. That is rare and usually better done explicitly.
 
 #### In general
 
-Enforce an authorization rule in more than one layer, so a mistake in one layer does
-not expose data. In a typical web stack the app layer gives good errors and context, and
-the database layer (row-level security) is the backstop that also covers clients that
-bypass the app. Both layers must encode the **same** rule, which is the main
-maintenance cost.
-
-**When not to use:** when one layer is unreachable by untrusted callers, for example an
-internal table touched only by a batch job with no API exposure. Then one well-tested
-layer may be enough. Watch out for duplicated rules drifting apart.
-
-**References:**
-- OWASP Top 10 A01:2021 Broken Access Control: https://top10.owasp.org/2021/A01_2021-Broken_Access_Control/index.html
-- Supabase, row-level security: https://supabase.com/docs/guides/database/postgres/row-level-security
+See the catalog: [Defense in depth: enforce access in the database and the app](../patterns/defense-in-depth-authorization.md).
 
 #### In this feature
 
@@ -114,19 +75,7 @@ layer may be enough. Watch out for duplicated rules drifting apart.
 
 #### In general
 
-When a value is missing, NULL or unknown, deny. In access rules this means allow-listing
-the values that grant access (`level = 'public'`) rather than deny-listing the ones that
-don't (`level <> 'secret'`). In SQL, a comparison with NULL yields NULL, and row-level
-security treats a NULL predicate as false, so an equality allow-list fails closed for
-NULL. It also fails closed for any new value added later.
-
-**When not to use:** availability-critical paths where a false deny causes more harm
-than a leak, for example an emergency-access workflow. Even then, prefer an explicit,
-audited break-glass path to a fail-open default.
-
-**References:**
-- OWASP Authorization Cheat Sheet ("Deny by Default"): https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
-- PostgreSQL, row security policies: https://www.postgresql.org/docs/15/ddl-rowsecurity.html
+See the catalog: [Fail-closed defaults](../patterns/fail-closed-defaults.md).
 
 #### In this feature
 
@@ -148,20 +97,7 @@ audited break-glass path to a fail-open default.
 
 #### In general
 
-For a security fix, write the test that demonstrates the hole first and run it against
-the **old** schema or code. It must fail (red). Then apply the fix and watch it pass
-(green). A security test that has never failed may be testing nothing: a typo in a
-table name, a silently empty result, or a wrong client would all make it pass. For
-row-level security, assert the **exact** set of visible rows, because denial is silent
-(fewer rows, no error). For privileges, assert the specific error code. Always pair a
-denial with a positive case for the role that should still have access.
-
-**When not to use:** for trivial, non-security refactors, where a red run adds ceremony
-without information. The repo's proportional-validation rule applies.
-
-**References:**
-- Supabase, testing overview: https://supabase.com/docs/guides/local-development/testing/overview
-- PostgREST, error codes (42501 maps to 401/403): https://docs.postgrest.org/en/stable/references/errors.html
+See the catalog: [Red-green security tests](../patterns/red-green-security-tests.md).
 
 #### In this feature
 
@@ -185,17 +121,7 @@ without information. The repo's proportional-validation rule applies.
 
 #### In general
 
-If no client ever needs direct access to a storage bucket, give client roles no policies
-on it at all. Route uploads and downloads through server endpoints that check
-authorization and use a privileged key. This removes a whole class of bugs: path
-guessing, over-broad prefix policies, and signed-URL leakage. The cost is that every
-read goes through your server, which adds latency and bandwidth there.
-
-**When not to use:** large public or per-user media, where direct client access (with
-narrowly scoped policies or signed URLs) is needed for performance.
-
-**References:**
-- Supabase Storage, access control: https://supabase.com/docs/guides/storage/security/access-control
+See the catalog: [Server-only storage bucket](../patterns/server-only-storage-bucket.md).
 
 #### In this feature
 
@@ -214,16 +140,7 @@ narrowly scoped policies or signed URLs) is needed for performance.
 
 #### In general
 
-A service-role (or "secret") key bypasses all row-level security. Use it only in
-server code, and only after the code has authenticated the user and checked their role
-or grant. The service-role code must then re-apply the rule that RLS would have
-enforced. Treat each call site as a security boundary that needs a test.
-
-**When not to use:** whenever the user's own RLS-scoped client can do the job. That
-should be the default.
-
-**References:**
-- Supabase, API keys (secret / service role): https://supabase.com/docs/guides/api/api-keys
+See the catalog: [Service role only behind explicit authorization](../patterns/service-role-behind-explicit-authorization.md).
 
 #### In this feature
 
@@ -246,17 +163,7 @@ should be the default.
 
 #### In general
 
-When a security hardening touches independent mechanisms (for example function grants
-versus table policies), ship each as its own PR. Each review then looks at one
-mechanism, and the more urgent fix is not held back by the other. The cost is
-coordination. Each PR's tests run in CI against the main branch's schema, so a PR must
-not include tests that depend on its sibling's migration.
-
-**When not to use:** when the parts cannot ship apart (one depends on the other), or
-when the change is so small that a second PR only adds CI and release overhead.
-
-**References:**
-- Internal: `.github/agents/README.md` "Split PRs by risk class"
+See the catalog: [Split PRs by risk class](../patterns/split-prs-by-risk-class.md).
 
 #### In this feature
 
@@ -275,17 +182,7 @@ when the change is so small that a second PR only adds CI and release overhead.
 
 #### In general
 
-Have a reviewer that did not write the code, and is not anchored on the author's
-reasoning, review the security of the diff. Give it the code and the threat model, not
-the author's conclusions. Then classify its findings as blocker, should-fix or nit, and
-check each one against the current main branch before acting, because a reviewer's
-baseline can be stale.
-
-**When not to use:** documentation-only or trivially non-security changes.
-
-**References:**
-- Internal: `.github/agents/README.md` (agent roles and pipeline)
-- OWASP Code Review Guide: https://owasp.org/www-project-code-review-guide/
+See the catalog: [Security review as a separate agent lane](../patterns/independent-security-review.md).
 
 #### In this feature
 
@@ -306,18 +203,7 @@ baseline can be stale.
 
 #### In general
 
-In retrieval-augmented generation, the model can leak anything placed in its context.
-Apply access control **at retrieval time**, so the retriever only returns chunks the
-asking user may read. Do not rely on the prompt to tell the model what to withhold.
-Ground answers in the retrieved chunks and cite them, so a user (and an auditor) can
-see which documents an answer came from. Where possible, enforce the scope in the
-vector store itself (row-level security or per-tenant indexes), not just in the caller.
-
-**When not to use:** a single-audience corpus where every user may read every document.
-
-**References:**
-- OWASP LLM08:2025 Vector and Embedding Weaknesses: https://genai.owasp.org/llmrisk/llm082025-vector-and-embedding-weaknesses/
-- Supabase, RAG with permissions: https://supabase.com/docs/guides/ai/rag-with-permissions
+See the catalog: [Access-scoped retrieval and grounded citations in RAG](../patterns/access-scoped-rag-retrieval.md).
 
 #### In this feature
 
@@ -336,17 +222,7 @@ vector store itself (row-level security or per-tenant indexes), not just in the 
 
 #### In general
 
-A semantic answer cache returns a stored answer when a new question is similar enough
-to an old one. The cached answer inherits the access scope **and** the conversational
-context of whoever first asked. If the cache key omits the user, role or tenant, the
-cache becomes a cross-user channel. Key the cache by scope (at least the access-level
-set, and the user if answers can be personalized), or skip caching for answers built
-from user-specific context.
-
-**When not to use:** caching answers to fully public, non-personalized questions.
-
-**References:**
-- OWASP LLM02:2025 Sensitive Information Disclosure: https://genai.owasp.org/llmrisk/llm022025-sensitive-information-disclosure/
+See the catalog: [Scope the semantic cache like the data it caches](../patterns/scope-semantic-cache-by-access.md).
 
 #### In this feature
 
@@ -363,17 +239,7 @@ from user-specific context.
 
 #### In general
 
-LLM observability tools record prompts, retrieved documents and completions by default.
-Those records can hold personal data and restricted documents, and they usually have
-different access controls and retention than the primary database. Decide explicitly
-what each span records. Redact or hash inputs, and limit retrieved-context capture to
-IDs where you can.
-
-**When not to use:** never skip the decision. You may decide full capture is acceptable
-for a given environment, but make that choice explicitly.
-
-**References:**
-- OWASP Logging Cheat Sheet ("Data to exclude"): https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html
+See the catalog: [Counts-only logging and trace hygiene](../patterns/counts-only-logging-and-trace-hygiene.md).
 
 #### In this feature
 
@@ -390,16 +256,7 @@ for a given environment, but make that choice explicitly.
 
 #### In general
 
-Schema changes such as `DROP POLICY`, `ALTER FUNCTION` and `REVOKE` take locks. On a busy
-database, a migration that waits for a lock also blocks every query queued behind it.
-Set `lock_timeout` inside the migration's transaction so it aborts quickly and can be
-retried, instead of causing an outage.
-
-**When not to use:** on a local or offline database where nothing else is running. The
-setting is harmless there, but not needed.
-
-**References:**
-- PostgreSQL, `lock_timeout`: https://www.postgresql.org/docs/15/runtime-config-client.html
+See the catalog: [Fail fast on production DDL locks](../patterns/fail-fast-ddl-locks.md).
 
 #### In this feature
 

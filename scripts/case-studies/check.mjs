@@ -204,7 +204,9 @@ async function main() {
   if (options.links) {
     const results = await Promise.all([...urls].map(async ([url, where]) => [url, where, await checkLink(url)]));
     for (const [url, where, status] of results) {
-      if (typeof status !== 'number' || status >= 400) report.error(where, `link failed (${status}): ${url}`);
+      // 429 means the site rate-limited or challenged the checker, not that the page is gone.
+      if (status === 429) report.warn(where, `link not checked (429, rate-limited or bot challenge): ${url}`);
+      else if (typeof status !== 'number' || status >= 400) report.error(where, `link failed (${status}): ${url}`);
     }
   }
 
