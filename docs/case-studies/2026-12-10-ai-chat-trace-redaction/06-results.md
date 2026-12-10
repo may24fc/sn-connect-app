@@ -6,6 +6,7 @@
 |---|---|
 | Metadata-only chat spans, content behind `LANGWATCH_CAPTURE_CONTENT` | Ships in this PR. Two security review rounds, plus a re-check of the round-2 fix. |
 | `LANGWATCH_API_KEY` in production | Still set, and still pointing at LangWatch's hosted cloud. Whether to remove it now is the product owner's call. |
+| URL and credential redaction for every span (F1) | Ships in `fix/trace-url-redaction`. Credentials exported before it need rotating (see F1). |
 | Traces already in the cloud project | Unchanged. Deleting them is the product owner's call. |
 | Self-hosted LangWatch | Not started. Waiting on a hosting decision. |
 
@@ -53,14 +54,51 @@
 
 ## Tech debt and follow-ups
 
-### F1 — Fetch spans record full URLs, including Supabase filters (high)
+### F1 — Spans recorded full URLs, including filters and credentials (done)
 
-`@vercel/otel` records each server-side `fetch` with its full URL. Supabase REST encodes filters in
-the query string, so search terms, vendor names and ids reach LangWatch. That affects every route on
-the Node.js runtime, not just AI ones: at least 21 server-side queries use `ilike` or `email`
-filters. Two fixes keep the spans and drop the query strings. One is an exporter wrapper that
-rewrites URL attributes before export. The other is a span processor that overwrites them on start.
-`fetch.ignoreUrls` would drop database latency spans entirely. The next PR.
+`fix/trace-url-redaction` adds `RedactingSpanExporter`
+(`apps/web/src/lib/observability/redacting-span-exporter.ts`). `apps/web/src/instrumentation.ts` now
+exports **only** through it, for every route, not just AI.
+
+**What an inventory of every outbound and incoming URL found** (no values recorded here):
+
+| Where | What sat in the URL | Lifetime |
+|---|---|---|
+| Telegram Bot API (`apps/web/src/lib/telegram.ts`, project-intake file download) | the bot token, in the **path** | long-lived: rotate |
+| Inngest event API (`apps/web/src/lib/inngest/client.ts`) | the event key, in the path | long-lived: rotate |
+| n8n webhooks (four call sites) | the webhook id, in the path | long-lived: rotate |
+| Incoming Mux webhook (`apps/web/src/app/api/resources/mux/webhook/route.ts`) | a shared token, in the query, recorded through the incoming request target | long-lived: rotate |
+| Supabase REST filters | search terms, vendor names, ids | data, not credentials |
+| Supabase signed Storage URLs and Mux upload URLs | signed tokens and object keys | short-lived, expire on their own |
+
+**What changed:**
+
+- **Every export path redacts.** `@vercel/otel` defaults to `auto` span processors, which also send the
+  *original* span to Vercel's runtime exporter and to any configured OTLP collector. A wrapper around
+  the LangWatch exporter alone left those paths open. `register()` now passes one explicit processor
+  (redaction, then LangWatch), with no `auto`. The cost: Vercel's own trace export and OTLP collectors
+  no longer receive spans. Tests call the real `register()` and watch all four sinks.
+- **Credentials in paths, not just queries.** Telegram `bot<id>:<token>` segments, Inngest `/e/<key>`
+  and everything after the n8n `/webhook/` are replaced. A generic rule replaces path segments of 32 or
+  more token-like characters that aren't UUIDs or slug-like names.
+- **Every text field.** Span names, URL attributes (`http.url`, `http.target`, `next.span_name`,
+  `http.referer`, `vercel.matched_path`, `resource.name`), status messages, exception messages and
+  stacks, and link attributes. URLs are found by pattern, including ones glued to punctuation or
+  written without a scheme.
+- **Incoming paths.** `http.target` becomes the route template when one exists, so raw dynamic
+  segments aren't exported.
+- **Storage.** Everything after a Storage route prefix is replaced, bucket included on the signed,
+  public and upload routes.
+
+**Review:** round 1 found two blockers: the `auto` export path, and credentials in URL paths, which led
+to the inventory above. It also found four should-fixes. Round 2 found one more channel: query strings in
+free text that the URL matcher didn't recognize (`(/api/x?token=…)`, `//localhost/x?token=…`). Free text
+now redacts anything *query-shaped* (`?name=value`, `&name=value`) wherever it appears, without needing
+to recognize a URL first. Prose such as `Is it ready?` is untouched; `R&D budget=5` over-redacts, which is
+the safe direction.
+
+**What code can't fix:** credentials already exported before this change sit in the LangWatch cloud
+project. Rotating them and deleting the stored traces are actions for the product owner.
 
 ### F2 — Declare the OpenTelemetry packages (low)
 
