@@ -5,7 +5,7 @@ import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../../_lib';
 
 export async function POST(request: NextRequest) {
   try {
-    const { user, role, error } = await getAuthedSupabase();
+    const { supabase, user, role, error } = await getAuthedSupabase();
 
     if (error || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -26,6 +26,21 @@ export async function POST(request: NextRequest) {
     }
 
     const payload = parsed.data;
+
+    // The id comes from the client and is written with the service role, so record it only
+    // when the caller owns a live conversation. The click itself is still tracked.
+    let conversationId: string | null = null;
+    if (payload.conversationId) {
+      const { data: owned } = await supabase
+        .from('ai_conversations')
+        .select('id')
+        .eq('id', payload.conversationId)
+        .eq('user_id', user.id)
+        .is('deleted_at', null)
+        .maybeSingle();
+      conversationId = owned ? payload.conversationId : null;
+    }
+
     const adminClient = getAdminClient();
 
     const inserted = await insertAuditRow(adminClient, {
@@ -40,7 +55,7 @@ export async function POST(request: NextRequest) {
         prompt: payload.prompt,
         surface: payload.surface,
         path: payload.path,
-        conversation_id: payload.conversationId ?? null,
+        conversation_id: conversationId,
         was_first_message: payload.wasFirstMessage ?? false,
       },
     });
