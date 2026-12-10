@@ -5,8 +5,8 @@
 | Part | State |
 |---|---|
 | #67, conversation ownership | Merged (`e9dcf149`). Route code only, no migration. |
-| PR1, answer-cache removal | Code review and security review passed (two rounds each). Ships with this study. |
-| PR2, drop the cache functions | Not started. Begins after PR1 merges and goes through the migration release gates. |
+| PR1, answer-cache removal | Merged as #69 (`b7611fda`), with files 03–07 of this study. |
+| PR2, drop the cache functions | `20261210000003_drop_ai_answer_cache_functions.sql`. Function-only; ships through the migration release gates (see F1). |
 | Drop the `query_cache` table | Waiting on a decision from the product owner. It deletes 14 expired production rows. |
 
 The temporary `AI_CHAT_SUPER_ADMIN_ONLY` gate is still on. Today only super-admins reach these routes.
@@ -71,14 +71,25 @@ were needed before that.
 - Give each real-stack test one login. A test that needs two roles should use two browser contexts,
   not log out and in again.
 
-## Tech debt and follow-ups
+## Tech debt ### F1 — PR2: drop the cache database functions (done)
 
-### F1 — PR2: drop the cache database functions (next)
+`20261210000003_drop_ai_answer_cache_functions.sql` drops `match_query_cache(vector, double precision,
+integer)` and `increment_cache_hit_count(uuid)` with exact signatures and `IF EXISTS`, under a 5 s
+`lock_timeout`. Before writing it, the implementer checked locally that these are the only two overloads, that
+`pg_depend` shows nothing depending on them, and that no view, policy or function references them.
+The `query_cache` table, its trigger, policy and indexes are untouched.
 
-A migration drops `match_query_cache(vector, double precision, integer)` and
-`increment_cache_hit_count(uuid)` and updates `tests/rls/ai-rpc-execute.rls.test.ts`. No app code
-calls them after PR1. It goes through the release gates: applied and tested locally, then a dry run
-that lists only this migration. Dropping the table itself needs the product owner's approval.
+- **Red/green:** `tests/rls/ai-rpc-execute.rls.test.ts` now asserts that both functions are gone for
+  anon, signed-in and service-role callers. Before the migration that check failed 2 of 6 (the functions
+  still existed and refused browser roles with `42501`); after it, 6/6. Full `pnpm test:rls`: 160/160
+  (two old refuse-and-serve cases became one "gone" case each).
+- **Release gates:** applied and tested locally, then a production dry run that had to list only this
+  migration, then the push.
+- **Not in this PR:** `database.types.ts` still lists the two functions. The generated file has drifted
+  from the schema across many earlier migrations (+846 lines on regeneration), so refreshing it is a
+  separate PR (F8). Dropping the `query_cache` table still waits on the product owner.
+
+er's approval.
 
 ### F2 — LangWatch traces carry chat content (medium)
 
@@ -111,3 +122,10 @@ recorded here so that it's a decision, not an accident.
 
 `cache_hit: false` and `ai.chat.cache_hit` are now constants. Remove them once no dashboard or audit
 query reads them.
+
+### F8 — Generated database types are stale (low)
+
+`pnpm db:generate` against the local schema adds about 846 lines: tables and functions from earlier
+migrations (unified AI threads, rate-limit buckets, Xero and BSB tables, storage-key helpers) and the
+post-#62 `match_knowledge_embeddings` signature. Code that touches those objects is typed by hand or
+untyped today. Refresh the file in its own PR and fix whatever typecheck finds.
