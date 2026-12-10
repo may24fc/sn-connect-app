@@ -23,6 +23,10 @@ import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
  *   `next.span_name`, `next.route`, `http.route`), has every URL in it cleaned the same way,
  *   found by pattern (`https://…`, `//host/…`) wherever it sits in the text, glued or not. A
  *   Telegram bot token is redacted wherever it appears, and so is a `/…` word in the names.
+ * - Free text does not depend on recognizing a URL: anything query-shaped (`?` or `&` followed by
+ *   `name=value`) becomes `?<redacted>` and a `#fragment` after a path is dropped, so
+ *   `(/api/x?token=…)` and `//localhost/x?token=…` are covered. The path in front keeps the path
+ *   rules (bot tokens, `/e/`, `/webhook/`, long segments).
  * - Path segments: a `bot<id>:<token>` segment becomes `bot<redacted>`, a long token-like segment
  *   (32+ of `[A-Za-z0-9_-]` that is not a UUID or a slug) becomes `<redacted>`, `/webhook/…` and
  *   `/e/<key>` keep nothing after the keyword, and storage paths are redacted from the first
@@ -178,13 +182,43 @@ const URL_IN_TEXT =
   /https?:\/\/[^\s"'`<>]+|(?<![\w:/.%@-])\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?[^\s"'`<>]*/gi;
 const TRAILING_PUNCTUATION = /[)\]}.,;:!?]+$/;
 
-/** Free text: every URL in it is cleaned wherever it sits, and bot tokens are redacted. */
+/**
+ * Something query-shaped, found without recognizing a URL first: an optional word or path glued
+ * to a `?` or `&`, then `name=value`, then any number of `&name=value`. The value runs to
+ * whitespace or a closing delimiter (`)`, `]`, `}`, `>`, a quote, `,`) or the next `&` or `#`.
+ * `Is it ready?` and `x ? y = z` have no `name=` directly after the `?`, so they are left alone.
+ */
+const QUERY_IN_TEXT =
+  /([^\s"'`<>()[\]{},?&#=]*)[?&][\w.%[\]-]+=[^\s"'`<>)\]},&#]*(?:&[\w.%[\]-]+=[^\s"'`<>)\]},&#]*)*/g;
+/** `#fragment` right after a `/…` path or after an already redacted query. */
+const FRAGMENT_IN_TEXT = /(\/[^\s"'`<>()[\]{},?&#=]*|\?<redacted>)#[^\s"'`<>)\]},]*/g;
+
+/** The path (or `//host/path`) in front of a query or fragment: keeps it, minus its secrets. */
+function redactTargetPrefix(prefix: string): string {
+  if (prefix === '') return prefix;
+  if (prefix.startsWith('//') && !prefix.startsWith('///')) return redactUrl(prefix);
+  return redactPath(prefix);
+}
+
+/**
+ * Free text: every URL in it is cleaned wherever it sits, anything query-shaped becomes
+ * `?<redacted>` and a fragment after a path is dropped, whether or not it belongs to a URL the
+ * first step recognized (`//localhost/x?token=…` and `(/api/x?token=…)` are not). Bot tokens are
+ * redacted too.
+ */
 function redactFreeText(value: string): string {
   const withoutUrls = value.replace(URL_IN_TEXT, (match) => {
     const trailing = TRAILING_PUNCTUATION.exec(match)?.[0] ?? '';
     return redactUrl(match.slice(0, match.length - trailing.length)) + trailing;
   });
-  return redactBotTokens(withoutUrls);
+  const withoutQueries = withoutUrls.replace(
+    QUERY_IN_TEXT,
+    (_match, prefix: string) => `${redactTargetPrefix(prefix)}?${REDACTED}`
+  );
+  const withoutFragments = withoutQueries.replace(FRAGMENT_IN_TEXT, (_match, target: string) =>
+    target.startsWith('?') ? target : redactTargetPrefix(target)
+  );
+  return redactBotTokens(withoutFragments);
 }
 
 /** A name: free text, plus every `/…` word is a request target and is cleaned too. */
