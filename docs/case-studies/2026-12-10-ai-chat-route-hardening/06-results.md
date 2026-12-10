@@ -1,0 +1,113 @@
+# 06 — Results
+
+## Status at time of writing (2026-12-10)
+
+| Part | State |
+|---|---|
+| #67, conversation ownership | Merged (`e9dcf149`). Route code only, no migration. |
+| PR1, answer-cache removal | Code review and security review passed (two rounds each). Ships with this study. |
+| PR2, drop the cache functions | Not started. Begins after PR1 merges and goes through the migration release gates. |
+| Drop the `query_cache` table | Waiting on a decision from the product owner. It deletes 14 expired production rows. |
+
+The temporary `AI_CHAT_SUPER_ADMIN_ONLY` gate is still on. Today only super-admins reach these routes.
+The exposure described in `01-problem.md` grows to every role when the gate is lifted, so both fixes
+were needed before that.
+
+## Shipped vs acceptance criteria
+
+| # | Criterion (`01-problem.md`) | Result |
+|---|---|---|
+| 1 | Foreign or soft-deleted ids return 404 before any model call or write, on every AI chat route | **Met.** `/api/ai/chat` now checks ownership. `/api/ai/unified-chat` already did. The suggestion-click route records only an owned id. |
+| 2 | No answer reaches a user unless it was generated for them | **Met by removal.** No answer is stored, so none is shared. |
+| 3 | No cached answer is served after its sources change or to the wrong access level | **Met by removal.** No cached answer is served at all. |
+| 4 | Each gap has a test that fails on the old code and passes on the new | **Met.** Gap 1: 4 red in `ai-chat-route.test.ts`. Gaps 2–5: 10 red in `ai-chat-cache-removal.test.ts` and 1 red in `ai-sources-delete-route.test.ts`. |
+| 5 | The existing chat keeps working for allowed users | **Met.** Real-session saves pass through both chat routes. On PR1, 2 of 10 real-stack *denial* tests time out at login on clean `main` too (see `05-testing.md`). |
+
+## Measured impact
+
+- **Writes into another user's conversation:** before, any id was accepted. Now 0 succeed, at two
+  layers.
+- **Cost of a foreign-id probe:** before, an embedding call, a router call, a full generation and a
+  rate-limit token. Now one indexed select, and a 404.
+- **Answer reuse lost:** the production snapshot shows 14 retained rows and no recorded reuse on them.
+  As an illustration of scale only, if each had been reused once, the saving would have been about
+  $0.01–$0.22. Repeat questions now always run the full pipeline.
+- **Latency:** not measured. We make no speed claim either way. A cache miss used to cost an extra RPC
+  on every request, and a hit skipped generation. With no recorded hits, the removal most likely
+  shortened the common path slightly, but no number backs that.
+
+## What worked
+
+- **Asking the data before designing.** The planner had two designs ready to build a scoped cache. A
+  count-only production read, approved by the owner and returning no content, showed nothing to keep.
+  The cheapest secure cache turned out to be none.
+- **The two-layer fix cost one word per write.** The policies already existed, so moving three writes
+  from `adminClient` to `supabase` bought a database-level guarantee for free.
+- **Parallel PRs with a hunk list.** Two implementers edited the same 600-line route at the same
+  time. The planner assigned hunks, test file names and the spec-map entry to one PR each. The only
+  conflict was the CHANGELOG.
+- **Narrow round-2 reviews.** Round 2 checked only the round-1 fixes and the rebase delta. Both
+  reviewers returned no blockers in minutes, instead of re-reviewing 1,000 lines.
+
+## What was harder than expected
+
+- **The evidence wording.** The first draft said "14 lifetime writes". The source-delete handler had
+  been removing cache rows all along, so 14 is what remained, not what was written. Review round 1
+  caught it, and every document was corrected to "retained rows, no recorded reuse". The decision
+  didn't change, but the claim had to shrink to fit the evidence.
+- **How much to describe.** The first problem statement included an exact poisoning request. Review
+  removed it. The docs describe the risk class, and only the tests hold the request shapes.
+- **Real-stack flakiness under load.** Cold `next dev` compiles and three logins in one test pushed
+  runs past the 120 s limit while other worktrees were building. Splitting tests per role and running
+  specs alone fixed most of it. One second-login stall remains (F4).
+- **A shared worktree.** Writing this study in PR1's worktree changed the working tree mid-review,
+  and the code reviewer correctly refused to report on a moving snapshot. Pinning the review to the
+  commit (`git diff origin/main...c612a900`) resolved it.
+
+## What we would change next time
+
+- Write review briefs against a commit, never the working tree, from the start.
+- Put the count-only data read before the first design draft, not after it.
+- Give each real-stack test one login. A test that needs two roles should use two browser contexts,
+  not log out and in again.
+
+## Tech debt and follow-ups
+
+### F1 — PR2: drop the cache database functions (next)
+
+A migration drops `match_query_cache(vector, double precision, integer)` and
+`increment_cache_hit_count(uuid)` and updates `tests/rls/ai-rpc-execute.rls.test.ts`. No app code
+calls them after PR1. It goes through the release gates: applied and tested locally, then a dry run
+that lists only this migration. Dropping the table itself needs the product owner's approval.
+
+### F2 — LangWatch traces carry chat content (medium)
+
+The route still sends the question, the full prompt (including retrieved chunks) and the answer to
+the trace exporter. A redaction PR should keep only metadata on chat spans: counts, ids, outcome and
+durations. It's independent of where LangWatch ends up hosted.
+
+### F3 — One ownership helper, not three (low)
+
+The same "owned and not deleted" query now exists in `chat`, `unified-chat` and `suggestions/click`.
+A shared helper in `apps/web/src/app/api/ai/_lib.ts` keeps the three in step.
+
+### F4 — Second login in one real-stack test stalls (low)
+
+`loginAs` called twice in one test can hang on "Checking your session". It reproduces on clean `main`.
+Fix the helper, or use a separate browser context per role.
+
+### F5 — Client-supplied history still steers the caller's own answer (low)
+
+It can no longer reach other users, but the server should load history from `ai_messages` rather than
+trust the request. That's planned as `refactor/ai-chat-server-history`.
+
+### F6 — Refused turns are not saved (product choice)
+
+When a question asks about another person's data, the route returns a fixed refusal before the save
+code runs, so neither the question nor the refusal appears in history. That may be intended. It's
+recorded here so that it's a decision, not an accident.
+
+### F7 — Cache-named telemetry (cleanup)
+
+`cache_hit: false` and `ai.chat.cache_hit` are now constants. Remove them once no dashboard or audit
+query reads them.

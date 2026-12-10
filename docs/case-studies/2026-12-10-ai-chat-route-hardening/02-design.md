@@ -32,11 +32,15 @@ flowchart TD
     Z --> O{"conversationId given?<br/>owned + not deleted?<br/>(RLS client)"}
     O -->|no or foreign| N404["404: no model call, no write"]
     O -->|yes or none| G["key check (503), rate limit (429)"]
-    G --> E["embed question (OpenAI)"]
-    E --> R["retrieve chunks, filtered by access level<br/>(service role, RPC)"]
-    R --> L["LLM: system prompt + chunks + history + question"]
-    L --> S["stream answer"]
-    S --> W["save user and assistant messages<br/>(RLS client: insert policy re-checks ownership)"]
+    G --> P{"asks about another person's data?"}
+    P -->|yes| PR["fixed refusal: no model call, nothing saved"]
+    P -->|no| E["embed question (OpenAI)"]
+    E --> C["router: classify complexity (OpenAI)"]
+    C --> R["retrieve chunks, filtered by access level<br/>(service role, RPC)"]
+    R --> SU["save user message, rename default title<br/>(RLS client: policies re-check ownership)"]
+    SU --> L["LLM: system prompt + chunks + history + question"]
+    L --> S["stream answer, then done event"]
+    S --> W["save assistant message (RLS client)"]
     S --> A["audit row (service role, counts only)"]
 ```
 
@@ -108,7 +112,7 @@ The planner checked that the zero can be trusted. The increment call is well for
 the increment run as the same function owner under the same RLS, so a hit can't be served without
 being counted. The one remaining gap is a serverless freeze dropping the fire-and-forget update. Even
 if every retained row had been reused once, the saving would have been about **$0.01–$0.22**. Rows lost to
-source deletes could raise that a little, but sources are rarely deleted, and the risk side doesn't change.
+source deletes could raise that by an unknown amount. The risk side doesn't change.
 
 ### Chosen design: D, remove the cache
 
@@ -120,7 +124,7 @@ decides whether to drop it, because dropping it deletes production rows.
 
 **A. Per-user scoping.** Add `user_id` and filter lookups by the caller.
 - *Pros:* closes cross-user leaks, and poisoning only affects the poisoner.
-- *Cons:* per-user repeats are rarer than shared ones, so the hit rate goes from near zero to zero. The
+- *Cons:* per-user repeats are rarer than shared ones, so a per-user cache would reuse even less than a shared one, which recorded no reuse on its retained rows. The
   staleness, history and shadowing gaps still need everything design B needs.
 
 **B. A shared cache that only stores answers built from trusted inputs.** Store an answer only when the
@@ -128,7 +132,7 @@ model saw no prior messages. Key it on an exact normalized question hash rather 
 similarity. Scope it by access tier. Invalidate it with a corpus generation counter that triggers bump
 on any knowledge change.
 - *Pros:* closes all five gaps while keeping a cache.
-- *Cons:* a new table, triggers and two RPCs to maintain, for a hit rate the data says is near zero.
+- *Cons:* a new table, triggers and two RPCs to maintain, when the retained rows record no reuse.
 - *Kept on file* as the design to use if a cache is ever justified (see "When to bring a cache back").
 
 **C. Cache retrieval results (chunk ids), not answers.** Regenerate each answer with the user's own
@@ -187,8 +191,8 @@ Cost alone won't justify it: 1,500 repeats a month at `gpt-4o-mini` prices is ab
 |---|---|
 | The two PRs conflict in `chat/route.ts` | The planner listed each PR's hunks; only one pair is adjacent. Test files and spec-map edits are assigned to one PR each. |
 | A foreign-id probe still costs money | The check runs before the key and rate-limit gates and before any model call. |
-| RLS writes fail silently inside the stream callback | They're logged as before. The policy rejecting a write now means a bug, not an attack, because the check ran first. |
-| Repeat questions get slower and cost more without a cache | Measured repeat volume was zero. Re-add criteria and design B are on file. |
+| RLS writes fail silently inside the stream callback | Insert errors are logged, as before. The title rename still discards its result (`.then(() => {})`), also as before. The policy rejecting a write now means a bug, not an attack, because the check ran first. |
+| Repeat questions get slower and cost more without a cache | The 14 retained rows record no reuse. Re-add criteria and design B are on file. |
 | PR2's drop lands while old code is live | The old lookup treats an RPC error as a miss (`chat/route.ts:107`), so there's no outage in either order. |
 | Production cache rows hold old question and answer text | All 14 are expired and unreachable. Dropping them needs explicit approval, and the table is frozen until then. |
 | Client-supplied history can still steer the caller's own answer | It no longer reaches other users once the cache is gone. Server-side history is a follow-up. |
