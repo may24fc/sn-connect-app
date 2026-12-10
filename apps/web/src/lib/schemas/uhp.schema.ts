@@ -83,16 +83,16 @@ export const uhpClientImportCheckSchema = z.object({
 
 /**
  * The relaxed email check for an import row the user approved: some real addresses fail the
- * strict `.email()` rule (internationalised or unusual formats), and CSV or OCR text is rarely
- * perfect. Still bounded: 3-320 characters, exactly one `@` with text on both sides, and no
- * whitespace, control characters or `<>"'`. It is only a safety net for text the user
- * has looked at, never a validity claim.
+ * strict `.email()` rule, and CSV or OCR text is rarely perfect. Still bounded: 3-320
+ * characters, printable ASCII only (0x21-0x7E, which rules out whitespace, every Unicode
+ * control, bidi and look-alike character, so nothing can fold into an ASCII duplicate-match
+ * key), none of `<>"'`, and exactly one `@` with text on both sides. It is a safety net for
+ * text the user has looked at, never a validity claim.
  */
 export function isRelaxedUhpEmail(value: string): boolean {
   const email = value.trim();
   if (email.length < 3 || email.length > 320) return false;
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
-  if (/[\s\u0000-\u001f\u007f<>"']/.test(email)) return false;
+  if (!/^[\x21-\x7e]+$/.test(email) || /[<>"']/.test(email)) return false;
   const parts = email.split('@');
   return parts.length === 2 && Boolean(parts[0]) && Boolean(parts[1]);
 }

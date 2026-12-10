@@ -16,7 +16,6 @@ import {
   addUhpImportCounts,
   applyUhpImportCheckToRow,
   applyUhpImportCommitResult,
-  applyUhpImportConflictToRow,
   buildUhpImportCheckBody,
   buildUhpImportCommitBody,
   chooseUhpImportRowAction,
@@ -28,6 +27,7 @@ import {
   isEmptyUhpExtraction,
   markUhpImportRowUnchecked,
   mergeUhpImportNotes,
+  rowsAfterUhpImportCommit,
   runWithConcurrency,
   setUhpImportEmailApproved,
   summarizeUhpImportAttention,
@@ -152,16 +152,6 @@ function toUploadWork(
     const file = fileId ? fileById.get(fileId) : undefined;
     return file ? [{ clientId, file }] : [];
   });
-}
-
-/**
- * Rows left after a commit: conflicts carry their reason, and all are re-checked so their
- * options reflect what is on file now.
- */
-function rowsAfterCommit(outcome: UhpImportCommitOutcome<UhpImportRow>): Array<UhpImportRow> {
-  return outcome.remaining.map((row) =>
-    applyUhpImportConflictToRow(row, outcome.conflictsByKey.get(row.clientKey) ?? null)
-  );
 }
 
 /** Sorts new files into accepted (queued) and rejected, with the reason. */
@@ -304,7 +294,9 @@ export function UhpContactImportDialog({
   const acceptedFiles = files.some((file) => file.status !== 'rejected');
   const sourceLocked = acceptedFiles || rows.length > 0 || totals !== null || sheet.accepted;
   const acceptedCount = files.filter((file) => file.status !== 'rejected').length;
-  const canAddFiles = acceptedCount < UHP_IMPORT_MAX_FILES && !committing;
+  // A prompt over the grid is modal: while one is open, nothing may add files by paste or drop.
+  const promptOpen = emailPrompt !== null || discard !== null;
+  const canAddFiles = acceptedCount < UHP_IMPORT_MAX_FILES && !committing && !promptOpen;
 
   // Unconfirmed rows exist only in memory, so warn before the tab closes or reloads.
   useEffect(() => {
@@ -422,7 +414,7 @@ export function UhpContactImportDialog({
 
   function handlePaste(event: ClipboardEvent<HTMLDivElement>) {
     // Screenshots only: a spreadsheet session never takes images (one source per batch).
-    if (source !== 'screenshot') return;
+    if (source !== 'screenshot' || promptOpen) return;
     const file = imageFromClipboard(event);
     if (!file) return;
     event.preventDefault();
@@ -505,7 +497,9 @@ export function UhpContactImportDialog({
     afterUncertainAttempt: boolean
   ): UhpImportCommitOutcome<UhpImportRow> {
     const outcome = applyUhpImportCommitResult(rowsAtCommit, result);
-    setRows(rowsAfterCommit(outcome));
+    // Applied to the rows as they are now: only the submitted ones change, so a row added while
+    // the request was in flight is kept as it is.
+    setRows((current) => rowsAfterUhpImportCommit(current, rowsAtCommit, outcome));
     setResultRevision((current) => current + 1);
     setTotals((current) =>
       current ? addUhpImportCounts(current, outcome.counts) : outcome.counts
@@ -626,7 +620,11 @@ export function UhpContactImportDialog({
   const hasProblem = attention.problems > 0;
   const blocked = !rows.length || extracting || checking || busy;
 
+  // The same rule the Confirm button follows, checked again when the prompt's Import is pressed.
+  const canConfirm = !(blocked || hasProblem);
+
   function requestConfirm() {
+    if (!canConfirm) return;
     if (attention.emailsToCheck === 0) {
       void confirmImport();
       return;
@@ -754,7 +752,7 @@ export function UhpContactImportDialog({
         checking={checking}
         committing={committing}
         recheckDisabled={blocked}
-        confirmDisabled={blocked || hasProblem}
+        confirmDisabled={!canConfirm}
         closeDisabled={busy}
         hasUnconfirmed={hasUnconfirmed}
         reason={uhpImportFooterReason(attention)}
@@ -771,7 +769,8 @@ export function UhpContactImportDialog({
         onCancel={() => setEmailPrompt(null)}
         onImport={() => {
           setEmailPrompt(null);
-          void confirmImport();
+          // Eligibility is judged again now; a second activation is refused by the lock.
+          if (canConfirm) void confirmImport();
         }}
       />
 
