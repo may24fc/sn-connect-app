@@ -71,6 +71,10 @@ const SHOTS = {
   second: 'shot-second.png',
   third: 'shot-third.png',
   nameOnlyAgain: 'shot-nameonly-again.png',
+  softA: 'shot-soft-a.png',
+  softB: 'shot-soft-b.png',
+  pastedLater: 'shot-pasted-later.png',
+  pastedOpen: 'shot-pasted-open.png',
 };
 
 type Contact = { name: string | null; phone: string | null; email: string | null };
@@ -111,7 +115,7 @@ type CommitBody = {
 
 type Harness = {
   extractCalls: Array<string>;
-  checkBodies: Array<Array<{ clientKey: string; name: string }>>;
+  checkBodies: Array<Array<CheckRow>>;
   commits: Array<CommitBody>;
   undoUrls: Array<string>;
   attachmentUploads: Array<string>;
@@ -134,7 +138,8 @@ type CheckEntry = {
   matches: Array<ExistingClient>;
   batchDuplicateOf: string | null;
 };
-type CheckRow = { clientKey: string; name: string };
+/** A row as the check route receives it; `email` is the effective one (null when not matched on). */
+type CheckRow = { clientKey: string; name: string; email?: string | null };
 
 /** A request that waits until the test opens the gate, so a mutation can be held in flight. */
 type Gate = { wait: Promise<void>; open: () => void };
@@ -168,6 +173,8 @@ type HarnessOptions = {
   undoAbort?: boolean;
   /** Held tracker list loads, by load number (0 is the page load); the held reply is a snapshot. */
   listGates?: Record<number, Gate>;
+  /** Holds an extraction (by screenshot name) after the request arrives, until opened. */
+  extractGates?: Record<string, Gate>;
   /** Held duplicate checks, by check number (0 is the first); a missing entry answers at once. */
   checkGates?: Array<Gate | undefined>;
 };
@@ -337,6 +344,7 @@ async function stubTracker(page: Page, options: HarnessOptions): Promise<Harness
     const name = Object.keys(options.extract).find((candidate) => body.includes(candidate));
     const reply = name ? options.extract[name]?.() : undefined;
     if (name) harness.extractCalls.push(name);
+    if (name) await options.extractGates?.[name]?.wait;
     if (!reply) {
       await route.fulfill({ status: 400, json: { error: 'Spec has no stub for this screenshot' } });
       return;
@@ -479,6 +487,21 @@ async function upload(page: Page, names: Array<string>) {
     .getByTestId('uhp-import-dialog')
     .locator('input[type="file"]')
     .setInputFiles(names.map((name) => ({ name, mimeType: 'image/png', buffer: PNG })));
+}
+
+/** Dispatches a paste of one PNG on `target`, like Ctrl+V with an image on the clipboard. */
+async function pasteImage(target: Locator, fileName: string) {
+  await target.evaluate(
+    (element, [name, base64]) => {
+      const bytes = Uint8Array.from(atob(base64 as string), (c) => c.charCodeAt(0));
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], name as string, { type: 'image/png' }));
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+      );
+    },
+    [fileName, PNG.toString('base64')]
+  );
 }
 
 /** A grid row, found by the value in its Name input (extraction order is not guaranteed). */
@@ -1227,6 +1250,30 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       action: 'update',
       targetClientId: TWIN.id,
     });
+  });
+
+  test('Show for "Choose the client to update" focuses the client picker, not the action', async ({
+    page,
+  }) => {
+    await stubTracker(page, {
+      extract: {
+        [SHOTS.nameOnly]: okContact({ name: NAME_ONLY.name, phone: FILL_PHONE, email: null }),
+      },
+      check: (rows) => nameMatches([NAME_ONLY, TWIN])(rows),
+    });
+    await page.goto('/uhp/clients');
+    const dialog = await openDialog(page);
+    await upload(page, [SHOTS.nameOnly]);
+    const row = firstRow(page);
+    await expect(row).toHaveAttribute('data-check-state', 'checked');
+    await chooseAction(page, row, /update existing/i);
+    const target = row.getByRole('combobox', { name: 'Client to update' });
+    await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+    const reason = dialog.getByTestId('uhp-import-footer-reason');
+    await expect(reason).toContainText('1 row needs attention: Choose the client to update');
+    await dialog.getByTestId('uhp-import-footer-show').click();
+    await expect(target).toBeFocused();
+    await expect(row.getByTestId('uhp-import-row-action')).not.toBeFocused();
   });
 
   // A re-check that no longer lists the chosen client must not turn the row into Create or Skip,
@@ -2650,6 +2697,232 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
       const sent = (harness.commits[0] as CommitBody).rows[0] as CommitRow;
       expect(sent).toMatchObject({ email: null });
       expect(sent).not.toHaveProperty('emailApproved');
+    });
+
+    // The duplicate check and the commit use the effective email: what will really be saved.
+    const OWNER = {
+      id: randomUUID(),
+      name: 'Mock Email Owner',
+      email: 'dup.owner@example',
+      phone: null,
+    };
+    /** Mirrors the real check on email only: a strong match on a client, a duplicate in the batch. */
+    const emailAwareCheck: HarnessOptions['check'] = (rows) => {
+      const seen = new Map<string, string>();
+      return rows.map((row) => {
+        const email = row.email?.toLowerCase() ?? null;
+        const owner = email === OWNER.email ? OWNER : null;
+        const duplicateOf = email ? (seen.get(email) ?? null) : null;
+        if (email && !seen.has(email)) seen.set(email, row.clientKey);
+        return {
+          clientKey: row.clientKey,
+          strength: owner ? ('strong' as const) : null,
+          matches: owner ? [{ ...owner }] : [],
+          batchDuplicateOf: duplicateOf,
+        };
+      });
+    };
+
+    async function openWithEmailCheck(
+      page: Page,
+      rows: Array<{ name: string; phone: string; email: string }>
+    ) {
+      const harness = await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk(rows)],
+        check: emailAwareCheck,
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(rows.length);
+      await expect(reviewRow(dialog, 0)).toHaveAttribute('data-check-state', 'checked');
+      return { harness, dialog };
+    }
+
+    test('a flagged, not-kept email is not matched on: no existing-client match, until Keep and a re-check', async ({
+      page,
+    }) => {
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Dup', phone: '', email: OWNER.email },
+      ]);
+      const row = reviewRow(dialog, 0);
+      // The first check never carried the unkept email, so the owner is not matched.
+      expect(harness.checkBodies[0]?.[0]?.email ?? null).toBeNull();
+      await expect(row).toContainText('New contact');
+      await expect(row).toHaveAttribute('data-choice', 'create');
+      await expect(row.getByRole('button', { name: /^Open existing client/ })).toHaveCount(0);
+
+      // Keep marks the row for re-check; the re-check then matches on the kept email.
+      await keepToggle(row).click();
+      await expect(row).toHaveAttribute('data-check-state', 'stale');
+      await expect(row).toContainText('Needs re-check');
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(row).toHaveAttribute('data-check-state', 'checked');
+      expect(harness.checkBodies).toHaveLength(2);
+      expect(harness.checkBodies[1]?.[0]?.email).toBe(OWNER.email);
+      await expect(row).toContainText('Phone or email already on file');
+      await expect(
+        row.getByRole('button', { name: `Open existing client ${OWNER.name}` })
+      ).toBeVisible();
+    });
+
+    test('two rows sharing a flagged email are not duplicates unless both keep it', async ({
+      page,
+    }) => {
+      const SHARED = 'shared.soft@example';
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Aaa', phone: '', email: SHARED },
+        { name: 'Soft Bbb', phone: '', email: SHARED },
+      ]);
+      await expect(reviewRow(dialog, 1)).toHaveAttribute('data-check-state', 'checked');
+      expect(harness.checkBodies[0]?.map((r) => r.email ?? null)).toEqual([null, null]);
+      await expect(dialog.getByText(/^Duplicate of/)).toHaveCount(0);
+
+      await keepToggle(reviewRow(dialog, 0)).click();
+      await keepToggle(reviewRow(dialog, 1)).click();
+      await expect(reviewRow(dialog, 1)).toHaveAttribute('data-check-state', 'stale');
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(reviewRow(dialog, 1)).toHaveAttribute('data-check-state', 'checked');
+      expect(harness.checkBodies[1]?.map((r) => r.email)).toEqual([SHARED, SHARED]);
+      await expect(reviewRow(dialog, 1)).toContainText('Duplicate of contact 1');
+      await expect(reviewRow(dialog, 0)).not.toContainText('Duplicate of');
+    });
+
+    test('the commit carries the same effective email the check used', async ({ page }) => {
+      const { harness, dialog } = await openWithEmailCheck(page, [
+        { name: 'Soft Aaa', phone: '', email: LOOSE_A },
+        { name: 'Soft Bbb', phone: '', email: LOOSE_B },
+      ]);
+      await expect(reviewRow(dialog, 1)).toHaveAttribute('data-check-state', 'checked');
+      await keepToggle(reviewRow(dialog, 0)).click();
+      await dialog.getByTestId('uhp-import-recheck').click();
+      await expect(reviewRow(dialog, 1)).toHaveAttribute('data-check-state', 'checked');
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await page.getByTestId('uhp-import-email-confirm-import').click();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+
+      const lastCheck = harness.checkBodies.at(-1) ?? [];
+      const rows = (harness.commits[0] as CommitBody).rows;
+      for (const name of ['Soft Aaa', 'Soft Bbb']) {
+        const checked = lastCheck.find((r) => r.name === name)?.email ?? null;
+        expect(rows.find((r) => r.name === name)?.email ?? null, name).toBe(checked);
+      }
+      expect(rows.find((r) => r.name === 'Soft Aaa')).toMatchObject({
+        email: LOOSE_A,
+        emailApproved: true,
+      });
+    });
+
+    test('Confirm while the prompt is open: pasting an image starts no extraction', async ({
+      page,
+    }) => {
+      const harness = await stubTracker(page, {
+        extract: {
+          [SHOTS.softA]: okContact({ name: 'Soft Shot A', phone: null, email: LOOSE_A }),
+          [SHOTS.pastedOpen]: okContact({ name: 'Pasted While Open', phone: null, email: null }),
+          [SHOTS.pastedLater]: okContact({ name: 'Pasted Later', phone: null, email: null }),
+        },
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.softA]);
+      await expect(firstRow(page)).toHaveAttribute('data-check-state', 'checked');
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const prompt = page.getByTestId('uhp-import-email-confirm');
+      await expect(prompt).toBeVisible();
+
+      await pasteImage(prompt, SHOTS.pastedOpen);
+      await prompt.getByTestId('uhp-import-email-confirm-cancel').click();
+      await expect(prompt).toHaveCount(0);
+      // Control: the same paste on the review itself does extract, so the case above is not vacuous.
+      await pasteImage(dialog, SHOTS.pastedLater);
+      await expect.poll(() => harness.extractCalls).toContain(SHOTS.pastedLater);
+      expect(harness.extractCalls).not.toContain(SHOTS.pastedOpen);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
+    });
+
+    test('activating Import twice while the commit is pending sends one request', async ({
+      page,
+    }) => {
+      const release = gate();
+      const harness = await stubTracker(page, {
+        extract: {},
+        parseSheet: [sheetOk(SOFT_ROWS)],
+        commitGates: [release],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(reviewRow(dialog, 1)).toHaveAttribute('data-check-state', 'checked');
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const importButton = page.getByTestId('uhp-import-email-confirm-import');
+      // Two activations in the same task, before React can re-render.
+      await importButton.evaluate((button: HTMLElement) => {
+        button.click();
+        button.click();
+      });
+      await expect.poll(() => harness.commits.length).toBe(1);
+      release.open();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+      expect(harness.commits).toHaveLength(1);
+    });
+
+    test('no screenshot can be added while the prompt is open or the commit is pending', async ({
+      page,
+    }) => {
+      const releaseCommit = gate();
+      const harness = await stubTracker(page, {
+        extract: {
+          [SHOTS.softA]: okContact({ name: 'Soft Shot A', phone: null, email: LOOSE_A }),
+          [SHOTS.pastedLater]: okContact({ name: 'Added Later', phone: null, email: null }),
+        },
+        commitGates: [releaseCommit],
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      // `setInputFiles` fires change events even on a disabled input, which no user can do, so
+      // the guard is asserted on the control itself.
+      const fileInput = dialog.locator('input[type="file"]');
+      await upload(page, [SHOTS.softA]);
+      await expect(firstRow(page)).toHaveAttribute('data-check-state', 'checked');
+      await expect(fileInput).toBeEnabled();
+
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const prompt = page.getByTestId('uhp-import-email-confirm');
+      await expect(prompt).toBeVisible();
+      await expect(fileInput).toBeDisabled();
+
+      await prompt.getByTestId('uhp-import-email-confirm-import').click();
+      await expect.poll(() => harness.commits.length).toBe(1);
+      await expect(fileInput).toBeDisabled();
+      releaseCommit.open();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+      expect((harness.commits[0] as CommitBody).rows.map((r) => r.name)).toEqual(['Soft Shot A']);
+
+      // Cancelling the prompt hands the input back (checked on a fresh review below).
+      expect(harness.extractCalls).toEqual([SHOTS.softA]);
+    });
+
+    test('cancelling the prompt makes the file input usable again', async ({ page }) => {
+      const harness = await stubTracker(page, {
+        extract: {
+          [SHOTS.softA]: okContact({ name: 'Soft Shot A', phone: null, email: LOOSE_A }),
+          [SHOTS.pastedLater]: okContact({ name: 'Added Later', phone: null, email: null }),
+        },
+      });
+      await page.goto('/uhp/clients');
+      const dialog = await openDialog(page);
+      await upload(page, [SHOTS.softA]);
+      await expect(firstRow(page)).toHaveAttribute('data-check-state', 'checked');
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const prompt = page.getByTestId('uhp-import-email-confirm');
+      await expect(dialog.locator('input[type="file"]')).toBeDisabled();
+      await prompt.getByTestId('uhp-import-email-confirm-cancel').click();
+      await expect(dialog.locator('input[type="file"]')).toBeEnabled();
+      await upload(page, [SHOTS.pastedLater]);
+      await expect.poll(() => harness.extractCalls).toContain(SHOTS.pastedLater);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(2);
     });
 
     // Each blocking problem keeps Confirm disabled and the footer names that exact problem.

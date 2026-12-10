@@ -1842,6 +1842,12 @@ describe('POST /api/uhp/clients/import: approved emails', () => {
     ['two @ with text between', 'jane@x@example.com'],
     ['nothing before the @', '@example.com'],
     ['nothing after the @', 'jane@'],
+    ['a bidi control (U+202E)', 'jane\u202e@example.com'],
+    ['a C1 control (U+0085)', 'jane\u0085@example.com'],
+    ['a zero-width space (U+200B)', 'jane\u200b@example.com'],
+    ['a non-ASCII letter in the local part', 'j\u00e4ne@example.com'],
+    ['a non-ASCII letter in the domain', 'jane@ex\u00e4mple.com'],
+    ['a Kelvin sign that lowercases to an ASCII k', '\u212Aelvin@example.com'],
     ['more than 320 characters', `${'a'.repeat(320)}@example.com`],
   ])('rejects an approved email with %s, at the email field', async (_name, email) => {
     const fake = createFakeAdmin(seedTables());
@@ -1889,5 +1895,40 @@ describe('POST /api/uhp/clients/import: approved emails', () => {
       expect(parsed.error.issues.map((i) => i.path.join('.'))).toEqual(['rows.1.email']);
     }
     expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+  });
+
+  it('relies on a Kelvin sign really lowercasing to ASCII (the premise of the case above)', () => {
+    expect('\u212Aelvin@example.com'.toLowerCase()).toBe('kelvin@example.com');
+  });
+
+  it('refuses a Kelvin-sign address even though an ASCII twin already exists', async () => {
+    const tables = seedTables();
+    tables.uhp_clients?.push(
+      liveClient({ id: MISSING_ID, name: 'Kelvin Twin', email: 'kelvin@example.com' })
+    );
+    const fake = createFakeAdmin(tables);
+    authAs(fake);
+    const body = commitBody([
+      row({ email: '\u212Aelvin@example.com', emailApproved: true, name: 'Kelvin Imposter' }),
+    ]);
+    const response = await callCommit(body);
+    expect(response.status).toBe(400);
+    expect(emailIssue(body).length).toBeGreaterThanOrEqual(1);
+    expect(tables.uhp_clients.some((r) => r.name === 'Kelvin Imposter')).toBe(false);
+    expect(fake.calls.filter((c) => c.op !== 'select')).toEqual([]);
+  });
+
+  it.each([
+    ['consecutive dots', 'jane..doe@example'],
+    ['a leading dot', '.jane@example'],
+    ['a hyphen-led domain', 'jane@-example'],
+    ['a plus tag', 'jane+tag@example'],
+    ['ASCII punctuation', 'x!#$%&*/=?^_{|}~y@example'],
+  ])('still accepts an approved ASCII email with %s', async (_name, email) => {
+    const tables = seedTables();
+    authAs(createFakeAdmin(tables));
+    const response = await callCommit(commitBody([row({ email, emailApproved: true })]));
+    expect(response.status).toBe(201);
+    expect(tables.uhp_clients.find((r) => r.import_row_key === 'k1')?.email).toBe(email);
   });
 });

@@ -34,6 +34,7 @@ import {
   readUhpImportCommitResult,
   readUhpImportError,
   readUhpImportUndoResult,
+  rowsAfterUhpImportCommit,
   runWithConcurrency,
   setUhpImportEmailApproved,
   summarizeUhpImportAttention,
@@ -955,6 +956,7 @@ describe('cleanUhpImportEmail', () => {
       '<jane@example.com>; <bob@example.com>',
       'jane@example.com',
     ],
+    ['strips brackets that have spaces inside', '< Jane@Example.COM >', 'Jane@example.com'],
     ['lowercases the domain only', 'Jane.DOE@Example.COM', 'Jane.DOE@example.com'],
     ['lowercases the domain of the first address only', 'A@B.COM;C@D.COM', 'A@b.com'],
     ['uses the last @ for the domain', 'Jane@Home@Example.COM', 'Jane@Home@example.com'],
@@ -1029,12 +1031,19 @@ describe('soft email validation', () => {
     expect(canApproveUhpImportEmail(row({ email: 'jane@example.com' }))).toBe(false);
   });
 
-  it('toggles the approval without touching the check or the choice', () => {
-    const base = row({ email: LOOSE, version: 3, checkState: 'checked' });
+  it('toggles the approval and marks the row for re-check, keeping its choice', () => {
+    const base = row({ email: LOOSE, version: 3, checkState: 'checked', choice: 'create' });
     const kept = setUhpImportEmailApproved(base, true);
-    expect(kept).toMatchObject({ emailApproved: true, version: 3, checkState: 'checked' });
+    expect(kept).toMatchObject({ emailApproved: true, checkState: 'stale', choice: 'create' });
     expect(uhpImportEmailState(kept)).toBe('approved');
-    expect(uhpImportEmailState(setUhpImportEmailApproved(kept, false))).toBe('flagged');
+    const dropped = setUhpImportEmailApproved({ ...kept, checkState: 'checked' }, false);
+    expect(dropped.checkState).toBe('stale');
+    expect(uhpImportEmailState(dropped)).toBe('flagged');
+  });
+
+  it('leaves a row that was never checked pending when Keep is toggled', () => {
+    const kept = setUhpImportEmailApproved(row({ email: LOOSE, checkState: 'pending' }), true);
+    expect(kept.checkState).toBe('pending');
   });
 
   it('resets the approval when the email is edited, but not when another field is', () => {
@@ -1234,5 +1243,129 @@ describe('footer reason and email confirmation', () => {
     const text = uhpImportEmailConfirmation(attention([row({ email: LOOSE })]));
     expect(text).toContain('1 contact will be saved without an email');
     expect(text).not.toContain('as typed');
+  });
+});
+
+describe('the effective email (what is matched and what is saved)', () => {
+  const LOOSE = 'jane@example';
+  const checkRows = (rows: Array<UhpImportReviewRow>) => buildUhpImportCheckBody(rows)?.rows ?? [];
+  const commitRows = (rows: Array<UhpImportReviewRow>) =>
+    buildUhpImportCommitBody({ batchId: BATCH_ID, defaults, rows }).body?.rows ?? [];
+
+  it('does not send a flagged, not-kept email to the duplicate check', () => {
+    expect(checkRows([row({ email: LOOSE })])[0]).toMatchObject({ clientKey: 'k1', email: null });
+    expect(checkRows([row({ email: LOOSE, emailApproved: false })])[0]?.email).toBeNull();
+  });
+
+  it('sends a kept email, trimmed, and a strictly valid email as is', () => {
+    expect(checkRows([row({ email: ` ${LOOSE} `, emailApproved: true })])[0]?.email).toBe(LOOSE);
+    expect(checkRows([row({ email: 'jane@example.com' })])[0]?.email).toBe('jane@example.com');
+    expect(checkRows([row({ email: '' })])[0]?.email).toBeNull();
+  });
+
+  it('never sends an email the server would refuse, even when the row says it is kept', () => {
+    expect(checkRows([row({ email: 'a@b@c', emailApproved: true })])[0]?.email).toBeNull();
+  });
+
+  it('uses the same email for matching and for saving, for every state', () => {
+    const cases = [
+      row({ email: LOOSE }),
+      row({ email: LOOSE, emailApproved: true }),
+      row({ email: 'jane@example.com' }),
+      row({ email: 'a@b@c', emailApproved: true }),
+      row({ email: '' }),
+    ];
+    for (const entry of cases) {
+      expect(checkRows([entry])[0]?.email).toBe(commitRows([entry])[0]?.email);
+    }
+  });
+
+  it('still passes the check schema for flagged, kept and clean rows', () => {
+    const body = buildUhpImportCheckBody([
+      row({ clientKey: 'a', email: LOOSE }),
+      row({ clientKey: 'b', email: LOOSE, emailApproved: true }),
+      row({ clientKey: 'c', email: 'ok@example.com' }),
+    ]);
+    expect(uhpClientImportCheckSchema.safeParse(body).success).toBe(true);
+  });
+
+  it('offers no Keep for a non-ASCII email, because the server refuses it', () => {
+    for (const email of [
+      'jane\u202e@example.com',
+      'jane\u0085@example.com',
+      '\u212Aelvin@example',
+    ]) {
+      const entry = row({ email, emailApproved: true });
+      expect(canApproveUhpImportEmail(entry)).toBe(false);
+      expect(uhpImportEmailState(entry)).toBe('flagged');
+      expect(commitRows([entry])[0]).toMatchObject({ email: null });
+      expect(commitRows([entry])[0]).not.toHaveProperty('emailApproved');
+    }
+  });
+
+  it('keeps offering Keep for plain ASCII oddities', () => {
+    for (const email of [
+      'jane..doe@example',
+      '.jane@example',
+      'x!#$%&*/=?^_{|}~y@example',
+      'a+b@-example',
+    ]) {
+      expect(canApproveUhpImportEmail(row({ email }))).toBe(true);
+    }
+  });
+});
+
+describe('rowsAfterUhpImportCommit (a row added while the commit ran)', () => {
+  const submitted = [
+    row({ clientKey: 'saved', name: 'Saved Row' }),
+    row({ clientKey: 'refused', name: 'Refused Row' }),
+  ];
+  const lateRow = row({ clientKey: 'late', name: 'Late Row', checkState: 'pending' });
+  const result: UhpImportCommitResult = {
+    batchId: BATCH_ID,
+    created: [{ clientKey: 'saved', id: TARGET_ID }],
+    updated: [],
+    unchanged: [],
+    skipped: 0,
+    alreadyImported: [],
+    conflicts: [{ clientKey: 'refused', reason: 'existing_match', matches: [] }],
+    outreachLogged: true,
+  };
+
+  it('removes the saved row, keeps the refused one with its reason, and leaves a late row alone', () => {
+    const outcome = applyUhpImportCommitResult(submitted, result);
+    const current = [...submitted, lateRow];
+    const after = rowsAfterUhpImportCommit(current, submitted, outcome);
+    expect(after.map((entry) => entry.clientKey)).toEqual(['refused', 'late']);
+    expect(after.find((entry) => entry.clientKey === 'refused')?.conflict?.reason).toBe(
+      'existing_match'
+    );
+    // The late row is the very same object: not re-checked, not touched.
+    expect(after.find((entry) => entry.clientKey === 'late')).toBe(lateRow);
+  });
+
+  it('keeps a late row even when every submitted row was saved', () => {
+    const outcome = applyUhpImportCommitResult(submitted.slice(0, 1), {
+      ...result,
+      conflicts: [],
+    });
+    const after = rowsAfterUhpImportCommit(
+      [submitted[0] as UhpImportReviewRow, lateRow],
+      submitted.slice(0, 1),
+      outcome
+    );
+    expect(after).toEqual([lateRow]);
+  });
+
+  it('keeps an edit made to a refused row while the request ran', () => {
+    const outcome = applyUhpImportCommitResult(submitted, result);
+    const edited = editUhpImportRow(submitted[1] as UhpImportReviewRow, { name: 'Renamed' });
+    const after = rowsAfterUhpImportCommit(
+      [submitted[0] as UhpImportReviewRow, edited],
+      submitted,
+      outcome
+    );
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ clientKey: 'refused', name: 'Renamed' });
   });
 });
