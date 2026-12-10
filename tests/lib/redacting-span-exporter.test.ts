@@ -406,6 +406,9 @@ describe('RedactingSpanExporter', () => {
   });
 });
 
+// Dummy value for a local stub server; the exporter only needs some key to build its headers.
+const STUB_OPTIONS = { apiKey: 'stub-key' }; // credential-check-allow: dummy value for a local stub endpoint, not a secret
+
 describe('behind the real LangWatchExporter', () => {
   it('sends an OTLP request that holds the span but not the filter, the key or the fragment', async () => {
     const bodies: Array<Buffer> = [];
@@ -436,9 +439,9 @@ describe('behind the real LangWatchExporter', () => {
     };
 
     try {
-      await send(new LangWatchExporter({ apiKey: 'test-key', endpoint }), 'control-span');
+      await send(new LangWatchExporter({ ...STUB_OPTIONS, endpoint }), 'control-span');
       await send(
-        new RedactingSpanExporter(new LangWatchExporter({ apiKey: 'test-key', endpoint })),
+        new RedactingSpanExporter(new LangWatchExporter({ ...STUB_OPTIONS, endpoint })),
         'redacted-span'
       );
     } finally {
