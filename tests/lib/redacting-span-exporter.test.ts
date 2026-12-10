@@ -41,6 +41,13 @@ const SENTINEL_EMBEDDED = 'SentinelEmbedded3f';
 const SENTINEL_LINK = 'SentinelLinkQuery4f';
 const SENTINEL_MATCHED = 'SentinelMatchedQuery6a';
 const SENTINEL_BUCKET_WORD = 'SentinelBucketWord1b';
+const SENTINEL_NO_DOT_HOST = 'SentinelNoDotHost6c';
+const SENTINEL_GLUED_TARGET = 'SentinelGluedTarget2d';
+const SENTINEL_BARE_WORD = 'SentinelBareWord9f';
+const SENTINEL_CHAIN_FIRST = 'SentinelChainFirst1e';
+const SENTINEL_CHAIN_SECOND = 'SentinelChainSecond7b';
+const SENTINEL_QUERY_AFTER_SECRET = 'SentinelAfterSecret5c';
+const SENTINEL_TEXT_FRAGMENT = 'SentinelTextFragment3a';
 const BOT_ID = '123456789';
 const ALL_SENTINELS = [
   SENTINEL_FILTER,
@@ -66,6 +73,13 @@ const ALL_SENTINELS = [
   SENTINEL_LINK,
   SENTINEL_MATCHED,
   SENTINEL_BUCKET_WORD,
+  SENTINEL_NO_DOT_HOST,
+  SENTINEL_GLUED_TARGET,
+  SENTINEL_BARE_WORD,
+  SENTINEL_CHAIN_FIRST,
+  SENTINEL_CHAIN_SECOND,
+  SENTINEL_QUERY_AFTER_SECRET,
+  SENTINEL_TEXT_FRAGMENT,
 ];
 
 const raw = new InMemorySpanExporter();
@@ -643,6 +657,125 @@ describe('RedactingSpanExporter', () => {
       );
 
       expect(exportedSpans()[0]?.status.message).toBe('what? item #3 at /not/a/url?really // done');
+    });
+  });
+
+  describe('query-shaped text anywhere in free text', () => {
+    interface Case {
+      label: string;
+      text: string;
+      expected: string;
+      sentinels: Array<string>;
+    }
+    const cases: Array<Case> = [
+      {
+        label: 'protocol-relative URL without a dotted host',
+        text: `redirect failed (//localhost/api/resources/mux/webhook?token=${SENTINEL_NO_DOT_HOST})`,
+        expected: 'redirect failed (//localhost/api/resources/mux/webhook?<redacted>)',
+        sentinels: [SENTINEL_NO_DOT_HOST],
+      },
+      {
+        label: 'request target glued to punctuation',
+        text: `POST (/api/resources/mux/webhook?token=${SENTINEL_GLUED_TARGET})`,
+        expected: 'POST (/api/resources/mux/webhook?<redacted>)',
+        sentinels: [SENTINEL_GLUED_TARGET],
+      },
+      {
+        label: 'query after a bare word',
+        text: `retry webhook?token=${SENTINEL_BARE_WORD} later`,
+        expected: 'retry webhook?<redacted> later',
+        sentinels: [SENTINEL_BARE_WORD],
+      },
+      {
+        label: 'an & chained second parameter',
+        text: `POST (/api/x?page=${SENTINEL_CHAIN_FIRST}&token=${SENTINEL_CHAIN_SECOND}&b=1)`,
+        expected: 'POST (/api/x?<redacted>)',
+        sentinels: [SENTINEL_CHAIN_FIRST, SENTINEL_CHAIN_SECOND],
+      },
+      {
+        label: 'a quoted target and a comma-separated list',
+        text: `{"target":"/api/x?token=${SENTINEL_GLUED_TARGET}","next":"ok"} [/api/y?k=${SENTINEL_CHAIN_FIRST}, done]`,
+        expected: '{"target":"/api/x?<redacted>","next":"ok"} [/api/y?<redacted>, done]',
+        sentinels: [SENTINEL_GLUED_TARGET, SENTINEL_CHAIN_FIRST],
+      },
+      {
+        label: 'path rules still run on the path before the query: webhook id',
+        text: `POST (/webhook/${SENTINEL_WEBHOOK_PATH}/extra?token=${SENTINEL_QUERY_AFTER_SECRET})`,
+        expected: 'POST (/webhook/<redacted>?<redacted>)',
+        sentinels: [SENTINEL_WEBHOOK_PATH, SENTINEL_QUERY_AFTER_SECRET],
+      },
+      {
+        label: 'path rules still run on the path before the query: Telegram token',
+        text: `POST (/bot${BOT_ID}:${SENTINEL_BOT_TOKEN}/getMe?x=${SENTINEL_QUERY_AFTER_SECRET})`,
+        expected: 'POST (/bot<redacted>/getMe?<redacted>)',
+        sentinels: [SENTINEL_BOT_TOKEN, BOT_ID, SENTINEL_QUERY_AFTER_SECRET],
+      },
+      {
+        label: 'path rules still run on the path before the query: Inngest key and long segment',
+        text: `PUT (/e/${SENTINEL_EVENT_KEY}?x=1) GET (/files/${SENTINEL_SECRET_SEGMENT}?y=2)`,
+        expected: 'PUT (/e/<redacted>?<redacted>) GET (/files/<redacted>?<redacted>)',
+        sentinels: [SENTINEL_EVENT_KEY, SENTINEL_SECRET_SEGMENT],
+      },
+      {
+        label: 'path rules on a protocol-relative target with a query',
+        text: `moved (//localhost/webhook/${SENTINEL_WEBHOOK_PATH}?x=1)`,
+        expected: 'moved (//localhost/webhook/<redacted>?<redacted>)',
+        sentinels: [SENTINEL_WEBHOOK_PATH],
+      },
+      {
+        label: 'a fragment after a path',
+        text: `GET (/docs/page#${SENTINEL_TEXT_FRAGMENT})`,
+        expected: 'GET (/docs/page)',
+        sentinels: [SENTINEL_TEXT_FRAGMENT],
+      },
+      {
+        label: 'a fragment after a query',
+        text: `GET (/docs/page?a=1#${SENTINEL_TEXT_FRAGMENT}) done`,
+        expected: 'GET (/docs/page?<redacted>) done',
+        sentinels: [SENTINEL_TEXT_FRAGMENT],
+      },
+    ];
+
+    function exportedTexts(text: string) {
+      const error = new Error(text);
+      makeSpan(text, { note: text }, { statusMessage: text, error });
+      const [span] = exportedSpans();
+      const [event] = span?.events ?? [];
+      return {
+        name: span?.name,
+        status: span?.status.message,
+        attribute: span?.attributes.note,
+        exceptionMessage: event?.attributes?.['exception.message'],
+        stackFirstLine: String(event?.attributes?.['exception.stacktrace']).split('\n')[0],
+      };
+    }
+
+    it.each(cases)('redacts it in names, status, exception and attributes: $label', (testCase) => {
+      const out = exportedTexts(testCase.text);
+
+      expect(out.name).toBe(testCase.expected);
+      expect(out.status).toBe(testCase.expected);
+      expect(out.attribute).toBe(testCase.expected);
+      expect(out.exceptionMessage).toBe(testCase.expected);
+      expect(out.stackFirstLine).toBe(`Error: ${testCase.expected}`);
+      expectRawToContain(...testCase.sentinels);
+      expectNothingExportedFrom(...testCase.sentinels);
+    });
+
+    const prose = [
+      'Is it ready? Yes, item #3 is done // really',
+      'what is x ? y = z',
+      'Did the upload finish? status=ok',
+    ];
+
+    it.each(prose)('leaves ordinary prose alone: %s', (text) => {
+      const out = exportedTexts(text);
+
+      expect(out.name).toBe(text);
+      expect(out.status).toBe(text);
+      expect(out.attribute).toBe(text);
+      expect(out.exceptionMessage).toBe(text);
+      expect(out.stackFirstLine).toBe(`Error: ${text}`);
     });
   });
 
