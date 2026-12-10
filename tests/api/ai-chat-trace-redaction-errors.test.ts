@@ -59,6 +59,8 @@ const SENTINEL_ERROR = 'SENTINEL_ERROR_e417';
 const SENTINEL_CLASSIFIER = 'SENTINEL_CLASSIFIER_3c6b';
 const SENTINEL_META = 'SENTINEL_META_a2d9';
 const SENTINEL_USAGE = 'SENTINEL_USAGE_b85e';
+// Shaped like an identifier, which is how a dependency's error class name looks.
+const SENTINEL_NAME = 'SentinelName7c2e';
 const ALL_SENTINELS = [
   SENTINEL_QUESTION,
   SENTINEL_CHUNK,
@@ -68,6 +70,7 @@ const ALL_SENTINELS = [
   SENTINEL_CLASSIFIER,
   SENTINEL_META,
   SENTINEL_USAGE,
+  SENTINEL_NAME,
 ];
 
 const SOURCE_ID = '7b0c2f4e-3a51-4d8e-9c1a-5e6f7a8b9c0d';
@@ -278,6 +281,46 @@ describe('POST /api/ai/chat trace redaction on the real tracer', () => {
 
       const [event] = exceptionEvents('openai-rag-generation');
       expect(event?.attributes?.['exception.type']).toBe('APIConnectionError');
+    });
+
+    it('does not export an error name that is not on the allow-list', async () => {
+      generate = async () => {
+        throw Object.assign(new Error(ERROR_MESSAGE), { name: SENTINEL_NAME });
+      };
+
+      await ask({ message: QUESTION });
+
+      for (const spanName of ['openai-rag-generation', 'ai-chat-request']) {
+        const [event] = exceptionEvents(spanName);
+        expect(event?.attributes?.['exception.type']).toBe('Error');
+      }
+      expectNoSentinels();
+    });
+
+    it('does not export a class name that is not on the allow-list', async () => {
+      class SentinelName7c2eFromClass extends Error {}
+      generate = async () => {
+        throw new SentinelName7c2eFromClass(ERROR_MESSAGE);
+      };
+
+      await ask({ message: QUESTION });
+
+      const [event] = exceptionEvents('openai-rag-generation');
+      expect(event?.attributes?.['exception.type']).toBe('Error');
+      expectNoSentinels();
+    });
+
+    it('names an OpenAI SDK error by its class, which the SDK leaves out of error.name', async () => {
+      const { default: RealOpenAI } = await vi.importActual<typeof import('openai')>('openai');
+      generate = async () => {
+        throw new RealOpenAI.RateLimitError(429, undefined, ERROR_MESSAGE, undefined);
+      };
+
+      await ask({ message: QUESTION });
+
+      const [event] = exceptionEvents('openai-rag-generation');
+      expect(event?.attributes?.['exception.type']).toBe('RateLimitError');
+      expectNoSentinels();
     });
 
     it('with the switch on, the error is recorded as before', async () => {
