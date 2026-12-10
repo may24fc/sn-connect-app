@@ -98,6 +98,8 @@ type CommitRow = {
   confirmNameMatch?: boolean;
   name: string;
   email?: string | null;
+  /** Soft email validation: the user kept an email the strict check flags. */
+  emailApproved?: boolean;
   phone?: string | null;
 };
 type CommitBody = {
@@ -2455,6 +2457,277 @@ test.describe('UHP import contacts dialog (ui-mocked)', () => {
         await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(0);
       }
       await capture('import-sheet-xlsx-refused');
+    });
+  });
+
+  // ---- Soft email validation: a doubtful email warns, it never blocks -----------------------------
+
+  test.describe('soft email validation (CSV rows)', () => {
+    const LOOSE_A = 'soft.a@example';
+    const LOOSE_B = 'soft.b@example';
+    const CLEAN = 'soft.clean@example.com';
+    const SOFT_ROWS = [
+      { name: 'Soft Aaa', phone: '', email: LOOSE_A },
+      { name: 'Soft Clean', phone: '', email: CLEAN },
+    ];
+    const TWO_LOOSE = [
+      { name: 'Soft Aaa', phone: '', email: LOOSE_A },
+      { name: 'Soft Bbb', phone: '', email: LOOSE_B },
+    ];
+
+    const reviewRow = (dialog: Locator, index: number) =>
+      dialog.getByTestId('uhp-import-row').nth(index);
+    const emailInput = (row: Locator) => row.locator('input[type="email"]');
+    const keepToggle = (row: Locator) => row.getByTestId('uhp-import-email-keep');
+
+    /**
+     * Rows with an over-long name or phone are left out of the duplicate check (the check route
+     * would 400 on them), so they settle at `stale`; every other row is checked.
+     */
+    async function open(page: Page, rows: Array<{ name: string; phone: string; email: string }>) {
+      const harness = await stubTracker(page, { extract: {}, parseSheet: [sheetOk(rows)] });
+      await page.goto('/uhp/clients');
+      const dialog = await openSpreadsheet(page);
+      await sheetUpload(page);
+      await expect(dialog.getByTestId('uhp-import-row')).toHaveCount(rows.length);
+      for (const [i, row] of rows.entries()) {
+        const unchecked = row.name.length > 300 || row.phone.length > 30;
+        await expect(reviewRow(dialog, i)).toHaveAttribute(
+          'data-check-state',
+          unchecked ? 'stale' : 'checked'
+        );
+      }
+      return { harness, dialog };
+    }
+
+    test('CSV emails are cleaned when the rows are built, before any check', async ({ page }) => {
+      const { dialog } = await open(page, [
+        { name: 'Soft Messy', phone: '', email: ' MAILTO:<Soft.Messy@Example.COM>; other@x.com ' },
+      ]);
+      await expect(emailInput(reviewRow(dialog, 0))).toHaveValue('Soft.Messy@example.com');
+      // Cleaned text that passes the strict check is not flagged.
+      await expect(reviewRow(dialog, 0)).not.toHaveAttribute('data-email-state', /.+/);
+      await expect(dialog.getByTestId('uhp-import-footer-reason')).toHaveCount(0);
+    });
+
+    test('a flagged email leaves Confirm enabled and the footer says how many emails need a look', async ({
+      page,
+      capture,
+    }) => {
+      const { dialog } = await open(page, SOFT_ROWS);
+      const flagged = reviewRow(dialog, 0);
+      await expect(flagged).toHaveAttribute('data-email-state', 'flagged');
+      await expect(flagged).toContainText('Check the email address');
+      await expect(keepToggle(flagged)).toHaveAttribute('aria-pressed', 'false');
+      // The clean row has no warning and no toggle.
+      await expect(keepToggle(reviewRow(dialog, 1))).toHaveCount(0);
+
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+      const reason = dialog.getByTestId('uhp-import-footer-reason');
+      await expect(reason).toHaveAttribute('data-reason-kind', 'email');
+      await expect(reason).toContainText('1 email needs a look');
+      await capture('import-soft-email-warning');
+    });
+
+    test('Show scrolls to and focuses the flagged email', async ({ page }) => {
+      const { dialog } = await open(page, SOFT_ROWS);
+      await dialog.getByTestId('uhp-import-footer-show').click();
+      await expect(emailInput(reviewRow(dialog, 0))).toBeFocused();
+    });
+
+    test('Confirm asks once: the prompt says what is saved without an email, and Cancel changes nothing', async ({
+      page,
+      capture,
+    }) => {
+      const { harness, dialog } = await open(page, SOFT_ROWS);
+      const confirm = dialog.getByTestId('uhp-import-confirm');
+      await confirm.click();
+
+      const prompt = page.getByTestId('uhp-import-email-confirm');
+      await expect(prompt).toBeVisible();
+      await expect(prompt).toContainText('1 contact will be saved without an email');
+      // Nothing was approved, so the prompt has no "as typed" part.
+      await expect(prompt).not.toContainText('as typed');
+      await capture('import-soft-email-confirm');
+
+      await prompt.getByTestId('uhp-import-email-confirm-cancel').click();
+      await expect(prompt).toHaveCount(0);
+      // Back in the review, exactly as it was: the email, the flag, no request sent.
+      await expect(dialog).toBeVisible();
+      await expect(emailInput(reviewRow(dialog, 0))).toHaveValue(LOOSE_A);
+      await expect(reviewRow(dialog, 0)).toHaveAttribute('data-email-state', 'flagged');
+      await expect(confirm).toBeFocused();
+      expect(harness.commits).toHaveLength(0);
+      await expect(page.getByTestId('uhp-import-result')).toHaveCount(0);
+    });
+
+    test('Import with the email not kept sends email: null and no approval flag', async ({
+      page,
+    }) => {
+      const { harness, dialog } = await open(page, SOFT_ROWS);
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await page
+        .getByTestId('uhp-import-email-confirm')
+        .getByTestId('uhp-import-email-confirm-import')
+        .click();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+
+      expect(harness.commits).toHaveLength(1);
+      const rows = (harness.commits[0] as CommitBody).rows;
+      const flagged = rows.find((row) => row.name === 'Soft Aaa') as CommitRow;
+      const clean = rows.find((row) => row.name === 'Soft Clean') as CommitRow;
+      expect(flagged).toMatchObject({ action: 'create', email: null });
+      expect(flagged).not.toHaveProperty('emailApproved');
+      expect(clean).toMatchObject({ action: 'create', email: CLEAN });
+      expect(clean).not.toHaveProperty('emailApproved');
+    });
+
+    test('Keep this email toggles, drops the warning, and Import sends it as typed with emailApproved: true', async ({
+      page,
+      capture,
+    }) => {
+      const { harness, dialog } = await open(page, TWO_LOOSE);
+      const kept = reviewRow(dialog, 0);
+      await keepToggle(kept).click();
+      await expect(keepToggle(kept)).toHaveAttribute('aria-pressed', 'true');
+      await expect(kept).toHaveAttribute('data-email-state', 'approved');
+      await expect(kept).not.toContainText('Check the email address');
+      // One email is still unkept, so the footer counts only that one.
+      await expect(dialog.getByTestId('uhp-import-footer-reason')).toContainText(
+        '1 email needs a look'
+      );
+
+      await dialog.getByTestId('uhp-import-confirm').click();
+      const prompt = page.getByTestId('uhp-import-email-confirm');
+      await expect(prompt).toContainText('1 contact will be saved without an email');
+      await expect(prompt).toContainText('1 approved email will be saved as typed');
+      await capture('import-soft-email-confirm-approved');
+      await prompt.getByTestId('uhp-import-email-confirm-import').click();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+
+      expect(harness.commits).toHaveLength(1);
+      const rows = (harness.commits[0] as CommitBody).rows;
+      const approved = rows.find((row) => row.name === 'Soft Aaa') as CommitRow;
+      const unkept = rows.find((row) => row.name === 'Soft Bbb') as CommitRow;
+      expect(approved).toMatchObject({ action: 'create', email: LOOSE_A, emailApproved: true });
+      expect(unkept).toMatchObject({ action: 'create', email: null });
+      expect(unkept).not.toHaveProperty('emailApproved');
+    });
+
+    test('the toggle turns off again, and editing the email resets it', async ({ page }) => {
+      const { dialog } = await open(page, SOFT_ROWS);
+      const row = reviewRow(dialog, 0);
+      await keepToggle(row).click();
+      await expect(keepToggle(row)).toHaveAttribute('aria-pressed', 'true');
+      await keepToggle(row).click();
+      await expect(keepToggle(row)).toHaveAttribute('aria-pressed', 'false');
+      await expect(row).toHaveAttribute('data-email-state', 'flagged');
+
+      await keepToggle(row).click();
+      await expect(keepToggle(row)).toHaveAttribute('aria-pressed', 'true');
+      await emailInput(row).fill('soft.edited@example');
+      // The approval belonged to the old text; the edited email is flagged again.
+      await expect(row).toHaveAttribute('data-email-state', 'flagged');
+      await expect(keepToggle(row)).toHaveAttribute('aria-pressed', 'false');
+      await expect(row).toContainText('Check the email address');
+    });
+
+    test('an email the relaxed rule refuses offers no Keep toggle, and is saved without one', async ({
+      page,
+    }) => {
+      const { harness, dialog } = await open(page, [
+        { name: 'Soft Spaced', phone: '', email: 'soft.spaced@example' },
+      ]);
+      const row = reviewRow(dialog, 0);
+      // Two @ signs: still flagged, and the server's relaxed rule would refuse it as well.
+      await emailInput(row).fill('a@b@c');
+      await expect(row).toHaveAttribute('data-email-state', 'flagged');
+      await expect(keepToggle(row)).toHaveCount(0);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+      await dialog.getByTestId('uhp-import-confirm').click();
+      await page.getByTestId('uhp-import-email-confirm-import').click();
+      await expect(page.getByTestId('uhp-import-result')).toBeVisible();
+      const sent = (harness.commits[0] as CommitBody).rows[0] as CommitRow;
+      expect(sent).toMatchObject({ email: null });
+      expect(sent).not.toHaveProperty('emailApproved');
+    });
+
+    // Each blocking problem keeps Confirm disabled and the footer names that exact problem.
+    for (const scenario of [
+      {
+        name: 'a missing name',
+        rows: [{ name: 'Soft Gone', phone: '', email: LOOSE_A }],
+        edit: async (row: Locator) => row.locator('input[type="text"]').first().fill(''),
+        text: '1 row needs attention: Add a name',
+        focus: (row: Locator) => row.locator('input[type="text"]').first(),
+      },
+      {
+        name: 'a long name',
+        rows: [{ name: 'N'.repeat(301), phone: '', email: '' }],
+        edit: async () => undefined,
+        text: '1 row needs attention: Name is too long',
+        focus: (row: Locator) => row.locator('input[type="text"]').first(),
+      },
+      {
+        name: 'a long phone',
+        rows: [{ name: 'Soft Phone', phone: '1'.repeat(31), email: '' }],
+        edit: async () => undefined,
+        text: '1 row needs attention: Phone number is too long',
+        focus: (row: Locator) => row.locator('input[type="text"]').nth(1),
+      },
+    ]) {
+      test(`${scenario.name} keeps Confirm disabled, names the problem, and Show focuses it`, async ({
+        page,
+      }) => {
+        const { harness, dialog } = await open(page, scenario.rows);
+        const row = reviewRow(dialog, 0);
+        await scenario.edit(row);
+        const confirm = dialog.getByTestId('uhp-import-confirm');
+        await expect(confirm).toBeDisabled();
+        const reason = dialog.getByTestId('uhp-import-footer-reason');
+        await expect(reason).toHaveAttribute('data-reason-kind', 'problem');
+        await expect(reason).toHaveText(new RegExp(`^\\s*${scenario.text}\\s*Show\\s*$`));
+        await dialog.getByTestId('uhp-import-footer-show').click();
+        await expect(scenario.focus(row)).toBeFocused();
+        // A forced click on the disabled button still sends nothing and opens no prompt.
+        await confirm.click({ force: true });
+        await expect(page.getByTestId('uhp-import-email-confirm')).toHaveCount(0);
+        expect(harness.commits).toHaveLength(0);
+      });
+    }
+
+    test('a blocking problem wins over a flagged email in the footer, and counts the rows', async ({
+      page,
+    }) => {
+      const { dialog } = await open(page, [
+        { name: 'Soft Aaa', phone: '', email: LOOSE_A },
+        { name: 'Soft NoPhone', phone: '1'.repeat(31), email: '' },
+        { name: 'Soft Long', phone: '2'.repeat(31), email: '' },
+      ]);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+      const reason = dialog.getByTestId('uhp-import-footer-reason');
+      await expect(reason).toHaveAttribute('data-reason-kind', 'problem');
+      await expect(reason).toContainText('2 rows need attention: Phone number is too long');
+      await expect(reason).not.toContainText('email');
+      // Show goes to the first problem row (the second row), not the flagged email.
+      await dialog.getByTestId('uhp-import-footer-show').click();
+      await expect(reviewRow(dialog, 1).locator('input[type="text"]').nth(1)).toBeFocused();
+    });
+
+    test('fixing the last blocking problem enables Confirm and leaves the email warning', async ({
+      page,
+    }) => {
+      const { dialog } = await open(page, [
+        { name: 'Soft Aaa', phone: '', email: LOOSE_A },
+        { name: 'Soft Phone', phone: '1'.repeat(31), email: '' },
+      ]);
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeDisabled();
+      await reviewRow(dialog, 1).locator('input[type="text"]').nth(1).fill('0411 222 333');
+      await expect(dialog.getByTestId('uhp-import-confirm')).toBeEnabled();
+      await expect(dialog.getByTestId('uhp-import-footer-reason')).toHaveAttribute(
+        'data-reason-kind',
+        'email'
+      );
     });
   });
 
