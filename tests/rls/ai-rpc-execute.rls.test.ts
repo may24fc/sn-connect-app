@@ -8,7 +8,8 @@ import { anonClient, serviceClient } from './local-supabase';
  * server (service role) may call them. Browser roles, signed in or not, are refused.
  *
  * The answer-cache functions (`match_query_cache`, `increment_cache_hit_count`) were dropped once no
- * app code called them; they must not exist for any role.
+ * app code called them; they must not exist for any role. The `query_cache` table they served was
+ * dropped afterwards and must not exist either.
  */
 
 const service = serviceClient();
@@ -31,7 +32,7 @@ const calls: Array<Call> = [
   },
 ];
 
-/** Dropped by `20261210000003_drop_ai_answer_cache_functions.sql`; the `query_cache` table is kept. */
+/** Dropped by `20261210000003_drop_ai_answer_cache_functions.sql`. */
 const removedCalls: Array<Call> = [
   {
     name: 'match_query_cache',
@@ -113,4 +114,12 @@ describe('AI retrieval and knowledge-version functions (local stack)', () => {
       expect(server.error?.code).toMatch(gone);
     }
   );
+
+  // Dropped by `20261211000001_drop_query_cache_table.sql`. The service role bypasses RLS, so if the
+  // table existed it would read it; PGRST205 (not in the schema cache) or 42P01 (undefined table)
+  // means it is gone.
+  it('the query_cache table no longer exists, even for the service role', async () => {
+    const { error } = await service.from('query_cache').select('id').limit(1);
+    expect(error?.code).toMatch(/^(PGRST205|42P01)$/);
+  });
 });
