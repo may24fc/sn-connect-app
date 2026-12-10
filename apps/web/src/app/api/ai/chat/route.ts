@@ -273,7 +273,7 @@ function cacheResponse(
 // ─── Main Handler ────────────────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
   try {
-    const { user, role, error: authError } = await getAuthedSupabase();
+    const { supabase, user, role, error: authError } = await getAuthedSupabase();
 
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -298,13 +298,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!OPENAI_API_KEY) {
-      return NextResponse.json({ error: 'AI service is not configured' }, { status: 503 });
-    }
-
-    const limited = await enforceRateLimit(RATE_LIMITS.aiChat, user.id);
-    if (limited) return limited;
-
     // Extract the latest user message
     const { message, messages: historyMessages, conversationId, includeSourceCitations } = parsed.data;
     const latestUserMessage = message ?? historyMessages?.filter((m) => m.role === 'user').pop()?.content ?? '';
@@ -312,6 +305,28 @@ export async function POST(request: NextRequest) {
     if (!latestUserMessage) {
       return NextResponse.json({ error: 'No user message found' }, { status: 400 });
     }
+
+    // The id comes from the client: prove the caller owns a live conversation before any
+    // model call or write. 404 either way, so another user's id is indistinguishable from none.
+    if (conversationId) {
+      const { data: owned, error: ownedError } = await supabase
+        .from('ai_conversations')
+        .select('id')
+        .eq('id', conversationId)
+        .eq('user_id', user.id)
+        .is('deleted_at', null)
+        .maybeSingle();
+      if (ownedError || !owned) {
+        return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+      }
+    }
+
+    if (!OPENAI_API_KEY) {
+      return NextResponse.json({ error: 'AI service is not configured' }, { status: 503 });
+    }
+
+    const limited = await enforceRateLimit(RATE_LIMITS.aiChat, user.id);
+    if (limited) return limited;
 
     const requestSpan = langWatchTracer.startSpan('ai-chat-request');
     requestSpan.setType('workflow');
@@ -448,8 +463,9 @@ export async function POST(request: NextRequest) {
       conversationMessages.push({ role: 'user', content: latestUserMessage });
 
       // ── Persist user message if conversationId is provided ──
+      // RLS-scoped: ai_messages/ai_conversations policies re-check ownership on every write.
       if (conversationId) {
-        adminClient
+        supabase
           .from('ai_messages')
           .insert({
             conversation_id: conversationId,
@@ -457,12 +473,12 @@ export async function POST(request: NextRequest) {
             content: latestUserMessage,
             created_by: user.id,
           })
-          .then(({ error: insertError }) => {
+          .then(({ error: insertError }: { error: unknown }) => {
             if (insertError) console.error('Failed to persist user message:', insertError);
           });
 
         // Update conversation title from first user message if still default
-        adminClient
+        supabase
           .from('ai_conversations')
           .update({ title: latestUserMessage.slice(0, 60) })
           .eq('id', conversationId)
@@ -550,7 +566,7 @@ export async function POST(request: NextRequest) {
 
                 // ── Persist assistant message if conversationId is provided ──
                 if (conversationId && fullResponse.length > 0) {
-                  adminClient
+                  supabase
                     .from('ai_messages')
                     .insert({
                       conversation_id: conversationId,
@@ -559,7 +575,7 @@ export async function POST(request: NextRequest) {
                       citations: sourceCitations.length > 0 ? sourceCitations : null,
                       created_by: user.id,
                     })
-                    .then(({ error: insertError }) => {
+                    .then(({ error: insertError }: { error: unknown }) => {
                       if (insertError) console.error('Failed to persist assistant message:', insertError);
                     });
                 }
