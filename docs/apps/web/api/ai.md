@@ -81,6 +81,12 @@ Each chat interaction is logged to `audit_logs` with:
 - `action`: `ai_chat`
 - `details`: `{ messageLength, hasContext, contextChunks }`
 
+### Tracing (LangWatch)
+
+When `LANGWATCH_API_KEY` is set, the route records the `ai-chat-request`, `supabase-pgvector-retrieval` and `openai-rag-generation` spans. By default they carry metadata only: user and thread ids, role, access levels, model, token usage, complexity, outcome, `ai.chat.question_chars`, `rag.query_chars`, `rag.query_includes_history`, `ai.chat.prompt_message_count`, `ai.chat.prompt_chars`, `ai.chat.answer_chars`, and each retrieved match's `sourceId`, `chunkIndex` and `similarity`. The question, search query, chunk text, source titles, prompt and answer are recorded only when the server env `LANGWATCH_CAPTURE_CONTENT` is exactly `true` (`isTraceContentEnabled` in `apps/web/src/lib/observability/trace-content.ts`).
+
+With content on, admin-only chunk text is readable by anyone with access to the LangWatch project, whatever their role in the app. Any new span added to this route must use the same switch.
+
 ---
 
 ## Knowledge Sources

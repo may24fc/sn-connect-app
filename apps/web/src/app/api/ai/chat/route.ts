@@ -1,6 +1,7 @@
 import { insertAuditRow } from '@/lib/audit';
 import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
+import { isTraceContentEnabled } from '@/lib/observability/trace-content';
 import { chatMessageSchema } from '@/lib/schemas/ai.schema';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import type { LangWatchSpanRAGContext } from 'langwatch/observability';
@@ -248,9 +249,13 @@ export async function POST(request: NextRequest) {
     const limited = await enforceRateLimit(RATE_LIMITS.aiChat, user.id);
     if (limited) return limited;
 
+    // Spans record metadata only unless content capture is explicitly on (server env switch).
+    const captureContent = isTraceContentEnabled();
+
     const requestSpan = langWatchTracer.startSpan('ai-chat-request');
     requestSpan.setType('workflow');
-    requestSpan.setInput('text', latestUserMessage);
+    requestSpan.setAttribute('ai.chat.question_chars', latestUserMessage.length);
+    if (captureContent) requestSpan.setInput('text', latestUserMessage);
     requestSpan.setAttribute('langwatch.user.id', user.id);
     requestSpan.setAttribute('ai.chat.include_source_citations', includeSourceCitations !== false);
     requestSpan.setAttribute('ai.chat.allowed_access_levels', JSON.stringify(allowedAccessLevels));
@@ -308,7 +313,9 @@ export async function POST(request: NextRequest) {
       // ── Stage 3: Vector Retrieval ──
       const contextMatches = await langWatchTracer.withActiveSpan('supabase-pgvector-retrieval', async (ragSpan) => {
         ragSpan.setType('rag');
-        ragSpan.setInput('text', searchQuery);
+        if (captureContent) ragSpan.setInput('text', searchQuery);
+        ragSpan.setAttribute('rag.query_chars', searchQuery.length);
+        ragSpan.setAttribute('rag.query_includes_history', searchQuery !== latestUserMessage);
         ragSpan.setAttribute('langwatch.user.id', user.id);
         ragSpan.setAttribute('rag.source', 'supabase_pgvector');
         ragSpan.setAttribute('rag.match_count', EMBEDDING_MATCH_COUNT);
@@ -319,17 +326,19 @@ export async function POST(request: NextRequest) {
         }
 
         const matches = await retrieveContext(adminClient, queryEmbedding, allowedAccessLevels);
-        const ragContexts = buildLangWatchRagContexts(matches);
-
-        if (ragContexts.length > 0) {
-          ragSpan.setRAGContexts(ragContexts);
+        if (captureContent) {
+          const ragContexts = buildLangWatchRagContexts(matches);
+          if (ragContexts.length > 0) {
+            ragSpan.setRAGContexts(ragContexts);
+          }
         }
 
+        // Ids, positions and scores only. Source titles can name restricted documents.
         ragSpan.setOutput('json', {
           matchCount: matches.length,
           sources: matches.map((match) => ({
             sourceId: match.metadata.source_id,
-            sourceTitle: match.metadata.source_title,
+            ...(captureContent ? { sourceTitle: match.metadata.source_title } : {}),
             chunkIndex: match.metadata.chunk_index,
             similarity: match.similarity,
           })),
@@ -402,7 +411,12 @@ export async function POST(request: NextRequest) {
               await langWatchTracer.withActiveSpan('openai-rag-generation', async (llmSpan) => {
                 llmSpan.setType('llm');
                 llmSpan.setRequestModel(selectedModel);
-                llmSpan.setInput('chat_messages', conversationMessages);
+                if (captureContent) llmSpan.setInput('chat_messages', conversationMessages);
+                llmSpan.setAttribute('ai.chat.prompt_message_count', conversationMessages.length);
+                llmSpan.setAttribute(
+                  'ai.chat.prompt_chars',
+                  conversationMessages.reduce((total, m) => total + m.content.length, 0)
+                );
                 llmSpan.setAttribute('langwatch.user.id', user.id);
                 llmSpan.setAttribute('langwatch.gen_ai.streaming', true);
                 llmSpan.setAttribute('ai.chat.retrieved_context_count', contextMatches.length);
@@ -441,7 +455,8 @@ export async function POST(request: NextRequest) {
                   }
                 }
 
-                llmSpan.setOutput('text', fullResponse);
+                if (captureContent) llmSpan.setOutput('text', fullResponse);
+                llmSpan.setAttribute('ai.chat.answer_chars', fullResponse.length);
                 if (usageMetrics.promptTokens !== undefined || usageMetrics.completionTokens !== undefined) {
                   llmSpan.setMetrics({
                     ...(usageMetrics.promptTokens !== undefined
@@ -494,7 +509,8 @@ export async function POST(request: NextRequest) {
 
                 requestSpan.setAttribute('ai.chat.cache_hit', false);
                 requestSpan.setAttribute('ai.chat.outcome', 'generated');
-                requestSpan.setOutput('text', fullResponse);
+                requestSpan.setAttribute('ai.chat.answer_chars', fullResponse.length);
+                if (captureContent) requestSpan.setOutput('text', fullResponse);
               });
             });
 
