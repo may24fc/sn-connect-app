@@ -82,12 +82,12 @@ export function nameState(row: NameRow): NameState {
 
 ### 3. Make the extraction log safe
 
-Change the screenshot extraction path so no model output can reach the server log, without losing the ability to tell failure kinds apart.
+The follow-up fix (see `06-results.md`) closed the leak minimally: the parse error now keeps only `error.name`. Take it further. Make every failure kind in the screenshot extraction path distinguishable in the log without any message that could carry model output, and prove it at the route level.
 
 <details>
 <summary>Hints</summary>
 
-- The leak is `contact.ts:81` (the `JSON.parse` message is embedded) combined with `extract-contact/route.ts:38-43` (logs `error.message`).
+- The original leak was the `JSON.parse` message embedded in `contact.ts`, combined with `extract-contact/route.ts:38-43` logging `error.message`. The route still logs `error.message`, so it relies on every layer below it keeping its messages fixed.
 - Follow `uhp-import-sheet.server.ts`: a custom error class with a fixed message and a distinct `name`, logged by `error.name`.
 - Distinguish at least: empty response, invalid JSON, OpenAI API error, missing API key.
 - Add a route test with a `console.error` spy, like the one in `tests/api/uhp-client-import-parse-sheet-route.test.ts`, asserting that a fictional value such as `jane.doe@example.com` never appears in logged arguments.

@@ -114,7 +114,10 @@ export async function extractProjectIntake(
   try {
     parsed = JSON.parse(raw) as Omit<IntakeExtractionResult, 'model'>;
   } catch (error) {
-    throw new Error(`Failed to parse intake JSON: ${(error as Error).message}`);
+    // The parser message quotes the start of its input (model output), so only its type is kept.
+    throw new Error(
+      `Failed to parse intake JSON (${error instanceof Error ? error.name : 'unknown error'})`
+    );
   }
 
   return { ...parsed, model };

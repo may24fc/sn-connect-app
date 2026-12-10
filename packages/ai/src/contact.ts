@@ -78,7 +78,10 @@ export async function extractContactFromImage(
   try {
     parsed = JSON.parse(content) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`Failed to parse contact extraction JSON: ${(error as Error).message}`);
+    // The parser message quotes the start of its input (model output), so only its type is kept.
+    throw new Error(
+      `Failed to parse contact extraction JSON (${error instanceof Error ? error.name : 'unknown error'})`
+    );
   }
   const confidence = (parsed.confidence ?? {}) as Record<string, unknown>;
   const score = (value: unknown) =>
