@@ -30,14 +30,59 @@ export function traceNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/**
+ * The error class names a span may carry. A name is a label only if it is in this fixed set; an
+ * identifier-shaped name from a dependency is not, because it is still text the code did not write.
+ * Each entry is the literal class (or `name`) used by the library named beside it:
+ * - built-ins and the platform's abort error;
+ * - `openai@4.104.0` `error.js`: these classes never set `name`, so it is always `Error` and only
+ *   `constructor.name` tells them apart;
+ * - `@supabase/postgrest-js@2.108.1` `PostgrestError`, which sets `name` (thrown only under
+ *   `throwOnError()`, which this route does not use).
+ */
+const TRACEABLE_ERROR_NAMES: ReadonlySet<string> = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'AbortError',
+  'APIError',
+  'APIConnectionError',
+  'APIConnectionTimeoutError',
+  'APIUserAbortError',
+  'RateLimitError',
+  'AuthenticationError',
+  'BadRequestError',
+  'NotFoundError',
+  'PermissionDeniedError',
+  'ConflictError',
+  'UnprocessableEntityError',
+  'InternalServerError',
+  'PostgrestError',
+]);
+
+/** The most specific allow-listed class name of an error, or `Error` when there is none. */
+function traceErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'Error';
+  const candidates: Array<unknown> = [error.constructor?.name, error.name];
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === 'string' &&
+      candidate !== 'Error' &&
+      TRACEABLE_ERROR_NAMES.has(candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return 'Error';
+}
 
 /**
  * Stands in for a caught error on a span while content capture is off. Error messages from the
  * model provider or the database often echo the prompt, the answer or a row, and LangWatch's
  * `withActiveSpan` copies `error.message` into the span status and records the exception
- * (message and stack) as an event. This carries a fixed message and, at most, the original
- * error's class name. The original stays reachable through `original` for the route's own
+ * (type, message and stack) as an event. This carries a fixed message and, at most, an
+ * allow-listed class name. The original stays reachable through `original` for the route's own
  * logging, and is never read by the tracer.
  */
 export class TraceSanitizedError extends Error {
@@ -45,8 +90,7 @@ export class TraceSanitizedError extends Error {
 
   constructor(original: unknown) {
     super('Error message withheld from traces (LANGWATCH_CAPTURE_CONTENT is off)');
-    this.name =
-      original instanceof Error && SAFE_ERROR_NAME.test(original.name) ? original.name : 'Error';
+    this.name = traceErrorName(original);
     this.original = original;
   }
 }
