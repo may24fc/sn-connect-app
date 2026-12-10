@@ -4,8 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { anonClient, serviceClient } from './local-supabase';
 
 /**
- * The knowledge-retrieval, answer-cache and knowledge-version functions bypass row-level security, so only
- * the server (service role) may call them. Browser roles, signed in or not, are refused.
+ * The knowledge-retrieval and knowledge-version functions bypass row-level security, so only the
+ * server (service role) may call them. Browser roles, signed in or not, are refused.
+ *
+ * The answer-cache functions (`match_query_cache`, `increment_cache_hit_count`) were dropped once no
+ * app code called them; they must not exist for any role.
  */
 
 const service = serviceClient();
@@ -26,6 +29,10 @@ const calls: Array<Call> = [
       allowed_access_levels: ['all'],
     },
   },
+];
+
+/** Dropped by `20261210000003_drop_ai_answer_cache_functions.sql`; the `query_cache` table is kept. */
+const removedCalls: Array<Call> = [
   {
     name: 'match_query_cache',
     args: { query_embedding: vector, similarity_threshold: 0.95, max_results: 1 },
@@ -49,7 +56,7 @@ async function rpc(client: SupabaseClient, call: Call) {
   )(call.name, call.args);
 }
 
-describe('AI retrieval, cache and knowledge-version functions (local stack)', () => {
+describe('AI retrieval and knowledge-version functions (local stack)', () => {
   beforeAll(async () => {
     const { data, error } = await service.auth.admin.createUser({
       email,
@@ -83,6 +90,27 @@ describe('AI retrieval, cache and knowledge-version functions (local stack)', ()
     async (_label, call) => {
       const result = await rpc(service, call);
       expect(result.error).toBeNull();
+    }
+  );
+
+  // PostgREST answers PGRST202 once its schema cache has reloaded; before that the database itself
+  // answers 42883 (undefined function). Either way the function is gone, not merely refused.
+  it.each(removedCalls.map((call) => [call.name, call]))(
+    '%s no longer exists for anon, signed-in and service-role callers',
+    async (_label, call) => {
+      const gone = /^(PGRST202|42883)$/;
+
+      const signedOut = await rpc(anonClient(), call);
+      expect(signedOut.error?.code).toMatch(gone);
+
+      const client = anonClient();
+      const signedIn = await client.auth.signInWithPassword({ email, password });
+      expect(signedIn.error).toBeNull();
+      const result = await rpc(client, call);
+      expect(result.error?.code).toMatch(gone);
+
+      const server = await rpc(service, call);
+      expect(server.error?.code).toMatch(gone);
     }
   );
 });
