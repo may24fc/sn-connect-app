@@ -50,7 +50,7 @@ The application's AI runs on **OpenAI**. `packages/ai` wraps the `openai` SDK �
 | `EMBEDDING_API_URL` | Alternative embeddings endpoint for the `generate-embeddings` Edge Function. | No | OpenAI |
 | `EMBEDDING_API_KEY` | Key for that endpoint. Falls back to `OPENAI_API_KEY`. | No | `OPENAI_API_KEY` |
 | `EMBEDDING_MODEL` | Embedding model override. | No | `text-embedding-3-small` |
-| `LANGWATCH_API_KEY` | Enables LangWatch OTel tracing via `apps/web/src/instrumentation.ts`. Tracing is skipped entirely when unset. | No | — |
+| `LANGWATCH_API_KEY` | Enables LangWatch OTel tracing via `apps/web/src/instrumentation.ts`. Tracing is skipped entirely when unset. Spans are exported to LangWatch only, after redaction; `@vercel/otel`'s default exporters, `VERCEL_OTEL_ENDPOINTS` and `OTEL_EXPORTER_OTLP_*` are not used for this app's spans. | No | — |
 | `LANGWATCH_CAPTURE_CONTENT` | Server-only. When exactly `true`, the knowledge chat route (`/api/ai/chat`) also records questions, retrieved chunk text, source titles, prompts and answers on its LangWatch spans. Any other value, or unset, records metadata only (ids, counts, lengths, scores). With it on, admin-only knowledge text is readable by anyone with access to the LangWatch project. | No | unset (off) |
 | `ANTHROPIC_API_KEY` | **Optional, single use.** Read only by the `transcribe-recording` Edge Function to summarize stand-up transcripts. When absent the function logs a warning and returns `[Summary unavailable]` — transcription itself still works. No other part of the codebase uses Anthropic. | No | — |
 
