@@ -393,17 +393,14 @@ ORDER BY created_at DESC;
 ### Knowledge Base & Versioning
 
 ```sql
--- Get version history for a knowledge source
-SELECT * FROM public.get_knowledge_source_versions('<source-id>');
-
--- Restore a knowledge source to a previous version
-SELECT * FROM public.restore_knowledge_source_version('<source-id>', 3);
+-- These functions are server-only (service role); browser roles cannot call them.
 
 -- Semantic search across knowledge embeddings
 SELECT * FROM public.match_knowledge_embeddings(
   '<query-embedding-vector>'::vector,
-  0.7,  -- match threshold
-  10    -- max results
+  0.25,             -- match threshold
+  8,                -- max results
+  ARRAY['all']      -- access levels the caller may see
 );
 
 -- Get knowledge sources with version info
