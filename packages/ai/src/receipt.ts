@@ -141,7 +141,10 @@ function parseReceiptResponse(content: string | null, model: string): ReceiptExt
   try {
     parsed = JSON.parse(content) as Omit<ReceiptExtractionResult, 'model'>;
   } catch (error) {
-    throw new Error(`Failed to parse receipt extraction JSON: ${(error as Error).message}`);
+    // The parser message quotes the start of its input (model output), so only its type is kept.
+    throw new Error(
+      `Failed to parse receipt extraction JSON (${error instanceof Error ? error.name : 'unknown error'})`
+    );
   }
 
   const normalizedCurrency = normalizeExtractedCurrency(parsed.currency);

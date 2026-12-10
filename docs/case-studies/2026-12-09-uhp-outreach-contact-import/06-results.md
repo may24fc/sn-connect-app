@@ -80,10 +80,67 @@ These are the retros' own conclusions, most already applied as repo rules:
 
 **Found while writing this case study (not in the tracker):**
 
-- **Possible contact text in logs.** `packages/ai/src/contact.ts:81` rethrows `JSON.parse` errors with the parser's message embedded. On current Node, that message quotes the start of the invalid input; for example, `JSON.parse('Jane Doe jane.doe@example.com')` throws `Unexpected token 'J', "Jane Doe j"... is not valid JSON` (checked with Node 24.13.1). `extract-contact/route.ts:38-43` logs `error.message`, so a malformed model response could put a fragment of a contact's name or email in the server log. Strict Structured Outputs make malformed JSON unlikely, but the parse-sheet route already shows the safer pattern: log `error.name` only.
+- **Possible contact text in logs (fixed in the follow-up below).** `packages/ai/src/contact.ts` rethrew `JSON.parse` errors with the parser's message embedded. On current Node, that message quotes the start of the invalid input; for example, `JSON.parse('Jane Doe jane.doe@example.com')` throws `Unexpected token 'J', "Jane Doe j"... is not valid JSON` (checked with Node 24.13.1). `extract-contact/route.ts:38-43` logs `error.message`, so a malformed model response could put a fragment of a contact's name or email in the server log.
 - **The model is listed as deprecated.** OpenAI's `gpt-4o-mini` model page showed it as "Deprecated" when checked on 2026-12-10 (https://developers.openai.com/api/docs/models/gpt-4o-mini). The model name is a default in `packages/ai/src/contact.ts:17`. Check the page for a shutdown date, plan a model change, and re-test extraction on sample screenshots before switching.
 - **The feature tracker is stale.** `docs/features/uhp-outreach-import/task-tracker.md` still says "Planned" at the top, lists PR3 and PR4 as **In Progress** although both merged on 2026-12-09, has no entry for #61, and still lists the `audit_logs` insert policy as a pre-existing open item although #45 restricted it the same day (migration `20261209000004_restrict_audit_logs_insert.sql`).
 - **A stale note in the API README.** The Bulk imports row says a staged object left by a 403, 429 or 400 "stays in Storage until the PR4 staging sweeper ships". PR4 has shipped; for UHP files staged under the `uhp` scope, the sweeper now removes them after 24 hours.
+
+## Follow-up fix: model output in error messages (2026-12-10)
+
+Writing this case study turned up the log leak above. The fix is a small follow-up PR (`fix/ai-parse-errors-no-content`).
+It's a good example of a careful-looking log line that still leaked.
+
+**The trap.** The route did the right thing on paper. Its comment says
+"Only the error message: the screenshot and extracted contact are PII", and it never logs the
+error object or the result. But the *message* was built one layer down, in the shared AI package,
+and it embedded another error's message. That inner message came from `JSON.parse`, which quotes
+the text it failed on. So the route's rule, "messages are safe to log", held only as long as every
+function below it kept to the same rule. Nothing checked that.
+
+**The same pattern elsewhere.** Searching for `Error(\`...${(error as Error).message}\`)` in
+`packages/ai` found two more model-output parsers with the identical line: the receipt extractor
+(expenses, which is financial data) and the project-intake extractor. All three were fixed together.
+
+**The fix: sanitize where the sensitive text first appears.** Keep only the error *type*:
+
+Source: packages/ai/src/contact.ts:78-85
+```ts
+  try {
+    parsed = JSON.parse(content) as Record<string, unknown>;
+  } catch (error) {
+    // The parser message quotes the start of its input (model output), so only its type is kept.
+    throw new Error(
+      `Failed to parse contact extraction JSON (${error instanceof Error ? error.name : 'unknown error'})`
+    );
+  }
+```
+
+Fixing it here rather than in each route covers every caller of these three parsers at once:
+the UHP route, the expense routes, the Inngest receipt job, invoice OCR and the Telegram project
+intake. That includes callers that don't exist yet.
+
+**What it does not cover.** The fix covers the three `JSON.parse` catches only. Errors thrown
+earlier, inside the OpenAI SDK, can still contain provider-supplied text, and some callers pass
+such errors to logs, API responses, reviewer notes or Inngest failures. Separately, the expense
+flow writes successfully parsed receipt fields (vendor, total) to audit metadata and Inngest step
+results. The code review of this fix raised both as pre-existing, so they are tracked as a
+separate follow-up: map provider failures to fixed error codes, and keep audit and step output to
+operational fields.
+
+**The test.** `tests/lib/ai-extraction-parse-errors.test.ts` feeds each extractor malformed
+output that starts with fictional personal and financial data (`Jane Doe jane.doe@example.com total
+1,234.56 AUD`) to all four entry points (contact, intake, receipt from text, receipt from an image).
+Each case asserts the *entire* message, for example `Failed to parse contact extraction JSON
+(SyntaxError)`, so anything appended to it also fails. The first version only checked a prefix plus
+the absence of a few fragments; the code review pointed out that this would miss new text appended
+to the message. On the old code all 4 cases fail, and the received message shows the leak: `Failed to
+parse contact extraction JSON: Unexpected token 'J', "Jane Doe j"... is not valid JSON`. After the
+fix, 4/4 pass. The `tests/lib` and `tests/api` suites pass too (153 files, 1,327 tests, run before
+the test was tightened), as does `pnpm typecheck`.
+
+**The lesson for reviewers.** When a log line prints `error.message`, ask where the message was
+built, not just where it is logged. The safe form is the one `parse-sheet/route.ts` already uses: a
+fixed label plus `error.name`.
 
 **Recorded follow-ups (tracker and PR bodies):**
 

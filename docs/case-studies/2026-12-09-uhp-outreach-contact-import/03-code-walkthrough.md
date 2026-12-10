@@ -623,20 +623,23 @@ Source: packages/ai/src/vision.ts:34-48
 
 **Explanation.** **Model settings.** `gpt-4o-mini` (`contact.ts:17`), `temperature: 0` for repeatable extraction, the image inlined as a base64 data URL (no public URL to the screenshot ever exists), and OpenAI **Structured Outputs** (`response_format: json_schema` with `strict: true`, `contact.ts:19-43`), which constrains the model to the schema. No timeout or retry options are passed, so the SDK's defaults apply.
 
-Source: packages/ai/src/contact.ts:77-85
+Source: packages/ai/src/contact.ts:77-88
 ```ts
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(content) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`Failed to parse contact extraction JSON: ${(error as Error).message}`);
+    // The parser message quotes the start of its input (model output), so only its type is kept.
+    throw new Error(
+      `Failed to parse contact extraction JSON (${error instanceof Error ? error.name : 'unknown error'})`
+    );
   }
   const confidence = (parsed.confidence ?? {}) as Record<string, unknown>;
   const score = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 ```
 
-**Explanation.** **Handling bad model output.** The output is *not* validated with Zod here. Even with a strict schema, the code treats the result as untrusted: non-string fields become `null` (`cleanText`, `:56-58`), confidence is clamped to [0, 1] and defaults to 0, and an empty or non-JSON response throws, which the route turns into a 502 "Enter the details manually". Zod validation happens later, at commit, on whatever the user confirmed. One caveat: the thrown message embeds `JSON.parse`'s own message, and on current Node versions that message can quote the start of the invalid input. The route logs `error.message` (`extract-contact/route.ts:38-43`), so a malformed model response could put a fragment of contact text in the server log. See `06-results.md`.
+**Explanation.** **Handling bad model output.** The output is *not* validated with Zod here. Even with a strict schema, the code treats the result as untrusted: non-string fields become `null` (`cleanText`, `:56-58`), confidence is clamped to [0, 1] and defaults to 0, and an empty or non-JSON response throws, which the route turns into a 502 "Enter the details manually". Zod validation happens later, at commit, on whatever the user confirmed. The thrown message keeps only the parser's error type. Until a follow-up fix it embedded `JSON.parse`'s own message, which on current Node quotes the start of the invalid input. The route logs `error.message` (`extract-contact/route.ts:38-43`), so a fragment of contact text could reach the server log. See "Follow-up fix" in `06-results.md`.
 
 ---
 

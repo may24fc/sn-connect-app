@@ -165,7 +165,7 @@ Constrain an LLM's output with a JSON schema at the API level, but still treat t
 - **Where:** prompt `packages/ai/src/contact.ts:45-54`; schema `:19-43`; parse and clamp `:77-98`; model call `packages/ai/src/vision.ts:28-51` (`temperature: 0`, `response_format: json_schema`); persistence-time Zod `apps/web/src/lib/schemas/uhp.schema.ts:100-136`.
 - **Why it fits:** a screenshot is attacker-controllable text (a contact could set their display name to an instruction). The output only ever fills form fields a human reviews; nothing is executed.
 - **Cost control:** one call per screenshot, no AI for CSV, a 20-file batch cap, 3 in flight, and the shared 100/hour budget checked **before** the call (`extract-contact/route.ts:10-15`).
-- **Gap:** the model output is checked with hand-written guards, not Zod, and a JSON parse failure's message (which can quote the model's text) reaches `console.error` through `error.message` (`extract-contact/route.ts:38-43`). See `06-results.md`.
+- **Gap:** the model output is checked with hand-written guards, not Zod. Until the follow-up fix, a JSON parse failure's message (which quoted the model's text) reached `console.error` through `error.message` (`extract-contact/route.ts:38-43`). The parse error now keeps only its type; errors raised inside the OpenAI SDK can still carry provider text. See "Follow-up fix" in `06-results.md`.
 
 ---
 
