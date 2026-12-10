@@ -13123,21 +13123,6 @@ export type Database = {
               query_embedding: string
               match_threshold?: number
               match_count?: number
-            }
-            Returns: {
-              id: string
-              source_id: string
-              chunk_index: number
-              chunk_text: string
-              metadata: Json
-              similarity: number
-            }[]
-          }
-        | {
-            Args: {
-              query_embedding: string
-              match_threshold?: number
-              match_count?: number
               allowed_access_levels?: string[]
             }
             Returns: {
