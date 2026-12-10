@@ -11,9 +11,10 @@
 -- *_select_admin_all_policy policies (user_has_any_role), which combine with
 -- these permissive policies by OR.
 --
--- Every app read of the ai-knowledge bucket (upload route, generate-embeddings
--- edge function) uses the service-role client, so client roles get no direct
--- read access to its objects. The admin insert and delete policies are kept.
+-- The app writes and removes ai-knowledge objects only from the upload route,
+-- through the service-role client, and processes the uploaded bytes directly;
+-- no user-session code reads the bucket. Client roles get no direct read
+-- access to its objects. The admin insert and delete policies are kept.
 -- =============================================================================
 
 SET LOCAL lock_timeout = '5s';
