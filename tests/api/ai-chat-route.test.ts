@@ -65,7 +65,7 @@ function query(result: Result): Builder {
 
 /** A client whose every query is recorded per table. */
 function client(results: Record<string, Result> = {}) {
-  const queries: Record<string, Builder[]> = {};
+  const queries: Record<string, Array<Builder>> = {};
   const from = vi.fn((table: string) => {
     const built = query(results[table] ?? { data: null, error: null });
     queries[table] = [...(queries[table] ?? []), built];
@@ -75,11 +75,11 @@ function client(results: Record<string, Result> = {}) {
   return { from, rpc, queries };
 }
 
-function inserts(c: ReturnType<typeof client>, table: string): unknown[] {
+function inserts(c: ReturnType<typeof client>, table: string): Array<unknown> {
   return (c.queries[table] ?? []).flatMap((q) => q.insert.mock.calls.map((call) => call[0]));
 }
 
-function updates(c: ReturnType<typeof client>, table: string): unknown[] {
+function updates(c: ReturnType<typeof client>, table: string): Array<unknown> {
   return (c.queries[table] ?? []).flatMap((q) => q.update.mock.calls.map((call) => call[0]));
 }
 
@@ -137,7 +137,9 @@ describe('/api/ai/chat conversation ownership', () => {
     mocks.embeddingsCreate.mockResolvedValue({ data: [{ embedding: [0.1, 0.2] }] });
     mocks.completionsCreate.mockImplementation(async (params: { stream?: boolean }) => {
       if (!params.stream) {
-        return { choices: [{ message: { content: '{"complexity":"low","requires_analysis":false}' } }] };
+        return {
+          choices: [{ message: { content: '{"complexity":"low","requires_analysis":false}' } }],
+        };
       }
       return (async function* () {
         yield { choices: [{ delta: { content: 'You get 15 days [1].' } }] };
@@ -198,11 +200,13 @@ describe('/api/ai/chat conversation ownership', () => {
     expect(body).toContain(`"conversationId":"${OWNED_ID}"`);
     expect(inserts(rls, 'ai_messages')).toEqual([
       expect.objectContaining({ conversation_id: OWNED_ID, role: 'user', created_by: USER_ID }),
-      expect.objectContaining({ conversation_id: OWNED_ID, role: 'assistant', created_by: USER_ID }),
+      expect.objectContaining({
+        conversation_id: OWNED_ID,
+        role: 'assistant',
+        created_by: USER_ID,
+      }),
     ]);
-    expect(updates(rls, 'ai_conversations')).toEqual([
-      { title: 'How many leave days do I get?' },
-    ]);
+    expect(updates(rls, 'ai_conversations')).toEqual([{ title: 'How many leave days do I get?' }]);
     expect(inserts(admin, 'ai_messages')).toEqual([]);
     expect(updates(admin, 'ai_conversations')).toEqual([]);
   });
