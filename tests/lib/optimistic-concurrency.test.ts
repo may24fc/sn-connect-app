@@ -1,27 +1,27 @@
 import {
-  beginOptimistic,
-  canRollback,
   createOptimisticMutation,
-  isQueryFamilyMutating,
-  settleOptimistic,
+  installOrRefetch,
+  isQueryKeyBusy,
+  requestInvalidate,
+  rollbackOrRefetch,
 } from '@/lib/mutation-helpers';
 import { createQueryClient } from '@/lib/query-client';
 import {
   MutationObserver,
-  QueryClient,
-  type QueryKey,
+  type QueryClient,
   QueryObserver,
+  type QueryKey,
   onlineManager,
 } from '@tanstack/react-query';
 import { afterEach, describe, expect, it } from 'vitest';
 
-// A fake server and a real QueryClient. Each test drives two concurrent
-// optimistic deletes with controllable responses and records every list value
-// observers are notified with, so a deleted id reappearing for even one
-// notification fails the test.
+// A fake server and a real QueryClient (from createQueryClient, so the
+// coordinator listener is attached). Each test drives concurrent mutations with
+// controllable responses and records every list value observers are notified
+// with, so a deleted id reappearing for even one notification fails the test.
 
-const FAMILY = ['items'] as const;
-const LIST_KEY = [...FAMILY, 'list'] as const;
+const ROOT = ['items'] as const;
+const LIST_KEY = [...ROOT, 'list'] as const;
 
 interface Deferred {
   promise: Promise<void>;
@@ -41,11 +41,17 @@ function deferred(): Deferred {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function setup(queryClient: QueryClient = new QueryClient()) {
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  onlineManager.setOnline(true);
+});
+
+function setup(queryClient: QueryClient = createQueryClient()) {
   let server = ['a', 'b', 'c'];
   let fetchCount = 0;
   const notifications: Array<Array<string>> = [];
-  const responses = new Map<string, Deferred>();
+  const gates = new Map<string, Deferred>();
 
   const listObserver = new QueryObserver<Array<string>>(queryClient, {
     queryKey: LIST_KEY,
@@ -55,76 +61,89 @@ function setup(queryClient: QueryClient = new QueryClient()) {
     },
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const unsubscribe = listObserver.subscribe((result) => {
-    if (result.data) notifications.push(result.data);
-  });
+  cleanups.push(
+    listObserver.subscribe((result) => {
+      if (result.data) notifications.push(result.data);
+    })
+  );
 
-  /** One observer per delete, as separate `useMutation` hooks would have. */
-  function deleteItem(id: string) {
-    const response = deferred();
-    responses.set(id, response);
-    const observer = new MutationObserver<
-      void,
-      Error,
-      string,
-      { previous?: Array<string>; token: number }
-    >(queryClient, {
-      mutationKey: FAMILY,
-      mutationFn: async (target) => {
-        await response.promise;
-        server = server.filter((item) => item !== target);
-      },
-      onMutate: async (target) => {
-        const token = beginOptimistic(queryClient, FAMILY);
-        await queryClient.cancelQueries({ queryKey: FAMILY });
-        const previous = queryClient.getQueryData<Array<string>>(LIST_KEY);
-        queryClient.setQueryData<Array<string>>(LIST_KEY, (old) =>
-          old?.filter((item) => item !== target)
-        );
-        return { previous, token };
-      },
-      onError: (_error, _target, context) => {
-        if (context && canRollback(queryClient, FAMILY, context.token)) {
-          queryClient.setQueryData(LIST_KEY, context.previous);
-        }
-      },
-      onSettled: () => settleOptimistic(queryClient, FAMILY, [LIST_KEY]),
-    });
-    const settled = observer.mutate(id).catch(() => undefined);
-    return settled;
+  function gate(name: string): Deferred {
+    const created = deferred();
+    gates.set(name, created);
+    return created;
+  }
+
+  /** An optimistic delete, one observer per call, as separate hooks would have. */
+  function deleteItem(id: string, affects: ReadonlyArray<QueryKey> = [LIST_KEY]) {
+    const response = gate(id);
+    const observer = new MutationObserver<void, Error, string, { previous?: Array<string> }>(
+      queryClient,
+      {
+        meta: { affects },
+        mutationFn: async (target) => {
+          await response.promise;
+          server = server.filter((item) => item !== target);
+        },
+        onMutate: async (target) => {
+          await queryClient.cancelQueries({ queryKey: LIST_KEY });
+          const previous = queryClient.getQueryData<Array<string>>(LIST_KEY);
+          queryClient.setQueryData<Array<string>>(LIST_KEY, (old) =>
+            old?.filter((item) => item !== target)
+          );
+          return { previous };
+        },
+        onError: (_error, _target, context) => {
+          rollbackOrRefetch(queryClient, affects, () =>
+            queryClient.setQueryData(LIST_KEY, context?.previous)
+          );
+        },
+        onSettled: () => requestInvalidate(queryClient, [LIST_KEY]),
+      }
+    );
+    return observer.mutate(id).catch(() => undefined);
+  }
+
+  /**
+   * A server-confirmed mutation that, like the hooks flagged in review,
+   * reconciles only in `onSuccess`.
+   */
+  function serverConfirmed(name: string) {
+    const response = gate(name);
+    return new MutationObserver<void, Error, void>(queryClient, {
+      meta: { affects: [ROOT] },
+      mutationFn: () => response.promise,
+      onSuccess: () => requestInvalidate(queryClient, [ROOT]),
+    })
+      .mutate()
+      .catch(() => undefined);
   }
 
   return {
     queryClient,
     notifications,
     fetches: () => fetchCount,
-    serverState: () => server,
     deleteItem,
-    resolve: (id: string) => responses.get(id)?.resolve(),
-    fail: (id: string) => responses.get(id)?.reject(new Error(`delete ${id} failed`)),
-    /** Notifications recorded after `from`, i.e. after a delete was applied. */
+    serverConfirmed,
+    resolve: (name: string) => gates.get(name)?.resolve(),
+    fail: (name: string) => gates.get(name)?.reject(new Error(`${name} failed`)),
     since: (from: number) => notifications.slice(from),
-    unsubscribe,
   };
 }
 
-async function loaded(harness: ReturnType<typeof setup>) {
+async function loaded(queryClient?: QueryClient) {
+  const harness = setup(queryClient);
   await flush();
   expect(harness.notifications.at(-1)).toEqual(['a', 'b', 'c']);
   return harness;
 }
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-  onlineManager.setOnline(true);
-});
+const neverShows = (lists: Array<Array<string>>, id: string) =>
+  lists.every((list) => !list.includes(id));
 
-describe('settleOptimistic: concurrent optimistic deletes', () => {
+describe('coordinator: concurrent optimistic deletes', () => {
   it('never shows a deleted id again and reconciles once, after the last delete settles', async () => {
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
-    const fetchesBefore = h.fetches();
+    const h = await loaded();
+    const before = h.fetches();
 
     const deleteA = h.deleteItem('a');
     await flush();
@@ -133,46 +152,126 @@ describe('settleOptimistic: concurrent optimistic deletes', () => {
     await flush();
     const afterB = h.notifications.length;
 
-    // A resolves first while B is still pending: no reconcile yet.
     h.resolve('a');
     await deleteA;
     await flush();
-    expect(h.fetches()).toBe(fetchesBefore);
+    expect(h.fetches()).toBe(before);
 
     h.resolve('b');
     await deleteB;
     await flush();
 
-    expect(h.fetches()).toBe(fetchesBefore + 1);
+    expect(h.fetches()).toBe(before + 1);
     expect(h.notifications.at(-1)).toEqual(['c']);
-    expect(h.since(afterA).every((list) => !list.includes('a'))).toBe(true);
-    expect(h.since(afterB).every((list) => !list.includes('b'))).toBe(true);
+    expect(neverShows(h.since(afterA), 'a')).toBe(true);
+    expect(neverShows(h.since(afterB), 'b')).toBe(true);
   });
 
-  it('a mid-flight invalidation from the first settler (the old behaviour) would have resurrected B', async () => {
-    // Guard on the test itself: prove the harness detects the bug when the
-    // first settler invalidates unconditionally.
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
+  it('reconciles when both mutations settle in the same turn (B1)', async () => {
+    const h = await loaded();
+    const before = h.fetches();
     const deleteA = h.deleteItem('a');
     const deleteB = h.deleteItem('b');
     await flush();
-    const afterB = h.notifications.length;
+
+    // Release both responses before awaiting either mutation.
+    h.resolve('a');
+    h.resolve('b');
+    await Promise.all([deleteA, deleteB]);
+    await flush();
+
+    expect(h.fetches()).toBe(before + 1);
+    expect(h.notifications.at(-1)).toEqual(['c']);
+  });
+
+  it('drains deferred work when the last pending mutation is a server-confirmed failure (B2)', async () => {
+    const h = await loaded();
+    const before = h.fetches();
+    const confirm = h.serverConfirmed('confirm');
+    const deleteA = h.deleteItem('a');
+    await flush();
 
     h.resolve('a');
     await deleteA;
-    await h.queryClient.invalidateQueries({ queryKey: LIST_KEY });
     await flush();
+    expect(h.fetches()).toBe(before);
 
-    expect(h.since(afterB).some((list) => list.includes('b'))).toBe(true);
-    h.resolve('b');
-    await deleteB;
+    // Its onSuccess never runs, but the status transition still drains.
+    h.fail('confirm');
+    await confirm;
+    await flush();
+    expect(h.fetches()).toBe(before + 1);
+    expect(h.notifications.at(-1)).toEqual(['b', 'c']);
   });
 
-  it('skips the rollback when a later delete is still pending, then reconciles to server truth', async () => {
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
+  it('treats a pending child key as overlapping a parent invalidation, and vice versa', async () => {
+    const h = await loaded();
+    const before = h.fetches();
 
+    // Child-first: a mutation on the list blocks an invalidation of the root.
+    const deleteA = h.deleteItem('a', [LIST_KEY]);
+    await flush();
+    expect(isQueryKeyBusy(h.queryClient, ROOT)).toBe(true);
+    requestInvalidate(h.queryClient, [ROOT]);
+    await flush();
+    expect(h.fetches()).toBe(before);
+    h.resolve('a');
+    await deleteA;
+    await flush();
+    expect(h.fetches()).toBe(before + 1);
+
+    // Parent-first: a mutation on the root blocks the list.
+    const deleteB = h.deleteItem('b', [ROOT]);
+    await flush();
+    expect(isQueryKeyBusy(h.queryClient, LIST_KEY)).toBe(true);
+    h.resolve('b');
+    await deleteB;
+    await flush();
+    expect(h.notifications.at(-1)).toEqual(['c']);
+  });
+
+  it('defers a realtime invalidation that arrives during a pending mutation (B5)', async () => {
+    const h = await loaded();
+    const before = h.fetches();
+    const deleteA = h.deleteItem('a');
+    await flush();
+    const afterA = h.notifications.length;
+
+    // A realtime handler fires while the delete is pending.
+    requestInvalidate(h.queryClient, [ROOT]);
+    await flush();
+    expect(h.fetches()).toBe(before);
+
+    h.resolve('a');
+    await deleteA;
+    await flush();
+    expect(h.fetches()).toBe(before + 1);
+    expect(neverShows(h.since(afterA), 'a')).toBe(true);
+  });
+
+  it('runs a realtime invalidation immediately when nothing overlapping is pending', async () => {
+    const h = await loaded();
+    const before = h.fetches();
+    requestInvalidate(h.queryClient, [ROOT]);
+    await flush();
+    expect(h.fetches()).toBe(before + 1);
+  });
+});
+
+describe('coordinator: rollback', () => {
+  it('rolls back immediately when no other overlapping mutation is pending', async () => {
+    const h = await loaded();
+    const deleteA = h.deleteItem('a');
+    await flush();
+    expect(h.notifications.at(-1)).toEqual(['b', 'c']);
+
+    h.fail('a');
+    await deleteA;
+    expect(h.notifications.at(-1)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('skips the rollback while another delete is pending, then refetches once idle', async () => {
+    const h = await loaded();
     const deleteA = h.deleteItem('a');
     const deleteB = h.deleteItem('b');
     await flush();
@@ -187,17 +286,13 @@ describe('settleOptimistic: concurrent optimistic deletes', () => {
     h.resolve('b');
     await deleteB;
     await flush();
-
-    expect(h.serverState()).toEqual(['a', 'c']);
     expect(h.notifications.at(-1)).toEqual(['a', 'c']);
-    expect(h.since(afterB).every((list) => !list.includes('b'))).toBe(true);
+    expect(neverShows(h.since(afterB), 'b')).toBe(true);
   });
 
-  it('skips the rollback when a later delete already succeeded, then reconciles to server truth', async () => {
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
-    const fetchesBefore = h.fetches();
-
+  it('skips the rollback when a later delete already succeeded and owes a refetch', async () => {
+    const h = await loaded();
+    const before = h.fetches();
     const deleteA = h.deleteItem('a');
     const deleteB = h.deleteItem('b');
     await flush();
@@ -206,86 +301,99 @@ describe('settleOptimistic: concurrent optimistic deletes', () => {
     h.resolve('b');
     await deleteB;
     await flush();
-    expect(h.fetches()).toBe(fetchesBefore);
+    expect(h.fetches()).toBe(before);
 
     h.fail('a');
     await deleteA;
     await flush();
-
-    expect(h.fetches()).toBe(fetchesBefore + 1);
+    expect(h.fetches()).toBe(before + 1);
     expect(h.notifications.at(-1)).toEqual(['a', 'c']);
-    expect(h.since(afterB).every((list) => !list.includes('b'))).toBe(true);
+    expect(neverShows(h.since(afterB), 'b')).toBe(true);
   });
 
-  it('rolls back immediately when the failing delete is the latest in its family', async () => {
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
-
+  it('refetches once idle when overlapping mutations both fail (B4)', async () => {
+    const h = await loaded();
+    const before = h.fetches();
     const deleteA = h.deleteItem('a');
     const deleteB = h.deleteItem('b');
     await flush();
 
+    h.fail('a');
+    await deleteA;
+    await flush();
     h.fail('b');
     await deleteB;
     await flush();
-    // B's snapshot already excluded A, so restoring it keeps A deleted.
-    expect(h.notifications.at(-1)).toEqual(['b', 'c']);
 
-    h.resolve('a');
-    await deleteA;
-    await flush();
-    expect(h.notifications.at(-1)).toEqual(['b', 'c']);
+    // Neither failed delete stays applied: server truth is restored.
+    expect(h.fetches()).toBe(before + 1);
+    expect(h.notifications.at(-1)).toEqual(['a', 'b', 'c']);
   });
 });
 
-describe('nested families', () => {
-  it('drains a parent family queue when a pending child-family mutation settles last', async () => {
-    const queryClient = new QueryClient();
-    const parent: QueryKey = ['uhp'];
-    const child: QueryKey = ['uhp', 'volume-points'];
-    const invalidated: Array<string> = [];
-    const parentGate = deferred();
-    const childGate = deferred();
+describe('coordinator: full-response writes', () => {
+  it('does not install an older full response over a newer pending write; refetches once idle', async () => {
+    const queryClient = createQueryClient();
+    const key = ['tree', 'current'] as const;
+    let fetched = 0;
+    const observer = new QueryObserver<string>(queryClient, {
+      queryKey: key,
+      queryFn: async () => {
+        fetched += 1;
+        return 'server';
+      },
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    cleanups.push(observer.subscribe(() => undefined));
+    await flush();
+    fetched = 0;
 
-    const run = (mutationKey: QueryKey, gate: Deferred, label: string) =>
-      new MutationObserver(queryClient, {
-        mutationKey,
-        mutationFn: () => gate.promise,
-        onSettled: () =>
-          settleOptimistic(queryClient, mutationKey, () => {
-            invalidated.push(label);
-          }),
+    const older = deferred();
+    const newer = deferred();
+    const write = (gate: Deferred, response: string, optimistic: string) =>
+      new MutationObserver<string, Error, void>(queryClient, {
+        meta: { affects: [key] },
+        mutationFn: async () => {
+          await gate.promise;
+          return response;
+        },
+        onMutate: () => {
+          queryClient.setQueryData(key, optimistic);
+        },
+        onSuccess: (data) => {
+          installOrRefetch(queryClient, key, data);
+        },
       }).mutate();
 
-    const parentDone = run(parent, parentGate, 'parent');
-    const childDone = run(child, childGate, 'child');
+    const olderDone = write(older, 'older-response', 'older-optimistic');
+    const newerDone = write(newer, 'newer-response', 'newer-optimistic');
     await flush();
 
-    parentGate.resolve();
-    await parentDone;
-    expect(invalidated).toEqual([]);
+    older.resolve();
+    await olderDone;
+    expect(queryClient.getQueryData(key)).toBe('newer-optimistic');
 
-    childGate.resolve();
-    await childDone;
-    expect(invalidated.sort()).toEqual(['child', 'parent']);
+    newer.resolve();
+    await newerDone;
+    await flush();
+    expect(fetched).toBe(1);
+    expect(queryClient.getQueryData(key)).toBe('server');
   });
 });
 
 describe('createOptimisticMutation', () => {
-  it('declares the family mutationKey and defers invalidation until the family is idle', async () => {
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
-    const fetchesBefore = h.fetches();
+  it('declares meta.affects and reconciles once the overlapping mutations settle', async () => {
+    const h = await loaded();
+    const before = h.fetches();
     const gate = deferred();
 
     const options = createOptimisticMutation<void, string>(h.queryClient, {
-      mutationKey: FAMILY,
       queryKey: LIST_KEY,
       mutationFn: () => gate.promise,
       optimisticUpdate: (current, target) =>
         Array.isArray(current) ? current.filter((item) => item !== target) : undefined,
     });
-    expect(options.mutationKey).toEqual(FAMILY);
+    expect(options.meta.affects).toEqual([LIST_KEY]);
 
     const helperDelete = new MutationObserver(h.queryClient, options).mutate('c');
     const deleteA = h.deleteItem('a');
@@ -294,49 +402,46 @@ describe('createOptimisticMutation', () => {
     gate.resolve();
     await helperDelete;
     await flush();
-    expect(h.fetches()).toBe(fetchesBefore);
+    expect(h.fetches()).toBe(before);
 
     h.resolve('a');
     await deleteA;
     await flush();
-    expect(h.fetches()).toBe(fetchesBefore + 1);
+    expect(h.fetches()).toBe(before + 1);
   });
 });
 
-describe('background refetch while the family is mutating', () => {
-  it('isQueryFamilyMutating matches queries under a pending family key', async () => {
-    const h = await loaded(setup());
-    cleanups.push(h.unsubscribe);
-    expect(isQueryFamilyMutating(h.queryClient, LIST_KEY)).toBe(false);
+describe('createQueryClient: reconnect refetches', () => {
+  it('refetches on reconnect when idle, and skips it while an overlapping mutation is pending', async () => {
+    const queryClient = createQueryClient();
+    // Mounting subscribes the client to the online manager.
+    queryClient.mount();
+    cleanups.push(() => queryClient.unmount());
+    const h = await loaded(queryClient);
 
-    const deleteA = h.deleteItem('a');
+    // Idle control: a stale query must refetch on reconnect.
+    await queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' });
+    let before = h.fetches();
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
     await flush();
-    expect(isQueryFamilyMutating(h.queryClient, LIST_KEY)).toBe(true);
-    expect(isQueryFamilyMutating(h.queryClient, ['other', 'list'])).toBe(false);
+    expect(h.fetches()).toBe(before + 1);
 
-    h.resolve('a');
-    await deleteA;
-    expect(isQueryFamilyMutating(h.queryClient, LIST_KEY)).toBe(false);
-  });
-
-  it('createQueryClient skips reconnect refetches for a family with a pending mutation', async () => {
-    const h = await loaded(setup(createQueryClient()));
-    cleanups.push(h.unsubscribe);
-    // Mark the list stale so a reconnect would normally refetch it.
-    await h.queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' });
-    const fetchesBefore = h.fetches();
-
+    // Pending mutation: the same reconnect is skipped.
+    await queryClient.invalidateQueries({ queryKey: LIST_KEY, refetchType: 'none' });
+    before = h.fetches();
     const deleteA = h.deleteItem('a');
     await flush();
     onlineManager.setOnline(false);
     onlineManager.setOnline(true);
     await flush();
-    expect(h.fetches()).toBe(fetchesBefore);
+    expect(h.fetches()).toBe(before);
     expect(h.notifications.at(-1)).toEqual(['b', 'c']);
 
     h.resolve('a');
     await deleteA;
     await flush();
+    expect(h.fetches()).toBe(before + 1);
     expect(h.notifications.at(-1)).toEqual(['b', 'c']);
   });
 });
