@@ -28,7 +28,8 @@
  * `pnpm precheck`: the PR base branch, or the previous commit on a push), else
  * `origin/$GITHUB_BASE_REF`, else `origin/main` outside CI. A higher count or a new file fails the
  * check, including after `--write-baseline`. A section that is new on the PR (missing at the base)
- * is compared with a scan of the base tree. If the base cannot be read, CI (`CI=true`) fails and
+ * is compared with a scan of the base tree; so is every section when the base commit predates the
+ * baseline file. If the base ref cannot be resolved, CI (`CI=true`) fails and
  * prints the ref and the git error; locally the comparison is skipped with a warning (and
  * `--write-baseline` says it wrote without comparing).
  *
@@ -328,6 +329,12 @@ const git = (args, input) =>
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
+/** Last line of git's stderr, or the command error's message when git printed nothing. */
+function errorDetail(caught) {
+  const stderr = String(caught?.stderr ?? '').trim();
+  return (stderr || String(caught?.message ?? caught).trim()).split('\n').at(-1);
+}
+
 /**
  * The baseline at the merge base with the PR base. The ref is `UI_GUARD_BASE_REF` (CI passes the
  * base its Code Quality job selected through `pnpm precheck`), else `origin/$GITHUB_BASE_REF`, else
@@ -346,14 +353,14 @@ function readBase() {
   }
   try {
     const mergeBase = git(['merge-base', 'HEAD', baseRef]).trim();
-    const baseline = JSON.parse(git(['show', `${mergeBase}:${baselineRelative}`]));
+    // A base commit that predates the baseline file is valid: every section is new there.
+    const hasBaseline = git(['ls-tree', mergeBase, '--', baselineRelative]).trim() !== '';
+    const baseline = hasBaseline
+      ? JSON.parse(git(['show', `${mergeBase}:${baselineRelative}`]))
+      : {};
     return { ref: baseRef, mergeBase, baseline };
   } catch (caught) {
-    const detail = String(caught?.stderr ?? caught?.message ?? caught)
-      .trim()
-      .split('\n')
-      .at(-1);
-    return { ref: baseRef, error: detail };
+    return { ref: baseRef, error: errorDetail(caught) };
   }
 }
 
@@ -427,7 +434,7 @@ function checkRatchet(candidate) {
   try {
     raised = raisedEntries(candidate, base);
   } catch (caught) {
-    return unreadable(base.ref, String(caught?.stderr ?? caught?.message ?? caught).trim());
+    return unreadable(base.ref, errorDetail(caught));
   }
   if (raised.length > 0) reportRaised(raised);
   return { failed: raised.length > 0, skipped: false };

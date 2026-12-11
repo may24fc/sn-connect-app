@@ -263,6 +263,59 @@ describe('ui guard: baseline ratchet against the base branch', () => {
     expect(output).toContain('[details] apps/web/src/a.tsx: 1 -> 2');
   });
 
+  function gitIn(dir: string, ...args: Array<string>) {
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], {
+      cwd: dir,
+      stdio: 'ignore',
+    });
+  }
+
+  it('treats a base commit that predates the baseline file as all-new sections', () => {
+    const dir = project({ 'apps/web/src/a.tsx': 'export const A = () => <details />;\n' });
+    fs.rmSync(path.join(dir, baselineRelative));
+    gitIn(dir, 'init', '-q');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, 'commit', '-q', '-m', 'base without baseline');
+    // The candidate adds the baseline file: one <details> is allowed (the base tree has one).
+    fs.mkdirSync(path.dirname(path.join(dir, baselineRelative)), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, baselineRelative),
+      JSON.stringify({ ...emptyBaseline, legacyDetails: { 'apps/web/src/a.tsx': 1 } })
+    );
+    const ci = { CI: 'true', UI_GUARD_BASE_REF: 'HEAD' };
+    expect(runGuard(dir, [], ci).status).toBe(0);
+
+    // Raising a count over the scan of the base tree still fails.
+    fs.writeFileSync(
+      path.join(dir, 'apps/web/src/a.tsx'),
+      'export const A = () => <><details /><details /></>;\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, baselineRelative),
+      JSON.stringify({ ...emptyBaseline, legacyDetails: { 'apps/web/src/a.tsx': 2 } })
+    );
+    const { status, output } = runGuard(dir, [], ci);
+    expect(status).toBe(1);
+    expect(output).toContain('[details] apps/web/src/a.tsx: 1 -> 2');
+  });
+
+  it("shows git's command error when git fails without printing anything", () => {
+    const dir = repoWithBase({ ...emptyBaseline, legacyDetails: { 'apps/web/src/a.tsx': 1 } });
+    // An unrelated root commit: `git merge-base` exits 1 with an empty stderr.
+    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).trim();
+    gitIn(dir, 'checkout', '-q', '--orphan', 'unrelated');
+    gitIn(dir, 'commit', '-q', '--allow-empty', '-m', 'unrelated root');
+    gitIn(dir, 'checkout', '-q', branch);
+    const { status, output } = runGuard(dir, [], { CI: 'true', UI_GUARD_BASE_REF: 'unrelated' });
+    expect(status).toBe(1);
+    expect(output).toContain('ref: unrelated');
+    expect(output).toContain('Command failed: git merge-base HEAD unrelated');
+    expect(output).not.toContain('undefined');
+  });
+
   const unreadableProject = () =>
     project(
       { 'apps/web/src/a.tsx': 'export const A = () => <details />;\n' },
