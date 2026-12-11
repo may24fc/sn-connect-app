@@ -7,17 +7,22 @@
  * Metrics:
  *   server-cold / server-warm  start the Playwright web server, time the first HTTP response and the
  *                              first compile of the spec route, and sample the server tree's peak
- *                              working set. `-cold` deletes the dist dir first.
+ *                              working set. `-cold` deletes the dist dir first. Holds a Playwright
+ *                              lane for the whole measurement, as a Playwright run would.
  *   spec-cold / spec-warm      wall time of one Playwright spec, which starts and stops its own server.
  *   vitest                     wall time of `vitest run` (full unit suite).
  *   vitest-related             wall time of `vitest related --run` on one shared helper, the
  *                              selection `pnpm test:affected` makes for a one-file change.
+ *
+ * Every run builds into its own dist dir (apps/web/.next-playwright-bench), so a cold run never
+ * deletes the build a real Playwright run in this checkout is using.
  *
  * Every sample records free memory and the node process count. Results are appended as JSON lines to
  * <os tmpdir>/sn-connect-test-speed/results.jsonl and summarised as medians. Local only; refuses to run in CI.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -25,6 +30,9 @@ import process from 'node:process';
 const SPEC = 'e2e/marketing-report-platform-presets.spec.ts';
 const SPEC_ROUTE = '/reports/new';
 const isWindows = process.platform === 'win32';
+const BENCH_DIST_DIR = '.next-playwright-bench';
+const require = createRequire(import.meta.url);
+const { acquirePlaywrightLane } = require('../playwright/local-lanes.js');
 
 function parseArgs(argv) {
   const options = { metric: argv[0], runs: 3, port: '3950', label: 'run' };
@@ -115,14 +123,21 @@ async function waitForResponse(url, timeoutMs) {
 }
 
 function distDir() {
-  return path.join(process.cwd(), 'apps', 'web', '.next-playwright');
+  return path.join(process.cwd(), 'apps', 'web', BENCH_DIST_DIR);
 }
 
 async function measureServer(options, cold) {
+  // This server starts outside Playwright, so take the lane here, before deleting anything.
+  const lane = acquirePlaywrightLane({
+    config: 'measure-test-speed',
+    port: Number(options.port),
+    env: { ...process.env },
+    argv: ['test'],
+  });
   if (cold) fs.rmSync(distDir(), { recursive: true, force: true });
   const started = Date.now();
   const server = spawn('node', ['scripts/playwright/start-playwright-web.js'], {
-    env: { ...process.env, PLAYWRIGHT_WEB_PORT: options.port },
+    env: { ...process.env, PLAYWRIGHT_WEB_PORT: options.port, NEXT_DIST_DIR: BENCH_DIST_DIR },
     stdio: 'ignore',
     detached: !isWindows,
   });
@@ -141,6 +156,7 @@ async function measureServer(options, cold) {
     sampler.stop();
     killTree(server.pid);
     await new Promise((resolve) => setTimeout(resolve, 3_000));
+    lane?.release();
   }
 }
 
@@ -160,10 +176,13 @@ function runCommand(command, args, env) {
   });
 }
 
+// The spec run takes its own lane in playwright.config.ts; deleting the bench-only dist dir first
+// cannot disturb another run, so the measurement keeps the real lane cost.
 async function measureSpec(options, cold) {
   if (cold) fs.rmSync(distDir(), { recursive: true, force: true });
   const result = await runCommand('pnpm', ['exec', 'playwright', 'test', SPEC, '--reporter=line'], {
     PLAYWRIGHT_WEB_PORT: options.port,
+    NEXT_DIST_DIR: BENCH_DIST_DIR,
   });
   return { wallMs: result.wallMs, exitCode: result.exitCode };
 }
