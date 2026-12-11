@@ -131,7 +131,7 @@ describe('requestSummary', () => {
     return requestSummary({
       apiKey: PLACEHOLDER,
       transcript: 'We shipped the example feature.',
-      model: 'claude-test-model',
+      model: 'claude-haiku-5-5',
       timeoutMs: 1000,
       fetchImpl,
     });
@@ -149,9 +149,17 @@ describe('requestSummary', () => {
     const [url, init] = vi.mocked(fetchImpl).mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://api.anthropic.com/v1/messages');
     const body = JSON.parse(init.body as string) as Record<string, unknown>;
-    expect(body.model).toBe('claude-test-model');
-    expect(body.max_tokens).toBe(1024);
+    expect(body.model).toBe('claude-haiku-5-5');
+    expect(body.max_tokens).toBeGreaterThanOrEqual(2048);
+    expect(body.output_config).toEqual({ effort: 'low' });
+    expect(init.headers).toMatchObject({ 'anthropic-version': '2023-06-01' });
     expect(body).not.toHaveProperty('max_tokens_to_sample');
+    // Haiku 5.5 returns 400 for non-default sampling params and for an assistant prefill.
+    for (const param of ['temperature', 'top_p', 'top_k']) {
+      expect(body, param).not.toHaveProperty(param);
+    }
+    const roles = (body.messages as Array<{ role: string }>).map((message) => message.role);
+    expect(roles).toEqual(['user']);
     expect(JSON.stringify(body.messages)).toContain('We shipped the example feature.');
   });
 
@@ -189,6 +197,56 @@ describe('requestSummary', () => {
     await expect(
       codeOf(requestSummary({ apiKey: undefined, transcript: 't', model: 'm', timeoutMs: 1000 }))
     ).resolves.toBe('summary_not_configured');
+  });
+
+  it('returns the text block when the response starts with an empty thinking block', () => {
+    expect(
+      parseSummaryBody({
+        content: [
+          { type: 'thinking', thinking: '', signature: 'sig' },
+          { type: 'text', text: '- Shipped it' },
+        ],
+        stop_reason: 'end_turn',
+      })
+    ).toBe('- Shipped it');
+  });
+
+  it('joins several text blocks and ignores thinking text', () => {
+    expect(
+      parseSummaryBody({
+        content: [
+          { type: 'thinking', thinking: 'ignored reasoning', text: 'not the answer' },
+          { type: 'text', text: '- One\n' },
+          { type: 'redacted_thinking', data: 'x' },
+          { type: 'text', text: '- Two' },
+        ],
+      })
+    ).toBe('- One\n- Two');
+  });
+
+  it('reports a refusal as the refused code, without echoing the body', () => {
+    const body = { content: [{ type: 'text', text: CANARY }], stop_reason: 'refusal' };
+    expect(() => parseSummaryBody(body)).toThrow(SummaryError);
+    try {
+      parseSummaryBody(body);
+    } catch (error) {
+      expect((error as SummaryError).code).toBe('refused');
+      expect((error as SummaryError).message).toBe('summary_refused');
+    }
+  });
+
+  it('reports max_tokens with only a thinking block as truncated, and keeps partial text', () => {
+    const thinkingOnly = {
+      content: [{ type: 'thinking', thinking: CANARY, signature: 'sig' }],
+      stop_reason: 'max_tokens',
+    };
+    expect(() => parseSummaryBody(thinkingOnly)).toThrow('summary_truncated');
+    expect(
+      parseSummaryBody({
+        content: [{ type: 'text', text: '- Partial' }],
+        stop_reason: 'max_tokens',
+      })
+    ).toBe('- Partial');
   });
 
   it('rejects bodies without a non-empty text block', () => {
@@ -319,7 +377,7 @@ describe('runTranscriptionPipeline', () => {
           requestSummary({
             apiKey: apiKey ?? undefined,
             transcript,
-            model: 'claude-test-model',
+            model: 'claude-haiku-5-5',
             timeoutMs: 1000,
             fetchImpl: fetchReturning(response),
           }),
@@ -348,6 +406,27 @@ describe('runTranscriptionPipeline', () => {
         }),
         { error_type: 'SummaryError', error_code: 'invalid_response' },
         'SummaryError invalid_response',
+      ],
+      [
+        'a refusal',
+        new Response(
+          JSON.stringify({ content: [{ type: 'text', text: CANARY }], stop_reason: 'refusal' }),
+          { status: 200 }
+        ),
+        { error_type: 'SummaryError', error_code: 'refused' },
+        'SummaryError refused',
+      ],
+      [
+        'max_tokens reached with only a thinking block',
+        new Response(
+          JSON.stringify({
+            content: [{ type: 'thinking', thinking: CANARY, signature: 's' }],
+            stop_reason: 'max_tokens',
+          }),
+          { status: 200 }
+        ),
+        { error_type: 'SummaryError', error_code: 'truncated' },
+        'SummaryError truncated',
       ],
       [
         'a transport error',

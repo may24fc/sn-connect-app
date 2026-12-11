@@ -142,24 +142,45 @@ const RETIRED_IDS = [
 ];
 
 /**
- * Not retired, but excluded by owner policy: from 2027-01-11 OpenAI stops serving these with EU data
- * residency and `service_tier: fast` or `priority` (announced 2026-11-18). Anything in the
- * `gpt-5.4*` and `gpt-5.2*` families that is not listed in RETIRED_IDS lands here, so `gpt-5.4-pro`
- * is reported as policy-excluded, never as retired.
+ * Anthropic ids retired per the owner's list of 2026-12-11 (not read from Anthropic's deprecations
+ * page, so verify there when rotating). Each also covers its dated snapshots (`<id>-YYYYMMDD`), so
+ * the bare ids stand for e.g. `claude-3-5-haiku-20241022` and `claude-sonnet-4-5-20250929`.
+ * Claude ids are only checked against these lists; they are not part of `AI_MODELS`.
  */
-const POLICY_EXCLUDED_PREFIXES = ['gpt-5.4', 'gpt-5.2'];
+const RETIRED_ANTHROPIC_IDS = [
+  'claude-3-5-haiku',
+  'claude-3-5-haiku-latest',
+  'claude-3-haiku',
+  'claude-sonnet-4-5',
+  'claude-opus-4-1',
+  'claude-opus-4',
+  'claude-sonnet-4',
+];
 
-type Retirement = { kind: 'retired' | 'policy-excluded'; id: string };
+/**
+ * Not retired, but excluded by owner policy. A prefix matches itself and everything after it
+ * (`gpt-5.4` covers `gpt-5.4-pro`), except ids listed in the retired lists, which are reported as
+ * retired instead.
+ *  - `gpt-5.4*`, `gpt-5.2*`: from 2027-01-11 OpenAI stops serving these with EU data residency and
+ *    `service_tier: fast` or `priority` (announced 2026-11-18).
+ *  - `claude-haiku-4-5*`: previous generation; Claude Haiku 5.5 (`claude-haiku-5-5`) replaces it.
+ */
+const POLICY_EXCLUDED = [
+  { prefix: 'gpt-5.4', reason: 'EU fast/priority cutoff 2027-01-11' },
+  { prefix: 'gpt-5.2', reason: 'EU fast/priority cutoff 2027-01-11' },
+  { prefix: 'claude-haiku-4-5', reason: 'previous generation; use claude-haiku-5-5' },
+];
+
+type Retirement = { kind: 'retired' | 'policy-excluded'; id: string; reason: string };
 
 function retirementFor(id: string): Retirement | undefined {
+  // `<base>-YYYY-MM-DD` (OpenAI) and `<base>-YYYYMMDD` (Anthropic) are dated snapshots of `<base>`.
   const dated = (base: string) =>
-    id === base || new RegExp(`^${escapeRegExp(base)}-\\d{4}-\\d{2}-\\d{2}$`).test(id);
-  const retired = RETIRED_IDS.find(dated);
-  if (retired) return { kind: 'retired', id: retired };
-  const policy = POLICY_EXCLUDED_PREFIXES.find(
-    (prefix) => id === prefix || id.startsWith(`${prefix}-`)
-  );
-  return policy ? { kind: 'policy-excluded', id: policy } : undefined;
+    id === base || new RegExp(`^${escapeRegExp(base)}-(?:\\d{4}-\\d{2}-\\d{2}|\\d{8})$`).test(id);
+  const retired = [...RETIRED_IDS, ...RETIRED_ANTHROPIC_IDS].find(dated);
+  if (retired) return { kind: 'retired', id: retired, reason: 'retired' };
+  const policy = POLICY_EXCLUDED.find(({ prefix }) => id === prefix || id.startsWith(`${prefix}-`));
+  return policy ? { kind: 'policy-excluded', id: policy.prefix, reason: policy.reason } : undefined;
 }
 
 function escapeRegExp(value: string): string {
@@ -167,14 +188,15 @@ function escapeRegExp(value: string): string {
 }
 
 /**
- * OpenAI-style model ids: `gpt-<version or known family>…`, `text-embedding-<version>…`,
- * `whisper-<n>…`, `tts-<n>…`, and quoted o-series ids (`"o3-mini"`). Requiring a version digit or a
+ * Model ids: OpenAI-style `gpt-<version or known family>…`, `text-embedding-<version>…`,
+ * `whisper-<n>…`, `tts-<n>…`, quoted o-series ids (`"o3-mini"`), and Anthropic `claude-<version or
+ * family>…` (`claude-code` and similar are not model ids). Requiring a version digit or a
  * known family after the prefix keeps look-alikes such as `data-testid="gpt-status"` or
  * `whisper-mode` out; the o-series form must be a whole quoted string so identifiers like `o1`
  * are not mistaken for models.
  */
 const MODEL_ID_PATTERN =
-  /(?<![\w.-])(?:gpt-(?:\d|transcribe|live|realtime|audio|image|oss)[\w.-]*|text-embedding-(?:\d|ada)[\w.-]*|whisper-\d[\w.-]*|tts-\d[\w.-]*)|(?<=["'`\\])o\d+(?:-[\w.]+)*(?=["'`\\])/g;
+  /(?<![\w.-])(?:gpt-(?:\d|transcribe|live|realtime|audio|image|oss)[\w.-]*|text-embedding-(?:\d|ada)[\w.-]*|whisper-\d[\w.-]*|tts-\d[\w.-]*|claude-(?:\d|haiku|sonnet|opus)[\w.-]*)|(?<=["'`\\])o\d+(?:-[\w.]+)*(?=["'`\\])/g;
 
 interface IdMatch {
   id: string;
@@ -297,29 +319,74 @@ describe('model id detection', () => {
   });
 
   it('classifies retired ids and their dated snapshots as retired', () => {
-    expect(retirementFor('gpt-4o')).toEqual({ kind: 'retired', id: 'gpt-4o' });
-    expect(retirementFor('gpt-4o-2024-08-06')).toEqual({ kind: 'retired', id: 'gpt-4o' });
-    expect(retirementFor('gpt-4o-mini-2024-07-18')).toEqual({ kind: 'retired', id: 'gpt-4o-mini' });
-    expect(retirementFor('gpt-4o-mini-tts-2025-12-15')).toEqual({
+    expect(retirementFor('gpt-4o')).toMatchObject({ kind: 'retired', id: 'gpt-4o' });
+    expect(retirementFor('gpt-4o-2024-08-06')).toMatchObject({ kind: 'retired', id: 'gpt-4o' });
+    expect(retirementFor('gpt-4o-mini-2024-07-18')).toMatchObject({
+      kind: 'retired',
+      id: 'gpt-4o-mini',
+    });
+    expect(retirementFor('gpt-4o-mini-tts-2025-12-15')).toMatchObject({
       kind: 'retired',
       id: 'gpt-4o-mini-tts',
     });
-    expect(retirementFor('whisper-1')).toEqual({ kind: 'retired', id: 'whisper-1' });
-    expect(retirementFor('o3')).toEqual({ kind: 'retired', id: 'o3' });
-    expect(retirementFor('o3-2025-04-16')).toEqual({ kind: 'retired', id: 'o3' });
-    expect(retirementFor('o1-pro')).toEqual({ kind: 'retired', id: 'o1-pro' });
-    expect(retirementFor('gpt-5.4-nano-2026-03-17')).toEqual({
+    expect(retirementFor('whisper-1')).toMatchObject({ kind: 'retired', id: 'whisper-1' });
+    expect(retirementFor('o3')).toMatchObject({ kind: 'retired', id: 'o3' });
+    expect(retirementFor('o3-2025-04-16')).toMatchObject({ kind: 'retired', id: 'o3' });
+    expect(retirementFor('o1-pro')).toMatchObject({ kind: 'retired', id: 'o1-pro' });
+    expect(retirementFor('gpt-5.4-nano-2026-03-17')).toMatchObject({
       kind: 'retired',
       id: 'gpt-5.4-nano',
     });
-    expect(retirementFor('gpt-5.2-codex')).toEqual({ kind: 'retired', id: 'gpt-5.2-codex' });
+    expect(retirementFor('gpt-5.2-codex')).toMatchObject({ kind: 'retired', id: 'gpt-5.2-codex' });
   });
 
   it('reports the gpt-5.4 and gpt-5.2 families as policy-excluded, not retired', () => {
-    expect(retirementFor('gpt-5.4')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.4' });
-    expect(retirementFor('gpt-5.4-mini')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.4' });
-    expect(retirementFor('gpt-5.4-pro')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.4' });
-    expect(retirementFor('gpt-5.2')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.2' });
+    for (const [id, prefix] of [
+      ['gpt-5.4', 'gpt-5.4'],
+      ['gpt-5.4-mini', 'gpt-5.4'],
+      ['gpt-5.4-pro', 'gpt-5.4'],
+      ['gpt-5.2', 'gpt-5.2'],
+    ]) {
+      expect(retirementFor(id), id).toMatchObject({ kind: 'policy-excluded', id: prefix });
+    }
+  });
+
+  it('classifies retired Claude ids and their dated snapshots as retired', () => {
+    for (const [id, base] of [
+      ['claude-3-5-haiku-20241022', 'claude-3-5-haiku'],
+      ['claude-3-haiku-20240307', 'claude-3-haiku'],
+      ['claude-sonnet-4-5-20250929', 'claude-sonnet-4-5'],
+      ['claude-opus-4-1-20250805', 'claude-opus-4-1'],
+      ['claude-opus-4-20250514', 'claude-opus-4'],
+      ['claude-sonnet-4-20250514', 'claude-sonnet-4'],
+      ['claude-sonnet-4', 'claude-sonnet-4'],
+    ]) {
+      expect(retirementFor(id), id).toMatchObject({ kind: 'retired', id: base });
+    }
+  });
+
+  it('reports Claude Haiku 4.5 as policy-excluded (previous generation), not retired', () => {
+    for (const id of ['claude-haiku-4-5', 'claude-haiku-4-5-20251001']) {
+      expect(retirementFor(id), id).toMatchObject({
+        kind: 'policy-excluded',
+        id: 'claude-haiku-4-5',
+        reason: expect.stringContaining('previous generation'),
+      });
+    }
+  });
+
+  it('does not flag current Claude ids, other Claude families, or look-alikes', () => {
+    for (const id of [
+      'claude-haiku-5-5',
+      'claude-opus-4-5',
+      'claude-sonnet-5-5',
+      'claude-opus-5-5',
+    ]) {
+      expect(retirementFor(id), id).toBeUndefined();
+    }
+    expect(
+      findModelIds("import 'claude-code'; const m = 'claude-haiku-5-5';").map((m) => m.id)
+    ).toEqual(['claude-haiku-5-5']);
   });
 
   it('does not flag current models or ids that merely share a retired prefix', () => {
@@ -368,16 +435,38 @@ describe('model id detection', () => {
 
   it('scans the source tree', () => {
     expect(files).toContain(MODELS_FILE);
+    expect(files).toContain('supabase/functions/transcribe-recording/index.ts');
+    expect(files).toContain('supabase/functions/transcribe-recording/summary.ts');
     expect(files.some((file) => file.startsWith('supabase/migrations/'))).toBe(false);
     expect(files.some((file) => file.endsWith('.md'))).toBe(false);
   });
 });
 
+/**
+ * Ids in `text` that are neither inside an allow-listed constant for `file` nor Claude ids (those
+ * are covered by the retired and policy-excluded checks, not by AI_MODELS).
+ */
+function strayIds(file: string, text: string): Array<string> {
+  const allowedRanges = ALLOWED_CONSTANTS.filter((entry) => entry.file === file).flatMap((entry) =>
+    [...text.matchAll(entry.pattern)].map((match) => {
+      const start = (match.index ?? 0) + match[0].indexOf(match[1] ?? '');
+      return { start, end: start + (match[1] ?? '').length };
+    })
+  );
+  return findModelIds(text)
+    .filter(({ id }) => !id.startsWith('claude-'))
+    .filter(
+      ({ start, end }) => !allowedRanges.some((range) => start >= range.start && end <= range.end)
+    )
+    .map(({ id }) => id);
+}
+
 function offendersOfKind(kind: Retirement['kind']): Array<string> {
   const offenders: Array<string> = [];
   for (const [file, text] of contents) {
     for (const { id } of findModelIds(text)) {
-      if (retirementFor(id)?.kind === kind) offenders.push(`${file}: ${id}`);
+      const found = retirementFor(id);
+      if (found?.kind === kind) offenders.push(`${file}: ${id} (${found.reason})`);
     }
   }
   return offenders;
@@ -401,30 +490,25 @@ describe('AI model ids', () => {
     ).toEqual([]);
   });
 
-  it('has no policy-excluded model id (gpt-5.4*, gpt-5.2*) anywhere in scanned source', () => {
+  it('has no policy-excluded model id anywhere in scanned source', () => {
     const offenders = offendersOfKind('policy-excluded');
     expect(
       offenders,
-      `These ids lose EU fast/priority service on 2027-01-11 and are excluded by policy; use AI_MODELS (${MODELS_FILE}). See ${DEPRECATIONS_URL}`
+      `These ids are excluded by policy (reason in brackets): the gpt-5.4*/gpt-5.2* families and previous-generation Claude Haiku. Use AI_MODELS (${MODELS_FILE}) or claude-haiku-5-5. See ${DEPRECATIONS_URL}`
     ).toEqual([]);
   });
 
+  it('summarizes recordings with the current Claude Haiku, written exactly', () => {
+    const text = contents.get('supabase/functions/transcribe-recording/index.ts') ?? '';
+    expect([...text.matchAll(/const SUMMARY_MODEL = '([^']+)'/g)].map((match) => match[1])).toEqual(
+      ['claude-haiku-5-5']
+    );
+  });
+
   it('has model ids only in packages/ai/src/models.ts and the allow-listed constants', () => {
-    const offenders: Array<string> = [];
-    for (const [file, text] of contents) {
-      if (file === MODELS_FILE) continue;
-      const allowedRanges = ALLOWED_CONSTANTS.filter((entry) => entry.file === file).flatMap(
-        (entry) =>
-          [...text.matchAll(entry.pattern)].map((match) => {
-            const start = (match.index ?? 0) + match[0].indexOf(match[1] ?? '');
-            return { start, end: start + (match[1] ?? '').length };
-          })
-      );
-      for (const { id, start, end } of findModelIds(text)) {
-        const allowed = allowedRanges.some((range) => start >= range.start && end <= range.end);
-        if (!allowed) offenders.push(`${file}: ${id}`);
-      }
-    }
+    const offenders = [...contents]
+      .filter(([file]) => file !== MODELS_FILE)
+      .flatMap(([file, text]) => strayIds(file, text).map((id) => `${file}: ${id}`));
     expect(
       offenders,
       `Read model ids from AI_MODELS (${MODELS_FILE}) instead of writing them inline. Scripts and Edge Functions keep a local constant listed in ALLOWED_CONSTANTS.`

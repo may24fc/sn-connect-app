@@ -77,7 +77,9 @@ function transcribeAudio(audioBytes: Uint8Array, filename: string): Promise<stri
 // Summary generation via Anthropic Claude API
 // ---------------------------------------------------------------------------
 
-const SUMMARY_MODEL = 'claude-haiku-4-5-20251001';
+// Claude Haiku 5.5 has no dated variant, so the id is used exactly as written.
+// tests/lib/ai-model-ids.test.ts rejects retired and previous-generation Claude ids.
+const SUMMARY_MODEL = 'claude-haiku-5-5';
 
 function generateSummary(transcript: string): Promise<string> {
   // Throws `SummaryError` on any failure; the pipeline then stores no summary and no error text.

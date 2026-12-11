@@ -30,7 +30,7 @@ const tokenEstimate = estimateTokenCount('Some text...');
 
 ### Chat (`chat.ts`)
 
-RAG-powered chat with Anthropic Claude (`claude-sonnet-4-5-20250929`).
+RAG-powered chat on the OpenAI `AI_MODELS.strong` model (see `src/models.ts`).
 
 ```typescript
 import { chat, chatStream, chatWithoutContext } from '@hr-portal/ai';

@@ -6,7 +6,7 @@
 // content, so nothing here ever reads, logs or stores them. A failure carries only a fixed code and,
 // for HTTP failures, the status.
 
-import { SummaryError } from './summary.ts';
+import { SummaryError, type SummaryFailureCode } from './summary.ts';
 
 export type TranscriptionFailureCode =
   | 'not_configured'
@@ -30,7 +30,7 @@ export class TranscriptionError extends Error {
 /** Fields safe to log or audit for a failure: error type, plus the fixed code and status when known. */
 export interface FailureFields {
   error_type: string;
-  error_code?: TranscriptionFailureCode;
+  error_code?: TranscriptionFailureCode | SummaryFailureCode;
   http_status?: number;
 }
 

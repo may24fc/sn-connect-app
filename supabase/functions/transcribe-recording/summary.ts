@@ -11,7 +11,9 @@ export type SummaryFailureCode =
   | 'request_failed'
   | 'http_error'
   | 'invalid_json'
-  | 'invalid_response';
+  | 'invalid_response'
+  | 'refused'
+  | 'truncated';
 
 export class SummaryError extends Error {
   readonly code: SummaryFailureCode;
@@ -27,17 +29,29 @@ export class SummaryError extends Error {
 
 const MAX_TRANSCRIPT_CHARS_IN_PROMPT = 10_000;
 
-/** Returns the summary text from a parsed Messages API body, or throws without echoing the body. */
+/**
+ * Returns the summary text from a parsed Messages API body, or throws without echoing the body.
+ *
+ * The answer is the joined `text` blocks: with adaptive thinking the response can begin with an
+ * empty `thinking` block, so `content[0]` is not the answer. A refusal is reported as `refused`
+ * and a response cut off by `max_tokens` before any text as `truncated`.
+ */
 export function parseSummaryBody(body: unknown): string {
-  if (typeof body === 'object' && body !== null && 'content' in body) {
-    const { content } = body as { content: unknown };
-    const first: unknown = Array.isArray(content) ? content[0] : undefined;
-    if (typeof first === 'object' && first !== null && 'text' in first) {
-      const { text } = first as { text: unknown };
-      if (typeof text === 'string' && text.trim().length > 0) return text;
-    }
-  }
-  throw new SummaryError('invalid_response');
+  if (typeof body !== 'object' || body === null) throw new SummaryError('invalid_response');
+  const { content, stop_reason: stopReason } = body as { content?: unknown; stop_reason?: unknown };
+
+  if (stopReason === 'refusal') throw new SummaryError('refused');
+
+  const text = (Array.isArray(content) ? content : [])
+    .map((block: unknown) => {
+      if (typeof block !== 'object' || block === null) return '';
+      const { type, text: blockText } = block as { type?: unknown; text?: unknown };
+      return type === 'text' && typeof blockText === 'string' ? blockText : '';
+    })
+    .join('');
+  if (text.trim().length > 0) return text;
+
+  throw new SummaryError(stopReason === 'max_tokens' ? 'truncated' : 'invalid_response');
 }
 
 export interface SummaryRequest {
@@ -64,10 +78,14 @@ export async function requestSummary(request: SummaryRequest): Promise<string> {
         'anthropic-version': '2023-06-01',
         'content-type': 'application/json',
       },
+      // Claude Haiku 5.5 rules: it thinks adaptively and thinking tokens count toward `max_tokens`, so
+      // the cap leaves room for them; `effort: 'low'` keeps that short. Do not send temperature, top_p,
+      // top_k (non-default values return 400) or an assistant prefill (400). The Messages API takes
+      // `max_tokens`; the legacy `max_tokens_to_sample` is rejected.
       body: JSON.stringify({
         model: request.model,
-        // The Messages API takes `max_tokens`; the legacy `max_tokens_to_sample` is rejected.
-        max_tokens: 1024,
+        max_tokens: 2048,
+        output_config: { effort: 'low' },
         messages: [{ role: 'user', content: prompt }],
       }),
       signal: AbortSignal.timeout(request.timeoutMs),
