@@ -35,7 +35,15 @@ function runGuard(dir: string, args: Array<string> = [], env: Record<string, str
     cwd: dir,
     encoding: 'utf8',
     // A temp dir is not a git repo, so the base-branch comparison is skipped unless a test opts in.
-    env: { ...process.env, CI: '', GITHUB_ACTIONS: '', UI_GUARD_BASE_REF: 'refs/none', ...env },
+    env: {
+      ...process.env,
+      CI: '',
+      GITHUB_ACTIONS: '',
+      // Actions sets GITHUB_BASE_REF on PR runs; clear it so the guard's fallback doesn't leak in.
+      GITHUB_BASE_REF: '',
+      UI_GUARD_BASE_REF: 'refs/none',
+      ...env,
+    },
   });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
