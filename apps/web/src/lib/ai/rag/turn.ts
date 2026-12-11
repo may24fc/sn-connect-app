@@ -7,6 +7,7 @@ import {
   type SnapshotRef,
   gateBsbNotes,
   recheckBsbSnapshot,
+  recheckBsbSnapshotSet,
 } from './bsb-live';
 import {
   catalogBsbRefs,
@@ -298,9 +299,9 @@ function bsbRefsOf(sources: ReadonlyArray<ContextSource>): TurnOutcome['bsbRefs'
 }
 
 /**
- * B2 (re-check): the final gate for one model request. A full recheck (the Google Doc's version,
- * then the exact snapshot in the DB) of every note in the request, bounded by the turn's abort and
- * RECHECK_BOUND_MS. `generateAnswer` runs it inside the request step, after every yield and await,
+ * B2 (re-check): the final gate for one model request. Every note's Google Doc is read first; then
+ * one DB statement checks every exact snapshot together (`recheckBsbSnapshotSet`), so no note's
+ * verdict is older than another's. Bounded by the turn's abort and RECHECK_BOUND_MS. `generateAnswer` runs it inside the request step, after every yield and await,
  * so a note withdrawn while the consumer was paused never reaches the model. A note without a
  * revision or Google Doc id fails closed.
  */
@@ -328,11 +329,16 @@ function finalGate(
   return async () =>
     complete &&
     withBound(input.signal, RECHECK_BOUND_MS, async (signal) => {
-      const { eligible, dropped } = await recheckBsbSnapshot({ ...gateDeps(deps, input), signal }, [
+      const checked = await recheckBsbSnapshotSet({ ...gateDeps(deps, input), signal }, [
         ...refs.values(),
       ]);
-      countDrops(outcome, dropped);
-      return [...refs.keys()].every((sourceId) => eligible.has(sourceId));
+      countDrops(outcome, checked.dropped);
+      if (checked.dbIneligible) {
+        // One statement judged the set: a single drop, since it doesn't say which note failed.
+        outcome.metrics.bsbDropped.db_ineligible =
+          (outcome.metrics.bsbDropped.db_ineligible ?? 0) + 1;
+      }
+      return checked.ok;
     });
 }
 
@@ -554,11 +560,12 @@ async function snapshotStillEligible(
 ): Promise<boolean> {
   if (source.kind !== 'bsb' || source.revision === null) return true;
   if (!driveFileId) return false;
-  // B3: the phase signal (turn abort, map deadline or the reduce bound) reaches Drive and the DB.
-  const { eligible } = await recheckBsbSnapshot({ ...gateDeps(deps, input), signal }, [
+  // B3: the phase signal (turn abort, map deadline) reaches Drive and the DB. Same set check as the
+  // final gate: Drive first, then one statement.
+  const { ok } = await recheckBsbSnapshotSet({ ...gateDeps(deps, input), signal }, [
     { sourceId: source.sourceId, version: source.version, revision: source.revision, driveFileId },
   ]);
-  return eligible.has(source.sourceId);
+  return ok;
 }
 
 /** D7 resolution inputs: hybrid hits over the title, and the live gate for note options. */

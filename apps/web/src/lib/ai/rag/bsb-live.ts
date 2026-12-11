@@ -296,3 +296,64 @@ export async function recheckBsbSnapshot(
   });
   return { eligible, dropped };
 }
+
+/** The most notes one set check accepts (the RPC's own limit; PR1's per-turn ref cap). */
+export const SNAPSHOT_SET_MAX = 50;
+
+export interface SnapshotSetResult {
+  /** Every note passed Drive and the one DB statement. */
+  ok: boolean;
+  /** Notes whose Google Doc changed or could not be read. */
+  dropped: Map<string, GateFailure>;
+  /** Drive passed, but the set statement said no (or failed): one or more notes no longer qualify. */
+  dbIneligible: boolean;
+}
+
+/**
+ * B2 (re-check): the final gate's check for every note in one model request. All Google Doc
+ * reads finish first (in parallel, each bounded); then ONE statement checks every exact snapshot
+ * together, as the last step. Checking notes one statement each let note A pass and then be
+ * revoked while note B still waited on Drive. Every note needs a `driveFileId`; an empty set, a
+ * note without one, or more than SNAPSHOT_SET_MAX notes fails closed. Throws `GateAborted` when
+ * the turn is cancelled.
+ */
+export async function recheckBsbSnapshotSet(
+  deps: BsbLiveDeps,
+  notes: ReadonlyArray<SnapshotRef>
+): Promise<SnapshotSetResult> {
+  const resolved: GateDeps = {
+    admin: deps.admin,
+    readVersion: deps.readVersion ?? readDocVersion,
+    timeoutMs: deps.timeoutMs ?? BSB_LIVE_TIMEOUT_MS,
+    now: deps.now ?? (() => new Date()),
+    signal: deps.signal,
+  };
+  if (deps.signal?.aborted) throw new GateAborted();
+  const dropped = new Map<string, GateFailure>();
+  const fail = { ok: false, dropped, dbIneligible: false };
+  if (notes.length === 0 || notes.length > SNAPSHOT_SET_MAX) return fail;
+  const failures = await Promise.all(
+    notes.map(async (note): Promise<GateFailure | null> => {
+      if (!note.driveFileId) return 'drive_unavailable';
+      return driveIsFresh(resolved, { ...note, driveFileId: note.driveFileId });
+    })
+  );
+  if (deps.signal?.aborted) throw new GateAborted();
+  failures.forEach((failure, index) => {
+    const id = notes[index]?.sourceId;
+    if (id && failure) dropped.set(id, failure);
+  });
+  if (dropped.size > 0) return fail;
+  // Last, after every Drive read has answered: one statement for every snapshot.
+  const call = deps.admin.rpc('bsb_sources_snapshot_eligible', {
+    p_snapshots: notes.map((note) => ({
+      id: note.sourceId,
+      revision: note.revision,
+      version: note.version,
+    })),
+  });
+  const { data, error } = await (deps.signal ? call.abortSignal(deps.signal) : call);
+  if (deps.signal?.aborted) throw new GateAborted();
+  const ok = !error && data === true;
+  return { ok, dropped, dbIneligible: !ok };
+}

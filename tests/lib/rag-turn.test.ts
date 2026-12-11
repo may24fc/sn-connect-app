@@ -795,7 +795,8 @@ describe('B2 (re-check): the final gate runs inside each model request', () => {
     deps: TurnDeps,
     input: TurnInput,
     pauseAt: (event: StreamEvent) => boolean,
-    whilePaused: () => void
+    whilePaused: () => void,
+    onEvent: (event: StreamEvent) => void = () => {}
   ): Promise<{ events: Array<StreamEvent>; outcome: TurnOutcome; paused: boolean }> {
     const turn = runRagTurn(deps, input);
     const events: Array<StreamEvent> = [];
@@ -803,6 +804,7 @@ describe('B2 (re-check): the final gate runs inside each model request', () => {
     let next = await turn.next();
     while (!next.done) {
       events.push(next.value);
+      onEvent(next.value);
       if (!paused && pauseAt(next.value)) {
         // The consumer is paused here: the turn is suspended at this yield.
         paused = true;
@@ -854,6 +856,48 @@ describe('B2 (re-check): the final gate runs inside each model request', () => {
     const notes = new Set(outcome.bsbRefs.map((ref) => ref.sourceId));
     expect(notes.size).toBeGreaterThan(0);
     expect(outcome.metrics.bsbDropped.drive_changed).toBe(notes.size);
+  });
+
+  it('answer: note A revoked between the final gate’s two Drive reads means no model call', async () => {
+    let notes: Array<string> = [];
+    let revoked = false;
+    const fileOf = (sourceId: string) =>
+      String(world.noteRows.find((row) => row.id === sourceId)?.drive_file_id);
+    const readVersion = vi.fn(async (fileId: string) => {
+      const version = world.readVersion(fileId);
+      const [a, b] = notes;
+      if (!(a && b) || revoked || fileId !== fileOf(b)) return version;
+      // The final gate's read of A has answered; A is revoked while B's read is pending.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const rowA = world.noteRows.find((row) => row.id === a);
+      if (rowA) rowA.revoked_at = REVOKED;
+      revoked = true;
+      return version;
+    });
+    const stream = vi.fn(mockStream);
+    const { outcome } = await driveWithPause(
+      await depsFor('admin', { stream, gate: { readVersion } }),
+      { question: 'What was decided about the toddler nap time?', history: [] },
+      (event) => event.type === 'sources',
+      () => {},
+      (event) => {
+        if (event.type === 'sources') {
+          notes = [
+            ...new Set(event.sources.filter((s) => s.kind === 'bsb').map((s) => s.sourceId)),
+          ];
+        }
+      }
+    );
+    expect(notes.length).toBeGreaterThanOrEqual(2);
+    expect(revoked).toBe(true);
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toBe(WITHHELD_REPLY);
+    // One statement judged the whole set after both reads, and said no.
+    expect(outcome.metrics.bsbDropped.db_ineligible).toBe(1);
+    const setCalls = world.admin.calls.filter(
+      (call) => call.name === 'bsb_sources_snapshot_eligible'
+    );
+    expect(setCalls.at(-1)?.args?.p_snapshots).toHaveLength(notes.length);
   });
 
   it('answer: an unchanged note passes the final gate and is answered', async () => {

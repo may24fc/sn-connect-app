@@ -178,3 +178,30 @@ export function snapshotRpc(
     return { data: pinned && rest, error: null };
   };
 }
+
+/**
+ * A stand-in for `bsb_sources_snapshot_eligible(p_snapshots)`: true only when the set is 1 to 50
+ * entries and every entry passes the single-note rule (`snapshotRpc`), judged in one call.
+ */
+export function snapshotSetRpc(
+  rows: ReadonlyArray<Row>,
+  verdict: boolean | 'error' | ((row: Row) => boolean) = true
+): RpcHandler {
+  const one = snapshotRpc(rows, verdict);
+  return (args) => {
+    if (verdict === 'error') return { data: null, error: { code: 'XX000' } };
+    const set = args.p_snapshots;
+    if (!Array.isArray(set) || set.length === 0 || set.length > 50) {
+      return { data: false, error: null };
+    }
+    const every = set.every((entry: { id?: unknown; revision?: unknown; version?: unknown }) => {
+      const result = one({
+        p_source_id: entry.id,
+        p_revision: entry.revision,
+        p_version: entry.version,
+      });
+      return result.data === true;
+    });
+    return { data: every, error: null };
+  };
+}

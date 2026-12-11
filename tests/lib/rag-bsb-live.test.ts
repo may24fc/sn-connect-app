@@ -5,8 +5,9 @@ import {
   gateBsbNotes,
   isBsbRowUsable,
   recheckBsbSnapshot,
+  recheckBsbSnapshotSet,
 } from '@/lib/ai/rag/bsb-live';
-import { fakeSupabase, snapshotRpc } from '../eval/unified-rag/fake-supabase';
+import { fakeSupabase, snapshotRpc, snapshotSetRpc } from '../eval/unified-rag/fake-supabase';
 import { NOTES, noteRow } from '../eval/unified-rag/fixtures';
 
 const [b1] = NOTES;
@@ -192,5 +193,99 @@ describe('B2: the DB and Drive checks approve one snapshot', () => {
     );
     expect(result.eligible.has(id)).toBe(true);
     expect(readVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe('B2 (re-check): one statement for every note in a model request', () => {
+  const [, b2] = NOTES;
+  if (!b2) throw new Error('fixture missing');
+  const rowA = () => ({ ...base });
+  const rowB = () => noteRow(b2);
+  const refOf = (row: Record<string, unknown>) => ({
+    sourceId: String(row.id),
+    version: String(row.source_modified_at),
+    revision: Number(row.content_revision),
+    driveFileId: String(row.drive_file_id),
+  });
+  function setAdmin(rows: Array<Record<string, unknown>>) {
+    return fakeSupabase({
+      tables: { bsb_okf_sources: rows },
+      rpcs: { bsb_sources_snapshot_eligible: snapshotSetRpc(rows) },
+    });
+  }
+
+  it('revokes note A between the two Drive reads: the set fails', async () => {
+    const a = rowA();
+    const b = rowB();
+    const fake = setAdmin([a, b]);
+    const order: Array<string> = [];
+    const readVersion = vi.fn(async (file: string) => {
+      if (file === a.drive_file_id) {
+        order.push('drive A');
+        return String(a.source_modified_at);
+      }
+      // A's read has answered; A is revoked while B's read is still pending.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      a.revoked_at = '2026-12-10T00:00:00Z';
+      order.push('revoke A', 'drive B');
+      return String(b.source_modified_at);
+    });
+    const result = await recheckBsbSnapshotSet({ admin: fake.client, now, readVersion }, [
+      refOf(a),
+      refOf(b),
+    ]);
+    expect(order).toEqual(['drive A', 'revoke A', 'drive B']);
+    expect(result).toMatchObject({ ok: false, dbIneligible: true });
+    // Exactly one statement, after both reads, carrying both snapshots.
+    const rpcs = fake.calls.filter((call) => call.kind === 'rpc');
+    expect(rpcs.map((call) => call.name)).toEqual(['bsb_sources_snapshot_eligible']);
+    expect(rpcs[0]?.args?.p_snapshots).toHaveLength(2);
+  });
+
+  it('passes when every note is current, with one statement', async () => {
+    const a = rowA();
+    const b = rowB();
+    const fake = setAdmin([a, b]);
+    const readVersion = vi.fn(async (file: string) =>
+      String((file === a.drive_file_id ? a : b).source_modified_at)
+    );
+    const result = await recheckBsbSnapshotSet({ admin: fake.client, now, readVersion }, [
+      refOf(a),
+      refOf(b),
+    ]);
+    expect(result.ok).toBe(true);
+    expect(fake.calls.filter((call) => call.kind === 'rpc')).toHaveLength(1);
+  });
+
+  it('makes no DB call when a Google Doc changed, and fails closed', async () => {
+    const a = rowA();
+    const fake = setAdmin([a]);
+    const moved = vi.fn(async () => '2027-01-01T00:00:00.000Z');
+    const result = await recheckBsbSnapshotSet({ admin: fake.client, now, readVersion: moved }, [
+      refOf(a),
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.dropped.get(String(a.id))).toBe('drive_changed');
+    expect(fake.calls.some((call) => call.kind === 'rpc')).toBe(false);
+  });
+
+  it('fails closed for an empty set, a note without a Google Doc id, or a DB error', async () => {
+    const a = rowA();
+    expect((await recheckBsbSnapshotSet({ admin: setAdmin([a]).client, now }, [])).ok).toBe(false);
+    const { driveFileId: _omit, ...noFile } = refOf(a);
+    expect((await recheckBsbSnapshotSet({ admin: setAdmin([a]).client, now }, [noFile])).ok).toBe(
+      false
+    );
+    const broken = fakeSupabase({
+      tables: { bsb_okf_sources: [a] },
+      rpcs: { bsb_sources_snapshot_eligible: snapshotSetRpc([a], 'error') },
+    });
+    expect(
+      (
+        await recheckBsbSnapshotSet({ admin: broken.client, now, readVersion: sameVersion }, [
+          refOf(a),
+        ])
+      ).ok
+    ).toBe(false);
   });
 });
