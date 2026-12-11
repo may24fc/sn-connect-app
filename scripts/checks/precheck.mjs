@@ -116,7 +116,8 @@ const steps = [
       ]),
   ],
   ['e2e-hygiene', true, () => run('pnpm', ['e2e:hygiene'])],
-  ['ui-guard', true, () => run('pnpm', ['ui:guard'])],
+  // The guard's baseline may only go down, measured against the same base as the other checks.
+  ['ui-guard', true, () => run('pnpm', ['ui:guard'], { UI_GUARD_BASE_REF: base })],
   ['credentials', true, () => run('pnpm', ['check:credentials'], { BASE: base })],
   // Skips with a notice when deno is not installed. CI runs this check in its own job, which
   // installs deno, so the Code Quality job leaves it out.
