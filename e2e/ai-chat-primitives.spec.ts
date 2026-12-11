@@ -75,12 +75,35 @@ test.describe('delete confirmation dialog', () => {
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(history(page).getByRole('button', { name: /^Beta thread/ })).toBeVisible();
+    // Cancel returns focus to the row's Actions button.
+    await expect(page.getByRole('button', { name: 'Actions for Beta thread' })).toBeFocused();
 
     await openDeleteDialog(page, 'Beta thread');
     await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(history(page).getByRole('button', { name: /^Beta thread/ })).toHaveCount(0);
     await expect(history(page).getByRole('button', { name: /^Alpha thread/ })).toBeVisible();
+  });
+
+  test('keyboard: Escape returns focus to the row, Confirm returns it to New conversation', async ({
+    page,
+  }) => {
+    await open(page);
+    await page.goto('/ai-chat');
+    await expect(history(page).getByRole('button', { name: /^Beta thread/ })).toBeVisible();
+
+    await openDeleteDialog(page, 'Beta thread');
+    await expect(page.getByRole('dialog', { name: 'Delete conversation?' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Actions for Beta thread' })).toBeFocused();
+
+    // Confirming removes the row, so focus lands on a stable control instead of <body>.
+    await openDeleteDialog(page, 'Beta thread');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(history(page).getByRole('button', { name: /^Beta thread/ })).toHaveCount(0);
+    await expect(history(page).getByRole('button', { name: 'New conversation' })).toBeFocused();
   });
 
   for (const theme of ['light', 'dark'] as const) {

@@ -2,7 +2,7 @@
 
 import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import { FilterDateInput } from '@/components/data-display/FilterControls';
-import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
+import { useCanUseAIChat } from '@/contexts/AIChatAccessContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { queryKeys } from '@/lib/query-keys';
 import {
@@ -47,32 +47,31 @@ import {
   useState,
 } from 'react';
 import {
-  conversationListMutationKey,
-  invalidateConversationListIfLastMutation,
+  type ChatContext,
+  type Citation,
+  type Conversation,
+  type Message,
+  type SavedContext,
+  conversationKey,
+  hasBsbContent,
+  isSameConversation,
+} from './chatTypes';
+import {
+  deleteMutationOptions,
   isConversationListMutating,
   refreshConversationList,
+  renameMutationOptions,
 } from './conversationListMutations';
+import {
+  FetchGeneration,
+  MESSAGES_GC_TIME,
+  coversTurn,
+  messagesQueryFn,
+  refetchAfterSave,
+  removeAllBsbMessages,
+  removeMessagesIfBsb,
+} from './conversationMessages';
 
-type ChatContext = 'auto' | 'knowledge' | 'bsb' | 'performance';
-type SavedContext = 'unified' | 'knowledge' | 'performance';
-type Conversation = {
-  id: string;
-  context: SavedContext;
-  title: string;
-  updatedAt: string;
-  periodKey?: string;
-  monthsBack?: number;
-};
-type Citation = { id: number; sourceName: string; exactQuote: string; context?: string };
-type Message = {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  citations?: Citation[];
-  status?: string;
-  context?: ChatContext | 'combined';
-  redacted?: boolean;
-};
 type StreamEvent = {
   type: string;
   text?: string;
@@ -94,24 +93,15 @@ const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
 };
 
 /**
- * Local state for a turn being streamed. `base` freezes the server messages shown when the turn
- * started, so a background refetch cannot change the screen mid-stream. `doneAt` is set once the
- * stream finished; the entry is dropped when a refetch newer than that lands (server-confirmed).
+ * Local state for turns being streamed. `base` freezes the server messages shown when the first
+ * turn started, so a background refetch cannot change the screen mid-stream. `generation` is the
+ * fetch generation recorded when the latest stream finished (null while one is running or after a
+ * failure); the entry is dropped when data from a read that started at or after it arrives.
  */
-type PendingTurn = { base: Message[]; items: Message[]; doneAt: number | null };
+type PendingTurn = { base: Message[]; items: Message[]; generation: number | null };
 
 const NO_MESSAGES: Message[] = [];
-/** Cached messages are kept briefly for instant switch-back; every switch revalidates. */
-const MESSAGES_GC_TIME = 5 * 60 * 1000;
-
 const NO_CONVERSATIONS: Conversation[] = [];
-
-function isSameConversation(
-  a: Pick<Conversation, 'id' | 'context'> | null | undefined,
-  b: Pick<Conversation, 'id' | 'context'>
-): boolean {
-  return a?.id === b.id && a.context === b.context;
-}
 
 /** Collapsible "Sources (n)" list under an answer. Content is unchanged from the old <details>. */
 function SourcesToggle({ messageId, citations }: { messageId: string; citations: Citation[] }) {
@@ -163,13 +153,6 @@ function deleteWarning(conversation: Conversation): string {
       : `Delete "${conversation.title}"?`;
 }
 
-function hasBsbContent(messages: Message[]): boolean {
-  return messages.some(
-    (item) =>
-      item.context === 'bsb' || item.citations?.some((citation) => citation.context === 'bsb')
-  );
-}
-
 function currentMonth(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -179,30 +162,11 @@ function isChatContext(value: string | null): value is ChatContext {
   return value === 'auto' || value === 'knowledge' || value === 'bsb' || value === 'performance';
 }
 
-function parseMessage(value: unknown, fallbackContext: SavedContext): Message | null {
-  if (!value || typeof value !== 'object') return null;
-  const row = value as Record<string, unknown>;
-  if (row.role !== 'user' && row.role !== 'assistant') return null;
-  return {
-    id: String(row.id ?? crypto.randomUUID()),
-    role: row.role,
-    content: String(row.content ?? ''),
-    ...(Array.isArray(row.citations) ? { citations: row.citations as Citation[] } : {}),
-    ...(typeof row.status === 'string' ? { status: row.status } : {}),
-    ...(typeof row.context === 'string'
-      ? { context: row.context as ChatContext | 'combined' }
-      : fallbackContext !== 'unified'
-        ? { context: fallbackContext }
-        : {}),
-    ...(row.redacted === true ? { redacted: true } : {}),
-  };
-}
-
-export function UnifiedAIChat() {
+function UnifiedAIChatForUser() {
   const params = useSearchParams();
   const { user } = useAuth();
-  const chatSuperAdminOnly = useAIChatSuperAdminOnly();
-  const canUseChat = Boolean(user && (!chatSuperAdminOnly || user.role === 'super_admin'));
+  const canUseChat = useCanUseAIChat();
+  const userId = user?.id ?? 'anonymous';
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
   const requestedContext = params.get('context');
   const [context, setContext] = useState<ChatContext>(
@@ -223,18 +187,25 @@ export function UnifiedAIChat() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
+  const pendingDeleteKey = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const { endRef, onScroll: onMessagesScroll, scrollToLatest } = useFollowLatest();
   const queryClient = useQueryClient();
-  const listKey = queryKeys.unifiedChat.conversations();
+  const listKey = queryKeys.unifiedChat.conversations(userId);
   // Mutation callbacks keep the closure they were created with, so read these through refs.
   const activeRef = useRef<Conversation | null>(null);
   activeRef.current = active;
-  const startNewRef = useRef<() => void>(() => {});
+  const mountedRef = useRef(true);
+  const [generations] = useState(() => new FetchGeneration());
+  const [renaming, setRenaming] = useState<Record<string, number>>({});
+  const [deleting, setDeleting] = useState<Record<string, number>>({});
+  const actionButtons = useRef(new Map<string, HTMLButtonElement | null>());
+  const newConversationRef = useRef<HTMLButtonElement | null>(null);
+  const focusAfterDialog = useRef<'row' | 'new'>('row');
 
   // The saved-conversation list is a query too, so concurrent renames and deletes cannot be
-  // overwritten by a slower response (see conversationListMutations.ts). No focus refetch while a
-  // list mutation is in flight.
+  // overwritten by a slower response (see conversationListMutations.ts). It does not refetch on
+  // focus, mount or reconnect while a list mutation is in flight; the last one to settle refreshes.
   const conversationsQuery = useQuery({
     queryKey: listKey,
     queryFn: async ({ signal }) => {
@@ -246,7 +217,9 @@ export function UnifiedAIChat() {
     enabled: canUseChat,
     staleTime: 0,
     gcTime: MESSAGES_GC_TIME,
-    refetchOnWindowFocus: () => !isConversationListMutating(queryClient),
+    refetchOnWindowFocus: () => !isConversationListMutating(queryClient, userId),
+    refetchOnMount: () => !isConversationListMutating(queryClient, userId),
+    refetchOnReconnect: () => !isConversationListMutating(queryClient, userId),
   });
   const conversations = conversationsQuery.data ?? NO_CONVERSATIONS;
   const isLoadingHistory = conversationsQuery.isLoading;
@@ -259,26 +232,19 @@ export function UnifiedAIChat() {
   const activeConversation = active;
   const messagesQuery = useQuery({
     queryKey: queryKeys.unifiedChat.messages(
+      userId,
       activeConversation?.context ?? 'none',
       activeConversation?.id ?? 'none'
     ),
-    queryFn: async ({ signal }) => {
-      if (!activeConversation) return NO_MESSAGES;
-      const response = await fetch(
-        `/api/ai/unified-chat/conversations/${activeConversation.context}/${encodeURIComponent(activeConversation.id)}`,
-        { signal }
-      );
-      if (!response.ok) throw new Error('Could not load this conversation.');
-      const payload = (await response.json()) as { data?: { messages?: unknown[] } };
-      return (payload.data?.messages ?? [])
-        .map((item) => parseMessage(item, activeConversation.context))
-        .filter((value): value is Message => value !== null);
-    },
+    queryFn: activeConversation
+      ? messagesQueryFn(activeConversation, generations)
+      : () => ({ messages: NO_MESSAGES, generation: generations.current() }),
     enabled: activeConversation !== null,
     staleTime: 0,
     gcTime: MESSAGES_GC_TIME,
   });
-  const serverMessages = messagesQuery.data ?? NO_MESSAGES;
+  const serverMessages = messagesQuery.data?.messages ?? NO_MESSAGES;
+  const dataGeneration = messagesQuery.data?.generation ?? null;
   const messages = useMemo(
     () => (pending ? [...pending.base, ...pending.items] : serverMessages),
     [pending, serverMessages]
@@ -286,19 +252,23 @@ export function UnifiedAIChat() {
   const isLoadingMessages = messagesQuery.isLoading && !pending;
   const hasEphemeralBsb = streamedBsb || hasBsbContent(messages);
   const loadError = messagesQuery.isError && !pending ? 'Could not load this conversation.' : null;
-  const messagesUpdatedAt = messagesQuery.dataUpdatedAt;
 
-  // Drop the local turn once a refetch that landed after the stream finished contains the saved
-  // turn (a question and an answer). The assistant row can be written just after `done`, so a
-  // refetch that has not grown yet keeps the local turn on screen instead of losing the answer.
+  // Drop the local turns once data from a read that started at or after the latest save arrives.
+  // A read that began earlier (for example a first load still in flight) cannot satisfy this.
   useEffect(() => {
-    if (
-      pending?.doneAt &&
-      messagesUpdatedAt > pending.doneAt &&
-      serverMessages.length >= pending.base.length + 2
-    )
-      setPending(null);
-  }, [pending, messagesUpdatedAt, serverMessages]);
+    if (pending && coversTurn(pending.generation, dataGeneration)) setPending(null);
+  }, [pending, dataGeneration]);
+
+  // Leaving the screen (or switching accounts, which remounts it) aborts a running stream and
+  // removes cached Business Second Brain threads so they are re-read, and re-checked, next time.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      removeAllBsbMessages(queryClient, userId);
+    };
+  }, [queryClient, userId]);
 
   // A new turn or another thread always jumps to the end. Streamed text only follows while
   // the reader is at the bottom; the answer's own re-renders follow through `onRender`.
@@ -314,8 +284,17 @@ export function UnifiedAIChat() {
     if (user && !isAdmin && (context === 'bsb' || context === 'performance')) setContext('auto');
   }, [user, isAdmin, context]);
 
-  const startNew = (nextContext: ChatContext = 'auto') => {
-    if (isStreaming) return;
+  const messagesKeyFor = (conversation: Conversation) =>
+    queryKeys.unifiedChat.messages(userId, conversation.context, conversation.id);
+
+  // Leaving a thread that holds Business Second Brain content drops it from the cache.
+  const leaveActive = () => {
+    const previous = activeRef.current;
+    if (previous) removeMessagesIfBsb(queryClient, messagesKeyFor(previous));
+  };
+
+  const resetToNewChat = (nextContext: ChatContext = 'auto') => {
+    leaveActive();
     setActive(null);
     setPending(null);
     setResolvedContext(null);
@@ -325,11 +304,15 @@ export function UnifiedAIChat() {
     setHistoryOpen(false);
   };
 
-  startNewRef.current = () => startNew();
+  const startNew = (nextContext: ChatContext = 'auto') => {
+    if (isStreaming) return;
+    resetToNewChat(nextContext);
+  };
 
   const selectConversation = (conversation: Conversation) => {
     if (isStreaming) return;
-    const isActive = active?.id === conversation.id && active.context === conversation.context;
+    const isActive = isSameConversation(active, conversation);
+    if (!isActive) leaveActive();
     setActive(conversation);
     setPending(null);
     setContext(conversation.context === 'unified' ? 'auto' : conversation.context);
@@ -341,10 +324,7 @@ export function UnifiedAIChat() {
     setError(null);
     // A new key revalidates on mount; picking the open conversation again refreshes (or retries) it.
     if (isActive) {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.unifiedChat.messages(conversation.context, conversation.id),
-        exact: true,
-      });
+      void queryClient.invalidateQueries({ queryKey: messagesKeyFor(conversation), exact: true });
     }
   };
 
@@ -355,86 +335,43 @@ export function UnifiedAIChat() {
         ? `/api/ai/unified-chat/conversations/unified/${encodeURIComponent(conversation.id)}`
         : `/api/ai/conversations/${encodeURIComponent(conversation.id)}`;
 
-  // Rename and delete are optimistic with rollback (docs/apps/web/architecture/optimistic-ui.md).
-  // Rollback restores only the affected item rather than the whole list: another list mutation may
-  // be in flight, and restoring an older snapshot would resurrect what it already removed.
-  const renameMutation = useMutation({
-    mutationKey: conversationListMutationKey,
-    mutationFn: async ({ conversation, title }: { conversation: Conversation; title: string }) => {
-      const response = await fetch(conversationPath(conversation), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title }),
-      });
-      if (!response.ok) throw new Error('Could not rename the conversation.');
+  // Rename and delete are optimistic with rollback (docs/apps/web/architecture/optimistic-ui.md);
+  // the option builders live in conversationListMutations.ts so they can be unit tested.
+  const bump = (set: typeof setRenaming) => (key: string, on: boolean) =>
+    set((counts) => {
+      const next = { ...counts };
+      const count = (counts[key] ?? 0) + (on ? 1 : -1);
+      if (count <= 0) delete next[key];
+      else next[key] = count;
+      return next;
+    });
+  const listMutationDeps = {
+    queryClient,
+    userId,
+    pathFor: conversationPath,
+    hooks: {
+      isCurrentUser: () => mountedRef.current,
+      setRenaming: bump(setRenaming),
+      setDeleting: bump(setDeleting),
+      onTitleChanged: (conversation: Conversation, title: string) =>
+        setActive((current) =>
+          current && isSameConversation(current, conversation) ? { ...current, title } : current
+        ),
+      onDeleted: (conversation: Conversation) => {
+        // The deleted thread must not stay selected, even mid-stream: stop the stream first.
+        if (!isSameConversation(activeRef.current, conversation)) return;
+        abortRef.current?.abort();
+        resetToNewChat();
+      },
+      onError: setError,
     },
-    onMutate: async ({ conversation, title }) => {
-      await queryClient.cancelQueries({ queryKey: listKey });
-      queryClient.setQueryData<Conversation[]>(listKey, (items) =>
-        items?.map((item) => (isSameConversation(item, conversation) ? { ...item, title } : item))
-      );
-      setActive((current) =>
-        current && isSameConversation(current, conversation) ? { ...current, title } : current
-      );
-      return { previousTitle: conversation.title };
-    },
-    onError: (cause, { conversation }, snapshot) => {
-      const previousTitle = snapshot?.previousTitle ?? conversation.title;
-      queryClient.setQueryData<Conversation[]>(listKey, (items) =>
-        items?.map((item) =>
-          isSameConversation(item, conversation) ? { ...item, title: previousTitle } : item
-        )
-      );
-      setActive((current) =>
-        current && isSameConversation(current, conversation)
-          ? { ...current, title: previousTitle }
-          : current
-      );
-      setError(cause instanceof Error ? cause.message : 'Could not rename the conversation.');
-    },
-    onSettled: () => invalidateConversationListIfLastMutation(queryClient),
-  });
+  };
+  const renameMutation = useMutation(renameMutationOptions(listMutationDeps));
+  const deleteMutation = useMutation(deleteMutationOptions(listMutationDeps));
 
-  const deleteMutation = useMutation({
-    mutationKey: conversationListMutationKey,
-    mutationFn: async (conversation: Conversation) => {
-      const response = await fetch(conversationPath(conversation), { method: 'DELETE' });
-      if (!response.ok) throw new Error('Could not delete the conversation.');
-    },
-    onMutate: async (conversation) => {
-      await queryClient.cancelQueries({ queryKey: listKey });
-      const index =
-        queryClient
-          .getQueryData<Conversation[]>(listKey)
-          ?.findIndex((item) => isSameConversation(item, conversation)) ?? -1;
-      queryClient.setQueryData<Conversation[]>(listKey, (items) =>
-        items?.filter((item) => !isSameConversation(item, conversation))
-      );
-      return { index };
-    },
-    onError: (cause, conversation, snapshot) => {
-      queryClient.setQueryData<Conversation[]>(listKey, (items) => {
-        if (!items || items.some((item) => isSameConversation(item, conversation))) return items;
-        const restored = [...items];
-        const at = Math.min(Math.max(snapshot?.index ?? 0, 0), restored.length);
-        restored.splice(at, 0, conversation);
-        return restored;
-      });
-      setError(cause instanceof Error ? cause.message : 'Could not delete the conversation.');
-    },
-    onSuccess: (_data, conversation) => {
-      queryClient.removeQueries({
-        queryKey: queryKeys.unifiedChat.messages(conversation.context, conversation.id),
-        exact: true,
-      });
-      if (isSameConversation(activeRef.current, conversation)) startNewRef.current();
-    },
-    onSettled: () => invalidateConversationListIfLastMutation(queryClient),
-  });
-
-  const isRenaming = (conversation: Conversation) =>
-    renameMutation.isPending &&
-    isSameConversation(renameMutation.variables?.conversation, conversation);
+  const isRowBusy = (conversation: Conversation) =>
+    Boolean(renaming[conversationKey(conversation)] || deleting[conversationKey(conversation)]);
+  const activeDeleting = active ? Boolean(deleting[conversationKey(active)]) : false;
 
   const renameConversation = (conversation: Conversation) => {
     const title = editingTitle.trim();
@@ -447,27 +384,40 @@ export function UnifiedAIChat() {
   // a second delete can follow immediately; a failure restores it with an error message.
   const confirmDelete = () => {
     const conversation = pendingDelete;
+    // After confirming, the row is gone, so focus goes to a stable control instead.
+    focusAfterDialog.current = 'new';
     setPendingDelete(null);
     if (conversation) deleteMutation.mutate(conversation);
   };
 
+  const returnFocusAfterDialog = (event: Event) => {
+    event.preventDefault();
+    const target =
+      focusAfterDialog.current === 'new'
+        ? newConversationRef.current
+        : pendingDeleteKey.current
+          ? actionButtons.current.get(pendingDeleteKey.current)
+          : null;
+    target?.focus();
+  };
+
   const send = async () => {
     const message = question.trim();
-    if (!message || isStreaming) return;
+    if (!message || isStreaming || activeDeleting) return;
     setQuestion('');
     setError(null);
     setIsStreaming(true);
-    const userId = crypto.randomUUID();
+    const userMessageId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
-    const turnKey = active ? queryKeys.unifiedChat.messages(active.context, active.id) : null;
+    const turnKey = active ? messagesKeyFor(active) : null;
     setPending((existing) => ({
       base: existing?.base ?? serverMessages,
       items: [
         ...(existing?.items ?? []),
-        { id: userId, role: 'user', content: message },
+        { id: userMessageId, role: 'user', content: message },
         { id: assistantId, role: 'assistant', content: '' },
       ],
-      doneAt: null,
+      generation: null,
     }));
     const updateTurn = (change: (items: Message[]) => Message[]) =>
       setPending((existing) =>
@@ -568,12 +518,13 @@ export function UnifiedAIChat() {
         (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
           ? nextContext
           : null);
-      // Server-confirmed: the partial answer is never written to the cache. Mark the local turn
-      // done, then refetch the saved conversation; the local turn is dropped when that lands.
-      setPending((existing) => (existing ? { ...existing, doneAt: Date.now() } : existing));
+      // Server-confirmed: the partial answer is never written to the cache. Record the generation
+      // of this save; the local turn is dropped only by data from a read that starts at or after it.
+      const generation = generations.bump();
+      setPending((existing) => (existing ? { ...existing, generation } : existing));
       let savedKey = turnKey;
       if (nextConversationId && persistentContext) {
-        savedKey = queryKeys.unifiedChat.messages(persistentContext, nextConversationId);
+        savedKey = queryKeys.unifiedChat.messages(userId, persistentContext, nextConversationId);
         setActive({
           id: nextConversationId,
           context: persistentContext,
@@ -582,8 +533,9 @@ export function UnifiedAIChat() {
           ...(persistentContext === 'performance' ? { periodKey, monthsBack } : {}),
         });
       }
-      if (savedKey) void queryClient.invalidateQueries({ queryKey: savedKey, exact: true });
-      refreshConversationList(queryClient);
+      // Cancel any read already in flight (even a first load with no data yet) and start a fresh one.
+      if (savedKey) void refetchAfterSave(queryClient, savedKey, generations);
+      refreshConversationList(queryClient, userId);
     } catch (cause) {
       setQuestion(message);
       if (!controller.signal.aborted) {
@@ -631,7 +583,12 @@ export function UnifiedAIChat() {
           aria-label="Conversation history"
         >
           <div className="border-b p-3">
-            <Button className="w-full" onClick={() => startNew()} disabled={isStreaming}>
+            <Button
+              ref={newConversationRef}
+              className="w-full"
+              onClick={() => startNew()}
+              disabled={isStreaming}
+            >
               <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> New conversation
             </Button>
           </div>
@@ -686,7 +643,7 @@ export function UnifiedAIChat() {
                       }
                       className="h-auto min-w-0 flex-1 justify-start px-3 py-2 text-left"
                       onClick={() => selectConversation(conversation)}
-                      disabled={isStreaming || isRenaming(conversation)}
+                      disabled={isStreaming || isRowBusy(conversation)}
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm">{conversation.title}</span>
@@ -698,10 +655,15 @@ export function UnifiedAIChat() {
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
+                          ref={(node) => {
+                            const key = conversationKey(conversation);
+                            if (node) actionButtons.current.set(key, node);
+                            else actionButtons.current.delete(key);
+                          }}
                           variant="ghost"
                           size="icon"
                           aria-label={`Actions for ${conversation.title}`}
-                          disabled={isStreaming || isRenaming(conversation)}
+                          disabled={isStreaming || isRowBusy(conversation)}
                         >
                           <MoreHorizontal className="h-4 w-4" />
                         </Button>
@@ -716,7 +678,11 @@ export function UnifiedAIChat() {
                           Rename
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onSelect={() => setPendingDelete(conversation)}
+                          onSelect={() => {
+                            focusAfterDialog.current = 'row';
+                            pendingDeleteKey.current = conversationKey(conversation);
+                            setPendingDelete(conversation);
+                          }}
                           className="text-destructive"
                         >
                           Delete
@@ -914,7 +880,7 @@ export function UnifiedAIChat() {
                   maxLength={2000}
                   showCounter={false}
                   className="max-h-40 min-h-12 w-full resize-none"
-                  disabled={isStreaming || isLoadingMessages}
+                  disabled={isStreaming || isLoadingMessages || activeDeleting}
                 />
               </div>
               {isStreaming ? (
@@ -929,7 +895,7 @@ export function UnifiedAIChat() {
               ) : (
                 <Button
                   type="submit"
-                  disabled={!question.trim() || isLoadingMessages}
+                  disabled={!question.trim() || isLoadingMessages || activeDeleting}
                   aria-label="Send question"
                 >
                   <SendHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -951,7 +917,18 @@ export function UnifiedAIChat() {
         description={pendingDelete ? deleteWarning(pendingDelete) : ''}
         confirmLabel="Delete"
         onConfirm={confirmDelete}
+        onCloseAutoFocus={returnFocusAfterDialog}
       />
     </div>
   );
+}
+
+/**
+ * The chat caches conversations per signed-in user. Keying the component by user id gives every
+ * account a fresh state tree (selected conversation, local turns, mutation guards) when the
+ * session changes in the same tab.
+ */
+export function UnifiedAIChat() {
+  const { user } = useAuth();
+  return <UnifiedAIChatForUser key={user?.id ?? 'anonymous'} />;
 }

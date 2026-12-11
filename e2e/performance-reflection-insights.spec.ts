@@ -335,10 +335,19 @@ test.describe('switching conversations', () => {
         await route.fulfill({ json: conversation(alpha, 'Alpha answer v2') });
       }
     );
+    const revalidation = page.waitForRequest((request) =>
+      request.url().endsWith(`/conversations/knowledge/${alpha.id}`)
+    );
     await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    // The revalidation is on the wire (and held) while the cached messages are on screen.
+    await revalidation;
     await expect(page.getByText('Alpha answer v1')).toBeVisible();
     await expect(skeleton(page)).toHaveCount(0);
+    const revalidated = page.waitForResponse((response) =>
+      response.url().endsWith(`/conversations/knowledge/${alpha.id}`)
+    );
     release();
+    await revalidated;
     await expect(page.getByText('Alpha answer v2')).toBeVisible();
     await expect(page.getByText('Alpha answer v1')).toHaveCount(0);
   });
@@ -363,10 +372,18 @@ test.describe('switching conversations', () => {
     await page.goto('/ai-chat');
     await page.getByRole('button', { name: /^Alpha thread/ }).click();
     await expect(page.getByText('Alpha answer')).toBeVisible();
+    const betaRead = page.waitForRequest((request) =>
+      request.url().endsWith(`/conversations/performance/${beta.id}`)
+    );
     await page.getByRole('button', { name: /^Beta thread/ }).click();
+    await betaRead;
     await expect(skeleton(page).first()).toBeVisible();
     await expect(page.getByText('Alpha answer')).toHaveCount(0);
+    const betaLoaded = page.waitForResponse((response) =>
+      response.url().endsWith(`/conversations/performance/${beta.id}`)
+    );
     release();
+    await betaLoaded;
     await expect(page.getByText('Beta answer')).toBeVisible();
     await expect(skeleton(page)).toHaveCount(0);
   });
@@ -395,7 +412,11 @@ test.describe('switching conversations', () => {
       route.fulfill({ json: conversation(beta, 'Beta answer') })
     );
     await page.goto('/ai-chat');
+    const alphaRead = page.waitForRequest((request) =>
+      request.url().endsWith(`/conversations/knowledge/${alpha.id}`)
+    );
     await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await alphaRead;
     await page.getByRole('button', { name: /^Beta thread/ }).click();
     await expect(page.getByText('Beta answer')).toBeVisible();
     release();
@@ -423,7 +444,11 @@ test.describe('switching conversations', () => {
       }
     );
     await page.goto('/ai-chat');
+    const alphaRead = page.waitForRequest((request) =>
+      request.url().endsWith(`/conversations/knowledge/${alpha.id}`)
+    );
     await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await alphaRead;
     await expect(skeleton(page).first()).toBeVisible();
     await page.getByRole('button', { name: 'New conversation' }).click();
     await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
@@ -431,5 +456,157 @@ test.describe('switching conversations', () => {
     await lateServed;
     await expect(page.getByText('Alpha late answer')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+  });
+
+  test('a held history read cannot drop the latest streamed turn', async ({ page }) => {
+    const thread = { ...savedKnowledge, id: '44444444-4444-4444-8444-444444444444' };
+    const turns = [
+      { question: 'First question', answer: 'Answer one.' },
+      { question: 'Second question', answer: 'Answer two.' },
+    ];
+    const persisted = (count: number) =>
+      turns.slice(0, count).flatMap((turn, index) => [
+        { id: `s-u${index}`, role: 'user', content: turn.question },
+        { id: `s-a${index}`, role: 'assistant', content: turn.answer, status: 'complete' },
+      ]);
+    // Every history read is held until the test releases it with the rows the server has by then.
+    const reads: Array<{ release: (rows: number) => void; done: Promise<void> }> = [];
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) => {
+      let release: (rows: number) => void = () => {};
+      const gate = new Promise<number>((resolve) => {
+        release = resolve;
+      });
+      let finished: () => void = () => {};
+      const done = new Promise<void>((resolve) => {
+        finished = resolve;
+      });
+      reads.push({ release: (rows) => release(rows), done });
+      return gate.then(async (rows) => {
+        // A superseded read may already be aborted; fulfilling it then throws, which is fine.
+        await route
+          .fulfill({
+            json: {
+              data: { context: 'unified', conversation: thread, messages: persisted(rows) },
+            },
+          })
+          .catch(() => {});
+        finished();
+      });
+    });
+    let sent = 0;
+    await page.route('**/api/ai/unified-chat', async (route) => {
+      const turn = turns[sent];
+      sent += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `${[
+          'data: {"type":"unified_context","context":"knowledge"}',
+          `data: {"type":"unified_conversation","id":"${thread.id}","context":"unified"}`,
+          `data: {"type":"content","text":"${turn?.answer ?? ''}"}`,
+          `data: {"type":"done","threadId":"${thread.id}","conversationId":"${thread.id}","context":"unified"}`,
+        ].join('\n\n')}\n\n`,
+      });
+    });
+    await page.goto('/ai-chat');
+    const conversation = page.getByRole('region', { name: 'AI conversation' });
+    const ask = async (text: string) => {
+      await page.getByLabel('Ask the AI assistant').fill(text);
+      await page.getByRole('button', { name: 'Send question' }).click();
+    };
+
+    await ask(turns[0]?.question ?? '');
+    await expect(conversation.getByText('Answer one.')).toBeVisible();
+    // The history read for the new thread is on the wire and held.
+    await expect.poll(() => reads.length).toBeGreaterThan(0);
+    const readsBeforeSecondSend = reads.length;
+
+    await ask(turns[1]?.question ?? '');
+    await expect(conversation.getByText('Answer two.')).toBeVisible();
+    // The read started after the second save is held too.
+    await expect.poll(() => reads.length).toBeGreaterThan(readsBeforeSecondSend);
+
+    // Older reads answer first with only turn 1 persisted: they must not erase turn 2.
+    for (const read of reads.slice(0, readsBeforeSecondSend)) read.release(1);
+    await Promise.all(reads.slice(0, readsBeforeSecondSend).map((read) => read.done));
+    await expect(conversation.getByText('Answer one.')).toHaveCount(1);
+    await expect(conversation.getByText('Answer two.')).toHaveCount(1);
+
+    // The newest read carries both turns; both stay, once each.
+    const newest = reads.slice(readsBeforeSecondSend);
+    for (const read of newest) read.release(2);
+    await Promise.all(newest.map((read) => read.done));
+    await expect(conversation.getByText('Answer one.')).toHaveCount(1);
+    await expect(conversation.getByText('Answer two.')).toHaveCount(1);
+    await expect(conversation.getByText('Second question')).toHaveCount(1);
+  });
+
+  test('a Business Second Brain thread is re-read, not shown from the cache, when reopened', async ({
+    page,
+  }) => {
+    const bsbThread = {
+      id: '55555555-5555-4555-8555-555555555555',
+      context: 'unified',
+      title: 'Meeting thread',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: { data: [bsbThread, alpha] } })
+    );
+    await page.route(`**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`, (route) =>
+      route.fulfill({ json: conversation(alpha, 'Alpha answer') })
+    );
+    let reads = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      `**/api/ai/unified-chat/conversations/unified/${bsbThread.id}`,
+      async (route) => {
+        reads += 1;
+        const first = reads === 1;
+        if (!first) await held;
+        await route.fulfill({
+          json: {
+            data: {
+              context: 'unified',
+              conversation: bsbThread,
+              messages: [
+                {
+                  id: `bsb-${reads}`,
+                  role: 'assistant',
+                  context: first ? 'bsb' : 'combined',
+                  content: first ? 'Confidential BSB excerpt' : 'Access to this source was removed',
+                  redacted: !first,
+                  createdAt: '2026-12-04T00:00:00Z',
+                },
+              ],
+            },
+          },
+        });
+      }
+    );
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Meeting thread/ }).click();
+    await expect(page.getByText('Confidential BSB excerpt')).toBeVisible();
+    await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await expect(page.getByText('Alpha answer')).toBeVisible();
+
+    // Coming back must not render the old excerpt while access is rechecked.
+    const reread = page.waitForRequest((request) =>
+      request.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+    );
+    await page.getByRole('button', { name: /^Meeting thread/ }).click();
+    await reread;
+    await expect(page.getByText('Confidential BSB excerpt')).toHaveCount(0);
+    await expect(skeleton(page).first()).toBeVisible();
+    const answered = page.waitForResponse((response) =>
+      response.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+    );
+    release();
+    await answered;
+    await expect(page.getByText('Confidential BSB excerpt')).toHaveCount(0);
+    expect(reads).toBe(2);
   });
 });

@@ -15,21 +15,28 @@ const longThread = Array.from({ length: 40 }, (_, index) => ({
   createdAt: '2026-12-02T00:00:00.000Z',
 }));
 
-async function openAs(page: Page, theme: 'light' | 'dark' = 'light') {
-  await page.addInitScript((value) => {
-    localStorage.setItem('theme', value);
-    localStorage.setItem(
-      'auth_user',
-      JSON.stringify({
-        id: 'admin-user',
-        name: 'Super Admin User',
-        email: 'super-admin@example.com',
-        role: 'super_admin',
-        accountKind: 'workforce',
-        isOnboardingComplete: true,
-      })
-    );
-  }, theme);
+async function openAs(
+  page: Page,
+  theme: 'light' | 'dark' = 'light',
+  role: 'super_admin' | 'admin' = 'super_admin'
+) {
+  await page.addInitScript(
+    ([value, userRole]) => {
+      localStorage.setItem('theme', value);
+      localStorage.setItem(
+        'auth_user',
+        JSON.stringify({
+          id: 'admin-user',
+          name: userRole === 'admin' ? 'Admin User' : 'Super Admin User',
+          email: userRole === 'admin' ? 'admin@example.com' : 'super-admin@example.com',
+          role: userRole,
+          accountKind: 'workforce',
+          isOnboardingComplete: true,
+        })
+      );
+    },
+    [theme, role] as const
+  );
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
     route.fulfill({ json: { data: [thread] } })
   );
@@ -153,4 +160,14 @@ test.describe('AI Knowledge back link', () => {
       await expect(page.getByRole('heading', { level: 1, name: 'AI assistant' })).toBeAttached();
     });
   }
+
+  // Chat is super-admin-only by default, so an ordinary admin cannot open it: no dead-end link.
+  test('/admin/ai-knowledge shows no back link when the viewer cannot open the chat', async ({
+    page,
+  }) => {
+    await openAs(page, 'light', 'admin');
+    await page.goto('/admin/ai-knowledge');
+    await expect(page.getByRole('heading', { name: /AI Knowledge/i }).first()).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Back to AI assistant' })).toHaveCount(0);
+  });
 });

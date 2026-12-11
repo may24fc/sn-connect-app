@@ -40,7 +40,21 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
     )
   );
   const committed = new Set<string>();
-  const state = { listRequests: 0 };
+  // Resolves when the DELETE for a conversation has reached the (held) route handler.
+  const startedDeletes = new Map<string, () => void>();
+  const deleteStarted = new Map<string, Promise<void>>();
+  for (const item of [alpha, beta, gamma]) {
+    deleteStarted.set(
+      item.id,
+      new Promise<void>((resolve) => {
+        startedDeletes.set(item.id, resolve);
+      })
+    );
+  }
+  const state = {
+    listRequests: 0,
+    deleteStarted: (id: string) => deleteStarted.get(id) ?? Promise.resolve(),
+  };
   await page.route('**/api/ai/unified-chat/conversations', (route) => {
     state.listRequests += 1;
     return route.fulfill({
@@ -55,6 +69,7 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
           json: { data: { context: 'unified', conversation: item, messages: [] } },
         });
       }
+      startedDeletes.get(item.id)?.();
       await plan.gate.promise;
       if (plan.status < 400) committed.add(item.id);
       return route.fulfill(
@@ -121,26 +136,41 @@ test.describe('conversation list mutations', () => {
 
     await deleteViaMenu(page, 'Alpha thread');
     await deleteViaMenu(page, 'Beta thread');
+    // Both DELETEs must be on the wire (and held) before anything is released.
+    await Promise.all([state.deleteStarted(alpha.id), state.deleteStarted(beta.id)]);
     await expect(history.getByRole('button', { name: /^Alpha thread/ })).toHaveCount(0);
     await expect(history.getByRole('button', { name: /^Beta thread/ })).toHaveCount(0);
     const requestsBeforeSettling = state.listRequests;
 
     // Alpha commits first while Beta's DELETE is still in flight. A list refetch now would
     // return Beta, because the fake server has not committed Beta's delete yet.
+    const alphaDeleted = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'DELETE' && response.url().endsWith(`/unified/${alpha.id}`)
+    );
     gates.alpha.release();
-    // A later request on the wire proves Alpha's response was handled before Beta is released.
-    const marker = page
-      .waitForRequest(/\/conversations\/unified\/.*/, { timeout: 15_000 })
-      .catch(() => null);
+    await alphaDeleted;
+    // The response is complete; a later request on the wire proves it was handled before Beta is
+    // released.
+    const marker = page.waitForResponse(
+      (response) =>
+        response.url().includes('/conversations/unified/') && response.request().method() === 'GET'
+    );
     await history.getByRole('button', { name: /^Gamma thread/ }).click();
     await marker;
     expect(state.listRequests).toBe(requestsBeforeSettling);
 
+    // After the last delete settles the list is reconciled once with the server: wait for that
+    // list GET to complete instead of for network idle.
+    const reconciled = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        response.url().endsWith('/unified-chat/conversations')
+    );
     gates.beta.release();
-    // After the last delete settles the list is reconciled once with the server.
-    await expect.poll(() => state.listRequests).toBeGreaterThan(requestsBeforeSettling);
+    await reconciled;
+    expect(state.listRequests).toBeGreaterThan(requestsBeforeSettling);
     await expect(history.getByRole('button', { name: /^Gamma thread/ })).toBeVisible();
-    await page.waitForLoadState('networkidle');
     await expect(history.getByRole('button', { name: /^(Alpha|Beta) thread/ })).toHaveCount(0);
     expect(await reappeared(page)).toEqual([]);
   });
@@ -149,7 +179,7 @@ test.describe('conversation list mutations', () => {
     page,
   }) => {
     const gates = { alpha: deferred(), beta: deferred() };
-    await setup(page, {
+    const state = await setup(page, {
       [alpha.id]: { gate: gates.alpha, status: 500 },
       [beta.id]: { gate: gates.beta, status: 204 },
     });
@@ -158,15 +188,26 @@ test.describe('conversation list mutations', () => {
     await expect(history.getByRole('button', { name: /^Gamma thread/ })).toBeVisible();
     await deleteViaMenu(page, 'Alpha thread');
     await deleteViaMenu(page, 'Beta thread');
+    await Promise.all([state.deleteStarted(alpha.id), state.deleteStarted(beta.id)]);
     gates.alpha.release();
     await expect(page.getByRole('alert').filter({ hasText: 'Could not delete' })).toBeVisible();
     // Alpha is back in its place; Beta, whose delete is still in flight, is not resurrected.
     await expect(history.getByRole('button', { name: /^Alpha thread/ })).toBeVisible();
     await expect(history.getByRole('button', { name: /^Beta thread/ })).toHaveCount(0);
+    // Synchronize on mutation settlement: the list GET that follows the last DELETE.
+    const reconciled = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        response.url().endsWith('/unified-chat/conversations')
+    );
     gates.beta.release();
+    await reconciled;
     await expect(history.getByRole('button', { name: /^Beta thread/ })).toHaveCount(0);
     await expect(history.getByRole('button', { name: /^Alpha thread/ })).toBeVisible();
     await expect(history.getByRole('button', { name: /^Gamma thread/ })).toBeVisible();
+    // Two failed deletes keep their stable order: Alpha, Gamma.
+    const order = await history.getByRole('button', { name: /thread/ }).allTextContents();
+    expect(order.filter((text) => !text.startsWith('Actions'))[0]).toMatch(/^Alpha thread/);
   });
 
   test('deleting the open conversation starts a new chat', async ({ page }) => {
@@ -179,5 +220,47 @@ test.describe('conversation list mutations', () => {
     await deleteViaMenu(page, 'Alpha thread');
     await expect(history.getByRole('button', { name: /^Alpha thread/ })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+  });
+
+  test('the composer is disabled while the open conversation is being deleted', async ({
+    page,
+  }) => {
+    const gate = deferred();
+    const state = await setup(page, { [alpha.id]: { gate, status: 204 } });
+    await page.goto('/ai-chat');
+    const history = page.getByRole('complementary', { name: 'Conversation history' });
+    await history.getByRole('button', { name: /^Alpha thread/ }).click();
+    const composer = page.getByLabel('Ask the AI assistant');
+    await expect(composer).toBeEnabled();
+
+    await deleteViaMenu(page, 'Alpha thread');
+    await state.deleteStarted(alpha.id);
+    // The thread is still selected until the server confirms, but nothing can be sent to it.
+    await expect(composer).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Send question' })).toBeDisabled();
+
+    const deleted = page.waitForResponse(
+      (response) => response.request().method() === 'DELETE' && response.url().endsWith(alpha.id)
+    );
+    gate.release();
+    await deleted;
+    // Confirmed: the deleted thread is cleared and the new-chat composer is usable again.
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+    await expect(composer).toBeEnabled();
+  });
+
+  test('a failed delete of the open conversation re-enables its composer', async ({ page }) => {
+    const gate = deferred();
+    const state = await setup(page, { [alpha.id]: { gate, status: 500 } });
+    await page.goto('/ai-chat');
+    const history = page.getByRole('complementary', { name: 'Conversation history' });
+    await history.getByRole('button', { name: /^Alpha thread/ }).click();
+    await deleteViaMenu(page, 'Alpha thread');
+    await state.deleteStarted(alpha.id);
+    await expect(page.getByLabel('Ask the AI assistant')).toBeDisabled();
+    gate.release();
+    await expect(page.getByRole('alert').filter({ hasText: 'Could not delete' })).toBeVisible();
+    await expect(history.getByRole('button', { name: /^Alpha thread/ })).toBeVisible();
+    await expect(page.getByLabel('Ask the AI assistant')).toBeEnabled();
   });
 });

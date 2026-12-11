@@ -23,6 +23,8 @@ interface ConfirmActionDialogProps {
   isPending?: boolean;
   onConfirm: () => void;
   className?: string;
+  /** Lets the caller choose where focus goes when the dialog closes (default: the trigger). */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 const FOCUSABLE =
@@ -58,6 +60,7 @@ export function ConfirmActionDialog({
   isPending = false,
   onConfirm,
   className = 'sm:max-w-[520px]',
+  onCloseAutoFocus,
 }: ConfirmActionDialogProps): ReactNode {
   // Controlled dialogs have no DialogTrigger, so remember the invoking control ourselves.
   // A layout effect runs before Radix moves focus into the dialog.
@@ -83,6 +86,11 @@ export function ConfirmActionDialog({
       <DialogContent
         className={className}
         onCloseAutoFocus={(event) => {
+          // A caller can choose where focus goes; otherwise return it to the invoking control.
+          if (onCloseAutoFocus) {
+            onCloseAutoFocus(event);
+            return;
+          }
           event.preventDefault();
           restoreFocus(invokerRef.current);
         }}
