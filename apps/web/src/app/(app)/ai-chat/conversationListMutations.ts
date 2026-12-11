@@ -1,6 +1,7 @@
 import { queryKeys } from '@/lib/query-keys';
 import type { QueryClient, UseMutationOptions } from '@tanstack/react-query';
 import { type Conversation, conversationKey, isSameConversation } from './chatTypes';
+import { type SessionGuard, noSessionGuard } from './sessionGuard';
 
 /**
  * Concurrent optimistic mutations on the conversation list (rename, delete).
@@ -49,6 +50,24 @@ export function compareConversations(a: Conversation, b: Conversation): number {
   if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? -1 : 1;
   if (a.id === b.id) return 0;
   return a.id < b.id ? -1 : 1;
+}
+
+/** The list as the screen shows it: one total order, so a rollback and a server reply agree. */
+export function sortConversations(items: Conversation[]): Conversation[] {
+  return [...items].sort(compareConversations);
+}
+
+export function conversationListQueryFn(
+  guard: SessionGuard = noSessionGuard,
+  fetchImpl: typeof fetch = fetch
+) {
+  return async ({ signal }: { signal: AbortSignal }): Promise<Conversation[]> =>
+    guard(async () => {
+      const response = await fetchImpl('/api/ai/unified-chat/conversations', { signal });
+      if (!response.ok) throw new Error('Could not load conversation history.');
+      const payload = (await response.json()) as { data?: Conversation[] };
+      return payload.data ?? [];
+    });
 }
 
 /** Puts a row back where the stable order says it belongs, never by a remembered index. */

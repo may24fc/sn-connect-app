@@ -6,11 +6,13 @@ import {
   FetchGeneration,
   type FetchedMessages,
   coversTurn,
+  messageGenerations,
   messagesQueryFn,
   refetchAfterSave,
   removeAllBsbMessages,
   removeMessagesIfBsb,
 } from './conversationMessages';
+import { SessionChangedError, createSessionGuard } from './sessionGuard';
 
 const conversation: Conversation = {
   id: 'c1',
@@ -191,5 +193,120 @@ describe('user-scoped keys', () => {
     expect(queryKeys.unifiedChat.conversations('u1')).not.toEqual(
       queryKeys.unifiedChat.conversations('u2')
     );
+  });
+});
+
+describe('remounting the chat screen', () => {
+  it('a new mount can never be covered by a generation cached by an older mount', async () => {
+    const queryClient = new QueryClient();
+    const key = queryKeys.unifiedChat.messages('user-1', conversation.context, conversation.id);
+    // First mount: two saves leave the cache holding data from generation 2 (kept up to 5 minutes).
+    messageGenerations.bump();
+    const cachedGeneration = messageGenerations.bump();
+    queryClient.setQueryData<FetchedMessages>(key, { messages: [], generation: cachedGeneration });
+
+    // The screen unmounts and mounts again. The counter is module-scoped, so it keeps counting.
+    const firstSaveOfNewMount = messageGenerations.bump();
+    expect(firstSaveOfNewMount).toBeGreaterThan(cachedGeneration);
+    const cached = queryClient.getQueryData<FetchedMessages>(key);
+    expect(coversTurn(firstSaveOfNewMount, cached?.generation ?? null)).toBe(false);
+
+    // The bug this guards against: a counter that restarts per mount hands out 1, which the
+    // cached generation 2 would "cover", dropping the new turn.
+    const restarted = new FetchGeneration();
+    expect(coversTurn(restarted.bump(), cached?.generation ?? null)).toBe(true);
+  });
+});
+
+describe('Business Second Brain thread picked again while open', () => {
+  it('drops the cached excerpt and re-reads behind an empty (loading) result', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const generations = new FetchGeneration();
+    const { fetchImpl, calls } = heldFetch();
+    const key = queryKeys.unifiedChat.messages('user-1', conversation.context, conversation.id);
+    const options = {
+      queryKey: key,
+      queryFn: messagesQueryFn(conversation, generations, fetchImpl),
+      staleTime: 0,
+    };
+    const observer = new QueryObserver(queryClient, options);
+    observer.subscribe(() => undefined);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    calls[0]?.resolve([{ id: 'b1', role: 'assistant', content: 'BSB excerpt', context: 'bsb' }]);
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.messages).toHaveLength(1));
+
+    // Same steps as picking the open thread again: purge, then the next render re-applies options.
+    expect(removeMessagesIfBsb(queryClient, key)).toBe(true);
+    observer.setOptions(options);
+    expect(observer.getCurrentResult().data).toBeUndefined();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    // A failed recheck must not bring the excerpt back either.
+    calls[1]?.resolve([]);
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.messages).toEqual([]));
+  });
+
+  it('keeps a non-BSB thread cached', () => {
+    const queryClient = new QueryClient();
+    const key = queryKeys.unifiedChat.messages('user-1', 'knowledge', 'x');
+    queryClient.setQueryData<FetchedMessages>(key, {
+      messages: [{ id: 'm', role: 'assistant', content: 'plain', context: 'knowledge' }],
+      generation: 0,
+    });
+    expect(removeMessagesIfBsb(queryClient, key)).toBe(false);
+    expect(queryClient.getQueryData(key)).toBeDefined();
+  });
+});
+
+describe('session guard on the messages read', () => {
+  const readerFor = (...ids: Array<string | null | undefined>) => {
+    const queue = [...ids];
+    return vi.fn(async () => queue.shift());
+  };
+
+  it('refuses to return data when the session changes mid-fetch, and writes nothing', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { fetchImpl, calls } = heldFetch();
+    const key = queryKeys.unifiedChat.messages('user-1', conversation.context, conversation.id);
+    const guard = createSessionGuard('user-1', readerFor('user-1', 'user-2'));
+    const read = queryClient
+      .fetchQuery({
+        queryKey: key,
+        queryFn: messagesQueryFn(conversation, new FetchGeneration(), fetchImpl, guard),
+      })
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    calls[0]?.resolve([turn('u1', 'user')]);
+    expect(await read).toBeInstanceOf(SessionChangedError);
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+
+  it('does not even send the request when the session already changed', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { fetchImpl, calls } = heldFetch();
+    const guard = createSessionGuard('user-1', readerFor('user-2'));
+    const error = await queryClient
+      .fetchQuery({
+        queryKey: queryKeys.unifiedChat.messages('user-1', 'knowledge', 'c1'),
+        queryFn: messagesQueryFn(conversation, new FetchGeneration(), fetchImpl, guard),
+      })
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(SessionChangedError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('passes data through when the session is unchanged or cannot be checked', async () => {
+    for (const reader of [readerFor('user-1', 'user-1'), readerFor(undefined, undefined)]) {
+      const { fetchImpl, calls } = heldFetch();
+      const run = messagesQueryFn(
+        conversation,
+        new FetchGeneration(),
+        fetchImpl,
+        createSessionGuard('user-1', reader)
+      )({ signal: new AbortController().signal });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      calls[0]?.resolve([turn('u1', 'user')]);
+      expect((await run).messages).toHaveLength(1);
+    }
   });
 });

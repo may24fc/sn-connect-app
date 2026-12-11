@@ -57,20 +57,27 @@ import {
   isSameConversation,
 } from './chatTypes';
 import {
+  conversationListQueryFn,
   deleteMutationOptions,
   isConversationListMutating,
   refreshConversationList,
   renameMutationOptions,
+  sortConversations,
 } from './conversationListMutations';
 import {
-  FetchGeneration,
   MESSAGES_GC_TIME,
   coversTurn,
+  messageGenerations,
   messagesQueryFn,
   refetchAfterSave,
   removeAllBsbMessages,
   removeMessagesIfBsb,
 } from './conversationMessages';
+import {
+  createSessionGuard,
+  isSessionChangedError,
+  retryUnlessSessionChanged,
+} from './sessionGuard';
 
 type StreamEvent = {
   type: string;
@@ -196,11 +203,17 @@ function UnifiedAIChatForUser() {
   const activeRef = useRef<Conversation | null>(null);
   activeRef.current = active;
   const mountedRef = useRef(true);
-  const [generations] = useState(() => new FetchGeneration());
+  // One counter for the whole app session (see messageGenerations): a remount must not restart it.
+  const generations = messageGenerations;
+  const guard = useMemo(() => createSessionGuard(userId), [userId]);
   const [renaming, setRenaming] = useState<Record<string, number>>({});
   const [deleting, setDeleting] = useState<Record<string, number>>({});
   const actionButtons = useRef(new Map<string, HTMLButtonElement | null>());
   const newConversationRef = useRef<HTMLButtonElement | null>(null);
+  const headerNewConversationRef = useRef<HTMLButtonElement | null>(null);
+  const historyOpenRef = useRef(false);
+  const refocusHeaderOnClose = useRef(false);
+  historyOpenRef.current = historyOpen;
   const focusAfterDialog = useRef<'row' | 'new'>('row');
 
   // The saved-conversation list is a query too, so concurrent renames and deletes cannot be
@@ -208,12 +221,10 @@ function UnifiedAIChatForUser() {
   // focus, mount or reconnect while a list mutation is in flight; the last one to settle refreshes.
   const conversationsQuery = useQuery({
     queryKey: listKey,
-    queryFn: async ({ signal }) => {
-      const response = await fetch('/api/ai/unified-chat/conversations', { signal });
-      if (!response.ok) throw new Error('Could not load conversation history.');
-      const payload = (await response.json()) as { data?: Conversation[] };
-      return payload.data ?? NO_CONVERSATIONS;
-    },
+    queryFn: conversationListQueryFn(guard),
+    // The same total order the optimistic rollback uses, so ties on updatedAt never reorder.
+    select: sortConversations,
+    retry: retryUnlessSessionChanged,
     enabled: canUseChat,
     staleTime: 0,
     gcTime: MESSAGES_GC_TIME,
@@ -222,8 +233,14 @@ function UnifiedAIChatForUser() {
     refetchOnReconnect: () => !isConversationListMutating(queryClient, userId),
   });
   const conversations = conversationsQuery.data ?? NO_CONVERSATIONS;
-  const isLoadingHistory = conversationsQuery.isLoading;
-  const historyError = conversationsQuery.isError ? 'Could not load conversation history.' : null;
+  // A read refused because the browser session changed is not shown as a failure: this screen is
+  // about to be replaced for the new account, so it keeps its loading state meanwhile.
+  const historySessionChanged = isSessionChangedError(conversationsQuery.error);
+  const isLoadingHistory = conversationsQuery.isLoading || historySessionChanged;
+  const historyError =
+    conversationsQuery.isError && !historySessionChanged
+      ? 'Could not load conversation history.'
+      : null;
 
   // The active conversation's saved messages are a cached read keyed by (context, id). `data` is
   // undefined for a key that was never loaded (no placeholder), so another conversation's messages
@@ -237,8 +254,9 @@ function UnifiedAIChatForUser() {
       activeConversation?.id ?? 'none'
     ),
     queryFn: activeConversation
-      ? messagesQueryFn(activeConversation, generations)
+      ? messagesQueryFn(activeConversation, generations, undefined, guard)
       : () => ({ messages: NO_MESSAGES, generation: generations.current() }),
+    retry: retryUnlessSessionChanged,
     enabled: activeConversation !== null,
     staleTime: 0,
     gcTime: MESSAGES_GC_TIME,
@@ -249,15 +267,27 @@ function UnifiedAIChatForUser() {
     () => (pending ? [...pending.base, ...pending.items] : serverMessages),
     [pending, serverMessages]
   );
-  const isLoadingMessages = messagesQuery.isLoading && !pending;
+  const messagesSessionChanged = isSessionChangedError(messagesQuery.error);
+  const isLoadingMessages = (messagesQuery.isLoading || messagesSessionChanged) && !pending;
   const hasEphemeralBsb = streamedBsb || hasBsbContent(messages);
-  const loadError = messagesQuery.isError && !pending ? 'Could not load this conversation.' : null;
+  const loadError =
+    messagesQuery.isError && !pending && !messagesSessionChanged
+      ? 'Could not load this conversation.'
+      : null;
 
   // Drop the local turns once data from a read that started at or after the latest save arrives.
   // A read that began earlier (for example a first load still in flight) cannot satisfy this.
   useEffect(() => {
     if (pending && coversTurn(pending.generation, dataGeneration)) setPending(null);
   }, [pending, dataGeneration]);
+
+  // When the drawer closes because a conversation was deleted or a new chat started, focus moves
+  // to the chat panel's compact New conversation button instead of a control that is now hidden.
+  useEffect(() => {
+    if (historyOpen || !refocusHeaderOnClose.current) return;
+    refocusHeaderOnClose.current = false;
+    headerNewConversationRef.current?.focus();
+  }, [historyOpen]);
 
   // Leaving the screen (or switching accounts, which remounts it) aborts a running stream and
   // removes cached Business Second Brain threads so they are re-read, and re-checked, next time.
@@ -295,6 +325,8 @@ function UnifiedAIChatForUser() {
 
   const resetToNewChat = (nextContext: ChatContext = 'auto') => {
     leaveActive();
+    // On a narrow screen this closes the drawer that holds the focused control: refocus after.
+    if (historyOpenRef.current) refocusHeaderOnClose.current = true;
     setActive(null);
     setPending(null);
     setResolvedContext(null);
@@ -312,8 +344,14 @@ function UnifiedAIChatForUser() {
   const selectConversation = (conversation: Conversation) => {
     if (isStreaming) return;
     const isActive = isSameConversation(active, conversation);
+    // Picking the open thread again re-reads it. If it holds BSB content its cached excerpt is
+    // dropped first (same as leaving it), so the recheck runs behind the skeleton, not over it.
+    const droppedBsb = isActive
+      ? removeMessagesIfBsb(queryClient, messagesKeyFor(conversation))
+      : false;
     if (!isActive) leaveActive();
-    setActive(conversation);
+    // A fresh object makes the screen re-render so the observer binds to the rebuilt query.
+    setActive(droppedBsb ? { ...conversation } : conversation);
     setPending(null);
     setContext(conversation.context === 'unified' ? 'auto' : conversation.context);
     setResolvedContext(conversation.context === 'unified' ? null : conversation.context);
@@ -323,7 +361,7 @@ function UnifiedAIChatForUser() {
     setHistoryOpen(false);
     setError(null);
     // A new key revalidates on mount; picking the open conversation again refreshes (or retries) it.
-    if (isActive) {
+    if (isActive && !droppedBsb) {
       void queryClient.invalidateQueries({ queryKey: messagesKeyFor(conversation), exact: true });
     }
   };
@@ -726,6 +764,7 @@ function UnifiedAIChatForUser() {
               <History className="h-4 w-4" />
             </Button>
             <Button
+              ref={headerNewConversationRef}
               variant="outline"
               size="icon"
               className="lg:hidden"

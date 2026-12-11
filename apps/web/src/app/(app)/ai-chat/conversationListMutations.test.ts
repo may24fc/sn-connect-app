@@ -4,10 +4,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Conversation } from './chatTypes';
 import {
   type ConversationListHooks,
+  conversationListQueryFn,
   deleteMutationOptions,
   isConversationListMutating,
   renameMutationOptions,
+  sortConversations,
 } from './conversationListMutations';
+import { SessionChangedError, createSessionGuard } from './sessionGuard';
 
 const row = (id: string, updatedAt: string, title = `Title ${id}`): Conversation => ({
   id,
@@ -223,5 +226,42 @@ describe('delete success and account changes', () => {
       'a',
       'b',
     ]);
+  });
+});
+
+describe('list order', () => {
+  it('orders ties on updatedAt by id, the same order a rollback uses', () => {
+    const tieA = row('a', '2026-01-05T00:00:00.000Z');
+    const tieB = row('b', '2026-01-05T00:00:00.000Z');
+    const older = row('z', '2026-01-01T00:00:00.000Z');
+    expect(sortConversations([older, tieB, tieA]).map((item) => item.id)).toEqual(['a', 'b', 'z']);
+    expect(sortConversations([tieA, older, tieB]).map((item) => item.id)).toEqual(['a', 'b', 'z']);
+  });
+
+  it('does not change the cached array it is given', () => {
+    const input = [C, A, B];
+    sortConversations(input);
+    expect(input.map((item) => item.id)).toEqual(['c', 'a', 'b']);
+  });
+});
+
+describe('session guard on the list read', () => {
+  const okFetch = vi.fn(
+    async () => ({ ok: true, json: async () => ({ data: [A] }) }) as Response
+  ) as unknown as typeof fetch;
+
+  it('returns nothing when another account signs in mid-fetch', async () => {
+    const queue: Array<string | null | undefined> = ['user-1', 'user-2'];
+    const guard = createSessionGuard('user-1', async () => queue.shift());
+    const signal = new AbortController().signal;
+    await expect(conversationListQueryFn(guard, okFetch)({ signal })).rejects.toBeInstanceOf(
+      SessionChangedError
+    );
+  });
+
+  it('returns the rows while the session is the same user', async () => {
+    const guard = createSessionGuard('user-1', async () => 'user-1');
+    const signal = new AbortController().signal;
+    expect(await conversationListQueryFn(guard, okFetch)({ signal })).toEqual([A]);
   });
 });

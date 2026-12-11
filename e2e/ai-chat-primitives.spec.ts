@@ -106,6 +106,31 @@ test.describe('delete confirmation dialog', () => {
     await expect(history(page).getByRole('button', { name: 'New conversation' })).toBeFocused();
   });
 
+  test('mobile: deleting the open conversation closes the drawer and keeps focus in the chat panel', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    await page.goto('/ai-chat');
+    const chat = page.getByRole('region', { name: 'AI conversation' });
+    await page.getByRole('button', { name: 'Show conversation history' }).click();
+    await history(page)
+      .getByRole('button', { name: /^Alpha thread/ })
+      .click();
+    await expect(chat.getByText('Ten days [1]')).toBeVisible();
+
+    // Reopen the drawer, then delete the open thread from it.
+    await page.getByRole('button', { name: 'Show conversation history' }).click();
+    await openDeleteDialog(page, 'Alpha thread');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+
+    // The drawer (and its New conversation button) is hidden now; focus is not lost to <body>.
+    await expect(history(page)).toBeHidden();
+    await expect(chat.getByRole('button', { name: 'New conversation' })).toBeFocused();
+  });
+
   for (const theme of ['light', 'dark'] as const) {
     test(`screenshot: delete dialog in ${theme} mode`, async ({ page }, testInfo) => {
       await open(page, theme);

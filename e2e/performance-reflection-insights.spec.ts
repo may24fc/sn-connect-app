@@ -118,8 +118,42 @@ test('shows saved knowledge and reflection threads together on desktop and mobil
 
 test('sends reflection follow-up to the unified route with its saved context', async ({ page }) => {
   let body: Record<string, unknown> | null = null;
+  // The fake server persists the turn when it streams the answer, as the real one does before
+  // `done`, so the reload that follows the save returns it.
+  let persisted = false;
+  await page.route('**/api/ai/unified-chat/conversations/performance/**', (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          context: 'performance',
+          conversation: savedPerformance,
+          messages: [
+            { id: 'q1', role: 'user', content: 'Who is pending?' },
+            {
+              id: 'a1',
+              role: 'assistant',
+              content: 'One teammate is pending.',
+              status: 'complete',
+            },
+            ...(persisted
+              ? [
+                  { id: 'q2', role: 'user', content: 'Any update?' },
+                  {
+                    id: 'a2',
+                    role: 'assistant',
+                    content: 'A teammate submitted today.',
+                    status: 'complete',
+                  },
+                ]
+              : []),
+          ],
+        },
+      },
+    })
+  );
   await page.route('**/api/ai/unified-chat', async (route) => {
     body = route.request().postDataJSON() as Record<string, unknown>;
+    persisted = true;
     await route.fulfill({
       status: 200,
       contentType: 'text/event-stream',
@@ -136,7 +170,7 @@ test('sends reflection follow-up to the unified route with its saved context', a
   await page.getByRole('button', { name: /^Reflection trends/ }).click();
   await page.getByLabel('Ask the AI assistant').fill('Any update?');
   await page.getByRole('button', { name: 'Send question' }).click();
-  await expect(page.getByText('A teammate submitted today.')).toBeVisible();
+  await expect(page.getByText('A teammate submitted today.').first()).toBeVisible();
   expect(body).toMatchObject({
     context: 'performance',
     conversationId: savedPerformance.id,
@@ -197,6 +231,8 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
     updatedAt: '2026-12-03T00:00:00.000Z',
   };
   let body: Record<string, unknown> | null = null;
+  // The fake server persists the follow-up when it streams the answer (see the test above).
+  let persisted = false;
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
     route.fulfill({ json: { data: [thread, savedKnowledge] } })
   );
@@ -224,6 +260,12 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
               ],
               createdAt: '2026-12-03T00:00:01.000Z',
             },
+            ...(persisted
+              ? [
+                  { id: 't2:question', role: 'user', content: 'And after that?' },
+                  { id: 't2:answer', role: 'assistant', content: 'Follow-up answer.' },
+                ]
+              : []),
           ],
         },
       },
@@ -231,6 +273,7 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
   );
   await page.route('**/api/ai/unified-chat', async (route) => {
     body = route.request().postDataJSON() as Record<string, unknown>;
+    persisted = true;
     await route.fulfill({
       status: 200,
       contentType: 'text/event-stream',
@@ -261,7 +304,7 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
   }
   await page.getByLabel('Ask the AI assistant').fill('And after that?');
   await page.getByRole('button', { name: 'Send question' }).click();
-  await expect(page.getByText('Follow-up answer.')).toBeVisible();
+  await expect(page.getByText('Follow-up answer.').first()).toBeVisible();
   expect(body).toMatchObject({ message: 'And after that?', context: 'auto', threadId: thread.id });
   expect(body).not.toHaveProperty('conversationId');
 });
@@ -594,6 +637,70 @@ test.describe('switching conversations', () => {
     await expect(page.getByText('Alpha answer')).toBeVisible();
 
     // Coming back must not render the old excerpt while access is rechecked.
+    const reread = page.waitForRequest((request) =>
+      request.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+    );
+    await page.getByRole('button', { name: /^Meeting thread/ }).click();
+    await reread;
+    await expect(page.getByText('Confidential BSB excerpt')).toHaveCount(0);
+    await expect(skeleton(page).first()).toBeVisible();
+    const answered = page.waitForResponse((response) =>
+      response.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+    );
+    release();
+    await answered;
+    await expect(page.getByText('Confidential BSB excerpt')).toHaveCount(0);
+    expect(reads).toBe(2);
+  });
+
+  test('picking the open Business Second Brain thread again hides its excerpt during the recheck', async ({
+    page,
+  }) => {
+    const bsbThread = {
+      id: '66666666-6666-4666-8666-666666666667',
+      context: 'unified',
+      title: 'Meeting thread',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: { data: [bsbThread, alpha] } })
+    );
+    let reads = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      `**/api/ai/unified-chat/conversations/unified/${bsbThread.id}`,
+      async (route) => {
+        reads += 1;
+        const first = reads === 1;
+        if (!first) await held;
+        await route.fulfill({
+          json: {
+            data: {
+              context: 'unified',
+              conversation: bsbThread,
+              messages: [
+                {
+                  id: `bsb-${reads}`,
+                  role: 'assistant',
+                  context: first ? 'bsb' : 'combined',
+                  content: first ? 'Confidential BSB excerpt' : 'Access to this source was removed',
+                  redacted: !first,
+                  createdAt: '2026-12-04T00:00:00Z',
+                },
+              ],
+            },
+          },
+        });
+      }
+    );
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Meeting thread/ }).click();
+    await expect(page.getByText('Confidential BSB excerpt')).toBeVisible();
+
+    // Clicking the row that is already open re-reads it; the old excerpt must not stay on screen.
     const reread = page.waitForRequest((request) =>
       request.url().endsWith(`/conversations/unified/${bsbThread.id}`)
     );

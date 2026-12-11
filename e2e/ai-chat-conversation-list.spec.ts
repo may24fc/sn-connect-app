@@ -66,7 +66,16 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
       const plan = behaviour[item.id];
       if (route.request().method() !== 'DELETE' || !plan) {
         return route.fulfill({
-          json: { data: { context: 'unified', conversation: item, messages: [] } },
+          json: {
+            data: {
+              context: 'unified',
+              conversation: item,
+              messages: [
+                { id: `${item.id}-q`, role: 'user', content: `Question in ${item.title}` },
+                { id: `${item.id}-a`, role: 'assistant', content: `Answer in ${item.title}` },
+              ],
+            },
+          },
         });
       }
       startedDeletes.get(item.id)?.();
@@ -210,16 +219,47 @@ test.describe('conversation list mutations', () => {
     expect(order.filter((text) => !text.startsWith('Actions'))[0]).toMatch(/^Alpha thread/);
   });
 
-  test('deleting the open conversation starts a new chat', async ({ page }) => {
+  test('deleting the open conversation clears it and the next send starts a new thread', async ({
+    page,
+  }) => {
     const gate = deferred();
     gate.release();
     await setup(page, { [alpha.id]: { gate, status: 204 } });
+    const bodies: Array<Record<string, unknown>> = [];
+    await page.route('**/api/ai/unified-chat', async (route) => {
+      bodies.push(route.request().postDataJSON() as Record<string, unknown>);
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `${[
+          'data: {"type":"unified_context","context":"knowledge"}',
+          'data: {"type":"content","text":"Fresh answer."}',
+          'data: {"type":"done"}',
+        ].join('\n\n')}\n\n`,
+      });
+    });
     await page.goto('/ai-chat');
     const history = page.getByRole('complementary', { name: 'Conversation history' });
+    const chat = page.getByRole('region', { name: 'AI conversation' });
     await history.getByRole('button', { name: /^Alpha thread/ }).click();
+    await expect(chat.getByText('Answer in Alpha thread')).toBeVisible();
+
     await deleteViaMenu(page, 'Alpha thread');
     await expect(history.getByRole('button', { name: /^Alpha thread/ })).toHaveCount(0);
+    // The deleted thread's transcript is gone and the empty state is back.
+    await expect(chat.getByText('Answer in Alpha thread')).toHaveCount(0);
+    await expect(chat.getByText('Question in Alpha thread')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+
+    // The next send must not point at the deleted thread.
+    await page.getByLabel('Ask the AI assistant').fill('Something new');
+    await page.getByRole('button', { name: 'Send question' }).click();
+    await expect(chat.getByText('Fresh answer.')).toBeVisible();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ message: 'Something new' });
+    expect(bodies[0]).not.toHaveProperty('threadId');
+    expect(bodies[0]).not.toHaveProperty('conversationId');
+    expect(JSON.stringify(bodies[0])).not.toContain(alpha.id);
   });
 
   test('the composer is disabled while the open conversation is being deleted', async ({
