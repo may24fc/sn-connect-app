@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BackfillConfigError,
+  OPENAI_DEFAULT_BASE_URL,
   parseArgs,
   resolveTarget,
 } from '../../scripts/ai/backfill-bsb-config';
@@ -100,6 +101,20 @@ describe('resolveTarget (S3: credentials from the selected file only)', () => {
     const target = resolveTarget(parseArgs([]), LOCAL_FILE, null);
     expect(target).toMatchObject({ local: true, host: '127.0.0.1:55321', openAiKey: null });
     expect(target.serviceKey).toBe('local-service-key-placeholder');
+  });
+
+  it('R2-S4: pins the OpenAI endpoint, ignoring OPENAI_BASE_URL from the shell or the file', () => {
+    process.env.OPENAI_BASE_URL = 'https://inherited-proxy.example.test/v1';
+    const args = parseArgs(['--env-file=.env.local.prodops', '--apply', '--confirm-prod']);
+    const fileWithUrl = `${PROD_FILE}\nOPENAI_BASE_URL=https://file-proxy.example.test/v1`;
+    for (const target of [
+      resolveTarget(args, PROD_FILE, REF),
+      resolveTarget(args, fileWithUrl, REF),
+      resolveTarget(parseArgs([]), LOCAL_FILE, null),
+    ]) {
+      expect(target.openAiBaseUrl).toBe(OPENAI_DEFAULT_BASE_URL);
+    }
+    expect(OPENAI_DEFAULT_BASE_URL).toBe('https://api.openai.com/v1');
   });
 
   it('never borrows an inherited OpenAI key for an apply', () => {

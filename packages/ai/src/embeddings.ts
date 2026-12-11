@@ -165,11 +165,13 @@ async function withRetry<T>(
  * Creates an OpenAI client instance with the provided or environment API key.
  *
  * @param apiKey - Optional API key override
+ * @param baseURL - Optional endpoint; without it the SDK reads OPENAI_BASE_URL from the env
  * @returns Configured OpenAI client
  */
-function createClient(apiKey?: string): OpenAI {
+function createClient(apiKey?: string, baseURL?: string): OpenAI {
   return createOpenAIClient({
     apiKey: apiKey || process.env['OPENAI_API_KEY'],
+    ...(baseURL ? { baseURL } : {}),
   });
 }
 
@@ -296,6 +298,11 @@ export const EMBED_REQUEST_TIMEOUT_MS = 30_000;
 
 export interface EmbedTextsOptions {
   apiKey?: string;
+  /**
+   * Endpoint to send to. Without it the SDK falls back to OPENAI_BASE_URL from the process env.
+   * The backfill pins it so an inherited shell variable cannot redirect note text.
+   */
+  baseURL?: string;
   model?: string;
   dimensions?: number;
   /** Inputs per request. Defaults to EMBED_BATCH_SIZE. */
@@ -349,7 +356,7 @@ export async function embedTexts(
   const timeoutMs = options.timeoutMs ?? EMBED_REQUEST_TIMEOUT_MS;
   const model = options.model ?? DEFAULT_CONFIG.model;
   const dimensions = options.dimensions ?? DEFAULT_CONFIG.dimensions;
-  const client = createClient(options.apiKey);
+  const client = createClient(options.apiKey, options.baseURL);
   const embeddings: number[][] = [];
   let totalTokens = 0;
   let requests = 0;

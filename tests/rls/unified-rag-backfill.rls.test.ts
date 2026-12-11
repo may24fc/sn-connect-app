@@ -30,7 +30,6 @@ import { localEnv, serviceClient } from './local-supabase';
 const service = serviceClient();
 const runId = randomUUID();
 const ROOT = new URL('../../', import.meta.url);
-const startedAt = new Date().toISOString();
 
 type Key = 'long' | 'short' | 'revoked' | 'changing' | 'revokeMid' | 'revokeLater';
 const ids = {} as Record<Key, string>;
@@ -124,7 +123,11 @@ interface CliOutput {
   plan: { eligible: number; missingOrStale: number; selected: number; estimatedChunks: number };
   report?: { outcomes: Record<string, number>; errors: Record<string, number>; chunks: number };
   audited?: boolean;
+  auditRecordId?: string;
 }
+
+/** Record ids of the audit rows this suite's applies wrote (R2-S5: teardown deletes only these). */
+const auditRecordIds: Array<string> = [];
 
 /**
  * Runs the real CLI against the local stack, restricted to this suite's fixtures. `env` adds
@@ -149,7 +152,9 @@ function cli(
     .reverse()
     .find((l) => l.trim().startsWith('{'));
   if (!line) throw new Error('backfill CLI printed no JSON');
-  return { output: JSON.parse(line) as CliOutput, raw };
+  const output = JSON.parse(line) as CliOutput;
+  if (output.auditRecordId) auditRecordIds.push(output.auditRecordId);
+  return { output, raw };
 }
 
 /** Batches of one chunk, honoring the gate before each batch exactly like embedTexts. */
@@ -194,12 +199,14 @@ afterAll(async () => {
     await service.from('audit_logs').delete().in('record_id', noteIds);
     await service.from('bsb_okf_sources').delete().in('id', noteIds);
   }
-  // The apply's own audit rows (counts only, random record ids), from this run.
-  await service
-    .from('audit_logs')
-    .delete()
-    .eq('action', 'bsb_index_backfill')
-    .gte('performed_at', startedAt);
+  // The applies' own audit rows, by the record ids they reported: never another run's rows.
+  if (auditRecordIds.length > 0) {
+    await service
+      .from('audit_logs')
+      .delete()
+      .eq('action', 'bsb_index_backfill')
+      .in('record_id', auditRecordIds);
+  }
 }, 60_000);
 
 describe('meeting-note index backfill (local stack)', () => {
@@ -298,11 +305,12 @@ describe('meeting-note index backfill (local stack)', () => {
       expect(await chunksOf(ids[key])).toHaveLength(0);
     }
 
+    expect(output.auditRecordId).toMatch(/^[0-9a-f-]{36}$/);
     const { data: audit } = await service
       .from('audit_logs')
       .select('action,table_name,metadata')
       .eq('action', 'bsb_index_backfill')
-      .gte('performed_at', startedAt);
+      .eq('record_id', output.auditRecordId ?? '');
     expect(audit).toHaveLength(1);
     const metadata = (audit?.[0] as { metadata: Record<string, unknown> }).metadata;
     expect(metadata).toMatchObject({ selected: 4, outcomes: { indexed: 4 } });

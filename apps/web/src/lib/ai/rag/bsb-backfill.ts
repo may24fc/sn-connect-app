@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomUUID } from 'node:crypto';
 import { isOkfV02 } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chunkBsbNote, embeddingInput } from './bsb-chunks';
@@ -105,19 +106,30 @@ export async function applyBackfill(
   return report;
 }
 
-/** One counts-only audit row per apply (review round 1, S2). True when the row was written. */
-export function auditBackfill(
+/**
+ * One counts-only audit row per apply (review round 1, S2). `audited` is true when the row was
+ * written; `recordId` is the row's random record id, reported so the run's own row can be found
+ * (round 2, S5).
+ */
+export async function auditBackfill(
   admin: SupabaseClient,
   plan: BackfillPlan,
   report: BackfillReport
-): Promise<boolean> {
-  return auditIndexRun(admin, 'bsb_index_backfill', {
-    eligible: plan.eligible,
-    missingOrStale: plan.missingOrStale,
-    selected: plan.selected.length,
-    outcomes: report.outcomes,
-    errors: report.errors,
-    chunks: report.chunks,
-    embeddingTokens: report.embeddingTokens,
-  });
+): Promise<{ audited: boolean; recordId: string }> {
+  const recordId = randomUUID();
+  const audited = await auditIndexRun(
+    admin,
+    'bsb_index_backfill',
+    {
+      eligible: plan.eligible,
+      missingOrStale: plan.missingOrStale,
+      selected: plan.selected.length,
+      outcomes: report.outcomes,
+      errors: report.errors,
+      chunks: report.chunks,
+      embeddingTokens: report.embeddingTokens,
+    },
+    recordId
+  );
+  return { audited, recordId };
 }

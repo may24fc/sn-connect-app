@@ -47,10 +47,11 @@ function fakeEmbed(batchSize = 96): EmbedBatchFn {
   };
 }
 
-function openAiEmbed(apiKey: string): EmbedBatchFn {
+function openAiEmbed(apiKey: string, baseURL: string): EmbedBatchFn {
   return async (texts, { signal, gate }) => {
     const { embeddings, totalTokens } = await embedTexts(texts, {
       apiKey,
+      baseURL,
       ...(signal ? { signal } : {}),
       ...(gate ? { gate } : {}),
     });
@@ -129,7 +130,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const embed = args.fakeEmbeddings ? fakeEmbed() : openAiEmbed(target.openAiKey ?? '');
+  const embed = args.fakeEmbeddings
+    ? fakeEmbed()
+    : openAiEmbed(target.openAiKey ?? '', target.openAiBaseUrl);
   const report = await applyBackfill(
     { admin, embed },
     plan.selected,
@@ -139,10 +142,10 @@ async function main(): Promise<void> {
           if (done % 25 === 0 || done === total) console.log(`indexed ${done}/${total}`);
         }
   );
-  const audited = await auditBackfill(admin, plan, report);
+  const { audited, recordId } = await auditBackfill(admin, plan, report);
   print(
     args.json,
-    { scope, plan: planCounts, report, audited },
+    { scope, plan: planCounts, report, audited, auditRecordId: recordId },
     [
       { ...scope, ...planCounts },
       { ...report.outcomes, chunks: report.chunks, embeddingTokens: report.embeddingTokens },

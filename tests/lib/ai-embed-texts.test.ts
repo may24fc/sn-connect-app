@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const create = vi.fn();
 const constructed = vi.fn();
@@ -117,6 +117,33 @@ describe('embedTexts (PR2 batched embeddings)', () => {
       embedTexts(inputs(150), { apiKey: FAKE_KEY, dimensions: DIM, maxRetries: 0 })
     ).rejects.toThrow('upstream failure');
     expect(create).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('embedTexts endpoint (R2-S4)', () => {
+  const saved = process.env.OPENAI_BASE_URL;
+  afterEach(() => {
+    if (saved === undefined) Reflect.deleteProperty(process.env, 'OPENAI_BASE_URL');
+    else process.env.OPENAI_BASE_URL = saved;
+  });
+
+  it('passes an explicit baseURL to the client, so an inherited OPENAI_BASE_URL cannot win', async () => {
+    process.env.OPENAI_BASE_URL = 'https://inherited-proxy.example.test/v1';
+    answerAll();
+    await embedTexts(inputs(1), {
+      apiKey: FAKE_KEY,
+      dimensions: DIM,
+      baseURL: 'https://api.openai.com/v1',
+    });
+    expect(constructed).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://api.openai.com/v1' })
+    );
+  });
+
+  it('sets no baseURL when none is given (other callers keep the SDK default)', async () => {
+    answerAll();
+    await embedTexts(inputs(1), { apiKey: FAKE_KEY, dimensions: DIM });
+    expect(constructed.mock.calls[0]?.[0]).not.toHaveProperty('baseURL');
   });
 });
 

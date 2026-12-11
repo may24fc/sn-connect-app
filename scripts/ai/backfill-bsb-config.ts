@@ -108,11 +108,20 @@ export function parseArgs(argv: ReadonlyArray<string>): BackfillArgs {
   return args;
 }
 
+/**
+ * The only embedding endpoint the backfill sends note text to (review round 2, S4). Pinned: the
+ * SDK would otherwise read OPENAI_BASE_URL from the inherited shell, which the env-file rule
+ * does not cover.
+ */
+export const OPENAI_DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+
 export interface BackfillTarget {
   url: string;
   serviceKey: string;
   /** Null when the file has none (allowed for a dry run or fake embeddings). */
   openAiKey: string | null;
+  /** Always OPENAI_DEFAULT_BASE_URL, whatever the shell or the env file says. */
+  openAiBaseUrl: string;
   local: boolean;
   host: string;
 }
@@ -166,5 +175,12 @@ export function resolveTarget(
   if (args.apply && !args.fakeEmbeddings && !openAiKey) {
     throw new BackfillConfigError('openai_key_missing');
   }
-  return { url, serviceKey, openAiKey, local, host: parsed.host };
+  return {
+    url,
+    serviceKey,
+    openAiKey,
+    openAiBaseUrl: OPENAI_DEFAULT_BASE_URL,
+    local,
+    host: parsed.host,
+  };
 }
