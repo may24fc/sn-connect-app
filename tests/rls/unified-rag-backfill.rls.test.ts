@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { EmbedGateClosedError } from '@hr-portal/ai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyBackfill } from '../../apps/web/src/lib/ai/rag/bsb-backfill';
 import { type EmbedBatchFn, indexBsbSource } from '../../apps/web/src/lib/ai/rag/bsb-index';
@@ -9,15 +10,19 @@ import { localEnv, serviceClient } from './local-supabase';
 /**
  * PR2 (§6): the meeting-note index backfill, end to end against the LOCAL stack only.
  *
+ * - Every CLI run is restricted to this suite's fixtures with the local-only `--source-ids`
+ *   (review round 1, S7), so nothing else in the local database is touched.
  * - The dry run (the real CLI, `pnpm ai:backfill-bsb-index -- --json`) writes nothing and prints
  *   counts and scope only, never a title or note text.
+ * - The CLI ignores conflicting credentials inherited from the shell (S3).
+ * - B1: a note edited before the first embedding request sends nothing; a note revoked between
+ *   batches stops before the next batch. Both are superseded, nothing is published. The gate is
+ *   the real one-statement snapshot check.
  * - `--apply --fake-embeddings` (deterministic vectors, no OpenAI call; refused for a remote
- *   database) indexes every eligible fixture: chunks verbatim at the current revision, then the
- *   ready mark with a matching chunk count.
+ *   database) indexes every eligible fixture: chunks verbatim at the current revision, with the
+ *   ready mark published in the same transaction, and writes one counts-only audit row (S2).
  * - A re-run is a no-op: nothing selected from the fixtures, no state or chunk changes.
  * - A revoked note is never selected, and one revoked between plan and apply is skipped.
- * - A note that changes while its embeddings are computed is superseded: the write guard (23514)
- *   refuses the stale revision, nothing is marked ready, and the next run indexes the new one.
  *
  * Fixtures are fictional, inserted here and deleted in afterAll; nothing persists.
  */
@@ -25,8 +30,9 @@ import { localEnv, serviceClient } from './local-supabase';
 const service = serviceClient();
 const runId = randomUUID();
 const ROOT = new URL('../../', import.meta.url);
+const startedAt = new Date().toISOString();
 
-type Key = 'long' | 'short' | 'revoked' | 'changing' | 'revokeLater';
+type Key = 'long' | 'short' | 'revoked' | 'changing' | 'revokeMid' | 'revokeLater';
 const ids = {} as Record<Key, string>;
 const titles: Array<string> = [];
 const MARKER = `fictionalmarker${runId.replace(/-/g, '').slice(0, 10)}`;
@@ -114,22 +120,30 @@ async function chunksOf(id: string) {
 }
 
 interface CliOutput {
-  scope: { target: string; mode: string };
+  scope: { target: string; mode: string; selection: string };
   plan: { eligible: number; missingOrStale: number; selected: number; estimatedChunks: number };
   report?: { outcomes: Record<string, number>; errors: Record<string, number>; chunks: number };
+  audited?: boolean;
 }
 
-/** Runs the real CLI against the local stack and returns its JSON line and the raw output. */
-function cli(args: Array<string>): { output: CliOutput; raw: string } {
-  const result = spawnSync('pnpm', ['--silent', 'ai:backfill-bsb-index', '--', '--json', ...args], {
-    cwd: ROOT,
-    encoding: 'utf8',
-    shell: true,
-    timeout: 120_000,
-  });
+/**
+ * Runs the real CLI against the local stack, restricted to this suite's fixtures. `env` adds
+ * variables to the inherited environment (to prove the CLI ignores them).
+ */
+function cli(
+  args: Array<string>,
+  env: Record<string, string> = {}
+): { output: CliOutput; raw: string } {
+  const scope = `--source-ids=${Object.values(ids).join(',')}`;
+  const result = spawnSync(
+    'pnpm',
+    ['--silent', 'ai:backfill-bsb-index', '--', '--json', scope, ...args],
+    { cwd: ROOT, encoding: 'utf8', shell: true, timeout: 120_000, env: { ...process.env, ...env } }
+  );
   const raw = `${result.stdout}\n${result.stderr}`;
-  if (result.status !== 0)
+  if (result.status !== 0) {
     throw new Error(`backfill CLI exited ${result.status}: ${result.stderr.slice(0, 400)}`);
+  }
   const line = result.stdout
     .split(/\r?\n/)
     .reverse()
@@ -138,13 +152,24 @@ function cli(args: Array<string>): { output: CliOutput; raw: string } {
   return { output: JSON.parse(line) as CliOutput, raw };
 }
 
-/** The CLI's deterministic local vectors are not needed here: any unit vector will do. */
-const unitEmbed: EmbedBatchFn = async (texts) => ({
-  embeddings: texts.map((_, i) =>
-    Array.from({ length: 1536 }, (__, j) => (j === i % 1536 ? 1 : 0))
-  ),
-  totalTokens: 0,
-});
+/** Batches of one chunk, honoring the gate before each batch exactly like embedTexts. */
+function gatedEmbed(
+  beforeBatch: (index: number) => Promise<void>,
+  sent: { count: number }
+): EmbedBatchFn {
+  return async (texts, { gate }) => {
+    const embeddings: Array<Array<number>> = [];
+    for (let i = 0; i < texts.length; i++) {
+      await beforeBatch(i);
+      if (gate && !(await gate())) throw new EmbedGateClosedError();
+      sent.count += 1;
+      embeddings.push(Array.from({ length: 1536 }, (_, j) => (j === i % 1536 ? 1 : 0)));
+    }
+    return { embeddings, totalTokens: 0 };
+  };
+}
+
+const unitEmbed = gatedEmbed(async () => undefined, { count: 0 });
 
 beforeAll(async () => {
   // Safety: this suite writes, so it must be the local stack (the loader refuses remote URLs).
@@ -159,63 +184,93 @@ beforeAll(async () => {
     revoked_at: new Date().toISOString(),
   });
   await insertNote('changing', longText('changing'));
+  await insertNote('revokeMid', longText('revoke-mid'));
   await insertNote('revokeLater', longText('revoke-later'));
 }, 60_000);
 
 afterAll(async () => {
   const noteIds = Object.values(ids);
   if (noteIds.length > 0) {
-    await service.from('bsb_note_chunks').delete().in('source_id', noteIds);
-    await service.from('bsb_note_index_state').delete().in('source_id', noteIds);
     await service.from('audit_logs').delete().in('record_id', noteIds);
     await service.from('bsb_okf_sources').delete().in('id', noteIds);
   }
+  // The apply's own audit rows (counts only, random record ids), from this run.
+  await service
+    .from('audit_logs')
+    .delete()
+    .eq('action', 'bsb_index_backfill')
+    .gte('performed_at', startedAt);
 }, 60_000);
 
 describe('meeting-note index backfill (local stack)', () => {
-  it('dry run: selects the eligible fixtures, writes nothing, prints no titles or text', () => {
+  it('dry run: selects exactly the eligible fixtures, writes nothing, prints no titles or text', () => {
     const { output, raw } = cli([]);
     expect(output.scope).toMatchObject({ target: 'local', mode: 'dry-run' });
-    // long, short, changing, revokeLater (other local notes may add to these counts).
-    expect(output.plan.missingOrStale).toBeGreaterThanOrEqual(4);
-    expect(output.plan.estimatedChunks).toBeGreaterThanOrEqual(4);
+    expect(output.plan).toMatchObject({ eligible: 5, missingOrStale: 5, selected: 5 });
+    expect(output.plan.estimatedChunks).toBeGreaterThanOrEqual(5);
     for (const title of titles) expect(raw).not.toContain(title);
     expect(raw).not.toContain(MARKER);
     expect(output.report).toBeUndefined();
   }, 150_000);
 
-  it('the dry run wrote no index state or chunks', async () => {
+  it('S3: ignores conflicting credentials inherited from the shell', () => {
+    const { output } = cli([], {
+      NEXT_PUBLIC_SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'inherited-key-placeholder', // credential-check-allow: fictional
+    });
+    expect(output.scope).toMatchObject({ target: 'local', mode: 'dry-run' });
+    expect(output.plan.selected).toBe(5);
+  }, 150_000);
+
+  it('the dry runs wrote no index state or chunks', async () => {
     for (const id of Object.values(ids)) {
       expect(await stateOf(id)).toBeNull();
       expect(await chunksOf(id)).toHaveLength(0);
     }
   });
 
-  it('superseded: a note that changes during embedding is refused (23514) and not marked ready', async () => {
+  it('B1: a note edited before the first embedding request sends nothing', async () => {
     const before = await noteRevision(ids.changing);
-    const changeMidway: EmbedBatchFn = async (texts, options) => {
+    const sent = { count: 0 };
+    const embed = gatedEmbed(async (i) => {
+      if (i !== 0) return;
       const { error } = await service
         .from('bsb_okf_sources')
         .update({ okf: parseOkfV02(longText('changing, second version')) })
         .eq('id', ids.changing);
       if (error) throw error;
-      return unitEmbed(texts, options);
-    };
-    const report = await applyBackfill({ admin: service, embed: changeMidway }, [ids.changing]);
+    }, sent);
+    const report = await applyBackfill({ admin: service, embed }, [ids.changing]);
     expect(report).toMatchObject({ outcomes: { superseded: 1 }, errors: {}, chunks: 0 });
-
+    expect(sent.count).toBe(0);
     expect(await noteRevision(ids.changing)).toBeGreaterThan(before);
-    expect((await chunksOf(ids.changing)).filter((c) => c.source_revision === before)).toHaveLength(
-      0
-    );
+    expect(await chunksOf(ids.changing)).toHaveLength(0);
     expect((await stateOf(ids.changing))?.status).not.toBe('ready');
   });
 
-  it('apply: indexes every eligible fixture verbatim at its current revision; the revoked note is skipped', async () => {
+  it('B1: a note revoked between batches stops before the next batch; nothing is published', async () => {
+    const sent = { count: 0 };
+    const embed = gatedEmbed(async (i) => {
+      if (i !== 1) return;
+      const { error } = await service
+        .from('bsb_okf_sources')
+        .update({ decision: 'revoked', revoked_at: new Date().toISOString() })
+        .eq('id', ids.revokeMid);
+      if (error) throw error;
+    }, sent);
+    const report = await applyBackfill({ admin: service, embed }, [ids.revokeMid]);
+    expect(report).toMatchObject({ outcomes: { superseded: 1 }, errors: {}, chunks: 0 });
+    expect(sent.count).toBe(1);
+    expect(await chunksOf(ids.revokeMid)).toHaveLength(0);
+    expect((await stateOf(ids.revokeMid))?.status).not.toBe('ready');
+  });
+
+  it('apply: indexes every eligible fixture verbatim at its current revision, audited; revoked notes skipped', async () => {
     const { output, raw } = cli(['--apply', '--fake-embeddings']);
     expect(output.scope).toMatchObject({ target: 'local', mode: 'apply' });
     expect(output.report?.errors).toEqual({});
-    expect(output.report?.outcomes.indexed).toBeGreaterThanOrEqual(4);
+    expect(output.report?.outcomes).toEqual({ indexed: 4 });
+    expect(output.audited).toBe(true);
     for (const title of titles) expect(raw).not.toContain(title);
     expect(raw).not.toContain(MARKER);
 
@@ -238,29 +293,35 @@ describe('meeting-note index backfill (local stack)', () => {
       }
     }
     expect((await chunksOf(ids.long)).length).toBeGreaterThan(1);
-    // The changed note was indexed at its new revision on this run.
-    expect((await stateOf(ids.changing))?.indexed_revision).toBe(await noteRevision(ids.changing));
+    for (const key of ['revoked', 'revokeMid'] as const) {
+      expect((await stateOf(ids[key]))?.status ?? null).not.toBe('ready');
+      expect(await chunksOf(ids[key])).toHaveLength(0);
+    }
 
-    expect(await stateOf(ids.revoked)).toBeNull();
-    expect(await chunksOf(ids.revoked)).toHaveLength(0);
+    const { data: audit } = await service
+      .from('audit_logs')
+      .select('action,table_name,metadata')
+      .eq('action', 'bsb_index_backfill')
+      .gte('performed_at', startedAt);
+    expect(audit).toHaveLength(1);
+    const metadata = (audit?.[0] as { metadata: Record<string, unknown> }).metadata;
+    expect(metadata).toMatchObject({ selected: 4, outcomes: { indexed: 4 } });
+    expect(JSON.stringify(metadata)).not.toContain(MARKER);
   }, 150_000);
 
   it('re-run is a no-op: no fixture selected, state and chunks unchanged', async () => {
     const keys = ['long', 'short', 'changing', 'revokeLater'] as const;
-    const before = await Promise.all(
-      keys.map(async (k) => ({ state: await stateOf(ids[k]), chunks: await chunksOf(ids[k]) }))
-    );
+    const snapshot = () =>
+      Promise.all(
+        keys.map(async (k) => ({ state: await stateOf(ids[k]), chunks: await chunksOf(ids[k]) }))
+      );
+    const before = await snapshot();
 
     const { output } = cli(['--apply', '--fake-embeddings']);
-    expect(output.report?.errors).toEqual({});
-    // Only notes outside this suite could be selected; none of the fixtures is.
-    expect(output.plan.selected).toBe(output.plan.missingOrStale);
-    const after = await Promise.all(
-      keys.map(async (k) => ({ state: await stateOf(ids[k]), chunks: await chunksOf(ids[k]) }))
-    );
-    expect(after).toEqual(before);
+    expect(output.plan).toMatchObject({ eligible: 4, missingOrStale: 0, selected: 0 });
+    expect(output.report?.outcomes).toEqual({});
+    expect(await snapshot()).toEqual(before);
 
-    // The indexer itself agrees.
     const result = await indexBsbSource({ admin: service, embed: unitEmbed }, ids.long);
     expect(result.outcome).toBe('already_ready');
   }, 150_000);
@@ -272,7 +333,6 @@ describe('meeting-note index backfill (local stack)', () => {
       .eq('id', ids.revokeLater);
     expect(error).toBeNull();
 
-    // The id was selected before the revoke: the apply re-checks and skips it.
     const report = await applyBackfill({ admin: service, embed: unitEmbed }, [ids.revokeLater]);
     expect(report).toMatchObject({ outcomes: { ineligible: 1 }, errors: {}, chunks: 0 });
     expect(await chunksOf(ids.revokeLater)).toHaveLength(0);
