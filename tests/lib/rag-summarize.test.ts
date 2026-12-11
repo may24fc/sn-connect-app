@@ -15,7 +15,7 @@ import {
   stitchChunks,
   titleScore,
 } from '@/lib/ai/rag/summarize';
-import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+import { fakeSupabase, snapshotRpc } from '../eval/unified-rag/fake-supabase';
 import { HEADER_TOKENS, NOTES, noteRow } from '../eval/unified-rag/fixtures';
 import { scopeFor } from '../eval/unified-rag/scope-for';
 import type { LiveNote } from '@/lib/ai/rag/bsb-live';
@@ -220,9 +220,10 @@ describe('loadBsbText', () => {
   const target: TitleCandidate = { kind: 'bsb', sourceId: note.id, title: note.title, score: 1.5 };
 
   it('reads the note only after the gate, without its header, with a citable range', async () => {
+    const rows = [noteRow(note)];
     const admin = fakeSupabase({
-      tables: { bsb_okf_sources: [noteRow(note)] },
-      rpcs: { bsb_source_is_eligible: () => ({ data: true, error: null }) },
+      tables: { bsb_okf_sources: rows },
+      rpcs: { bsb_source_snapshot_is_eligible: snapshotRpc(rows) },
     });
     const loaded = await loadBsbText(
       { admin: admin.client, readVersion: async () => note.driveVersion },
@@ -236,9 +237,10 @@ describe('loadBsbText', () => {
   });
 
   it('returns nothing when Drive has moved on', async () => {
+    const rows = [noteRow(note)];
     const admin = fakeSupabase({
-      tables: { bsb_okf_sources: [noteRow(note)] },
-      rpcs: { bsb_source_is_eligible: () => ({ data: true, error: null }) },
+      tables: { bsb_okf_sources: rows },
+      rpcs: { bsb_source_snapshot_is_eligible: snapshotRpc(rows) },
     });
     const loaded = await loadBsbText(
       { admin: admin.client, readVersion: async () => '2027-01-01T00:00:00.000Z' },

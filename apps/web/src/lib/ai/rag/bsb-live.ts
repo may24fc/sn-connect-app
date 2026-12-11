@@ -10,14 +10,15 @@ import { isOkfV02, isPublishable, isSameInstant, type OkfV02 } from '@/lib/bsb/o
  *   1. the row is re-read (tenant, approved, not revoked),
  *   2. `isPublishable` passes (owner, classification, processor, ACL check, retention, expiry and
  *      OKF validity, which SQL doesn't check),
- *   3. the DB rule agrees (`bsb_source_is_eligible`, judged at the wall clock), and
- *   4. the live Google Doc still has the version the note was approved at, and
- *   5. after Drive answers, steps 1 to 3 run again and must find the exact revision and version
- *      the Drive check approved (B2: a note withdrawn or re-approved while Drive was being read
- *      is dropped, so the DB and Drive checks can't approve different snapshots).
+ *   3. the live Google Doc still has the version the note was approved at, and
+ *   4. last, ONE statement (`bsb_source_snapshot_is_eligible`) confirms the DB rule holds now for
+ *      exactly the revision and version read in step 1 (B2, round 2: the DB verdict and the
+ *      text always belong to the same snapshot; a note withdrawn, re-approved or re-indexed
+ *      while Drive was being read is dropped).
  * Checks run in parallel with a 2.5 s Drive timeout, at most 6 notes per turn. Every failure,
- * timeout or error drops that note (fail closed). `recheckBsbSnapshot` repeats steps 1 to 3 for
- * the exact snapshot at later model handoffs (map batches, the reduce).
+ * timeout or error drops that note (fail closed). `recheckBsbSnapshot` repeats steps 3 and 4 for
+ * an approved snapshot at every later handoff: after the quota check (DB only), and before each
+ * map batch and before the reduce of a long summary (Drive and DB).
  */
 
 export const BSB_LIVE_TIMEOUT_MS = 2_500;
@@ -40,6 +41,8 @@ export interface LiveNote {
   /** `source_modified_at`, the approved version. */
   version: string;
   revision: number;
+  /** The Google Doc behind the note (for Drive rechecks at later handoffs). */
+  driveFileId: string;
   okf: OkfV02;
 }
 
@@ -114,30 +117,63 @@ async function readLiveVersion(deps: GateDeps, fileId: string): Promise<string> 
   }
 }
 
-/** Steps 1 to 3: the row, `isPublishable` and the DB rule. Returns the row or why it failed. */
-async function readEligibleRow(
-  deps: Pick<GateDeps, 'admin' | 'now'>,
+/** Steps 1 and 2: the row and `isPublishable`. Returns the row or why it failed. */
+async function readUsableRow(
+  deps: Pick<GateDeps, 'admin' | 'now' | 'signal'>,
   sourceId: string
 ): Promise<Record<string, unknown> | GateFailure> {
-  const { data: row, error } = await deps.admin
+  let query = deps.admin
     .from('bsb_okf_sources')
     .select('*')
     .eq('id', sourceId)
     .eq('tenant_key', BSB_TENANT_KEY)
     .eq('decision', 'approved')
-    .is('revoked_at', null)
-    .maybeSingle();
+    .is('revoked_at', null);
+  if (deps.signal) query = query.abortSignal(deps.signal);
+  const { data: row, error } = await query.maybeSingle();
+  if (deps.signal?.aborted) throw new GateAborted();
   if (error || !row) return 'missing';
   const record = row as Record<string, unknown>;
   if (!(isBsbRowUsable(record, deps.now()) && isOkfV02(record.okf))) return 'not_publishable';
-  const revision = record.content_revision;
-  if (typeof revision !== 'number' && typeof revision !== 'string') return 'not_publishable';
-
-  const { data: eligible, error: rpcError } = await deps.admin.rpc('bsb_source_is_eligible', {
-    p_source_id: sourceId,
-  });
-  if (rpcError || eligible !== true) return 'db_ineligible';
+  const revision = Number(record.content_revision);
+  if (!Number.isSafeInteger(revision) || revision < 1) return 'not_publishable';
+  if (typeof record.drive_file_id !== 'string' || !record.drive_file_id) return 'drive_unavailable';
   return record;
+}
+
+/**
+ * Step 4: one statement binds the DB verdict to the exact snapshot (B2, round 2). False for a
+ * different revision or version, a revoked, expired or unapproved note, and on any error.
+ */
+async function snapshotIsEligible(
+  deps: Pick<GateDeps, 'admin' | 'signal'>,
+  ref: Pick<LiveNote, 'sourceId' | 'version' | 'revision'>
+): Promise<boolean> {
+  if (deps.signal?.aborted) throw new GateAborted();
+  const call = deps.admin.rpc('bsb_source_snapshot_is_eligible', {
+    p_source_id: ref.sourceId,
+    p_revision: ref.revision,
+    p_version: ref.version,
+  });
+  const { data, error } = await (deps.signal ? call.abortSignal(deps.signal) : call);
+  if (deps.signal?.aborted) throw new GateAborted();
+  return !error && data === true;
+}
+
+/** Step 3: the live Google Doc still has the approved version. */
+async function driveIsFresh(
+  deps: GateDeps,
+  note: Pick<LiveNote, 'version' | 'driveFileId'>
+): Promise<GateFailure | null> {
+  if (deps.signal?.aborted) throw new GateAborted();
+  let liveVersion: string;
+  try {
+    liveVersion = await readLiveVersion(deps, note.driveFileId);
+  } catch {
+    if (deps.signal?.aborted) throw new GateAborted();
+    return 'drive_unavailable';
+  }
+  return isSameInstant(liveVersion, note.version) ? null : 'drive_changed';
 }
 
 function toLiveNote(sourceId: string, record: Record<string, unknown>): LiveNote {
@@ -146,28 +182,18 @@ function toLiveNote(sourceId: string, record: Record<string, unknown>): LiveNote
     title: typeof record.title === 'string' ? record.title : 'Meeting note',
     version: String(record.source_modified_at),
     revision: Number(record.content_revision),
+    driveFileId: String(record.drive_file_id),
     okf: record.okf as OkfV02,
   };
-}
-
-/** The row still describes exactly this snapshot (same revision and approved version). */
-function sameSnapshot(
-  record: Record<string, unknown>,
-  note: Pick<LiveNote, 'version' | 'revision'>
-) {
-  return (
-    Number(record.content_revision) === note.revision &&
-    isSameInstant(note.version, record.source_modified_at)
-  );
 }
 
 async function checkOne(
   deps: GateDeps,
   expected: NoteExpectation
 ): Promise<LiveNote | GateFailure> {
-  const first = await readEligibleRow(deps, expected.sourceId);
-  if (typeof first === 'string') return first;
-  const snapshot = toLiveNote(expected.sourceId, first);
+  const row = await readUsableRow(deps, expected.sourceId);
+  if (typeof row === 'string') return row;
+  const snapshot = toLiveNote(expected.sourceId, row);
   if (
     (expected.version !== undefined && !isSameInstant(expected.version, snapshot.version)) ||
     (expected.revision !== undefined &&
@@ -176,24 +202,10 @@ async function checkOne(
   ) {
     return 'stale_chunk';
   }
-
-  const fileId = first.drive_file_id;
-  if (typeof fileId !== 'string') return 'drive_unavailable';
-  if (deps.signal?.aborted) throw new GateAborted();
-  let liveVersion: string;
-  try {
-    liveVersion = await readLiveVersion(deps, fileId);
-  } catch {
-    if (deps.signal?.aborted) throw new GateAborted();
-    return 'drive_unavailable';
-  }
-  if (!isSameInstant(liveVersion, snapshot.version)) return 'drive_changed';
-
-  // B2: the DB verdict must still hold, for the same snapshot, once Drive has answered.
-  const second = await readEligibleRow(deps, expected.sourceId);
-  if (typeof second === 'string') return second;
-  if (!sameSnapshot(second, snapshot)) return 'stale_chunk';
-  return toLiveNote(expected.sourceId, second);
+  const drive = await driveIsFresh(deps, snapshot);
+  if (drive) return drive;
+  // Last, after Drive has answered: the DB rule, for exactly this snapshot, in one statement.
+  return (await snapshotIsEligible(deps, snapshot)) ? snapshot : 'db_ineligible';
 }
 
 /**
@@ -235,30 +247,52 @@ export async function gateBsbNotes(
   return { live, dropped };
 }
 
-/**
- * B2 (delayed handoffs): re-runs the row, `isPublishable` and DB checks for snapshots the gate
- * already approved, and keeps a note only if it is still eligible at the exact same revision and
- * version. Drive isn't re-read (the version pin covers a Drive edit: re-approval moves it). Used
- * before each map batch and before the reduce of a long summary.
- */
-export type SnapshotRef = Pick<LiveNote, 'sourceId' | 'version' | 'revision'>;
+export type SnapshotRef = Pick<LiveNote, 'sourceId' | 'version' | 'revision'> & {
+  /** Present to recheck Drive as well (delayed handoffs); absent for a DB-only recheck. */
+  driveFileId?: string;
+};
 
+/**
+ * B2 (later handoffs): re-checks snapshots the gate already approved. With a `driveFileId`, the
+ * Google Doc's version is read again first (one bounded read per note, the gate's timeout);
+ * then one statement confirms the DB rule for the exact revision and version. Used after the
+ * quota check (DB only) and before each map batch and the reduce of a long summary (Drive and
+ * DB). Throws `GateAborted` when the turn is cancelled.
+ */
 export async function recheckBsbSnapshot(
-  deps: Pick<BsbLiveDeps, 'admin' | 'now'>,
+  deps: BsbLiveDeps,
   notes: ReadonlyArray<SnapshotRef>
 ): Promise<{ eligible: Set<string>; dropped: Map<string, GateFailure> }> {
-  const resolved = { admin: deps.admin, now: deps.now ?? (() => new Date()) };
+  const resolved: GateDeps = {
+    admin: deps.admin,
+    readVersion: deps.readVersion ?? readDocVersion,
+    timeoutMs: deps.timeoutMs ?? BSB_LIVE_TIMEOUT_MS,
+    now: deps.now ?? (() => new Date()),
+    signal: deps.signal,
+  };
+  if (deps.signal?.aborted) throw new GateAborted();
   const eligible = new Set<string>();
   const dropped = new Map<string, GateFailure>();
-  await Promise.all(
-    notes.map(async (note) => {
-      const row = await readEligibleRow(resolved, note.sourceId).catch(
-        (): GateFailure => 'missing'
-      );
-      if (typeof row === 'string') dropped.set(note.sourceId, row);
-      else if (!sameSnapshot(row, note)) dropped.set(note.sourceId, 'stale_chunk');
-      else eligible.add(note.sourceId);
+  const results = await Promise.all(
+    notes.map(async (note): Promise<GateFailure | null> => {
+      try {
+        if (note.driveFileId) {
+          const drive = await driveIsFresh(resolved, { ...note, driveFileId: note.driveFileId });
+          if (drive) return drive;
+        }
+        return (await snapshotIsEligible(resolved, note)) ? null : 'db_ineligible';
+      } catch (error) {
+        if (error instanceof GateAborted) throw error;
+        return 'missing';
+      }
     })
   );
+  if (deps.signal?.aborted) throw new GateAborted();
+  results.forEach((failure, index) => {
+    const id = notes[index]?.sourceId;
+    if (!id) return;
+    if (failure) dropped.set(id, failure);
+    else eligible.add(id);
+  });
   return { eligible, dropped };
 }

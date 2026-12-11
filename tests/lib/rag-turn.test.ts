@@ -574,3 +574,58 @@ describe('an answer with no valid citation is an abstention', () => {
     expect(outcome.valid.length).toBeGreaterThan(0);
   });
 });
+
+describe('B2 (round 2): rechecks after the quota await and Drive at delayed handoffs', () => {
+  it('stops a long summary when the Google Doc is edited during the map pass', async () => {
+    let edited = false;
+    let calls = 0;
+    const readVersion = vi.fn(async (fileId: string) =>
+      edited ? '2027-01-01T00:00:00.000Z' : world.readVersion(fileId)
+    );
+    const mapCall: TextCall = async (messages, options) => {
+      calls += 1;
+      if (calls === 1) edited = true;
+      return mockMap(messages, options);
+    };
+    const stream = vi.fn(mockStream);
+    const { outcome } = await drainTurn(
+      await depsFor('admin', { mapCall, stream, gate: { readVersion } }),
+      { question: 'Summarize the Enrolment Planning Meeting', history: [] }
+    );
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toContain('not available to you right now');
+    expect(outcome.metrics.bsbDropped.stale_chunk).toBe(1);
+    // One bounded Drive read per handoff: the gate, the first batch (its sections share one
+    // check), and the next batch, which sees the edit and stops.
+    expect(readVersion).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops a note revoked while the quota was being charged (lookup)', async () => {
+    const consumeBsbLimit = vi.fn(async () => {
+      noteRowOf('B1').revoked_at = '2026-12-10T00:00:00Z';
+      return true;
+    });
+    const { outcome } = await drainTurn(await depsFor('admin', { consumeBsbLimit }), {
+      question: 'What was decided about the toddler nap time?',
+      history: [],
+    });
+    expect(consumeBsbLimit).toHaveBeenCalledOnce();
+    expect(outcome.sources.map((source) => source.sourceId)).not.toContain(idOf('B1'));
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId)).not.toContain(idOf('B1'));
+    expect(outcome.metrics.bsbDropped.db_ineligible).toBeGreaterThanOrEqual(1);
+  });
+
+  it('drops a summary target revoked while the quota was being charged', async () => {
+    const stream = vi.fn(mockStream);
+    const consumeBsbLimit = vi.fn(async () => {
+      noteRowOf('B2').revoked_at = '2026-12-10T00:00:00Z';
+      return true;
+    });
+    const { outcome } = await drainTurn(await depsFor('admin', { consumeBsbLimit, stream }), {
+      question: 'Summarize the Enrolment Planning Meeting',
+      history: [],
+    });
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toContain('not available to you right now');
+  });
+});

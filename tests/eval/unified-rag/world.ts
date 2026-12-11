@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { stripBoilerplate } from '@/lib/ai/rag/boilerplate';
 import { type SearchFn, type SearchRequest, byScore } from '@/lib/ai/rag/retrieve';
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
-import { fakeSupabase, type FakeSupabase } from './fake-supabase';
+import { type FakeSupabase, fakeSupabase, snapshotRpc } from './fake-supabase';
 import { KNOWLEDGE, NOTES, type NoteFixture, noteRow } from './fixtures';
 
 /**
@@ -349,6 +349,10 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
         const live = Boolean(row && row.revoked_at === null);
         return { data: Boolean(note && sqlEligible(note) && live), error: null };
       },
+      bsb_source_snapshot_is_eligible: snapshotRpc(noteRows, (row) => {
+        const note = notes.find((n) => n.id === row.id);
+        return Boolean(note && sqlEligible(note));
+      }),
       list_eligible_bsb_sources: () => {
         const sorted = [...eligibleNotes].sort((a, b) =>
           b.approvedVersion.localeCompare(a.approvedVersion)

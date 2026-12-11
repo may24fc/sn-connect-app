@@ -270,6 +270,8 @@ export async function resolveSummaryTarget(
 
 export interface SummaryText {
   source: ContextSource;
+  /** Meeting notes: the Google Doc, rechecked at each later handoff (B2). */
+  driveFileId?: string;
 }
 
 function sha256(text: string): string {
@@ -392,6 +394,7 @@ export async function loadBsbText(
   if (!first || !last) return null;
   const text = keptText(full, ranges);
   return {
+    driveFileId: note.driveFileId,
     source: {
       n: 1,
       kind: 'bsb',

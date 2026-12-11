@@ -6,7 +6,7 @@ import {
   isBsbRowUsable,
   recheckBsbSnapshot,
 } from '@/lib/ai/rag/bsb-live';
-import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+import { fakeSupabase, snapshotRpc } from '../eval/unified-rag/fake-supabase';
 import { NOTES, noteRow } from '../eval/unified-rag/fixtures';
 
 const [b1] = NOTES;
@@ -19,12 +19,7 @@ const now = () => new Date('2026-12-11T00:00:00Z');
 function admin(rows: Array<Record<string, unknown>>, eligible: boolean | 'error' = true) {
   return fakeSupabase({
     tables: { bsb_okf_sources: rows },
-    rpcs: {
-      bsb_source_is_eligible: () =>
-        eligible === 'error'
-          ? { data: null, error: { code: 'XX000' } }
-          : { data: eligible, error: null },
-    },
+    rpcs: { bsb_source_snapshot_is_eligible: snapshotRpc(rows, eligible) },
   });
 }
 
@@ -114,23 +109,18 @@ describe('gateBsbNotes', () => {
 
 describe('B2: the DB and Drive checks approve one snapshot', () => {
   it.each([
-    ['a withdrawal', { revoked_at: '2026-12-10T00:00:00Z' }, true, 'missing'],
-    ['a new revision', { content_revision: 4 }, true, 'stale_chunk'],
-    [
-      'a re-approval at a new version',
-      { source_modified_at: '2026-12-01T00:00:00Z' },
-      true,
-      'stale_chunk',
-    ],
-    ['the DB rule turning false', {}, false, 'db_ineligible'],
+    ['a withdrawal', { revoked_at: '2026-12-10T00:00:00Z' }, true],
+    ['a new revision', { content_revision: 4 }, true],
+    ['a re-approval at a new version', { source_modified_at: '2026-12-01T00:00:00Z' }, true],
+    ['the DB rule turning false', {}, false],
   ] as const)(
     'drops the note on %s while Drive is being read',
-    async (_label, patch, stillEligible, reason) => {
+    async (_label, patch, stillEligible) => {
       const row = { ...base };
       let eligible = true;
       const fake = fakeSupabase({
         tables: { bsb_okf_sources: [row] },
-        rpcs: { bsb_source_is_eligible: () => ({ data: eligible, error: null }) },
+        rpcs: { bsb_source_snapshot_is_eligible: snapshotRpc([row], () => eligible) },
       });
       const readVersion = vi.fn(async () => {
         Object.assign(row, patch);
@@ -142,25 +132,65 @@ describe('B2: the DB and Drive checks approve one snapshot', () => {
       ]);
       expect(readVersion).toHaveBeenCalledTimes(1);
       expect(result.live.size).toBe(0);
-      expect(result.dropped.get(id)).toBe(reason);
+      expect(result.dropped.get(id)).toBe('db_ineligible');
     }
   );
 
-  it('re-checks an approved snapshot for later handoffs, exact revision and version', async () => {
+  it('binds the final DB verdict to the snapshot read, in one statement after Drive', async () => {
+    const fake = admin([{ ...base }]);
+    const result = await gateBsbNotes({ admin: fake.client, readVersion: sameVersion, now }, [
+      { sourceId: id },
+    ]);
+    expect(result.live.has(id)).toBe(true);
+    const rpcs = fake.calls.filter((call) => call.kind === 'rpc');
+    expect(rpcs).toEqual([
+      {
+        kind: 'rpc',
+        name: 'bsb_source_snapshot_is_eligible',
+        args: { p_source_id: id, p_revision: 3, p_version: String(base.source_modified_at) },
+      },
+    ]);
+    // The row read comes first; the snapshot statement is the last DB call.
+    expect(fake.calls.at(-1)?.name).toBe('bsb_source_snapshot_is_eligible');
+  });
+
+  const ref = { sourceId: id, version: String(base.source_modified_at), revision: 3 };
+
+  it('rechecks an approved snapshot for later handoffs: exact revision and version', async () => {
     const row = { ...base };
     const fake = admin([row]);
-    const ref = { sourceId: id, version: String(base.source_modified_at), revision: 3 };
-    expect((await recheckBsbSnapshot({ admin: fake.client, now }, [ref])).eligible.has(id)).toBe(
-      true
-    );
+    const recheck = () => recheckBsbSnapshot({ admin: fake.client, now }, [ref]);
+    expect((await recheck()).eligible.has(id)).toBe(true);
     row.content_revision = 4;
-    const changed = await recheckBsbSnapshot({ admin: fake.client, now }, [ref]);
-    expect(changed.eligible.size).toBe(0);
-    expect(changed.dropped.get(id)).toBe('stale_chunk');
+    expect((await recheck()).dropped.get(id)).toBe('db_ineligible');
     row.content_revision = 3;
     row.revoked_at = '2026-12-10T00:00:00Z';
-    expect((await recheckBsbSnapshot({ admin: fake.client, now }, [ref])).dropped.get(id)).toBe(
-      'missing'
+    expect((await recheck()).dropped.get(id)).toBe('db_ineligible');
+  });
+
+  it('rechecks Drive too when given the file, with the gate timeout and signal', async () => {
+    const fake = admin([{ ...base }]);
+    const moved = vi.fn(async (): Promise<string> => '2026-04-01T00:00:00.000Z');
+    const result = await recheckBsbSnapshot({ admin: fake.client, now, readVersion: moved }, [
+      { ...ref, driveFileId: fileId },
+    ]);
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(moved).toHaveBeenCalledWith(fileId, {
+      timeoutMs: 2_500,
+      signal: expect.any(AbortSignal),
+    });
+    expect(result.dropped.get(id)).toBe('drive_changed');
+    // Drive failed first, so no DB statement was needed.
+    expect(fake.calls.some((call) => call.kind === 'rpc')).toBe(false);
+  });
+
+  it('skips Drive for a DB-only recheck (after the quota check)', async () => {
+    const readVersion = vi.fn(sameVersion);
+    const result = await recheckBsbSnapshot(
+      { admin: admin([{ ...base }]).client, now, readVersion },
+      [ref]
     );
+    expect(result.eligible.has(id)).toBe(true);
+    expect(readVersion).not.toHaveBeenCalled();
   });
 });

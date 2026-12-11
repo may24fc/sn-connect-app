@@ -1,7 +1,13 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateEmbedding } from '@hr-portal/ai';
-import { type BsbLiveDeps, type GateFailure, gateBsbNotes, recheckBsbSnapshot } from './bsb-live';
+import {
+  type BsbLiveDeps,
+  type GateFailure,
+  type SnapshotRef,
+  gateBsbNotes,
+  recheckBsbSnapshot,
+} from './bsb-live';
 import {
   catalogBsbRefs,
   groupHitsBySource,
@@ -241,6 +247,34 @@ async function gateChunks(
  * #7: charges the BSB limit only for note content that is actually used, after the final cut.
  * Returns the chunks to use: unchanged, or without meeting notes when the limit refuses.
  */
+/**
+ * B2 (round 2): the quota await is a delay between the gate and generation, so the notes about
+ * to be used are rechecked for their exact snapshot (one DB statement each). A note that no
+ * longer qualifies is removed; knowledge chunks pass through.
+ */
+async function recheckAfterQuota(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  chunks: Array<RetrievedChunk>
+): Promise<Array<RetrievedChunk>> {
+  const refs = new Map<string, SnapshotRef>();
+  for (const chunk of chunks) {
+    if (chunk.kind === 'bsb' && chunk.sourceRevision !== null && !refs.has(chunk.sourceId)) {
+      refs.set(chunk.sourceId, {
+        sourceId: chunk.sourceId,
+        version: chunk.sourceVersion,
+        revision: chunk.sourceRevision,
+      });
+    }
+  }
+  if (refs.size === 0) return chunks;
+  throwIfAborted(input.signal);
+  const { eligible, dropped } = await recheckBsbSnapshot(gateDeps(deps, input), [...refs.values()]);
+  countDrops(outcome, dropped);
+  return chunks.filter((chunk) => chunk.kind !== 'bsb' || eligible.has(chunk.sourceId));
+}
+
 async function chargeBsbLimit<T extends { kind: RetrievedChunk['kind'] }>(
   deps: TurnDeps,
   input: TurnInput,
@@ -439,14 +473,20 @@ const NOT_AVAILABLE_REPLY =
 
 /**
  * B2: a long summary hands the note to the model again later (each map batch, the reduce). Each
- * handoff first re-checks the exact snapshot; a withdrawn or re-approved note stops it.
+ * handoff first rechecks the Google Doc's version (one bounded read) and then the exact
+ * snapshot in the DB; a Drive edit, withdrawal or re-approval stops it.
  */
-async function snapshotStillEligible(deps: TurnDeps, source: ContextSource): Promise<boolean> {
+async function snapshotStillEligible(
+  deps: TurnDeps,
+  input: TurnInput,
+  source: ContextSource,
+  driveFileId: string | undefined
+): Promise<boolean> {
   if (source.kind !== 'bsb' || source.revision === null) return true;
-  const { eligible } = await recheckBsbSnapshot(
-    { admin: deps.admin, ...(deps.gate?.now ? { now: deps.gate.now } : {}) },
-    [{ sourceId: source.sourceId, version: source.version, revision: source.revision }]
-  );
+  if (!driveFileId) return false;
+  const { eligible } = await recheckBsbSnapshot(gateDeps(deps, input), [
+    { sourceId: source.sourceId, version: source.version, revision: source.revision, driveFileId },
+  ]);
   return eligible.has(source.sourceId);
 }
 
@@ -488,11 +528,20 @@ async function loadSummaryText(
   if (target.kind !== 'bsb') return loadKnowledgeText(deps.supabase, target);
   const loaded = await loadBsbText(gateDeps(deps, input), target);
   throwIfAborted(input.signal);
-  if (loaded && !(await deps.consumeBsbLimit().catch(() => false))) {
+  if (!loaded) return null;
+  if (!(await deps.consumeBsbLimit().catch(() => false))) {
     outcome.metrics.bsbLimitDenied = true;
     return null;
   }
-  return loaded;
+  throwIfAborted(input.signal);
+  // B2: the quota await is a delay; recheck the exact snapshot before the text is used.
+  const { source } = loaded;
+  if (source.revision === null) return null;
+  const { eligible, dropped } = await recheckBsbSnapshot(gateDeps(deps, input), [
+    { sourceId: source.sourceId, version: source.version, revision: source.revision },
+  ]);
+  countDrops(outcome, dropped);
+  return eligible.has(source.sourceId) ? loaded : null;
 }
 
 /** Long documents: map sections, then reduce (#6: never reduce nothing; state partial coverage). */
@@ -500,9 +549,18 @@ async function* mapReduceSummary(
   deps: TurnDeps,
   input: TurnInput,
   outcome: TurnOutcome,
-  source: ContextSource
+  source: ContextSource,
+  driveFileId: string | undefined
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
-  const stillEligible = () => snapshotStillEligible(deps, source);
+  // Sections that start together (one batch) share one in-flight check: one bounded Drive read
+  // and one DB statement per note per handoff, not per section.
+  let inflight: Promise<boolean> | null = null;
+  const stillEligible = () => {
+    inflight ??= snapshotStillEligible(deps, input, source, driveFileId).finally(() => {
+      inflight = null;
+    });
+    return inflight;
+  };
   throwIfAborted(input.signal);
   yield { type: 'status', phase: 'reading', label: 'Reading a long document in sections' };
   const mapped = await runMapPass({
@@ -515,7 +573,9 @@ async function* mapReduceSummary(
   outcome.metrics.mapMissed = mapped.missed;
   outcome.metrics.deadlineHit = mapped.deadlineHit;
   throwIfAborted(input.signal);
-  if (mapped.withdrawn || !(await stillEligible().catch(() => false))) {
+  const stillOk = mapped.withdrawn ? false : await stillEligible().catch(() => false);
+  throwIfAborted(input.signal);
+  if (!stillOk) {
     outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;
     return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
   }
@@ -563,7 +623,9 @@ async function* summarizeTurn(
   if (!loaded) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
 
   const source = loaded.source;
-  if (needsMapReduce(source.text)) return yield* mapReduceSummary(deps, input, outcome, source);
+  if (needsMapReduce(source.text)) {
+    return yield* mapReduceSummary(deps, input, outcome, source, loaded.driveFileId);
+  }
   return yield* answerFromSources(
     deps,
     input,
@@ -625,10 +687,21 @@ async function* topicCatalogTurn(
     outcome,
     shown.map((group) => ({ ...group, kind: group.chunk.kind }))
   );
-  const groups =
+  const chargedGroups =
     charged.length === shown.length
       ? shown
       : groupHitsBySource(relevant.filter((chunk) => chunk.kind === 'knowledge'));
+  // B2: recheck the notes about to be shown after the quota await (exact snapshot, one statement).
+  const fresh = new Set(
+    await recheckAfterQuota(
+      deps,
+      input,
+      outcome,
+      chargedGroups.map((group) => group.chunk)
+    )
+  );
+  throwIfAborted(input.signal);
+  const groups = chargedGroups.filter((group) => fresh.has(group.chunk));
   outcome.metrics.selected = groups.length;
   // B1: titles and snippets of rendered notes record those notes' refs.
   outcome.bsbRefs = topicBsbRefs(groups);
@@ -656,7 +729,9 @@ async function* lookupTurn(
     outcome.intent = 'lookup';
     outcome.metrics.scopeOverridden = true;
   }
-  const chunks = await chargeBsbLimit(deps, input, outcome, retrieved.chunks);
+  const charged = await chargeBsbLimit(deps, input, outcome, retrieved.chunks);
+  const chunks = await recheckAfterQuota(deps, input, outcome, charged);
+  throwIfAborted(input.signal);
   outcome.metrics.selected = chunks.length;
   if (chunks.length === 0 || shouldAbstain(chunks)) {
     outcome.abstained = true;

@@ -148,3 +148,33 @@ export function fakeSupabase(options: FakeSupabaseOptions): FakeSupabase {
   };
   return { client: client as unknown as SupabaseClient, calls };
 }
+
+function sameInstant(a: unknown, b: unknown): boolean {
+  const left = typeof a === 'string' ? Date.parse(a) : Number.NaN;
+  const right = typeof b === 'string' ? Date.parse(b) : Number.NaN;
+  return Number.isFinite(left) && left === right;
+}
+
+/**
+ * A stand-in for `bsb_source_snapshot_is_eligible(id, revision, version)`: true only when the
+ * row is approved, not revoked, at exactly that revision and version, and `verdict` (the rest of
+ * the SQL rule) is true. `'error'` makes every call fail.
+ */
+export function snapshotRpc(
+  rows: ReadonlyArray<Row>,
+  verdict: boolean | 'error' | ((row: Row) => boolean) = true
+): RpcHandler {
+  return (args) => {
+    if (verdict === 'error') return { data: null, error: { code: 'XX000' } };
+    const row = rows.find((r) => r.id === args.p_source_id);
+    const pinned = Boolean(
+      row &&
+        row.decision === 'approved' &&
+        (row.revoked_at ?? null) === null &&
+        Number(row.content_revision) === Number(args.p_revision) &&
+        sameInstant(row.source_modified_at, args.p_version)
+    );
+    const rest = typeof verdict === 'function' ? Boolean(row && verdict(row)) : verdict;
+    return { data: pinned && rest, error: null };
+  };
+}
