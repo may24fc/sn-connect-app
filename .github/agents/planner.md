@@ -50,7 +50,9 @@ Turn a request into a plan the implementer and verifier can execute without gues
 
 ## Output
 
-The full plan as markdown, ready for the parent to save as `docs/features/<slug>/plan.md`, followed by a summary of 5 lines or fewer: the recommended team, the security-review verdict, and the open questions.
+The full plan as markdown, ready for the parent to save as `docs/features/<slug>/plan.md`, followed by a summary of 5 lines or fewer: the recommended team, the security-review verdict, and the open questions. End with the line `END OF PLAN`.
+
+If the plan would exceed 20 KB, write it in full to your Plan-mode plan file, ending with `<!-- END OF PLAN -->`. Then return only that file's path, the 5-line summary and `END OF PLAN`. See `.github/agents/README.md` "Output size and completeness".
 
 ## Stop conditions
 

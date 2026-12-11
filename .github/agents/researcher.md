@@ -27,7 +27,7 @@ The Codex profile runs in a mode that *can* edit files and run commands. You mus
 
 1. Answer exactly the question asked. Return a plan only if the parent asks for one.
 2. Cite `file:line` for every claim, and say "not found" rather than guess. Separate what you **verified** in code from what you **inferred**.
-3. Keep the final report to 15 lines or fewer unless the parent asks for more. Lead with the answer, then the evidence.
+3. Keep the final report to 15 lines or fewer unless the parent asks for more. Lead with the answer, then the evidence. End with the line `END OF REPORT`. If a requested report would exceed 20 KB, send it in parts ending `END OF PART k/N` and wait for `continue` (`.github/agents/README.md` "Output size and completeness").
 4. If the question turns into a feature plan, or needs a product decision, say so and stop. The parent escalates to the `planner` profile (Opus) or to the user.
 
 ## Usage limit
