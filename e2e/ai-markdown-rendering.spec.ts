@@ -148,7 +148,9 @@ for (const theme of ['light', 'dark'] as const) {
       // The conversation scrolls inside its own pane, so capture its top and its bottom.
       await conversation.locator('h1').scrollIntoViewIfNeeded();
       await capture(`ai-markdown-chat-${theme}-${width}-top`);
-      await conversation.locator('table').scrollIntoViewIfNeeded();
+      // The final link is the answer's last line, so this shows the table, tasks, code,
+      // quote, rule and links.
+      await external.scrollIntoViewIfNeeded();
       await capture(`ai-markdown-chat-${theme}-${width}`);
       await expectNoPageOverflow(page);
     }
