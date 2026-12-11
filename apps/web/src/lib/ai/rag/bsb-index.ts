@@ -7,10 +7,13 @@ import { BSB_TENANT_KEY, isBsbRowUsable } from './bsb-live';
 
 /**
  * D3: indexes one meeting note for retrieval. Shared by the Inngest function and the backfill
- * script. Readers are safe by construction: `bsb_note_index_publish` replaces the revision's
- * chunks and sets the ready mark in ONE transaction (serialized per note, whoever runs it), and
- * `match_unified_chunks` serves a note only when the mark equals its current `content_revision`.
- * A worker that dies midway leaves nothing behind (review round 1, B2).
+ * script. Readers are safe by construction: `match_unified_chunks` serves a note only when its
+ * ready mark equals its current `content_revision`. The chunks of the exact revision are staged
+ * in batches of STAGE_BATCH (`bsb_note_index_stage`, which refuses a revision that is already
+ * ready), then `bsb_note_index_finalize` checks the stored set against the expected hashes and
+ * sets the mark in ONE transaction, serialized per note (PR2 follow-up: the single publish
+ * request was about 2.5 MB at the size cap). A worker that dies midway leaves only unserved
+ * staged rows, replaced by the next run (review round 1, B2).
  *
  * Note text leaves for OpenAI only after a one-statement check that the note is still eligible
  * at exactly the revision and version that were read (`bsb_source_snapshot_is_eligible`), run
@@ -20,7 +23,8 @@ import { BSB_TENANT_KEY, isBsbRowUsable } from './bsb-live';
  * The publish refuses (SQLSTATE 23514) unless the note is eligible at exactly the revision and
  * version written. A refusal or a closed gate means the note changed or was withdrawn while we
  * worked: that run is superseded and skipped, never retried with stale text (the newer revision
- * gets its own run). A chunk-count mismatch has its own code (BSB01) and is a failure.
+ * gets its own run). Write failures are reported by a fixed class (`classifyWriteError`), never
+ * by the database's message.
  *
  * Nothing here logs or returns note text or titles: results are an outcome label and counts.
  */
@@ -74,8 +78,29 @@ export type IndexErrorCode =
   /** The eligibility check before an embedding batch failed (round 2, S3): retry, not supersede. */
   | 'gate_check_failed'
   | 'embed_failed'
-  | 'write_failed'
-  | 'count_mismatch';
+  | WriteFailureClass;
+
+/**
+ * Why a stage or finalize call failed, as a fixed label (PR2 follow-up). Derived from the HTTP
+ * status and SQLSTATE only, never the message, so it can be logged, counted and stored.
+ */
+export type WriteFailureClass =
+  /** HTTP 413 from a proxy in front of the API. */
+  | 'payload_too_large'
+  /** SQLSTATE 57014: the statement ran past the API role's statement timeout (8 s). */
+  | 'statement_timeout'
+  /** SQLSTATE 55P03: another writer held the note's lock past lock_timeout. */
+  | 'lock_timeout'
+  /** The gateway gave up or had no database connection (504, 544, PGRST003). */
+  | 'gateway_timeout'
+  /** The request never got an HTTP answer (connection reset, DNS, abort). */
+  | 'network'
+  /** BSB01: the ready guard counted a different number of chunks. */
+  | 'count_mismatch'
+  /** BSB02: the staged rows are not the expected set (overlapping or dead worker). */
+  | 'incomplete_set'
+  /** Anything else. */
+  | 'write_failed';
 
 export class IndexError extends Error {
   constructor(readonly code: IndexErrorCode) {
@@ -89,8 +114,25 @@ const NOTE_COLUMNS =
 
 /** Not eligible at this revision and version (the publish's own check or a write guard). */
 const SUPERSEDED = '23514';
-/** The ready guard's chunk-count mismatch (20261211000006). */
-const COUNT_MISMATCH = 'BSB01';
+/** `bsb_note_index_stage`: this revision is already ready (another worker published it). */
+const ALREADY_PUBLISHED = 'BSB03';
+/** Chunks per stage request: about 0.5 MB with vectors, far below every documented limit. */
+export const STAGE_BATCH = 16;
+
+type WriteError = { code?: string | null } | null | undefined;
+
+/** Maps a failed write (its HTTP status and error code only) to a fixed class. */
+export function classifyWriteError(error: WriteError, status?: number): WriteFailureClass {
+  const code = error?.code ?? '';
+  if (status === 413) return 'payload_too_large';
+  if (code === '57014') return 'statement_timeout';
+  if (code === '55P03') return 'lock_timeout';
+  if (code === 'BSB01') return 'count_mismatch';
+  if (code === 'BSB02') return 'incomplete_set';
+  if (code === 'PGRST003' || status === 504 || status === 544) return 'gateway_timeout';
+  if (!status) return 'network';
+  return 'write_failed';
+}
 
 async function readNote(admin: SupabaseClient, sourceId: string) {
   const { data, error } = await admin
@@ -214,25 +256,49 @@ export async function indexBsbSource(deps: IndexDeps, sourceId: string): Promise
     return await fail('embed_failed');
   }
 
-  const { data: published, error: publishError } = await deps.admin.rpc('bsb_note_index_publish', {
+  // Stage the exact revision in bounded requests, then check the set and flip the mark in one
+  // transaction. Any refusal on the way leaves nothing served.
+  const rows = chunks.map((chunk, i) => ({
+    chunk_index: chunk.chunkIndex,
+    start_offset: chunk.startOffset,
+    end_offset: chunk.endOffset,
+    content_sha256: chunk.sha256,
+    chunk_text: chunk.text,
+    embedding: vectors[i],
+  }));
+  for (let offset = 0; offset < rows.length; offset += STAGE_BATCH) {
+    const batch = rows.slice(offset, offset + STAGE_BATCH);
+    const staged = await deps.admin.rpc('bsb_note_index_stage', {
+      p_source_id: sourceId,
+      p_revision: revision,
+      p_version: version,
+      p_chunks: batch,
+      p_reset: offset === 0,
+    });
+    if (staged.error?.code === SUPERSEDED) {
+      result.outcome = 'superseded';
+      return result;
+    }
+    if (staged.error?.code === ALREADY_PUBLISHED) {
+      result.outcome = 'already_ready';
+      return result;
+    }
+    if (staged.error) return await fail(classifyWriteError(staged.error, staged.status));
+    if (Number(staged.data) !== batch.length) return await fail('write_failed');
+  }
+
+  const finalized = await deps.admin.rpc('bsb_note_index_finalize', {
     p_source_id: sourceId,
     p_revision: revision,
     p_version: version,
-    p_chunks: chunks.map((chunk, i) => ({
-      chunk_index: chunk.chunkIndex,
-      start_offset: chunk.startOffset,
-      end_offset: chunk.endOffset,
-      content_sha256: chunk.sha256,
-      chunk_text: chunk.text,
-      embedding: vectors[i],
-    })),
+    p_hashes: chunks.map((chunk) => chunk.sha256),
   });
-  if (publishError?.code === SUPERSEDED) {
+  if (finalized.error?.code === SUPERSEDED) {
     result.outcome = 'superseded';
     return result;
   }
-  if (publishError?.code === COUNT_MISMATCH) return await fail('count_mismatch');
-  if (publishError || Number(published) !== chunks.length) return await fail('write_failed');
+  if (finalized.error) return await fail(classifyWriteError(finalized.error, finalized.status));
+  if (Number(finalized.data) !== chunks.length) return await fail('count_mismatch');
 
   result.outcome = 'indexed';
   result.chunks = chunks.length;
