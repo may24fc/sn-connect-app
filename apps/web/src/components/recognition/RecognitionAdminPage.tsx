@@ -1,5 +1,6 @@
 'use client';
 
+import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import {
   ClearFiltersButton,
   FilterSearchInput,
@@ -73,6 +74,62 @@ interface Workspace {
   periods: Array<Period>;
 }
 
+type PendingConfirm =
+  | { kind: 'discard-open-period'; periodId: string; periodType: PeriodType }
+  | { kind: 'discard-change-view'; nextView: WorkspaceView }
+  | { kind: 'replace-recipient'; item: Evidence; categoryName: string }
+  | { kind: 'reject-draft' }
+  | { kind: 'publish' }
+  | { kind: 'reject-nomination'; id: string };
+
+type ConfirmCopy = {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  confirmVariant: 'destructive' | 'default';
+};
+
+function confirmCopy(pending: PendingConfirm): ConfirmCopy {
+  switch (pending.kind) {
+    case 'discard-open-period':
+    case 'discard-change-view':
+      return {
+        title: 'Discard unsaved changes',
+        description: 'Discard unsaved recognition draft changes?',
+        confirmLabel: 'Discard',
+        confirmVariant: 'destructive',
+      };
+    case 'replace-recipient':
+      return {
+        title: 'Replace recipient',
+        description: `Replace the current ${pending.categoryName} recipient?`,
+        confirmLabel: 'Replace',
+        confirmVariant: 'destructive',
+      };
+    case 'reject-draft':
+      return {
+        title: 'Reject draft',
+        description: 'Reject this recognition period draft?',
+        confirmLabel: 'Reject',
+        confirmVariant: 'destructive',
+      };
+    case 'publish':
+      return {
+        title: 'Publish recognition',
+        description: 'Publish this approved recognition to Community Highlights now?',
+        confirmLabel: 'Publish',
+        confirmVariant: 'default',
+      };
+    case 'reject-nomination':
+      return {
+        title: 'Reject nomination',
+        description: 'Reject this nomination evidence?',
+        confirmLabel: 'Reject',
+        confirmVariant: 'destructive',
+      };
+  }
+}
+
 const categoryOrder = ['impact_delivery', 'accountability_timeliness', 'collaboration_initiative'];
 
 function formatDate(value: string) {
@@ -118,6 +175,7 @@ export function RecognitionAdminPage() {
   const [sourceFilter, setSourceFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [evidenceFilter, setEvidenceFilter] = useState('all');
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
   const load = useCallback(async (periodId?: string) => {
     setLoading(true);
@@ -196,16 +254,21 @@ export function RecognitionAdminPage() {
     workspace?.period.status === 'approved' || workspace?.period.status === 'published';
   const published = workspace?.period.status === 'published';
 
-  const openPeriod = async (periodId: string, periodType: PeriodType) => {
-    if (dirty && !window.confirm('Discard unsaved recognition draft changes?')) return;
+  const performOpenPeriod = async (periodId: string, periodType: PeriodType) => {
     setView(periodType);
     setNotice('');
     await load(periodId);
   };
 
-  const changeView = async (nextView: WorkspaceView) => {
-    if (nextView === view) return;
-    if (dirty && !window.confirm('Discard unsaved recognition draft changes?')) return;
+  const openPeriod = async (periodId: string, periodType: PeriodType) => {
+    if (dirty) {
+      setPendingConfirm({ kind: 'discard-open-period', periodId, periodType });
+      return;
+    }
+    await performOpenPeriod(periodId, periodType);
+  };
+
+  const performChangeView = async (nextView: WorkspaceView) => {
     setNotice('');
     setView(nextView);
     if (nextView === 'history' || !workspace) return;
@@ -213,14 +276,19 @@ export function RecognitionAdminPage() {
     if (latest) await load(latest.id);
   };
 
-  const addEvidence = (item: Evidence) => {
-    if (!workspace || locked || item.nominationStatus === 'pending') return;
+  const changeView = async (nextView: WorkspaceView) => {
+    if (nextView === view) return;
+    if (dirty) {
+      setPendingConfirm({ kind: 'discard-change-view', nextView });
+      return;
+    }
+    await performChangeView(nextView);
+  };
+
+  const applyEvidence = (item: Evidence) => {
+    if (!workspace) return;
     if (workspace.period.period_type === 'monthly') {
       const existing = selections.find((selection) => selection.category === item.category);
-      if (existing && existing.recipientUserId !== item.userId) {
-        const categoryName = workspace.categories[item.category] ?? item.category;
-        if (!window.confirm(`Replace the current ${categoryName} recipient?`)) return;
-      }
       setSelections((current) => [
         ...current.filter((selection) => selection.category !== item.category),
         {
@@ -260,10 +328,22 @@ export function RecognitionAdminPage() {
     setDirty(true);
   };
 
+  const addEvidence = (item: Evidence) => {
+    if (!workspace || locked || item.nominationStatus === 'pending') return;
+    if (workspace.period.period_type === 'monthly') {
+      const existing = selections.find((selection) => selection.category === item.category);
+      if (existing && existing.recipientUserId !== item.userId) {
+        const categoryName = workspace.categories[item.category] ?? item.category;
+        setPendingConfirm({ kind: 'replace-recipient', item, categoryName });
+        return;
+      }
+    }
+    applyEvidence(item);
+  };
+
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Keeps the three auditable server-confirmed transitions in one request path.
-  const save = async (action: 'save' | 'approve' | 'reject') => {
+  const performSave = async (action: 'save' | 'approve' | 'reject') => {
     if (!workspace) return;
-    if (action === 'reject' && !window.confirm('Reject this recognition period draft?')) return;
     setBusy(action);
     setError('');
     setNotice('');
@@ -297,9 +377,16 @@ export function RecognitionAdminPage() {
     }
   };
 
-  const publish = async () => {
+  const save = async (action: 'save' | 'approve' | 'reject') => {
+    if (action === 'reject') {
+      setPendingConfirm({ kind: 'reject-draft' });
+      return;
+    }
+    await performSave(action);
+  };
+
+  const performPublish = async () => {
     if (!workspace) return;
-    if (!window.confirm('Publish this approved recognition to Community Highlights now?')) return;
     setBusy('publish');
     setError('');
     setNotice('');
@@ -320,8 +407,12 @@ export function RecognitionAdminPage() {
     }
   };
 
-  const reviewNomination = async (id: string, status: 'approved' | 'rejected') => {
-    if (status === 'rejected' && !window.confirm('Reject this nomination evidence?')) return;
+  const publish = () => {
+    if (!workspace) return;
+    setPendingConfirm({ kind: 'publish' });
+  };
+
+  const performReviewNomination = async (id: string, status: 'approved' | 'rejected') => {
     setBusy(id);
     setError('');
     setNotice('');
@@ -342,6 +433,43 @@ export function RecognitionAdminPage() {
       setError(caught instanceof Error ? caught.message : 'Nomination review failed');
     } finally {
       setBusy('');
+    }
+  };
+
+  const reviewNomination = async (id: string, status: 'approved' | 'rejected') => {
+    if (status === 'rejected') {
+      setPendingConfirm({ kind: 'reject-nomination', id });
+      return;
+    }
+    await performReviewNomination(id, status);
+  };
+
+  const runPendingConfirm = async () => {
+    const pending = pendingConfirm;
+    if (!pending) return;
+    try {
+      switch (pending.kind) {
+        case 'discard-open-period':
+          await performOpenPeriod(pending.periodId, pending.periodType);
+          break;
+        case 'discard-change-view':
+          await performChangeView(pending.nextView);
+          break;
+        case 'replace-recipient':
+          applyEvidence(pending.item);
+          break;
+        case 'reject-draft':
+          await performSave('reject');
+          break;
+        case 'publish':
+          await performPublish();
+          break;
+        case 'reject-nomination':
+          await performReviewNomination(pending.id, 'rejected');
+          break;
+      }
+    } finally {
+      setPendingConfirm(null);
     }
   };
 
@@ -513,6 +641,17 @@ export function RecognitionAdminPage() {
           </div>
         </>
       )}
+      {pendingConfirm ? (
+        <ConfirmActionDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setPendingConfirm(null);
+          }}
+          {...confirmCopy(pendingConfirm)}
+          isPending={busy !== ''}
+          onConfirm={() => void runPendingConfirm()}
+        />
+      ) : null}
     </div>
   );
 }

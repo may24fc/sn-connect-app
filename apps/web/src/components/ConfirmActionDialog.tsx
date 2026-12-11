@@ -18,6 +18,8 @@ interface ConfirmActionDialogProps {
   description: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
+  /** Use `default` for neutral confirmations such as Publish; destructive actions keep the default. */
+  confirmVariant?: 'destructive' | 'default';
   isPending?: boolean;
   onConfirm: () => void;
   className?: string;
@@ -30,6 +32,7 @@ export function ConfirmActionDialog({
   description,
   confirmLabel,
   cancelLabel = 'Cancel',
+  confirmVariant = 'destructive',
   isPending = false,
   onConfirm,
   className = 'sm:max-w-[520px]',
@@ -54,7 +57,7 @@ export function ConfirmActionDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
             {cancelLabel}
           </Button>
-          <Button variant="destructive" onClick={onConfirm} disabled={isPending}>
+          <Button variant={confirmVariant} onClick={onConfirm} disabled={isPending}>
             {isPending ? 'Working...' : confirmLabel}
           </Button>
         </DialogFooter>

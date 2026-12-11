@@ -1,7 +1,9 @@
 'use client';
 
+import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import { AiSpendingAccessManagerButton } from '@/components/admin/AiSpendingAccessManagerPanel';
 import { MetricsPeriodSelect } from '@/components/data-display/MetricsPeriodSelect';
+import { PaginationBar } from '@/components/data-display/PaginationBar';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   type AiExpense,
@@ -36,6 +38,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  PageTitle,
   Select,
   SelectContent,
   SelectItem,
@@ -52,11 +55,9 @@ import {
   TabsList,
   TabsTrigger,
   useToast,
-  PageTitle,
 } from '@hr-portal/ui';
 import { CalendarRange } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { PaginationBar } from '@/components/data-display/PaginationBar';
 
 const CURRENCY_OPTIONS: AiExpenseCurrency[] = [...AI_EXPENSE_CURRENCIES];
 const SPEND_TYPE_OPTIONS: { value: AiSpendType; label: string }[] = [
@@ -141,6 +142,9 @@ export default function AiSpendingPage() {
   const [newProviderName, setNewProviderName] = useState('');
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [editingProviderName, setEditingProviderName] = useState('');
+  const [pendingDeleteProvider, setPendingDeleteProvider] = useState<AiExpenseProvider | null>(
+    null
+  );
 
   useEffect(() => {
     if (providers.length > 0 && !form.providerId) {
@@ -551,15 +555,16 @@ export default function AiSpendingPage() {
     );
   }
 
-  function removeProvider(provider: AiExpenseProvider) {
-    if (!window.confirm(`Delete provider "${provider.name}"?`)) {
+  function confirmRemoveProvider() {
+    if (!pendingDeleteProvider) {
       return;
     }
 
     deleteProvider.mutate(
-      { id: provider.id },
+      { id: pendingDeleteProvider.id },
       {
         onSuccess: () => {
+          setPendingDeleteProvider(null);
           addToast({
             title: 'Provider deleted',
             description: 'Provider removed successfully.',
@@ -589,9 +594,7 @@ export default function AiSpendingPage() {
     <div className="flex h-full flex-col gap-6 p-6">
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
-          <PageTitle>
-            AI Spending Tracker
-          </PageTitle>
+          <PageTitle>AI Spending Tracker</PageTitle>
           <p className="mt-1 text-sm text-muted-foreground">
             Manual tracking for AI subscriptions and API spend.
           </p>
@@ -612,11 +615,7 @@ export default function AiSpendingPage() {
             />
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setIsProviderDialogOpen(true)}
-          >
+          <Button type="button" variant="outline" onClick={() => setIsProviderDialogOpen(true)}>
             Manage providers
           </Button>
           {canManageAccess ? <AiSpendingAccessManagerButton /> : null}
@@ -1256,7 +1255,7 @@ export default function AiSpendingPage() {
                             variant="ghost"
                             size="sm"
                             className="h-7 px-2 text-red-600 hover:text-red-700"
-                            onClick={() => removeProvider(provider)}
+                            onClick={() => setPendingDeleteProvider(provider)}
                             disabled={deleteProvider.isPending}
                           >
                             Delete
@@ -1271,6 +1270,24 @@ export default function AiSpendingPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmActionDialog
+        open={Boolean(pendingDeleteProvider)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingDeleteProvider(null);
+          }
+        }}
+        title="Delete provider"
+        description={
+          pendingDeleteProvider
+            ? `Delete provider "${pendingDeleteProvider.name}"?`
+            : 'Delete this provider?'
+        }
+        confirmLabel="Delete provider"
+        isPending={deleteProvider.isPending}
+        onConfirm={confirmRemoveProvider}
+      />
     </div>
   );
 }

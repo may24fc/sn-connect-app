@@ -1,5 +1,6 @@
 'use client';
 
+import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import { MarketingAdSpendAccessManagerDialog } from '@/components/admin/MarketingAdSpendAccessManagerDialog';
 import { MetricsPeriodSelect } from '@/components/data-display/MetricsPeriodSelect';
 import { useAuth } from '@/contexts/AuthContext';
@@ -312,6 +313,8 @@ export function MarketingAdSpendDashboard({
   const [showGrantAccess, setShowGrantAccess] = useState(false);
   const [selectedMonthFilter, setSelectedMonthFilter] = useState('all');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [pendingDeleteEntryId, setPendingDeleteEntryId] = useState<string | null>(null);
+  const [isDeletingEntry, setIsDeletingEntry] = useState(false);
   const [isSavingEntry, setIsSavingEntry] = useState(false);
   const [manualEntriesPage, setManualEntriesPage] = useState(1);
   const [fullEntriesPlatform, setFullEntriesPlatform] = useState<
@@ -772,11 +775,7 @@ export function MarketingAdSpendDashboard({
   };
 
   const handleDeleteEntry = async (entryId: string) => {
-    const confirmed = window.confirm('Delete this ad spend entry?');
-    if (!confirmed) {
-      return;
-    }
-
+    setIsDeletingEntry(true);
     try {
       const response = await fetch(`/api/marketing/ad-spend/${entryId}`, {
         method: 'DELETE',
@@ -796,6 +795,9 @@ export function MarketingAdSpendDashboard({
       await refreshPeriodData();
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : 'Failed to delete ad spend entry');
+    } finally {
+      setIsDeletingEntry(false);
+      setPendingDeleteEntryId(null);
     }
   };
 
@@ -1548,7 +1550,7 @@ export function MarketingAdSpendDashboard({
                                     </Button>
                                     <Button
                                       type="button"
-                                      onClick={() => void handleDeleteEntry(row.id)}
+                                      onClick={() => setPendingDeleteEntryId(row.id)}
                                       variant="ghost"
                                       size="xs"
                                       className="text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -1883,7 +1885,7 @@ export function MarketingAdSpendDashboard({
                           </Button>
                           <Button
                             type="button"
-                            onClick={() => void handleDeleteEntry(row.id)}
+                            onClick={() => setPendingDeleteEntryId(row.id)}
                             variant="ghost"
                             size="xs"
                             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -1900,6 +1902,24 @@ export function MarketingAdSpendDashboard({
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmActionDialog
+        open={pendingDeleteEntryId !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingDeleteEntryId(null);
+          }
+        }}
+        title="Delete ad spend entry"
+        description="Delete this ad spend entry?"
+        confirmLabel="Delete entry"
+        isPending={isDeletingEntry}
+        onConfirm={() => {
+          if (pendingDeleteEntryId) {
+            void handleDeleteEntry(pendingDeleteEntryId);
+          }
+        }}
+      />
     </div>
   );
 }

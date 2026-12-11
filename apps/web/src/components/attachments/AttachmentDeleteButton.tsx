@@ -39,7 +39,7 @@ export function AttachmentDeleteButton({
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
 
-  async function confirm() {
+  async function deleteAttachment() {
     const result = onConfirm();
     if (result instanceof Promise) {
       setPending(true);
@@ -87,7 +87,7 @@ export function AttachmentDeleteButton({
         }
         confirmLabel={`Delete ${itemKind}`}
         isPending={pending}
-        onConfirm={() => void confirm()}
+        onConfirm={() => void deleteAttachment()}
       />
     </>
   );

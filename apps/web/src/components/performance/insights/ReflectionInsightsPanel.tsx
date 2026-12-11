@@ -1,5 +1,6 @@
 'use client';
 
+import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import {
   type InsightConversation,
   getRetryAfterMinutes,
@@ -57,6 +58,8 @@ export function ReflectionInsightsPanel({
   const [draftMonthsBack, setDraftMonthsBack] = useState(INSIGHT_DEFAULT_MONTHS_BACK);
   const [question, setQuestion] = useState('');
   const [showHistoryOnMobile, setShowHistoryOnMobile] = useState(false);
+  const [pendingDeleteConversation, setPendingDeleteConversation] =
+    useState<InsightConversation | null>(null);
 
   const conversationsQuery = useInsightConversations(EVALUATION_KIND, open);
   const detailQuery = useInsightConversation(activeId);
@@ -122,13 +125,7 @@ export function ReflectionInsightsPanel({
   };
 
   const deleteConversation = (conversation: InsightConversation) => {
-    if (
-      !window.confirm(
-        `Delete "${conversation.title}"? It disappears now and its saved answers are permanently erased after 30 days.`
-      )
-    ) {
-      return;
-    }
+    setPendingDeleteConversation(null);
     if (conversation.id === activeId) setActiveId(null);
     deleteMutation.mutate(
       { id: conversation.id },
@@ -149,7 +146,7 @@ export function ReflectionInsightsPanel({
       onSelect={selectConversation}
       onNew={startNew}
       onRename={renameConversation}
-      onDelete={deleteConversation}
+      onDelete={setPendingDeleteConversation}
     />
   );
 
@@ -246,6 +243,22 @@ export function ReflectionInsightsPanel({
           </section>
         </div>
       </SlidePanelContent>
+      <ConfirmActionDialog
+        open={pendingDeleteConversation !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingDeleteConversation(null);
+        }}
+        title="Delete conversation"
+        description={
+          pendingDeleteConversation
+            ? `Delete "${pendingDeleteConversation.title}"? It disappears now and its saved answers are permanently erased after 30 days.`
+            : 'Delete this conversation?'
+        }
+        confirmLabel="Delete"
+        onConfirm={() => {
+          if (pendingDeleteConversation) deleteConversation(pendingDeleteConversation);
+        }}
+      />
     </SlidePanel>
   );
 }
