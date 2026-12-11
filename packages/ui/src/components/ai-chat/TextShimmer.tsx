@@ -1,55 +1,39 @@
-'use client';
-import { motion } from 'framer-motion';
-import * as React from 'react';
-import { useMemo } from 'react';
+import type * as React from 'react';
 import { cn } from '../../utils/cn';
 
 interface TextShimmerProps {
   children: string;
   as?: React.ElementType;
   className?: string;
-  duration?: number;
-  spread?: number;
+  /**
+   * Announce the text once, politely, when it appears (`role="status"`). Use it for a waiting
+   * state such as "Thinking…"; leave it off for decorative shimmer text.
+   */
+  status?: boolean;
 }
 
+/**
+ * Text with a highlight sweeping across the letters, in pure CSS (`text-shimmer` in the Tailwind
+ * config): a theme-token gradient clipped to the text. With `prefers-reduced-motion` the gradient
+ * and animation are removed and the text is static muted text.
+ */
 export function TextShimmer({
   children,
   as: Component = 'p',
   className,
-  duration = 2,
-  spread = 2,
+  status = false,
 }: TextShimmerProps) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const MotionComponent = motion(Component as any);
-
-  const dynamicSpread = useMemo(() => {
-    return children.length * spread;
-  }, [children, spread]);
-
   return (
-    <MotionComponent
+    <Component
+      {...(status ? { role: 'status', 'aria-live': 'polite' } : {})}
       className={cn(
-        'relative inline-block bg-[length:250%_100%,auto] bg-clip-text',
-        'text-transparent [--base-color:#a1a1aa] [--base-gradient-color:#52525b]',
-        '[--bg:linear-gradient(90deg,#0000_calc(50%-var(--spread)),var(--base-gradient-color),#0000_calc(50%+var(--spread)))] [background-repeat:no-repeat,padding-box]',
-        'dark:[--base-color:#52525b] dark:[--base-gradient-color:#d4d4d8] dark:[--bg:linear-gradient(90deg,#0000_calc(50%-var(--spread)),var(--base-gradient-color),#0000_calc(50%+var(--spread)))]',
+        'inline-block animate-text-shimmer bg-clip-text text-transparent [background-size:200%_100%]',
+        '[background-image:linear-gradient(90deg,rgb(var(--muted-foreground))_0%,rgb(var(--foreground))_50%,rgb(var(--muted-foreground))_100%)]',
+        'motion-reduce:animate-none motion-reduce:bg-none motion-reduce:text-muted-foreground',
         className
       )}
-      initial={{ backgroundPosition: '100% center' }}
-      animate={{ backgroundPosition: '0% center' }}
-      transition={{
-        repeat: Infinity,
-        duration,
-        ease: 'linear',
-      }}
-      style={
-        {
-          '--spread': `${dynamicSpread}px`,
-          backgroundImage: `var(--bg), linear-gradient(var(--base-color), var(--base-color))`,
-        } as React.CSSProperties
-      }
     >
       {children}
-    </MotionComponent>
+    </Component>
   );
 }

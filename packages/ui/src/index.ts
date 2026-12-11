@@ -178,6 +178,7 @@ export {
   type AIChatSuggestion,
   type AIChatbotLiveSync,
 } from './components/AIChatbot';
+export { TextShimmer } from './components/ai-chat/TextShimmer';
 export { ChatInput, type ChatInputProps, type AttachedFile } from './components/ai-chat/ChatInput';
 
 // AI Chat Citation Components

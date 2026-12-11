@@ -1,8 +1,15 @@
 'use client';
 
 import type { InsightMessage, PendingInsightTurn } from '@/hooks/usePerformanceInsights';
-import { Badge, Button, MarkdownContent, Skeleton, useFollowLatest } from '@hr-portal/ui';
-import { AlertTriangle, Loader2, Sparkles } from 'lucide-react';
+import {
+  Badge,
+  Button,
+  MarkdownContent,
+  Skeleton,
+  TextShimmer,
+  useFollowLatest,
+} from '@hr-portal/ui';
+import { AlertTriangle, Sparkles } from 'lucide-react';
 import { useEffect } from 'react';
 import { REFLECTION_STARTER_QUESTIONS } from './starterQuestions';
 
@@ -50,10 +57,9 @@ function AssistantBubble({
           className="text-foreground/90"
         />
       ) : status === 'streaming' ? (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          Reading reflections…
-        </p>
+        <TextShimmer status className="text-sm">
+          Thinking…
+        </TextShimmer>
       ) : (
         <p className="text-sm text-muted-foreground">The AI could not answer this question.</p>
       )}
@@ -137,7 +143,8 @@ export function InsightThread({
       <AssistantBubble
         key={pending.messageId ?? 'pending-answer'}
         content={pending.answer}
-        status="streaming"
+        // A turn that finished with no text at all failed: show the error state, not "Thinking…".
+        status={pending.finished && !pending.answer ? 'error' : 'streaming'}
         streaming={!pending.finished}
         onRender={scrollToLatest}
       />

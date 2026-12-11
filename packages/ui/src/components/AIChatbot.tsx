@@ -807,12 +807,8 @@ export function AIChatbot({
                           </AvatarFallback>
                         </Avatar>
                         <div className="w-fit max-w-[88%] rounded-2xl rounded-tl-md border border-zinc-200 bg-white/95 px-4 py-2.5 text-zinc-900 shadow-sm shadow-zinc-200/70 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-black/20 sm:max-w-[82%]">
-                          <TextShimmer
-                            as="span"
-                            duration={1.8}
-                            className="text-sm font-normal"
-                          >
-                            Generating response
+                          <TextShimmer as="span" status className="text-sm font-normal">
+                            Thinking…
                           </TextShimmer>
                         </div>
                       </div>

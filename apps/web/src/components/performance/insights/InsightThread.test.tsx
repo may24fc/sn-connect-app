@@ -109,3 +109,46 @@ describe('InsightThread streaming handoff', () => {
     }
   });
 });
+
+describe('InsightThread waiting state', () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it('shows a single "Thinking…" status, with no icon, until the first text arrives', () => {
+    const { rerender, container } = render(
+      <InsightThread
+        {...baseProps}
+        messages={[]}
+        pending={pendingTurn({ answer: '' })}
+        isStreaming
+      />
+    );
+    expect(screen.getByRole('status').textContent).toBe('Thinking…');
+    expect(container.querySelector('[data-testid="insight-answer"] svg')).toBeNull();
+
+    rerender(
+      <InsightThread
+        {...baseProps}
+        messages={[]}
+        pending={pendingTurn({ answer: 'First words' })}
+        isStreaming
+      />
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('First words')).toBeTruthy();
+  });
+
+  it('replaces it with the error state when the turn ends before any text', () => {
+    render(
+      <InsightThread
+        {...baseProps}
+        messages={[]}
+        pending={pendingTurn({ answer: '', finished: true })}
+        isStreaming
+      />
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('The AI could not answer this question.')).toBeTruthy();
+  });
+});
