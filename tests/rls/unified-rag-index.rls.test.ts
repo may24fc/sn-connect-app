@@ -2,84 +2,90 @@ import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseOkfV02 } from '../../apps/web/src/lib/bsb/okf';
-import { anonClient, serviceClient, signInAs } from './local-supabase';
+import { anonClient, localEnv, serviceClient, signInAs } from './local-supabase';
+import { SqlSession } from './sql-session';
 
 /**
  * Unified RAG retrieval index and answer store (20261211000002, 20261211000003).
  *
- * - The three new tables and the retrieval functions are server-only: anon and signed-in callers
- *   are refused, whatever their role.
- * - match_unified_chunks serves a meeting note only when it is eligible, indexed and ready at its
- *   current version, only when include_bsb is true, and never serves admin-level knowledge to a
- *   caller whose access levels are ['all'].
- * - The trigger on bsb_okf_sources deletes a note's chunks and purges stored answers that used it,
- *   on revoke, on a version change and on delete.
- * - Full-text search finds a proper noun that vector search alone misses.
+ * - The new tables are server-only; the answer tables are function-only, even for the service
+ *   role. Effective privileges are asserted with has_table_privilege.
+ * - match_unified_chunks serves a meeting note only when it is eligible and indexed-ready at its
+ *   current content_revision, only with include_bsb, never admin-level knowledge for ['all'];
+ *   ranks are deterministic and RRF scores follow the formula.
+ * - Chunks and the ready mark need an eligible note at the same revision, checked under a lock.
+ * - persist_unified_turn_answer stores the redaction marker when a note is no longer eligible or
+ *   has moved on, including when a revoke or content change races the write (two sessions).
+ * - Every way a note leaves (revoke, back to draft, revoked_at alone, expiry moved into the past,
+ *   version change, same-timestamp content change, delete) purges every answer that used it,
+ *   cited or not, and nothing else. Time-based expiry is redacted on read and swept.
+ * - Answers in threads deleted more than 7 days ago are purged.
+ * - A turn that used notes is hidden from its owner once they are no longer an AI admin, and
+ *   browser roles cannot set the server-controlled turn columns.
  *
  * Embeddings are unit vectors on chosen axes, so cosine similarity is exactly 1 or 0.
  */
 
 const service = serviceClient();
 const runId = randomUUID();
-// Letters only, so the English parser keeps it as one lexeme.
-const rareName = `zephyrine${runId.replace(/[^a-f]/g, '').slice(0, 8)}`;
+const letters = (s: string) => s.replace(/[^a-f]/g, '').slice(0, 8);
+// Letters only, so the parser keeps each as one lexeme.
+const rareName = `zephyrine${letters(runId)}`;
+const bulkWord = `quokkabulk${letters(randomUUID())}`;
 
 function axis(index: number): string {
   return `[${Array.from({ length: 1536 }, (_, i) => (i === index ? '1' : '0')).join(',')}]`;
 }
 const QUERY = axis(0);
 const NEAR = axis(0); // cosine 1 with QUERY
-const FAR = axis(1); // cosine 0 with QUERY: below the 0.25 vector-only floor
+const FAR = axis(1); // cosine 0 with QUERY: below the 0.25 floor
+const ZERO = `[${Array.from({ length: 1536 }, () => '0').join(',')}]`;
+const SHA = 'a'.repeat(64);
 
 type Row = {
   kind: string;
   chunk_id: string;
   source_id: string;
-  chunk_text: string;
+  source_revision: number | null;
   similarity: number | null;
   vector_rank: number | null;
   fts_rank: number | null;
   rrf_score: number;
 };
+type Note = { id: string; version: string; revision: number };
+type Ref = { sourceId: string; version: string; revision: number };
 
-const knowledgeIds: Record<'all' | 'admin', string> = { all: '', admin: '' };
-const noteIds: Record<NoteKey, string> = {
-  live: '',
-  revoked: '',
-  changed: '',
-  staleIndex: '',
-  expired: '',
-  notReady: '',
-  deleted: '',
-  rareName: '',
-};
-type NoteKey =
-  | 'live'
-  | 'revoked'
-  | 'changed'
-  | 'staleIndex'
-  | 'expired'
-  | 'notReady'
-  | 'deleted'
-  | 'rareName';
-const versions: Record<NoteKey, string> = {} as Record<NoteKey, string>;
+const notes = new Map<string, Note>();
+const knowledgeIds: Record<'all' | 'admin' | 'bulk', string> = { all: '', admin: '', bulk: '' };
+const threadIds: Array<string> = [];
+const createdUserIds: Array<string> = [];
 let admin: Awaited<ReturnType<typeof signInAs>>;
 let employee: Awaited<ReturnType<typeof signInAs>>;
-let threadId = '';
+let adminThread = '';
 
 function at(offsetMinutes: number): string {
   return new Date(Date.now() + offsetMinutes * 60_000).toISOString();
 }
 
-async function insertNote(key: NoteKey, overrides: Record<string, unknown> = {}): Promise<string> {
+async function readNote(id: string): Promise<Note> {
+  const { data, error } = await service
+    .from('bsb_okf_sources')
+    .select('id,source_modified_at,content_revision')
+    .eq('id', id)
+    .single();
+  if (error || !data) throw error ?? new Error('note not found');
+  const row = data as { id: string; source_modified_at: string; content_revision: number };
+  return { id: row.id, version: row.source_modified_at, revision: Number(row.content_revision) };
+}
+
+async function insertNote(key: string, overrides: Record<string, unknown> = {}): Promise<Note> {
   const now = new Date().toISOString();
-  const version = at(-60);
   const { data, error } = await service
     .from('bsb_okf_sources')
     .insert({
       drive_file_id: `rls-rag-${key}-${runId}`,
       title: `RAG fixture note ${key} ${runId}`,
-      source_modified_at: version,
+      source_modified_at: at(-60),
       source_owner_email: 'owner@example.com',
       classification: 'Imported Google Doc',
       retention_rule: 'never',
@@ -97,40 +103,52 @@ async function insertNote(key: NoteKey, overrides: Record<string, unknown> = {})
     .select('id')
     .single();
   if (error || !data) throw error ?? new Error(`no ${key} note inserted`);
-  const id = (data as { id: string }).id;
-  noteIds[key] = id;
-  versions[key] = version;
-  return id;
+  const note = await readNote((data as { id: string }).id);
+  notes.set(key, note);
+  return note;
 }
 
-async function insertChunk(sourceId: string, version: string, text: string, embedding: string) {
+function note(key: string): Note {
+  const value = notes.get(key);
+  if (!value) throw new Error(`no fixture note ${key}`);
+  return value;
+}
+
+async function insertChunk(n: Note, text: string, embedding = NEAR, index = 0) {
   return service.from('bsb_note_chunks').insert({
-    source_id: sourceId,
-    source_version: version,
-    chunk_index: 0,
+    source_id: n.id,
+    source_revision: n.revision,
+    source_version: n.version,
+    chunk_index: index,
     start_offset: 0,
     end_offset: text.length,
-    content_sha256: 'a'.repeat(64),
+    content_sha256: SHA,
     chunk_text: text,
     embedding,
   });
 }
 
-async function markReady(sourceId: string, indexedVersion: string) {
-  const { error } = await service.from('bsb_note_index_state').insert({
-    source_id: sourceId,
+async function markReady(n: Note, chunkCount = 1) {
+  return service.from('bsb_note_index_state').upsert({
+    source_id: n.id,
     status: 'ready',
-    indexed_version: indexedVersion,
+    indexed_revision: n.revision,
+    indexed_version: n.version,
     ready_at: new Date().toISOString(),
-    chunk_count: 1,
+    chunk_count: chunkCount,
   });
-  if (error) throw error;
 }
 
-async function indexNote(key: NoteKey, text: string, embedding = NEAR) {
-  const { error } = await insertChunk(noteIds[key], versions[key], text, embedding);
-  if (error) throw error;
-  await markReady(noteIds[key], versions[key]);
+async function indexNote(key: string, text: string, embedding = NEAR) {
+  const n = note(key);
+  const chunk = await insertChunk(n, text, embedding);
+  if (chunk.error) throw chunk.error;
+  const ready = await markReady(n);
+  if (ready.error) throw ready.error;
+}
+
+function allSourceIds(): Array<string> {
+  return [...Object.values(knowledgeIds), ...[...notes.values()].map((n) => n.id)].filter(Boolean);
 }
 
 async function match(args: {
@@ -138,69 +156,102 @@ async function match(args: {
   queryEmbedding?: string | null;
   levels?: Array<string>;
   includeBsb?: boolean;
+  sourceIds?: Array<string>;
 }): Promise<Array<Row>> {
   const { data, error } = await service.rpc('match_unified_chunks', {
     query_embedding: args.queryEmbedding === undefined ? QUERY : args.queryEmbedding,
     query_text: args.queryText ?? null,
     allowed_access_levels: args.levels ?? ['all', 'admin'],
     include_bsb: args.includeBsb ?? true,
-    source_ids: [...Object.values(knowledgeIds), ...Object.values(noteIds)].filter(Boolean),
+    source_ids: args.sourceIds ?? allSourceIds(),
   });
   if (error) throw error;
   return (data ?? []) as Array<Row>;
 }
 
-async function insertAnswer(turnSourceIds: Array<string>): Promise<string> {
-  const turn = await service
+function ref(n: Note): Ref {
+  return { sourceId: n.id, version: n.version, revision: n.revision };
+}
+
+function bsbCitation(n: Note, num = 1) {
+  return {
+    n: num,
+    kind: 'bsb',
+    sourceId: n.id,
+    chunkIndex: 0,
+    revision: n.revision,
+    version: new Date(n.version).toISOString(),
+    start: 0,
+    end: 10,
+    sha256: SHA,
+  };
+}
+
+async function insertTurn(client: SupabaseClient, userId: string, threadId: string) {
+  const { data, error } = await client
     .from('unified_ai_turns')
     .insert({
       thread_id: threadId,
-      user_id: admin.userId,
+      user_id: userId,
       question: 'Summarize the fixture note.',
       context_used: 'bsb',
-      intent: 'summarize',
-      answer_version: 2,
-      status: 'complete',
     })
     .select('id')
     .single();
-  if (turn.error || !turn.data) throw turn.error ?? new Error('no turn inserted');
-  const turnId = (turn.data as { id: string }).id;
-  const answer = await service.from('unified_ai_turn_answers').insert({
-    turn_id: turnId,
-    answer: 'A fictional generated summary [1].',
-    model: 'fixture-model',
-    citations: [
-      {
-        n: 1,
-        kind: 'bsb',
-        sourceId: turnSourceIds[0],
-        version: versions.live,
-        chunkIndex: 0,
-        start: 0,
-        end: 10,
-        sha256: 'a'.repeat(64),
-      },
-    ],
-    context_refs: turnSourceIds.map((sourceId) => ({ kind: 'bsb', sourceId })),
+  if (error || !data) throw error ?? new Error('no turn inserted');
+  return (data as { id: string }).id;
+}
+
+async function persist(turnId: string, refs: Array<Ref>, citations: Array<unknown>) {
+  return service.rpc('persist_unified_turn_answer', {
+    p_turn_id: turnId,
+    p_intent: 'summarize',
+    p_status: 'complete',
+    p_answer: 'A fictional generated summary [1].',
+    p_citations: citations,
+    p_model: 'fixture-model',
+    p_prompt_tokens: 10,
+    p_completion_tokens: 5,
+    p_bsb_refs: refs,
   });
-  if (answer.error) throw answer.error;
+}
+
+/** Inserts an owned turn and persists an answer that used `used` notes and cited `cited`. */
+async function answerUsing(used: Array<Note>, cited: Array<Note>): Promise<string> {
+  const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+  const { data, error } = await persist(
+    turnId,
+    used.map(ref),
+    cited.map((n, i) => bsbCitation(n, i + 1))
+  );
+  if (error) throw error;
+  expect((data as Array<{ stored: boolean }>)[0]?.stored).toBe(true);
   return turnId;
 }
 
-async function readAnswer(turnId: string) {
-  const { data, error } = await service
-    .from('unified_ai_turn_answers')
-    .select('answer,citations,purged_at,purge_reason,context_refs')
-    .eq('turn_id', turnId)
-    .single();
+type Read = {
+  turn_id: string;
+  answer: string | null;
+  citations: Array<unknown>;
+  redacted: boolean;
+  redaction_reason: string | null;
+  bsb_refs: Array<{ sourceId: string }>;
+};
+
+async function read(turnId: string): Promise<Read | undefined> {
+  const { data, error } = await service.rpc('read_unified_turn_answers', {
+    p_turn_ids: [turnId],
+  });
   if (error) throw error;
-  return data as {
-    answer: string | null;
-    citations: Array<unknown>;
-    purged_at: string | null;
-    purge_reason: string | null;
-  };
+  return ((data ?? []) as Array<Read>)[0];
+}
+
+async function rawAnswer(session: SqlSession, turnId: string) {
+  const { out } = await session.run(
+    `SELECT coalesce(purge_reason, '-') || '|' || (answer IS NULL)::text FROM public.unified_ai_turn_answers WHERE turn_id = '${turnId}';`
+  );
+  const [reason, answerIsNull] = out.split('|');
+  return { reason: reason === '-' ? null : reason, answerIsNull: answerIsNull === 'true' };
 }
 
 async function chunkCount(sourceId: string): Promise<number> {
@@ -210,6 +261,23 @@ async function chunkCount(sourceId: string): Promise<number> {
     .eq('source_id', sourceId);
   if (error) throw error;
   return count ?? 0;
+}
+
+async function updateNote(key: string, values: Record<string, unknown>) {
+  const { error } = await service.from('bsb_okf_sources').update(values).eq('id', note(key).id);
+  expect(error).toBeNull();
+}
+
+async function newThread(userId: string): Promise<string> {
+  const { data, error } = await service
+    .from('unified_ai_threads')
+    .insert({ user_id: userId, title: 'RLS unified RAG fixture' })
+    .select('id')
+    .single();
+  if (error || !data) throw error ?? new Error('no thread inserted');
+  const id = (data as { id: string }).id;
+  threadIds.push(id);
+  return id;
 }
 
 type Call = { name: string; args: Record<string, unknown> };
@@ -224,7 +292,11 @@ const rpcCalls: Array<Call> = [
     },
   },
   { name: 'list_eligible_bsb_sources', args: { p_query: null, p_limit: 5 } },
+  { name: 'resolve_bsb_source_titles', args: { p_query: 'fixture', p_limit: 5 } },
   { name: 'bsb_source_is_eligible', args: { p_source_id: randomUUID() } },
+  { name: 'read_unified_turn_answers', args: { p_turn_ids: [randomUUID()] } },
+  { name: 'sweep_ineligible_bsb_content', args: { p_limit: 1 } },
+  { name: 'purge_deleted_thread_answers', args: { p_limit: 1 } },
 ];
 
 async function rpc(client: SupabaseClient, call: Call) {
@@ -237,14 +309,14 @@ beforeAll(async () => {
   admin = await signInAs('admin');
   employee = await signInAs('employee');
 
-  for (const level of ['all', 'admin'] as const) {
+  for (const level of ['all', 'admin', 'bulk'] as const) {
     const { data, error } = await service
       .from('knowledge_sources')
       .insert({
         title: `RAG fixture knowledge ${level} ${runId}`,
         source_type: 'manual',
-        content: `fictional ${level}-level policy`,
-        access_level: level,
+        content: `fictional ${level} policy`,
+        access_level: level === 'admin' ? 'admin' : 'all',
         is_active: true,
         processing_status: 'ready',
       })
@@ -266,101 +338,133 @@ beforeAll(async () => {
       chunk_text: 'Fictional admin-only escalation policy.',
       embedding: NEAR,
     },
+    ...Array.from({ length: 45 }, (_, i) => ({
+      source_id: knowledgeIds.bulk,
+      chunk_index: i,
+      chunk_text: `The ${bulkWord} procedure, identical in every chunk.`,
+      embedding: NEAR,
+    })),
   ]);
   if (chunks.error) throw chunks.error;
 
-  await insertNote('live');
-  await indexNote('live', 'The live fictional note discusses onboarding.');
-  await insertNote('revoked');
-  await indexNote('revoked', 'The revoked fictional note discusses onboarding.');
-  await insertNote('changed');
-  await indexNote('changed', 'The changed fictional note discusses onboarding.');
-  await insertNote('deleted');
-  await indexNote('deleted', 'The deleted fictional note discusses onboarding.');
-  await insertNote('expired');
-  await indexNote('expired', 'The expired fictional note discusses onboarding.');
-  // Expiry is time-based; no trigger fires, so only the eligibility predicate can exclude it.
-  const expire = await service
-    .from('bsb_okf_sources')
-    .update({ expires_at: at(-1) })
-    .eq('id', noteIds.expired);
-  if (expire.error) throw expire.error;
+  for (const key of [
+    'live',
+    'other',
+    'revoked',
+    'draftBack',
+    'revokedAtOnly',
+    'expiredByUpdate',
+    'changed',
+    'sameTs',
+    'deleted',
+  ]) {
+    await insertNote(key);
+    await indexNote(key, `The ${key} fictional note discusses onboarding.`);
+  }
 
-  // Chunks exist for the current version, but the index state is not ready.
+  // Chunks exist for the current revision, but the index state is not ready.
   await insertNote('notReady');
-  const pending = await insertChunk(
-    noteIds.notReady,
-    versions.notReady,
-    'The pending fictional note discusses onboarding.',
-    NEAR
-  );
+  const pending = await insertChunk(note('notReady'), 'The pending note discusses onboarding.');
   if (pending.error) throw pending.error;
-  const pendingState = await service
-    .from('bsb_note_index_state')
-    .insert({ source_id: noteIds.notReady, status: 'pending' });
-  if (pendingState.error) throw pendingState.error;
-
-  // Chunks exist for the current version, but the ready marker names an older version.
-  await insertNote('staleIndex');
-  const staleChunk = await insertChunk(
-    noteIds.staleIndex,
-    versions.staleIndex,
-    'The stale-index fictional note discusses onboarding.',
-    NEAR
-  );
-  if (staleChunk.error) throw staleChunk.error;
-  await markReady(noteIds.staleIndex, at(-120));
 
   // Only full-text search can find this one: its vector is orthogonal to the query.
   await insertNote('rareName');
   await indexNote('rareName', `The educator praised ${rareName} for building confidence.`, FAR);
 
-  const thread = await service
-    .from('unified_ai_threads')
-    .insert({ user_id: admin.userId, title: 'RLS unified RAG fixture' })
-    .select('id')
-    .single();
-  if (thread.error || !thread.data) throw thread.error ?? new Error('no thread inserted');
-  threadId = (thread.data as { id: string }).id;
-});
+  adminThread = await newThread(admin.userId);
+}, 180_000);
 
 afterAll(async () => {
-  if (threadId) await service.from('unified_ai_threads').delete().eq('id', threadId);
-  const notes = Object.values(noteIds).filter(Boolean);
-  if (notes.length > 0) {
-    await service.from('audit_logs').delete().in('record_id', notes);
-    await service.from('bsb_okf_sources').delete().in('id', notes);
+  if (threadIds.length > 0) await service.from('unified_ai_threads').delete().in('id', threadIds);
+  const noteIds = [...notes.values()].map((n) => n.id);
+  if (noteIds.length > 0) {
+    await service.from('audit_logs').delete().in('record_id', noteIds);
+    await service.from('bsb_okf_sources').delete().in('id', noteIds);
   }
   const knowledge = Object.values(knowledgeIds).filter(Boolean);
   if (knowledge.length > 0) {
     await service.from('knowledge_embeddings').delete().in('source_id', knowledge);
     await service.from('knowledge_sources').delete().in('id', knowledge);
   }
-});
+  for (const id of createdUserIds) await service.auth.admin.deleteUser(id);
+}, 180_000);
 
-describe('server-only tables and functions', () => {
-  const tables = ['bsb_note_chunks', 'bsb_note_index_state', 'unified_ai_turn_answers'];
+describe('privileges', () => {
+  const tables = [
+    'bsb_note_chunks',
+    'bsb_note_index_state',
+    'unified_ai_turn_answers',
+    'unified_ai_turn_answer_bsb_sources',
+  ];
 
   it.each(tables)('refuses reads and writes on %s to anon, employee and admin', async (table) => {
     for (const client of [anonClient(), employee.client, admin.client]) {
-      const read = await client.from(table).select('*').limit(1);
-      expect(read.error?.code).toBe('42501');
-      expect(read.data ?? []).toEqual([]);
-
+      const readResult = await client.from(table).select('*').limit(1);
+      expect(readResult.error?.code).toBe('42501');
+      expect(readResult.data ?? []).toEqual([]);
       const write = await client.from(table).insert({});
       expect(write.error?.code).toBe('42501');
     }
   });
 
-  it.each(rpcCalls.map((call) => [call.name, call]))(
-    'refuses %s to anon, employee and admin',
-    async (_label, call) => {
-      for (const client of [anonClient(), employee.client, admin.client]) {
-        const result = await rpc(client, call);
-        expect(result.error?.code).toBe('42501');
-      }
+  it('gives the service role no direct access to the answer tables', async () => {
+    for (const table of ['unified_ai_turn_answers', 'unified_ai_turn_answer_bsb_sources']) {
+      const { error } = await service.from(table).select('*').limit(1);
+      expect(error?.code).toBe('42501');
     }
-  );
+  });
+
+  it('has exactly the intended effective table privileges', async () => {
+    const expected: Record<string, Record<string, Array<string>>> = {
+      bsb_note_chunks: { service_role: ['SELECT', 'INSERT', 'DELETE'] },
+      bsb_note_index_state: { service_role: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+      unified_ai_turn_answers: { service_role: [] },
+      unified_ai_turn_answer_bsb_sources: { service_role: [] },
+    };
+    const session = SqlSession.open();
+    try {
+      for (const [table, grants] of Object.entries(expected)) {
+        for (const role of ['public', 'anon', 'authenticated', 'service_role']) {
+          for (const privilege of ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
+            const { out } = await session.run(
+              `SELECT has_table_privilege('${role}', 'public.${table}', '${privilege}');`
+            );
+            const allowed = (grants[role] ?? []).includes(privilege);
+            expect({ table, role, privilege, allowed: out === 't' }).toEqual({
+              table,
+              role,
+              privilege,
+              allowed,
+            });
+          }
+        }
+      }
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it.each(
+    [
+      ...rpcCalls,
+      {
+        name: 'persist_unified_turn_answer',
+        args: {
+          p_turn_id: randomUUID(),
+          p_intent: 'lookup',
+          p_status: 'complete',
+          p_answer: 'x',
+          p_citations: [],
+          p_model: 'm',
+        },
+      },
+    ].map((call) => [call.name, call])
+  )('refuses %s to anon, employee and admin', async (_label, call) => {
+    for (const client of [anonClient(), employee.client, admin.client]) {
+      const result = await rpc(client, call);
+      expect(result.error?.code).toBe('42501');
+    }
+  });
 
   it.each(rpcCalls.map((call) => [call.name, call]))(
     'serves %s to the service role',
@@ -371,14 +475,15 @@ describe('server-only tables and functions', () => {
   );
 });
 
-describe('match_unified_chunks filters', () => {
-  it('serves only the live, eligible, ready note among the BSB fixtures', async () => {
+describe('match_unified_chunks', () => {
+  it('serves only eligible, ready notes at their current revision', async () => {
     const rows = await match({ queryText: 'onboarding' });
-    const bsbSources = new Set(rows.filter((row) => row.kind === 'bsb').map((r) => r.source_id));
-    expect(bsbSources.has(noteIds.live)).toBe(true);
-    expect(bsbSources.has(noteIds.changed)).toBe(true); // not changed yet
-    for (const excluded of ['expired', 'notReady', 'staleIndex'] as const) {
-      expect(bsbSources.has(noteIds[excluded])).toBe(false);
+    const sources = new Set(rows.filter((r) => r.kind === 'bsb').map((r) => r.source_id));
+    expect(sources.has(note('live').id)).toBe(true);
+    expect(sources.has(note('notReady').id)).toBe(false);
+    for (const row of rows.filter((r) => r.kind === 'bsb')) {
+      const source = [...notes.values()].find((n) => n.id === row.source_id);
+      expect(Number(row.source_revision)).toBe(source?.revision);
     }
   });
 
@@ -393,176 +498,498 @@ describe('match_unified_chunks filters', () => {
     const sources = employeeRows.map((row) => row.source_id);
     expect(sources).toContain(knowledgeIds.all);
     expect(sources).not.toContain(knowledgeIds.admin);
-
     const adminRows = await match({ levels: ['all', 'admin'], queryText: 'policy' });
     expect(adminRows.map((row) => row.source_id)).toContain(knowledgeIds.admin);
   });
 
   it('returns no knowledge when no access levels are passed', async () => {
-    const rows = await match({ levels: [], includeBsb: false, queryText: 'policy' });
-    expect(rows).toEqual([]);
+    expect(await match({ levels: [], includeBsb: false, queryText: 'policy' })).toEqual([]);
   });
 
   it('finds a proper noun through full-text search that vector search alone misses', async () => {
     const vectorOnly = await match({ queryText: null });
-    expect(vectorOnly.map((row) => row.source_id)).not.toContain(noteIds.rareName);
-
+    expect(vectorOnly.map((row) => row.source_id)).not.toContain(note('rareName').id);
     const hybrid = await match({ queryText: `What did the educator say about ${rareName}?` });
-    const hit = hybrid.find((row) => row.source_id === noteIds.rareName);
+    const hit = hybrid.find((row) => row.source_id === note('rareName').id);
     expect(hit).toBeDefined();
-    // It may still hold a vector rank (the vector list is top 40 by rank, unfloored); without
-    // the full-text hit, the 0.25 floor drops it, as the vector-only query above shows.
     expect(hit?.fts_rank).toBe(1);
     expect(hit?.similarity).toBeLessThan(0.25);
   });
 
-  it('rejects a note row for any tenant other than sn-group', async () => {
-    const { error } = await service.from('bsb_okf_sources').insert({
-      drive_file_id: `rls-rag-tenant-${runId}`,
-      tenant_key: 'other-tenant',
-      title: 'Wrong tenant fixture',
-      source_modified_at: at(-60),
-      okf: parseOkfV02('A fictional note for a tenant that does not exist here.'),
-      imported_by: null,
-      import_source: 'auto',
+  it('rejects a zero-norm query vector', async () => {
+    const { error } = await service.rpc('match_unified_chunks', {
+      query_embedding: ZERO,
+      query_text: 'policy',
+      allowed_access_levels: ['all'],
+      include_bsb: false,
+      source_ids: [knowledgeIds.all],
     });
-    expect(error?.code).toBe('23514');
+    expect(error?.code).toBe('22023');
+  });
+
+  it('caps each list at 40, ranks ties by id and scores by RRF (k = 60)', async () => {
+    const args = {
+      queryText: bulkWord,
+      sourceIds: [knowledgeIds.bulk],
+      includeBsb: false,
+    };
+    const first = await match(args);
+    const second = await match(args);
+    expect(first).toHaveLength(24);
+    expect(second.map((r) => r.chunk_id)).toEqual(first.map((r) => r.chunk_id));
+
+    // Equal distances and equal full-text ranks: both lists rank by chunk id.
+    const byId = [...first].sort((a, b) => a.chunk_id.localeCompare(b.chunk_id));
+    expect(first.map((r) => r.chunk_id)).toEqual(byId.map((r) => r.chunk_id));
+    first.forEach((row, i) => {
+      expect(row.vector_rank).toBe(i + 1);
+      expect(row.fts_rank).toBe(i + 1);
+      expect(row.vector_rank).toBeLessThanOrEqual(40);
+      expect(row.rrf_score).toBeCloseTo(2 / (60 + i + 1), 12);
+    });
+
+    // With 45 matching chunks, the 41st by id is outside both lists, so the exact path's cutoff
+    // holds: no returned row has a rank above 40.
+    const ranks = first.flatMap((r) => [r.vector_rank ?? 0, r.fts_rank ?? 0]);
+    expect(Math.max(...ranks)).toBeLessThanOrEqual(40);
+  });
+
+  it('resolves titles to ids server-side and lists the catalog without ids or ranks', async () => {
+    const resolved = await service.rpc('resolve_bsb_source_titles', {
+      p_query: `fixture note live ${runId}`,
+      p_limit: 50,
+    });
+    expect(resolved.error).toBeNull();
+    const ids = ((resolved.data ?? []) as Array<{ source_id: string }>).map((r) => r.source_id);
+    expect(ids).toContain(note('live').id);
+
+    const catalog = await service.rpc('list_eligible_bsb_sources', {
+      p_query: `fixture note ${runId}`,
+      p_limit: 50,
+    });
+    expect(catalog.error).toBeNull();
+    const rows = (catalog.data ?? []) as Array<Record<string, unknown>>;
+    expect(rows.length).toBeGreaterThan(0);
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(
+      [
+        'newest_modified_at',
+        'oldest_modified_at',
+        'source_modified_at',
+        'title',
+        'total_count',
+      ].sort()
+    );
   });
 });
 
-describe('chunk insert guard', () => {
-  it('refuses chunks for a version other than the current one', async () => {
-    const { error } = await insertChunk(noteIds.live, at(-500), 'Old version text.', NEAR);
-    expect(error?.code).toBe('23514');
+describe('write guards', () => {
+  it('refuses chunks at a revision or version other than the current one', async () => {
+    const n = note('live');
+    const wrongRevision = await insertChunk({ ...n, revision: n.revision + 5 }, 'x', NEAR, 9);
+    expect(wrongRevision.error?.code).toBe('23514');
+    const wrongVersion = await insertChunk({ ...n, version: at(-500) }, 'x', NEAR, 9);
+    expect(wrongVersion.error?.code).toBe('23514');
   });
 
   it('refuses chunks for a note that is not approved', async () => {
-    const version = at(-60);
-    const inserted = await service
-      .from('bsb_okf_sources')
-      .insert({
-        drive_file_id: `rls-rag-draft-${runId}`,
-        title: `RAG fixture draft ${runId}`,
-        source_modified_at: version,
-        imported_by: null,
-        import_source: 'auto',
-        okf: parseOkfV02('A fictional draft note that has not been approved.'),
-      })
-      .select('id')
-      .single();
-    expect(inserted.error).toBeNull();
-    const draftId = (inserted.data as { id: string }).id;
-    try {
-      const { error } = await insertChunk(draftId, version, 'Draft text.', NEAR);
-      expect(error?.code).toBe('23514');
-    } finally {
-      await service.from('bsb_okf_sources').delete().eq('id', draftId);
-    }
+    const draft = await insertNote('draftOnly', { decision: 'draft', decided_at: null });
+    const { error } = await insertChunk(draft, 'Draft text.');
+    expect(error?.code).toBe('23514');
   });
+
+  it('refuses a ready mark at the wrong revision or with a wrong chunk count', async () => {
+    const n = note('live');
+    const wrongRevision = await markReady({ ...n, revision: n.revision + 5 });
+    expect(wrongRevision.error?.code).toBe('23514');
+    const wrongCount = await markReady(n, 3);
+    expect(wrongCount.error?.code).toBe('23514');
+  });
+
+  it('fails a waiting chunk writer when a same-timestamp content change commits first', async () => {
+    const target = await insertNote('raceChunk');
+    const session = SqlSession.open();
+    try {
+      await session.run(
+        `BEGIN; UPDATE public.bsb_okf_sources SET okf = jsonb_set(okf, '{sourceText}', to_jsonb('A changed fictional text that keeps the same timestamp.'::text)) WHERE id = '${target.id}';`
+      );
+      const pending = insertChunk(target, 'Old revision text.');
+      await session.waitForLockWaiter('bsb_note_chunks', pending);
+      await session.run('COMMIT;');
+      const { error } = await pending;
+      expect(error?.code).toBe('23514');
+      const after = await readNote(target.id);
+      expect(after.version).toBe(target.version);
+      expect(after.revision).toBe(target.revision + 1);
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
 });
 
-describe('invalidation trigger', () => {
-  it('on revoke: deletes chunks, marks the index stale and purges answers', async () => {
-    const turnId = await insertAnswer([noteIds.revoked, noteIds.live]);
-    expect(await chunkCount(noteIds.revoked)).toBe(1);
+describe('invalidation and purge', () => {
+  it.each([
+    [
+      'revoke',
+      'revoked',
+      () => ({ decision: 'revoked', revoked_at: new Date().toISOString() }),
+      'bsb_source_withdrawn',
+    ],
+    ['approved to draft', 'draftBack', () => ({ decision: 'draft' }), 'bsb_source_withdrawn'],
+    [
+      'revoked_at alone',
+      'revokedAtOnly',
+      () => ({ revoked_at: new Date().toISOString() }),
+      'bsb_source_withdrawn',
+    ],
+    [
+      'expiry moved into the past',
+      'expiredByUpdate',
+      () => ({ expires_at: at(-1) }),
+      'bsb_source_withdrawn',
+    ],
+    ['version change', 'changed', () => ({ source_modified_at: at(-5) }), 'bsb_source_changed'],
+    [
+      'same-timestamp content change',
+      'sameTs',
+      () => ({ okf: parseOkfV02('Different fictional content, same Drive timestamp.') }),
+      'bsb_source_changed',
+    ],
+  ])(
+    'on %s: drops chunks and purges cited and uncited answers only',
+    async (_label, key, values, reason) => {
+      const target = note(key as string);
+      const cited = await answerUsing([target], [target]);
+      const uncited = await answerUsing([target, note('other')], [note('other')]);
+      const unrelated = await answerUsing([note('other')], [note('other')]);
+      expect(await chunkCount(target.id)).toBe(1);
 
-    const { error } = await service
-      .from('bsb_okf_sources')
-      .update({
-        decision: 'revoked',
-        revoked_at: new Date().toISOString(),
-        revoked_by: admin.userId,
-      })
-      .eq('id', noteIds.revoked);
-    expect(error).toBeNull();
+      // Same write path as the BSB sources route: the service-role client under forced RLS.
+      await updateNote(key as string, (values as () => Record<string, unknown>)());
 
-    expect(await chunkCount(noteIds.revoked)).toBe(0);
-    const state = await service
-      .from('bsb_note_index_state')
-      .select('status,indexed_version')
-      .eq('source_id', noteIds.revoked)
-      .single();
-    expect(state.data).toEqual({ status: 'stale', indexed_version: null });
+      expect(await chunkCount(target.id)).toBe(0);
+      const state = await service
+        .from('bsb_note_index_state')
+        .select('status,indexed_revision')
+        .eq('source_id', target.id)
+        .single();
+      expect(state.data).toEqual({ status: 'stale', indexed_revision: null });
 
-    const answer = await readAnswer(turnId);
-    expect(answer.answer).toBeNull();
-    expect(answer.citations).toEqual([]);
-    expect(answer.purge_reason).toBe('bsb_source_withdrawn');
-    expect(answer.purged_at).not.toBeNull();
+      const session = SqlSession.open();
+      try {
+        for (const turnId of [cited, uncited]) {
+          expect(await rawAnswer(session, turnId)).toEqual({ reason, answerIsNull: true });
+          const view = await read(turnId);
+          expect(view).toMatchObject({ answer: null, citations: [], redacted: true });
+        }
+        expect(await rawAnswer(session, unrelated)).toEqual({ reason: null, answerIsNull: false });
+      } finally {
+        await session.close();
+      }
+      expect((await read(unrelated))?.redacted).toBe(false);
 
-    const rows = await match({ queryText: 'onboarding' });
-    expect(rows.map((row) => row.source_id)).not.toContain(noteIds.revoked);
-  });
-
-  it('on a version change: deletes chunks and purges answers', async () => {
-    const turnId = await insertAnswer([noteIds.changed]);
-    const { error } = await service
-      .from('bsb_okf_sources')
-      .update({ source_modified_at: at(-5) })
-      .eq('id', noteIds.changed);
-    expect(error).toBeNull();
-
-    expect(await chunkCount(noteIds.changed)).toBe(0);
-    const answer = await readAnswer(turnId);
-    expect(answer.answer).toBeNull();
-    expect(answer.purge_reason).toBe('bsb_source_changed');
-
-    const rows = await match({ queryText: 'onboarding' });
-    expect(rows.map((row) => row.source_id)).not.toContain(noteIds.changed);
-  });
+      const rows = await match({ queryText: 'onboarding' });
+      expect(rows.map((row) => row.source_id)).not.toContain(target.id);
+    },
+    180_000
+  );
 
   it('on delete: cascades chunks and state, and purges answers', async () => {
-    const turnId = await insertAnswer([noteIds.deleted]);
-    const deletedId = noteIds.deleted;
-    const { error } = await service.from('bsb_okf_sources').delete().eq('id', deletedId);
+    const target = note('deleted');
+    const turnId = await answerUsing([target], [target]);
+    const { error } = await service.from('bsb_okf_sources').delete().eq('id', target.id);
     expect(error).toBeNull();
+    notes.delete('deleted');
 
-    expect(await chunkCount(deletedId)).toBe(0);
-    const state = await service
-      .from('bsb_note_index_state')
-      .select('source_id')
-      .eq('source_id', deletedId);
-    expect(state.data).toEqual([]);
-    const answer = await readAnswer(turnId);
-    expect(answer.answer).toBeNull();
-    expect(answer.purge_reason).toBe('bsb_source_deleted');
+    expect(await chunkCount(target.id)).toBe(0);
+    const view = await read(turnId);
+    expect(view).toMatchObject({
+      answer: null,
+      redacted: true,
+      redaction_reason: 'bsb_source_deleted',
+    });
   });
 
-  it('leaves answers about other notes and unrelated updates alone', async () => {
-    const turnId = await insertAnswer([noteIds.live]);
-    const { error } = await service
-      .from('bsb_okf_sources')
-      .update({ acl_checked_at: new Date().toISOString() })
-      .eq('id', noteIds.live);
-    expect(error).toBeNull();
-
-    expect(await chunkCount(noteIds.live)).toBe(1);
-    const answer = await readAnswer(turnId);
-    expect(answer.answer).not.toBeNull();
-    expect(answer.purged_at).toBeNull();
+  it('leaves chunks, revision and answers alone on an unrelated update', async () => {
+    const before = note('live');
+    const turnId = await answerUsing([before], [before]);
+    await updateNote('live', { acl_checked_at: new Date().toISOString() });
+    const after = await readNote(before.id);
+    expect(after.revision).toBe(before.revision);
+    expect(await chunkCount(before.id)).toBe(1);
+    expect(await read(turnId)).toMatchObject({ redacted: false, answer: expect.any(String) });
   });
 
-  it('deletes stored answers when their turn is deleted', async () => {
-    const turnId = await insertAnswer([noteIds.live]);
+  it('deletes the stored answer when its turn is deleted', async () => {
+    const turnId = await answerUsing([note('live')], [note('live')]);
     await service.from('unified_ai_turns').delete().eq('id', turnId);
-    const { data } = await service
-      .from('unified_ai_turn_answers')
-      .select('turn_id')
-      .eq('turn_id', turnId);
-    expect(data).toEqual([]);
+    expect(await read(turnId)).toBeUndefined();
   });
 });
 
-describe('list_eligible_bsb_sources', () => {
-  it('lists eligible notes by title and excludes expired and revoked ones', async () => {
-    const { data, error } = await service.rpc('list_eligible_bsb_sources', {
-      p_query: `RAG fixture note ${runId}`,
-      p_limit: 50,
-    });
-    expect(error).toBeNull();
-    const ids = ((data ?? []) as Array<{ source_id: string }>).map((row) => row.source_id);
-    expect(ids).toContain(noteIds.live);
-    expect(ids).not.toContain(noteIds.expired);
-    expect(ids).not.toContain(noteIds.revoked);
+describe('persist_unified_turn_answer', () => {
+  it('stores the text and the refs for an eligible note', async () => {
+    const turnId = await answerUsing([note('live')], [note('live')]);
+    const view = await read(turnId);
+    expect(view).toMatchObject({ redacted: false, answer: 'A fictional generated summary [1].' });
+    expect(view?.bsb_refs.map((r) => r.sourceId)).toEqual([note('live').id]);
   });
+
+  it('stores the marker for a stale revision and rejects citations outside the refs', async () => {
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const live = note('live');
+    const stale = await persist(turnId, [{ ...ref(live), revision: live.revision + 7 }], []);
+    expect(stale.error).toBeNull();
+    expect(stale.data).toEqual([{ stored: false, purge_reason: 'bsb_source_changed' }]);
+
+    const other = await insertTurn(admin.client, admin.userId, adminThread);
+    const outside = await persist(other, [ref(live)], [bsbCitation(note('other'))]);
+    expect(outside.error?.code).toBe('22023');
+  });
+
+  it.each([
+    ['an empty object', () => [{}]],
+    ['a mixed array', () => [bsbCitation(note('live')), { n: 2 }]],
+    ['a text field', () => [{ ...bsbCitation(note('live')), text: 'quoted' }]],
+    [
+      'a bsb citation without its hash',
+      () => [{ ...bsbCitation(note('live')), sha256: undefined }],
+    ],
+    [
+      'a knowledge citation with bsb fields',
+      () => [{ n: 1, kind: 'knowledge', sourceId: randomUUID(), chunkIndex: 0, sha256: SHA }],
+    ],
+    [
+      'an uppercase source id',
+      () => [{ n: 1, kind: 'knowledge', sourceId: randomUUID().toUpperCase(), chunkIndex: 0 }],
+    ],
+    [
+      'a string number',
+      () => [{ n: '1', kind: 'knowledge', sourceId: randomUUID(), chunkIndex: 0 }],
+    ],
+    [
+      'a version with spaces',
+      () => [
+        { n: 1, kind: 'knowledge', sourceId: randomUUID(), chunkIndex: 0, version: 'not a token' },
+      ],
+    ],
+  ] as Array<[string, () => Array<unknown>]>)(
+    'rejects citations with %s',
+    async (_label, citations) => {
+      const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+      const refs = [ref(note('live'))];
+      const cleaned = JSON.parse(JSON.stringify(citations()));
+      const { error } = await service.rpc('persist_unified_turn_answer', {
+        p_turn_id: turnId,
+        p_intent: 'lookup',
+        p_status: 'complete',
+        p_answer: 'x',
+        p_citations: cleaned,
+        p_model: 'fixture-model',
+        p_bsb_refs: refs,
+      });
+      expect(error?.code).toMatch(/^(23514|22023)$/);
+    }
+  );
+
+  it('stores the marker when a revoke commits while the write waits (revoke first)', async () => {
+    const target = await insertNote('raceRevokeFirst');
+    await indexNote('raceRevokeFirst', 'Race note text.');
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const session = SqlSession.open();
+    try {
+      await session.run(
+        `BEGIN; UPDATE public.bsb_okf_sources SET decision = 'revoked', revoked_at = now() WHERE id = '${target.id}';`
+      );
+      const pending = persist(turnId, [ref(target)], [bsbCitation(target)]);
+      await session.waitForLockWaiter('persist_unified_turn_answer', pending);
+      await session.run('COMMIT;');
+      const { data, error } = await pending;
+      expect(error).toBeNull();
+      expect(data).toEqual([{ stored: false, purge_reason: 'bsb_source_withdrawn' }]);
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_withdrawn',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it('purges the answer when a revoke waits for the write (write first)', async () => {
+    const target = await insertNote('raceWriteFirst');
+    await indexNote('raceWriteFirst', 'Race note text.');
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const refs = JSON.stringify([ref(target)]).replaceAll("'", "''");
+    const citations = JSON.stringify([bsbCitation(target)]).replaceAll("'", "''");
+    const session = SqlSession.open();
+    try {
+      const held = await session.run(
+        `BEGIN; SELECT stored FROM public.persist_unified_turn_answer('${turnId}', 'summarize', 'complete', 'A fictional summary [1].', '${citations}'::jsonb, 'fixture-model', 1, 1, '${refs}'::jsonb);`
+      );
+      expect(held.out).toBe('t');
+      // Query builders are lazy: .then() sends the request now, while the write holds its locks.
+      const pending = service
+        .from('bsb_okf_sources')
+        .update({ decision: 'revoked', revoked_at: new Date().toISOString() })
+        .eq('id', target.id)
+        .then((result) => result);
+      await session.waitForLockWaiter('bsb_okf_sources', pending);
+      await session.run('COMMIT;');
+      const { error } = await pending;
+      expect(error).toBeNull();
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_withdrawn',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it('stores the marker when a same-timestamp content change commits while the write waits', async () => {
+    const target = await insertNote('raceContent');
+    await indexNote('raceContent', 'Race note text.');
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const session = SqlSession.open();
+    try {
+      await session.run(
+        `BEGIN; UPDATE public.bsb_okf_sources SET okf = jsonb_set(okf, '{sourceText}', to_jsonb('Changed fictional text with the same timestamp.'::text)) WHERE id = '${target.id}';`
+      );
+      const pending = persist(turnId, [ref(target)], [bsbCitation(target)]);
+      await session.waitForLockWaiter('persist_unified_turn_answer', pending);
+      await session.run('COMMIT;');
+      const { data, error } = await pending;
+      expect(error).toBeNull();
+      expect(data).toEqual([{ stored: false, purge_reason: 'bsb_source_changed' }]);
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+});
+
+describe('time-based expiry', () => {
+  it('redacts on read as soon as a note expires, and the sweep purges it', async () => {
+    const expiresAt = Date.now() + 45_000;
+    const target = await insertNote('expiresSoon', {
+      expires_at: new Date(expiresAt).toISOString(),
+    });
+    await indexNote('expiresSoon', `The expiring note mentions ${rareName}x.`);
+    const turnId = await answerUsing([target], [target]);
+    expect((await read(turnId))?.redacted).toBe(false);
+
+    // No row update happens: only time passes.
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, expiresAt - Date.now()) + 3_000)
+    );
+
+    const view = await read(turnId);
+    expect(view).toMatchObject({
+      answer: null,
+      redacted: true,
+      redaction_reason: 'bsb_source_withdrawn',
+    });
+    const rows = await match({ queryText: 'expiring note' });
+    expect(rows.map((r) => r.source_id)).not.toContain(target.id);
+
+    const swept = await service.rpc('sweep_ineligible_bsb_content', { p_limit: 1000 });
+    expect(swept.error).toBeNull();
+    const counts = (swept.data as Array<Record<string, number>>)[0];
+    expect(counts?.sources_swept).toBeGreaterThanOrEqual(1);
+    expect(counts?.answers_purged).toBeGreaterThanOrEqual(1);
+    expect(await chunkCount(target.id)).toBe(0);
+
+    const session = SqlSession.open();
+    try {
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+});
+
+describe('retention of answers in deleted threads', () => {
+  it('purges answers in threads deleted more than 7 days ago and keeps the rest', async () => {
+    const oldThread = await newThread(admin.userId);
+    const recentThread = await newThread(admin.userId);
+    const oldTurn = await insertTurn(admin.client, admin.userId, oldThread);
+    const recentTurn = await insertTurn(admin.client, admin.userId, recentThread);
+    for (const turnId of [oldTurn, recentTurn]) {
+      const { error } = await persist(turnId, [], []);
+      expect(error).toBeNull();
+    }
+    await service
+      .from('unified_ai_threads')
+      .update({ deleted_at: at(-8 * 24 * 60) })
+      .eq('id', oldThread);
+    await service
+      .from('unified_ai_threads')
+      .update({ deleted_at: at(-6 * 24 * 60) })
+      .eq('id', recentThread);
+
+    const purged = await service.rpc('purge_deleted_thread_answers', { p_limit: 5000 });
+    expect(purged.error).toBeNull();
+    expect(Number(purged.data)).toBeGreaterThanOrEqual(1);
+
+    expect(await read(oldTurn)).toMatchObject({
+      redacted: true,
+      redaction_reason: 'thread_retention',
+    });
+    expect((await read(recentTurn))?.redacted).toBe(false);
+  });
+});
+
+describe('turn columns and the meeting-note role gate', () => {
+  it('refuses server-controlled turn columns from a signed-in owner', async () => {
+    const thread = await newThread(employee.userId);
+    for (const values of [{ uses_bsb: true }, { intent: 'lookup' }, { answer_version: 2 }]) {
+      const { error } = await employee.client.from('unified_ai_turns').insert({
+        thread_id: thread,
+        user_id: employee.userId,
+        question: 'Can I set server columns?',
+        context_used: 'knowledge',
+        ...values,
+      });
+      expect(error?.code).toBe('42501');
+    }
+  });
+
+  it('hides a turn that used notes from its owner after demotion', async () => {
+    const email = `rls-rag-demote-${runId}@example.com`;
+    const password = randomUUID();
+    const created = await service.auth.admin.createUser({ email, password, email_confirm: true });
+    if (created.error || !created.data.user) throw created.error ?? new Error('no user');
+    const userId = created.data.user.id;
+    createdUserIds.push(userId);
+    const promote = await service
+      .from('users')
+      .update({ role: 'admin', status: 'active' })
+      .eq('id', userId);
+    expect(promote.error).toBeNull();
+
+    const client = anonClient();
+    const signedIn = await client.auth.signInWithPassword({ email, password });
+    expect(signedIn.error).toBeNull();
+    const thread = await newThread(userId);
+    const turnId = await insertTurn(client, userId, thread);
+    const { error } = await persist(turnId, [ref(note('live'))], [bsbCitation(note('live'))]);
+    expect(error).toBeNull();
+
+    const visible = await client.from('unified_ai_turns').select('id,uses_bsb').eq('id', turnId);
+    expect(visible.data).toEqual([{ id: turnId, uses_bsb: true }]);
+
+    const demote = await service.from('users').update({ role: 'employee' }).eq('id', userId);
+    expect(demote.error).toBeNull();
+    const hidden = await client.from('unified_ai_turns').select('id').eq('id', turnId);
+    expect(hidden.error).toBeNull();
+    expect(hidden.data).toEqual([]);
+  });
+});
+
+// The local-only guard in local-supabase.ts already refuses remote URLs; this keeps the import
+// used so a misconfigured environment fails here, before any fixture is written.
+it('runs against the local stack', () => {
+  expect(new URL(localEnv.url).hostname).toMatch(/^(localhost|127\.0\.0\.1|\[::1\]|::1)$/);
 });
