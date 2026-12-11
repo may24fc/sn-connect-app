@@ -380,7 +380,8 @@ async function generateSummaryMarkdown(
       'You generate concise executive summaries for evaluation forms. Follow the requested markdown schema exactly and do not include extra framing text.',
     messages: [{ role: 'user', content: buildSummaryPrompt(evaluationKind, periodKey, records) }],
     temperature: 0.2,
-    maxTokens: 1600,
+    // Cap includes reasoning tokens; the default (strong) model reasons at `low` and ignores the temperature.
+    maxTokens: 3600,
   });
 
   return response.text.trim();

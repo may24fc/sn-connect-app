@@ -6,7 +6,7 @@ vi.mock('openai', () => ({
   default: vi.fn().mockImplementation(() => ({ chat: { completions: { create } } })),
 }));
 
-const { streamCompletion } = await import('@hr-portal/ai');
+const { AI_MODELS, completeText, streamCompletion } = await import('@hr-portal/ai');
 
 async function* chunks() {
   yield { choices: [{ delta: { content: 'Hello' } }] };
@@ -62,11 +62,43 @@ describe('streamCompletion', () => {
     create.mockRejectedValue(new Error('rate limited'));
 
     const events = await collect(
-      streamCompletion({ systemPrompt: 'p', messages: [], temperature: 0.2 })
+      streamCompletion({ systemPrompt: 'p', messages: [], model: 'test-model', temperature: 0.2 })
     );
 
     expect(events).toEqual([{ type: 'error', error: 'rate limited' }]);
     expect(create.mock.calls[0]?.[0]).toMatchObject({ temperature: 0.2 });
     expect(create.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it('defaults to the strong model at low reasoning and never sends it a temperature', async () => {
+    create.mockResolvedValue(chunks());
+
+    await collect(streamCompletion({ systemPrompt: 'p', messages: [], temperature: 0.2 }));
+
+    const params = create.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(params.model).toBe(AI_MODELS.strong);
+    expect(params.reasoning_effort).toBe('low');
+    expect(params).not.toHaveProperty('temperature');
+    expect(params.max_completion_tokens).toBe(4096);
+  });
+
+  it('keeps the temperature on the fast model and turns its reasoning off', async () => {
+    create.mockResolvedValue({
+      choices: [{ message: { content: 'ok' } }],
+      usage: { prompt_tokens: 3, completion_tokens: 1 },
+    });
+
+    await completeText({
+      systemPrompt: 'p',
+      messages: [],
+      model: AI_MODELS.fast,
+      temperature: 0.3,
+    });
+
+    expect(create.mock.calls[0]?.[0]).toMatchObject({
+      model: AI_MODELS.fast,
+      reasoning_effort: 'none',
+      temperature: 0.3,
+    });
   });
 });

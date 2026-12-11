@@ -1,3 +1,4 @@
+import { AI_MODELS } from '@hr-portal/ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The route reads OPENAI_API_KEY into a module-level constant, so it must be set before import.
@@ -240,7 +241,7 @@ describe('POST /api/ai/chat trace redaction', () => {
       expect(attribute(REQUEST_SPAN, 'ai.chat.allowed_access_levels')).toBe('["all","admin"]');
       expect(attribute(REQUEST_SPAN, 'ai.chat.outcome')).toBe('generated');
       expect(attribute(REQUEST_SPAN, 'ai.chat.complexity')).toBe('low');
-      expect(calls(LLM_SPAN, 'setRequestModel').map((r) => r.args)).toEqual([['gpt-4o-mini']]);
+      expect(calls(LLM_SPAN, 'setRequestModel').map((r) => r.args)).toEqual([[AI_MODELS.fast]]);
     });
 
     it('flags history in the search query without recording any of it', async () => {

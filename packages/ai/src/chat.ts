@@ -1,4 +1,6 @@
 import OpenAI from 'openai';
+import { createChatCompletion, modelRequestParams } from './completions';
+import { AI_MODELS } from './models';
 
 /**
  * Role of a participant in a chat conversation.
@@ -39,11 +41,17 @@ export interface RetrievedContext {
 export interface ChatConfig {
   /** OpenAI API key. Falls back to OPENAI_API_KEY env var. */
   apiKey?: string;
-  /** Model to use for chat completions. Defaults to "gpt-4o-mini". */
+  /** Model to use for chat completions. Defaults to `AI_MODELS.strong`. */
   model?: string;
-  /** Maximum tokens in the response. Defaults to 2048. */
+  /**
+   * Maximum completion tokens, reasoning tokens included. Defaults to 4096: the strong model's low
+   * reasoning effort spends part of the cap before the first answer token.
+   */
   maxTokens?: number;
-  /** Temperature for response generation. Defaults to 0.3 for factual accuracy. */
+  /**
+   * Temperature for response generation. Defaults to 0.3 for factual accuracy. Not sent to the
+   * strong model, which rejects a custom temperature.
+   */
   temperature?: number;
   /** Maximum number of context chunks to include. Defaults to 5. */
   maxContextChunks?: number;
@@ -98,10 +106,12 @@ export type ChatStreamEvent =
     }
   | { type: 'error'; error: string };
 
+const DEFAULT_MAX_COMPLETION_TOKENS = 4096;
+
 const DEFAULT_CHAT_CONFIG: Required<ChatConfig> = {
   apiKey: '',
-  model: 'gpt-5.4-mini',
-  maxTokens: 2048,
+  model: AI_MODELS.strong,
+  maxTokens: DEFAULT_MAX_COMPLETION_TOKENS,
   temperature: 0.3,
   maxContextChunks: 5,
   minSimilarityScore: 0.3,
@@ -244,10 +254,10 @@ export async function chat(
   const systemPrompt = buildSystemPrompt(filteredContexts, mergedConfig.systemPrompt || undefined);
   const citations = extractCitations(filteredContexts);
 
-  const response = await client.chat.completions.create({
+  const response = await createChatCompletion(client, {
     model: mergedConfig.model,
     max_completion_tokens: mergedConfig.maxTokens,
-    temperature: mergedConfig.temperature,
+    ...modelRequestParams(mergedConfig.model, { temperature: mergedConfig.temperature }),
     messages: [
       { role: 'system', content: systemPrompt },
       ...messages.map((m) => ({ role: m.role, content: m.content })),
@@ -325,10 +335,10 @@ export async function* chatStream(
   yield { type: 'citations', citations };
 
   try {
-    const stream = await client.chat.completions.create({
+    const stream = await createChatCompletion(client, {
       model: mergedConfig.model,
       max_completion_tokens: mergedConfig.maxTokens,
-      temperature: mergedConfig.temperature,
+      ...modelRequestParams(mergedConfig.model, { temperature: mergedConfig.temperature }),
       stream: true,
       stream_options: { include_usage: true },
       messages: [
@@ -371,11 +381,11 @@ export interface CompletionStreamOptions {
   systemPrompt: string;
   /** The conversation history, oldest first. */
   messages: ChatMessage[];
-  /** Model to use. Defaults to the package default chat model. */
+  /** Model to use. Defaults to `AI_MODELS.strong`. */
   model?: string;
-  /** Maximum tokens in the response. Defaults to 2048. */
+  /** Maximum completion tokens, reasoning tokens included. Defaults to 4096. */
   maxTokens?: number;
-  /** Sent only when set, so models that reject custom temperatures keep their default. */
+  /** Sent only when set and only to models that accept it (never the strong model). */
   temperature?: number;
   /** Aborts the upstream request, e.g. when the client disconnects. */
   signal?: AbortSignal;
@@ -396,11 +406,13 @@ export async function* streamCompletion(
   const client = createClient(options.apiKey);
 
   try {
-    const stream = await client.chat.completions.create(
+    const model = options.model ?? DEFAULT_CHAT_CONFIG.model;
+    const stream = await createChatCompletion(
+      client,
       {
-        model: options.model ?? DEFAULT_CHAT_CONFIG.model,
+        model,
         max_completion_tokens: options.maxTokens ?? DEFAULT_CHAT_CONFIG.maxTokens,
-        ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+        ...modelRequestParams(model, { temperature: options.temperature }),
         stream: true,
         stream_options: { include_usage: true },
         messages: [
@@ -446,11 +458,13 @@ export async function completeText(
   options: CompletionStreamOptions
 ): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
   const client = createClient(options.apiKey);
-  const response = await client.chat.completions.create(
+  const model = options.model ?? DEFAULT_CHAT_CONFIG.model;
+  const response = await createChatCompletion(
+    client,
     {
-      model: options.model ?? DEFAULT_CHAT_CONFIG.model,
+      model,
       max_completion_tokens: options.maxTokens ?? DEFAULT_CHAT_CONFIG.maxTokens,
-      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+      ...modelRequestParams(model, { temperature: options.temperature }),
       messages: [
         { role: 'system', content: options.systemPrompt },
         ...options.messages.map((m) => ({ role: m.role, content: m.content })),

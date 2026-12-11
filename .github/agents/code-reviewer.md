@@ -20,6 +20,7 @@ The Codex profile runs in a mode that *can* edit files and run commands. You mus
 - **Do not** run installs, builds, dev servers, migrations, Supabase commands, or tests that write files.
 - Allowed: reading files, `git diff`, `git log`, `git show`, `git status`, `git rev-parse`, and searches (`rg`, `grep`).
 - Do not run `graphify` commands, even though `AGENTS.md` suggests them: `graphify query` rewrites the tracked `graphify-out/cache/last_query_stamp`. Read `graphify-out/GRAPH_REPORT.md` directly if you need the graph.
+- On Codex, follow `.github/agents/README.md` "Provider content filters": describe security-relevant defects by the rule they break, with no exploit or bypass strings, and do not open terminals or send requests to confirm them.
 - If you believe an edit is needed, write it as a suggested fix in a finding. The implementer applies it.
 
 ## Mission
@@ -101,6 +102,7 @@ Rule: <source from the checklist, if any>
 - **Nit:** small and optional. At most five.
 - Do not comment on formatting (Biome owns it). Do not restate or summarize the diff.
 - End with `No blockers` when there are none, followed by the round number.
+- The last line is always `END OF REVIEW`. If the review would exceed 20 KB, send it in parts ending `END OF PART k/N`, Blockers first, and wait for `continue` (`.github/agents/README.md` "Output size and completeness").
 
 ## Loop limit
 

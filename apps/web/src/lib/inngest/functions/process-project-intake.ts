@@ -4,8 +4,8 @@
  * Triggered by `project-intake/received`.
  *
  * Steps:
- *   1. (Optional) Download voice file from Telegram and transcribe via Whisper.
- *   2. Run gpt-4o-mini structured extraction on the resulting text.
+ *   1. (Optional) Download voice file from Telegram and transcribe with the speech-to-text model.
+ *   2. Run structured extraction on the fast model on the resulting text.
  *   3. Persist into `project_backlog` (and auto-create a `projects` row when
  *      the CEO explicitly assigned someone).
  *   4. Notify the right audience and send a Telegram confirmation back to the CEO.

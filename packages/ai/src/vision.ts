@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { createChatCompletion, modelRequestParams } from './completions';
 
 export interface VisionJsonSchema {
   name: string;
@@ -29,9 +30,9 @@ export async function extractJsonFromImage(
   request: VisionExtractionRequest
 ): Promise<string | null> {
   const client = getClient(request.apiKey);
-  const response = await client.chat.completions.create({
+  const response = await createChatCompletion(client, {
     model: request.model,
-    temperature: 0,
+    ...modelRequestParams(request.model, { temperature: 0 }),
     messages: [
       { role: 'system', content: request.systemPrompt },
       {

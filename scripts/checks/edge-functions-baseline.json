@@ -3,7 +3,6 @@
     "check-late-reports": 1,
     "generate-embeddings": 26,
     "payroll-reminder": 1,
-    "transcribe-recording": 1,
     "update-fx-rates": 13
   }
 }
