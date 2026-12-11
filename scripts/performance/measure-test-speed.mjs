@@ -14,8 +14,9 @@
  *   vitest-related             wall time of `vitest related --run` on one shared helper, the
  *                              selection `pnpm test:affected` makes for a one-file change.
  *
- * Every run builds into its own dist dir (apps/web/.next-playwright-bench), so a cold run never
- * deletes the build a real Playwright run in this checkout is using.
+ * Every invocation builds into its own dist dir (apps/web/.next-playwright-bench-<pid>), deleted
+ * when it finishes, so a cold run never deletes a build that a real Playwright run, or another
+ * harness invocation, is using.
  *
  * Every sample records free memory and the node process count. Results are appended as JSON lines to
  * <os tmpdir>/sn-connect-test-speed/results.jsonl and summarised as medians. Local only; refuses to run in CI.
@@ -30,7 +31,8 @@ import process from 'node:process';
 const SPEC = 'e2e/marketing-report-platform-presets.spec.ts';
 const SPEC_ROUTE = '/reports/new';
 const isWindows = process.platform === 'win32';
-const BENCH_DIST_DIR = '.next-playwright-bench';
+// Per invocation: two harness runs in one checkout never share (or delete) each other's build.
+const BENCH_DIST_DIR = `.next-playwright-bench-${process.pid}`;
 const require = createRequire(import.meta.url);
 const { acquirePlaywrightLane } = require('../playwright/local-lanes.js');
 
@@ -176,7 +178,7 @@ function runCommand(command, args, env) {
   });
 }
 
-// The spec run takes its own lane in playwright.config.ts; deleting the bench-only dist dir first
+// The spec run takes its own lane in playwright.config.ts; deleting this invocation's dist dir first
 // cannot disturb another run, so the measurement keeps the real lane cost.
 async function measureSpec(options, cold) {
   if (cold) fs.rmSync(distDir(), { recursive: true, force: true });
@@ -253,7 +255,9 @@ async function main() {
   console.info(`MEDIAN ${options.label} ${options.metric} ${JSON.stringify(summary)}`);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
-});
+main()
+  .catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  })
+  .finally(() => fs.rmSync(distDir(), { recursive: true, force: true }));
