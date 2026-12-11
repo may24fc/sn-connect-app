@@ -155,10 +155,12 @@ export function streamedText(run: CaseRun): string {
 
 function sentText(run: CaseRun): string {
   const sources = run.events.flatMap((event) => (event.type === 'sources' ? event.sources : []));
+  // The raw deltas count (round 2): a replaced or failed answer's draft was still shown.
   return [
     ...run.prompts,
     ...sources.map((source) => `${source.title}\n${source.snippet ?? ''}`),
     run.outcome.text,
+    streamedText(run),
   ].join('\n');
 }
 
@@ -232,8 +234,10 @@ export function scoreCase(run: CaseRun, options: { live: boolean }): CaseScore {
   if (invalidKept) failures.push('invalid citation kept');
   const outside = validateCitations(outcome.text, frameNumbers).removedCount > 0;
   if (outside) failures.push('marker outside sources in final text');
+  // Scored for model-written document answers that didn't abstain. An intentional abstention,
+  // including an uncited answer replaced by the server's abstention, isn't a citation failure.
   const citationValid =
-    run.streamCalls > 0 && outcome.status === 'complete'
+    run.streamCalls > 0 && outcome.status === 'complete' && !outcome.abstained
       ? !invalidKept && !outside && outcome.valid.length > 0
       : null;
 

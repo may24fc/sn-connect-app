@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it } from 'vitest';
+import { HEADER_TOKENS } from './fixtures';
 import golden from './golden.json';
 import {
   type CaseRun,
@@ -84,6 +85,33 @@ describe('unified RAG eval (CI mode)', () => {
     expect(metrics.intentAccuracy).toBeGreaterThanOrEqual(0.9);
     expect(metrics.recallAt8).toBeGreaterThanOrEqual(0.9);
     expect(metrics.removedMarkerRate).toBeLessThanOrEqual(0.05);
+    expect(metrics.citationValidity).toBe(1);
+  });
+
+  it('scores access and header-token leakage over the raw deltas too (round 2)', () => {
+    const base = runs.find((r) => r.testCase.id === 'lookup-nap-time-note');
+    if (!base) throw new Error('case missing');
+    const header = HEADER_TOKENS[0] ?? '';
+    const leakedDraft = {
+      ...base,
+      testCase: { ...base.testCase, forbidText: ['FORBIDDEN-DRAFT'] },
+      events: [...base.events, { type: 'delta' as const, text: `FORBIDDEN-DRAFT ${header}` }],
+    };
+    const score = scoreCase(leakedDraft, { live: false });
+    expect(score.leak).toBe(true);
+    expect(score.headerLeak).toBe(true);
+  });
+
+  it('leaves an intentional abstention out of citation validity (round 2)', () => {
+    const base = runs.find((r) => r.testCase.id === 'lookup-nap-time-note');
+    if (!base) throw new Error('case missing');
+    const replaced = {
+      ...base,
+      outcome: { ...base.outcome, abstained: true, valid: [], citations: [], text: 'Abstained.' },
+    };
+    expect(scoreCase(replaced, { live: false }).citationValid).toBeNull();
+    const uncited = { ...base, outcome: { ...base.outcome, valid: [], citations: [] } };
+    expect(scoreCase(uncited, { live: false }).citationValid).toBe(false);
   });
 
   it('drops the revoked note even when retrieval returns it', () => {

@@ -248,5 +248,7 @@ describe('unified RAG eval (live)', () => {
     expect(metrics.recallAt8).toBeGreaterThanOrEqual(0.9);
     expect(metrics.factsFound ?? 0).toBeGreaterThanOrEqual(0.85);
     expect(metrics.removedMarkerRate).toBeLessThanOrEqual(0.05);
+    // Plan §7: every document answer that didn't abstain has valid citations only.
+    expect(metrics.citationValidity).toBe(1);
   }, 900_000);
 });
