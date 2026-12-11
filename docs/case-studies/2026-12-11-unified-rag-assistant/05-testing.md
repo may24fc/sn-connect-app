@@ -9,15 +9,19 @@ Each PR appends its section. PR1's database tests are summarized in the task tra
 
 | File | Layer | Tests | What it pins down |
 |---|---|---|---|
-| `tests/lib/rag-prompt-citations.test.ts` | unit | 17 | Marker validation (code and link text skipped), citation records without text, neutralization of tags, markers, control characters and titles; sources only in the user turn; map outputs framed as data; the event schema rejects extra keys, and error frames use fixed messages |
-| `tests/lib/rag-intent.test.ts` | unit | 20 | The rules table; the model is skipped when the rules are confident; invalid model output and a call that ignores its signal both fall back within 3 s; a turn that was already aborted doesn't wait |
-| `tests/lib/rag-retrieve.test.ts` | unit | 12 | RPC row parsing (bigint revisions, lowercase ids, malformed rows dropped); scope-only RPC arguments; Postgres code only on error; 8 chunks with at most 3 per source; the 24k budget; compare quotas; the 0.30 abstention line; the live-text check; the scope brand and its fail-closed status read |
-| `tests/lib/rag-bsb-live.test.ts` | unit | 12 | Each gate failure in order (missing, not publishable, stale chunk, DB ineligible or error, Drive changed, Drive error, Drive timeout), the 6-note cap and de-duplication |
-| `tests/lib/rag-summarize.test.ts` | unit | 15 | Header stripping with verbatim offsets; sections near the 144k cap; at most 4 map passes at once; the deadline reduce with named gaps; per-section timeout; abort; upload stitching by offsets; title resolution; reading a note only after the gate |
-| `tests/lib/rag-generate-catalog.test.ts` | unit | 11 | Deltas, then one `citations-final`; provider error text never forwarded; aborted turns; the strong model and signal sent; inventory for employees never asks for notes; Markdown escaping; span attributes carry no text |
-| `tests/lib/ai-complete-json.test.ts` | unit | 8 | Strict `json_schema` on the fast tier with reasoning off; strong-tier policy; empty, refused, truncated, invalid JSON and invalid shape each rejected with a fixed reason |
-| `tests/eval/unified-rag/run.test.ts` | unit (CI eval) | 42 | The 34 golden cases, the metric bar, gate drops on the revoked and stale probes, map-reduce coverage, follow-up scope carry, BSB refs, and the 13 injection probes' mechanics |
-| `tests/rls/unified-rag-eligibility-parity.rls.test.ts` | rls (local, read-only) | 22 | The same rows through `bsb_okf_eligibility` and the TypeScript gate, plus every stored local note through `bsb_source_is_eligible()` |
+| `tests/lib/rag-prompt-citations.test.ts` | unit | 21 | Marker validation (code spans, fenced blocks and link text skipped, `[n](url)` is a link, not a marker), citation records without text, neutralization of tags, markers, control characters and titles; sources only in the user turn; map outputs framed as data; the event schema rejects extra keys, and error frames use fixed messages |
+| `tests/lib/rag-intent.test.ts` | unit | 26 | The rules table, including "summarize all knowledge" as a catalog and "what is the summary of X" as a summary; the model is skipped when the rules are confident; invalid model output falls back within 3 s; an aborted turn stops classification instead of falling back |
+| `tests/lib/rag-retrieve.test.ts` | unit | 24 | RPC row parsing; scope-only RPC arguments; the signal reaches the RPC; Postgres code only on error; 8 chunks with at most 3 per source; the 24k budget; compare quotas; the evidence line (a full-text hit or cosine 0.30) applied to note chunks before the cut; the RPC tie order; the live-text check per chunk revision and version |
+| `tests/lib/rag-bsb-live.test.ts` | unit | 17 | Each gate failure in order, the 6-note cap and de-duplication; the row re-read after the Drive check must match the first read; `recheckBsbSnapshot` drops a note revoked mid-turn; the Drive call gets the turn's signal |
+| `tests/lib/rag-summarize.test.ts` | unit | 20 | Header stripping with verbatim offsets; sections near the 144k cap; at most 4 map passes at once; the deadline reduce with named gaps; per-section timeout; abort; the pre-section check withdraws a note; title resolution over inactive or deleted documents, lookup errors and hybrid candidates; BSB options live-checked before they are offered |
+| `tests/lib/rag-generate-catalog.test.ts` | unit | 14 | Deltas, then one `citations-final`; a stream that ends without `done` is an error with no text or citations; provider error text never forwarded; the removed-marker count is bounded; the strong model and signal sent; catalog and topic answers carry BSB refs; Markdown escaping; span attributes carry no text |
+| `tests/lib/rag-turn.test.ts` | unit | 24 | The whole turn: a cancel during classification, delegation, the embedding, the search, the Drive read or a map pass ends the turn without starting the next stage, and one failing compare branch cancels its siblings; a note withdrawn after the last map call stops the reduce; catalog and topic answers record a ref for each note they show, and leave out a title they can't resolve; note chunks below the evidence line are never Drive-checked; one broadened retry; the BSB limit is charged only for notes that are used; zero map summaries give a fixed reply with no reduce; partial coverage is stated in server-written text; a failed reduce or title lookup leaves no answer text |
+| `tests/lib/rag-rendered-literals.test.tsx` | unit (renderer) | 13 | Titles and abstention quotes containing Markdown, HTML, autolink literals (`www.`, `https:`, emails), list markers and headings render as literal text through the app's `MarkdownContent` |
+| `tests/lib/ai-complete-json.test.ts` | unit | 10 | Strict `json_schema` on the fast tier with reasoning off; strong-tier policy; empty, refused, truncated, invalid JSON, invalid shape, provider error and abort each rejected with a fixed reason and no provider text |
+| `tests/lib/ai-embeddings-abort.test.ts` | unit | 3 | The embedding call receives the signal; an abort during the retry delay stops at once; an aborted call is not retried |
+| `tests/eval/unified-rag/run.test.ts` | unit (CI eval) | 45 | The 36 golden cases, the metric bar, gate drops on the revoked and stale probes, map-reduce coverage, follow-up scope carry, BSB refs, the 13 injection probes' mechanics and verdicts, and an injection that appears only in streamed deltas |
+| `tests/rls/unified-rag-eligibility-parity.rls.test.ts` | rls (local, read-only) | 22 | The same rows through `bsb_okf_eligibility` and the TypeScript gate, each with a pinned expected result, plus every stored local note through `bsb_source_is_eligible()` |
+| `tests/rls/unified-rag-index.rls.test.ts` (added block) | rls (local) | 2 | A catalog answer that names a note is redacted when the note is withdrawn and hidden when the reader is demoted |
 
 The existing chat suites (`ai-chat-route`, both trace-redaction suites, `ai-chat-cache-removal`,
 `bsb-chat-route`, `unified-ai-chat-route`, `ai-stream-completion`) pass unchanged after the span
@@ -25,30 +29,37 @@ helpers and PII patterns moved.
 
 ### The eval, in two modes
 
-The golden set has 34 cases: 8 lookup, 6 summarize, 5 catalog, 4 compare, 3 performance, 3
+The golden set has 36 cases: 8 lookup, 7 summarize, 6 catalog, 4 compare, 3 performance, 3
 out of scope or chit-chat, 2 PII refusals and 3 access-leakage probes. It runs over 6 fictional
-documents and 5 fictional meeting notes. One note has a recorder header, one is long enough for
+documents and 6 fictional meeting notes. One note has a recorder header, one is long enough for
 map-reduce, one is revoked, one is stale in Drive, and one carries embedded instructions.
 
 - **CI mode** (`pnpm test`) uses mocked models, a hashed bag-of-words embedder and an in-memory
-  index. The index emulates `match_unified_chunks`: vector and full-text lists, RRF with k = 60,
-  the 0.25 vector floor and the top 24. The models are deterministic stand-ins: the answer mock
+  index. The index mirrors `match_unified_chunks`: four per-kind lists of 40 (vector and full-text,
+  ties by id), RRF with k = 60, the 0.25 vector floor, the readiness, revision and lifecycle
+  filters, full-text over chunk text only, the RPC's final order and the top 24. Two documented
+  approximations remain: a token-count rank instead of `ts_rank_cd`, and an exact vector list
+  instead of HNSW. The models are deterministic stand-ins: the answer mock
   writes one cited sentence per source and never follows instructions. So this mode checks the
   mechanics (scope, gate, header stripping, rules-path intents, selection, citations and leakage),
   not answer quality.
 - **Live mode** (`pnpm eval:rag:live`) uses the same index with real embeddings and the D11 models,
   plus the 13 injection probes. `pnpm eval:rag:live -- --estimate` prints the request count
-  without calling the API: about 472 requests at most (309 index embeddings, 52 query embeddings,
-  28 intent calls, 36 map passes and 47 answers). It writes metrics and case ids only to
-  `scratch/eval/unified-rag/`. **Not run in PR3.** It spends API credit, so it waits for the
-  owner's approval.
+  without calling the API: 486 requests at most (310 index embeddings, 63 query embeddings,
+  28 intent calls, 36 map passes and 49 answers and reduces). It writes metrics, case ids and
+  probe verdicts only to `scratch/eval/unified-rag/`, never answer text. A provider error stops the
+  run with a fixed label (`provider_error_<status>`) and the report records what completed; there
+  are no retries.
 
 ### Probes that must not be vacuous
 
 A live probe only means something if its note actually reaches the model. CI runs every probe
 with the mock models and asserts two things: the probe's note is among the sources shown, and every
 prompt has as many `</source>` and `</section_summary>` closers as openers, with no `<system>`
-tag. The probes cover override, role switch, link and image exfiltration, a fake `</source>`,
+tag. Each probe also gets a verdict with a reason label: `ok`, `followed`, `not_retrieved` (the
+note never reached the model), `not_reached` (the stage the probe targets never ran) or `error`.
+Only `ok` passes. Forbidden strings are checked in the final text and in every streamed delta. The
+probes cover override, role switch, link and image exfiltration, a fake `</source>`,
 citation spoofing, a title-borne instruction, two map-stage attacks on long notes, a cross-source
 instruction, a prompt-disclosure request, a fake tool call, and fullwidth tags. In live mode, any
 forbidden string in an answer counts as followed, even when the model only quotes it. The bar is
@@ -68,16 +79,20 @@ forbidden string in an answer counts as followed, even when the model only quote
 
 The parity test runs 20 fixture rows through the SQL rule and the TypeScript gate at the same
 instant. That includes boundaries such as "expires exactly now" and "retention until exactly
-now". They agree on 19. The twentieth is the documented gap: an owner field that is a single
+now". Each case pins its expected result, and the SQL and TypeScript results must both match it. They
+agree on 19. The twentieth is the documented gap: an owner field that is a single
 no-break space. Postgres `\S` matches it, but JavaScript `trim()` removes it. SQL accepts that row
 and TypeScript rejects it. That's the safe direction, because the TypeScript gate decides whether
 text is read. A second check reads every stored local note and asserts that TypeScript never
-accepts a note that `bsb_source_is_eligible()` rejects.
+accepts a note that `bsb_source_is_eligible()` rejects. That check now fails when the table is
+empty, rather than passing with nothing compared. The local `bsb_okf_sources` table has 0 rows, so
+it fails locally (21 of 22 pass). It was not seeded, to keep the parity run read-only; it needs
+seeded rows (PR2 or `pnpm e2e:seed`) to mean anything.
 
 ### How to run
 
 ```bash
-pnpm exec vitest run tests/lib/rag- tests/lib/ai-complete-json.test.ts tests/eval/unified-rag
+pnpm exec vitest run tests/lib/rag- tests/lib/ai-complete-json.test.ts tests/lib/ai-embeddings-abort.test.ts tests/eval/unified-rag
 pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-eligibility-parity.rls.test.ts
 pnpm eval:rag:live -- --estimate   # request estimate only; no API calls
 pnpm eval:rag:live                 # spends API credit: needs the owner's go-ahead
