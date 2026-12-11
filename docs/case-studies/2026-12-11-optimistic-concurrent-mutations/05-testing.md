@@ -32,7 +32,7 @@ deleted id that reappears for even one notification fails the test.
 **B1, two mutations finishing together.** Both responses are released before either mutation is
 awaited, so their callbacks run in the same wave:
 
-Source: tests/lib/optimistic-concurrency.test.ts:170-184
+Source: tests/lib/optimistic-concurrency.test.ts:170-184 @ 6efd72d4
 ```ts
   it('reconciles when both mutations settle in the same turn (B1)', async () => {
     const h = await loaded();
@@ -57,7 +57,7 @@ refetched **once** (not once per delete).
 **B2, a server-confirmed failure is the last to finish.** The confirmed mutation reconciles only in
 `onSuccess`, which never runs:
 
-Source: tests/lib/optimistic-concurrency.test.ts:194-204
+Source: tests/lib/optimistic-concurrency.test.ts:194-204 @ 6efd72d4
 ```ts
     h.resolve('a');
     await deleteA;
@@ -75,7 +75,7 @@ Source: tests/lib/optimistic-concurrency.test.ts:194-204
 **B4, two failures in a row.** The first failure can't restore its snapshot (B is pending), and the
 second can't either (a refetch is owed). The result is server truth:
 
-Source: tests/lib/optimistic-concurrency.test.ts:352-361
+Source: tests/lib/optimistic-concurrency.test.ts:352-361 @ 6efd72d4
 ```ts
     h.fail('a');
     await deleteA;
@@ -92,7 +92,7 @@ Source: tests/lib/optimistic-concurrency.test.ts:352-361
 **N1, one invalidation per batch.** A spy on `invalidateQueries` checks the call, not just the fetch
 count:
 
-Source: tests/lib/optimistic-concurrency.test.ts:260-269
+Source: tests/lib/optimistic-concurrency.test.ts:260-269 @ 6efd72d4
 ```ts
   it('invalidates a batch once, skipping duplicates and keys a broader key covers (N1)', async () => {
     const h = await loaded();
@@ -114,7 +114,7 @@ skipped stale mount refetch runs once idle (`:481`), and a fresh one queues noth
 
 ## The hook test (S4)
 
-Source: tests/hooks/mutation-affects-stable.test.tsx:56-61
+Source: tests/hooks/mutation-affects-stable.test.tsx:56-61 @ 6efd72d4
 ```tsx
     expect(isQueryKeyBusy(client, queryKeys.tasks.proofs('task-a'))).toBe(true);
 
@@ -131,7 +131,7 @@ and `task-a` would have become "idle" while its delete was still in flight.
 
 The checker's core, for any object literal with `onMutate`:
 
-Source: tests/lib/optimistic-mutation-contract.test.ts:140-147
+Source: tests/lib/optimistic-mutation-contract.test.ts:140-147 @ 6efd72d4
 ```ts
       if (onMutate) {
         const missing: Array<string> = [];
@@ -154,7 +154,7 @@ The spec holds both `DELETE` responses in `page.route`, releases A, then B, and 
 titles are rendered **after every DOM change** with a `MutationObserver` in the page. Two assertions
 carry it:
 
-Source: e2e/optimistic-concurrent-deletes.spec.ts:136-140
+Source: e2e/optimistic-concurrent-deletes.spec.ts:136-140 @ 6efd72d4
 ```ts
     const between = events.slice(
       events.indexOf('delete-done:notification-a'),
@@ -163,7 +163,7 @@ Source: e2e/optimistic-concurrent-deletes.spec.ts:136-140
     expect(between, 'no list refetch while a delete is still pending').not.toContain('list-get');
 ```
 
-Source: e2e/optimistic-concurrent-deletes.spec.ts:145-151
+Source: e2e/optimistic-concurrent-deletes.spec.ts:145-151 @ 6efd72d4
 ```ts
     for (const [index, item] of notifications.slice(0, 2).entries()) {
       const firstGone = presence.findIndex((row) => !row[index]);
