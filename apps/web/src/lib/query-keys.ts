@@ -686,9 +686,12 @@ export const queryKeys = {
     all: ['revenue-forecast'] as const,
     access: () => [...queryKeys.revenueForecast.all, 'access'] as const,
     accessGrants: () => [...queryKeys.revenueForecast.all, 'access-grants'] as const,
-    entries: (year?: number) =>
-      [...queryKeys.revenueForecast.all, 'entries', year ?? 'all'] as const,
-    goals: (year?: number) => [...queryKeys.revenueForecast.all, 'goals', year ?? 'all'] as const,
+    /** Entries family: prefix of every per-year and unfiltered entries query. */
+    entriesAll: () => [...queryKeys.revenueForecast.all, 'entries'] as const,
+    entries: (year?: number) => [...queryKeys.revenueForecast.entriesAll(), year ?? 'all'] as const,
+    /** Goals family: prefix of every per-year and unfiltered goals query. */
+    goalsAll: () => [...queryKeys.revenueForecast.all, 'goals'] as const,
+    goals: (year?: number) => [...queryKeys.revenueForecast.goalsAll(), year ?? 'all'] as const,
   },
 
   uhp: {

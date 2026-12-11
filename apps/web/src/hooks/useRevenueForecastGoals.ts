@@ -2,7 +2,7 @@
 
 import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type Query, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 /** Cache keys touched (`meta.affects`) by Revenue Forecast entry and goal mutations. */
 const REVENUE_FORECAST_AFFECTS = [queryKeys.revenueForecast.all];
@@ -57,6 +57,14 @@ function mapGoals(payload: RevenueForecastGoalsResponse): Array<RevenueForecastG
   }));
 }
 
+/** Matches the goals queries whose list can contain `year`: that year's and the unfiltered one. */
+function listsYear(year: number): (query: Query) => boolean {
+  return (query) => {
+    const filter = query.queryKey[queryKeys.revenueForecast.goalsAll().length];
+    return filter === year || filter === 'all';
+  };
+}
+
 export function useRevenueForecastGoals(year?: number, enabled = true) {
   return useQuery({
     queryKey: queryKeys.revenueForecast.goals(year),
@@ -92,9 +100,9 @@ export function useCreateRevenueForecastGoal() {
       return mapGoals(data);
     },
     onMutate: async (payload) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goals() });
+      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goalsAll() });
       const previousGoals = queryClient.getQueriesData<Array<RevenueForecastGoal>>({
-        queryKey: queryKeys.revenueForecast.goals(),
+        queryKey: queryKeys.revenueForecast.goalsAll(),
       });
       const optimisticGoal: RevenueForecastGoal = {
         id: `optimistic-goal-${crypto.randomUUID()}`,
@@ -106,7 +114,7 @@ export function useCreateRevenueForecastGoal() {
         updatedAt: new Date().toISOString(),
       };
       queryClient.setQueriesData<Array<RevenueForecastGoal>>(
-        { queryKey: queryKeys.revenueForecast.goals() },
+        { queryKey: queryKeys.revenueForecast.goalsAll(), predicate: listsYear(payload.year) },
         (old) => (old ? [...old, optimisticGoal] : old)
       );
       return { previousGoals };
@@ -119,11 +127,8 @@ export function useCreateRevenueForecastGoal() {
         }
       });
     },
-    onSettled: (_goals, _error, payload) => {
-      requestInvalidate(queryClient, [
-        queryKeys.revenueForecast.goals(payload.year),
-        queryKeys.revenueForecast.goals(),
-      ]);
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.goalsAll()]);
     },
   });
 }
@@ -141,12 +146,12 @@ export function useDeleteRevenueForecastGoal() {
       await readJson<{ success: boolean }>(response, 'Failed to delete Revenue Forecast goal');
     },
     onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goals() });
+      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goalsAll() });
       const previousGoals = queryClient.getQueriesData<Array<RevenueForecastGoal>>({
-        queryKey: queryKeys.revenueForecast.goals(),
+        queryKey: queryKeys.revenueForecast.goalsAll(),
       });
       queryClient.setQueriesData<Array<RevenueForecastGoal>>(
-        { queryKey: queryKeys.revenueForecast.goals() },
+        { queryKey: queryKeys.revenueForecast.goalsAll() },
         (old) => old?.filter((goal) => goal.id !== id)
       );
       return { previousGoals };
@@ -160,7 +165,7 @@ export function useDeleteRevenueForecastGoal() {
       });
     },
     onSettled: () => {
-      requestInvalidate(queryClient, [queryKeys.revenueForecast.goals()]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.goalsAll()]);
     },
   });
 }
