@@ -39,7 +39,6 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
       })
     )
   );
-  page.on('dialog', (dialog) => void dialog.accept());
   const committed = new Set<string>();
   const state = { listRequests: 0 };
   await page.route('**/api/ai/unified-chat/conversations', (route) => {
@@ -99,6 +98,7 @@ const reappeared = (page: Page) =>
 async function deleteViaMenu(page: Page, title: string) {
   await page.getByRole('button', { name: `Actions for ${title}` }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
 }
 
 test.describe('conversation list mutations', () => {

@@ -116,6 +116,7 @@
       ],
       "specs": [
         "e2e/ai-chat-layout.spec.ts",
+        "e2e/ai-chat-primitives.spec.ts",
         "e2e/ai-chat-conversation-list.spec.ts",
         "e2e/performance-reflection-insights.spec.ts",
         "e2e/bsb-okf.spec.ts"

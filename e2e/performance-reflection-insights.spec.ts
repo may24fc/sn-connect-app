@@ -182,9 +182,9 @@ test('renames a reflection thread and restores it after a failed delete', async 
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Updated reflection trends')).toBeVisible();
   expect(title).toBe('Updated reflection trends');
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: 'Actions for Updated reflection trends' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Could not delete' })).toBeVisible();
   await expect(page.getByText('Updated reflection trends')).toBeVisible();
 });

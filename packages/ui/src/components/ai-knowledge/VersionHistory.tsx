@@ -2,6 +2,7 @@
 
 import { ChevronDown, ChevronRight, Clock, FileText, RotateCcw, User } from 'lucide-react';
 import { useState } from 'react';
+import { Button } from '../../primitives/button';
 
 // ===== Types =====
 
@@ -160,10 +161,13 @@ function VersionItem({
         <div className="flex items-start justify-between">
           <div className="flex-1">
             <div className="flex items-center gap-2">
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 onClick={() => setIsExpanded(!isExpanded)}
-                className="flex items-center gap-1 text-sm font-medium text-zinc-900 hover:text-zinc-700 dark:text-zinc-100 dark:hover:text-zinc-400"
+                aria-expanded={isExpanded}
+                className="h-auto gap-1 px-1 py-0.5 font-medium text-zinc-900 hover:text-zinc-700 dark:text-zinc-100 dark:hover:text-zinc-400"
               >
                 {isExpanded ? (
                   <ChevronDown className="h-4 w-4" />
@@ -171,7 +175,7 @@ function VersionItem({
                   <ChevronRight className="h-4 w-4" />
                 )}
                 Version {version.version_number}
-              </button>
+              </Button>
               {isCurrent && (
                 <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-300">
                   Current
@@ -223,24 +227,29 @@ function VersionItem({
           {/* Actions */}
           <div className="flex items-center gap-2">
             {nextVersion && (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => setShowDiff(!showDiff)}
-                className="rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                aria-expanded={showDiff}
+                className="h-7 px-2 text-xs"
               >
                 {showDiff ? 'Hide Diff' : 'Show Diff'}
-              </button>
+              </Button>
             )}
             {!isCurrent && onRestore && (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => onRestore(version.version_number)}
                 disabled={isRestoring}
-                className="flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-950/30"
+                className="h-7 gap-1 px-2 text-xs"
               >
                 <RotateCcw className="h-3 w-3" />
                 Restore
-              </button>
+              </Button>
             )}
           </div>
         </div>

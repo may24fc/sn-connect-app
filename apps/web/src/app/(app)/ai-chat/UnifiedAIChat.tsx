@@ -1,5 +1,6 @@
 'use client';
 
+import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import { FilterDateInput } from '@/components/data-display/FilterControls';
 import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -25,6 +26,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
+  ChevronRight,
   History,
   Loader2,
   MessageSquarePlus,
@@ -35,7 +37,15 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   conversationListMutationKey,
   invalidateConversationListIfLastMutation,
@@ -103,6 +113,56 @@ function isSameConversation(
   return a?.id === b.id && a.context === b.context;
 }
 
+/** Collapsible "Sources (n)" list under an answer. Content is unchanged from the old <details>. */
+function SourcesToggle({ messageId, citations }: { messageId: string; citations: Citation[] }) {
+  const [open, setOpen] = useState(false);
+  const regionId = useId();
+  return (
+    <div className="rounded-lg border p-3 text-xs">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-auto gap-1.5 px-1 py-0.5 text-xs font-medium"
+        aria-expanded={open}
+        aria-controls={regionId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <ChevronRight
+          className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`}
+          aria-hidden="true"
+        />
+        Sources ({citations.length})
+      </Button>
+      <section id={regionId} aria-label="Sources" hidden={!open}>
+        <ul className="mt-2 space-y-2">
+          {citations.map((citation) => (
+            <li key={`${messageId}:${citation.id}`}>
+              <strong>{citation.sourceName}</strong>
+              {citation.context ? (
+                <span className="ml-2 text-muted-foreground">
+                  {contextNames[citation.context as ChatContext] ?? citation.context}
+                </span>
+              ) : null}
+              <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
+                {citation.exactQuote}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+function deleteWarning(conversation: Conversation): string {
+  return conversation.context === 'performance'
+    ? `Delete "${conversation.title}"? It disappears now and its saved answers are permanently erased after 30 days.`
+    : conversation.context === 'unified'
+      ? `Delete "${conversation.title}"? It disappears now. Any 5% Reflection answers in it are permanently erased after 30 days.`
+      : `Delete "${conversation.title}"?`;
+}
+
 function hasBsbContent(messages: Message[]): boolean {
   return messages.some(
     (item) =>
@@ -162,6 +222,7 @@ export function UnifiedAIChat() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const { endRef, onScroll: onMessagesScroll, scrollToLatest } = useFollowLatest();
   const queryClient = useQueryClient();
@@ -382,15 +443,12 @@ export function UnifiedAIChat() {
     renameMutation.mutate({ conversation, title });
   };
 
-  const deleteConversation = (conversation: Conversation) => {
-    const warning =
-      conversation.context === 'performance'
-        ? `Delete "${conversation.title}"? It disappears now and its saved answers are permanently erased after 30 days.`
-        : conversation.context === 'unified'
-          ? `Delete "${conversation.title}"? It disappears now. Any 5% Reflection answers in it are permanently erased after 30 days.`
-          : `Delete "${conversation.title}"?`;
-    if (!window.confirm(warning)) return;
-    deleteMutation.mutate(conversation);
+  // Delete is optimistic: the dialog closes on confirm and the thread leaves the list at once, so
+  // a second delete can follow immediately; a failure restores it with an error message.
+  const confirmDelete = () => {
+    const conversation = pendingDelete;
+    setPendingDelete(null);
+    if (conversation) deleteMutation.mutate(conversation);
   };
 
   const send = async () => {
@@ -658,7 +716,7 @@ export function UnifiedAIChat() {
                           Rename
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          onSelect={() => deleteConversation(conversation)}
+                          onSelect={() => setPendingDelete(conversation)}
                           className="text-destructive"
                         >
                           Delete
@@ -827,27 +885,7 @@ export function UnifiedAIChat() {
                     ) : null}
                     {item.status === 'aborted' ? <Badge variant="outline">Stopped</Badge> : null}
                     {item.citations?.length ? (
-                      <details className="rounded-lg border p-3 text-xs">
-                        <summary className="cursor-pointer font-medium">
-                          Sources ({item.citations.length})
-                        </summary>
-                        <ul className="mt-2 space-y-2">
-                          {item.citations.map((citation) => (
-                            <li key={`${item.id}:${citation.id}`}>
-                              <strong>{citation.sourceName}</strong>
-                              {citation.context ? (
-                                <span className="ml-2 text-muted-foreground">
-                                  {contextNames[citation.context as ChatContext] ??
-                                    citation.context}
-                                </span>
-                              ) : null}
-                              <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                                {citation.exactQuote}
-                              </p>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
+                      <SourcesToggle messageId={item.id} citations={item.citations} />
                     ) : null}
                   </div>
                 )}
@@ -904,6 +942,16 @@ export function UnifiedAIChat() {
           </form>
         </section>
       </div>
+      <ConfirmActionDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        title="Delete conversation?"
+        description={pendingDelete ? deleteWarning(pendingDelete) : ''}
+        confirmLabel="Delete"
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }
