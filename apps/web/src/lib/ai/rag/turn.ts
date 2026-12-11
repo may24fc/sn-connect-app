@@ -285,14 +285,24 @@ async function* answerFromSources(
   const generated = yield* generateAnswer({
     messages,
     sources,
+    uncitedReply: abstentionAnswer(
+      sources.filter((source) => source.kind === 'knowledge').map((source) => source.title)
+    ),
     ...(deps.stream ? { stream: deps.stream } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
   });
   return {
     ...outcome,
     status: generated.status,
+    // An uncited answer was replaced by the abstention (no preface: there is no summary to qualify).
+    abstained: outcome.abstained || generated.uncited,
     // The preface is part of the answer only when the answer completed (S1: else no text).
-    text: generated.status === 'complete' ? lead + generated.text : '',
+    text:
+      generated.status !== 'complete'
+        ? ''
+        : generated.uncited
+          ? generated.text
+          : lead + generated.text,
     sources,
     citations: generated.citations,
     valid: generated.valid,

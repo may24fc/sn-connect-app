@@ -527,3 +527,36 @@ describe('a model out_of_scope verdict never ends a turn on its own', () => {
     expect(search).not.toHaveBeenCalled();
   });
 });
+
+describe('an answer with no valid citation is an abstention', () => {
+  const uncited: TurnDeps['stream'] = async function* () {
+    yield { type: 'text_delta', text: 'Sunscreen is reapplied often [9].' };
+    yield { type: 'done', usage: { inputTokens: 1, outputTokens: 1 } };
+  };
+
+  it('replaces the streamed text with the server-written abstention', async () => {
+    const { events, outcome } = await drainTurn(await depsFor('employee', { stream: uncited }), {
+      question: 'How often should sunscreen be reapplied during outdoor play?',
+      history: [],
+    });
+    const final = events.find((event) => event.type === 'citations-final');
+    expect(final).toMatchObject({ valid: [], replaceText: outcome.text });
+    expect(outcome.status).toBe('complete');
+    expect(outcome.abstained).toBe(true);
+    expect(outcome.text).toContain("I couldn't find an answer");
+    expect(outcome.text).not.toContain('reapplied often');
+    expect(outcome.citations).toEqual([]);
+    expect(outcome.valid).toEqual([]);
+  });
+
+  it('keeps a cited answer unchanged', async () => {
+    const { events, outcome } = await drainTurn(await depsFor('employee'), {
+      question: 'How often should sunscreen be reapplied during outdoor play?',
+      history: [],
+    });
+    const final = events.find((event) => event.type === 'citations-final');
+    expect(final).not.toHaveProperty('replaceText');
+    expect(outcome.abstained).toBe(false);
+    expect(outcome.valid.length).toBeGreaterThan(0);
+  });
+});

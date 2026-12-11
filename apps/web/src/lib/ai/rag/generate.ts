@@ -79,6 +79,12 @@ export interface GenerateOptions {
   signal?: AbortSignal;
   stream?: StreamFn;
   maxTokens?: number;
+  /**
+   * Server-written text that replaces a completed answer with no valid citation. Every answer
+   * prompt asks for citations, so an uncited answer can't be checked against a source: it is
+   * treated as an abstention (live eval finding).
+   */
+  uncitedReply?: string;
 }
 
 export interface GenerateOutcome {
@@ -90,6 +96,8 @@ export interface GenerateOutcome {
   removedCount: number;
   markerCount: number;
   citations: Array<CitationRecord>;
+  /** The answer had no valid citation and was replaced by `uncitedReply`. */
+  uncited: boolean;
   usage: { inputTokens: number; outputTokens: number };
   model: string;
 }
@@ -128,6 +136,23 @@ export async function* generateAnswer(
       removedCount: checked.removedCount,
       markerCount: checked.markerCount,
       citations: [],
+      uncited: false,
+      usage,
+      model,
+    };
+  }
+  if (checked.valid.length === 0 && options.uncitedReply !== undefined) {
+    // The client replaces the streamed text with this; only the server text is persisted.
+    yield { type: 'citations-final', valid: [], removed, replaceText: options.uncitedReply };
+    return {
+      status,
+      text: options.uncitedReply,
+      valid: [],
+      removed,
+      removedCount: checked.removedCount,
+      markerCount: checked.markerCount,
+      citations: [],
+      uncited: true,
       usage,
       model,
     };
@@ -141,6 +166,7 @@ export async function* generateAnswer(
     removedCount: checked.removedCount,
     markerCount: checked.markerCount,
     citations: buildCitationRecords(checked.valid, [...options.sources]),
+    uncited: false,
     usage,
     model,
   };

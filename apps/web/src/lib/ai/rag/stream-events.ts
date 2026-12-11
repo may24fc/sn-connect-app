@@ -85,6 +85,11 @@ export const streamEventSchema = z.discriminatedUnion('type', [
       type: z.literal('citations-final'),
       valid: z.array(z.number().int().min(1)).max(200),
       removed: z.array(z.number().int()).max(200),
+      /**
+       * Set when the answer had no valid citation: the client discards the streamed text and
+       * shows this server-written abstention instead (it is what the server persists).
+       */
+      replaceText: z.string().max(2_000).optional(),
     })
     .strict(),
   z.object({ type: z.literal('done'), threadId: uuid, turnId: uuid }).strict(),

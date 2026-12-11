@@ -81,6 +81,61 @@ describe('generateAnswer', () => {
     });
   });
 
+  it('replaces an answer with no valid citation by the server-written reply', async () => {
+    const { events, result } = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        uncitedReply: 'SERVER ABSTENTION',
+        stream: streamOf([
+          { type: 'text_delta', text: 'Leave is 20 days. Also [4].' },
+          { type: 'done', usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      })
+    );
+    const final = events.at(-1);
+    expect(final).toEqual({
+      type: 'citations-final',
+      valid: [],
+      removed: [4],
+      replaceText: 'SERVER ABSTENTION',
+    });
+    expect(() => encodeStreamEvent(final as StreamEvent)).not.toThrow();
+    expect(result).toMatchObject({
+      status: 'complete',
+      text: 'SERVER ABSTENTION',
+      citations: [],
+      valid: [],
+      uncited: true,
+    });
+  });
+
+  it('keeps a cited answer, and an uncited one when no reply is given', async () => {
+    const cited = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        uncitedReply: 'SERVER ABSTENTION',
+        stream: streamOf([
+          { type: 'text_delta', text: 'Leave is 20 days [1].' },
+          { type: 'done', usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      })
+    );
+    expect(cited.result).toMatchObject({ text: 'Leave is 20 days [1].', uncited: false });
+    const bare = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        stream: streamOf([
+          { type: 'text_delta', text: 'Leave is 20 days.' },
+          { type: 'done', usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      })
+    );
+    expect(bare.result).toMatchObject({ text: 'Leave is 20 days.', uncited: false });
+  });
+
   it('never forwards provider error text', async () => {
     const { events, result } = await drain(
       generateAnswer({
