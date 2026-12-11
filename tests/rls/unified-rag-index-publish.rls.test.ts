@@ -291,7 +291,10 @@ describe('atomic publish (B2)', () => {
     }
   }, 60_000);
 
-  it('two overlapping workers that both finish: the later publish replaces the earlier, counts match', async () => {
+  // PR2 follow-up (20261211000008): the indexer now stages and finalizes, and staging refuses a
+  // revision that is already ready (BSB03). The later worker leaves the published set alone
+  // instead of replacing it, so rows that may be served are never rewritten.
+  it('two overlapping workers that both finish: the later one finds the revision published and leaves it', async () => {
     const id = ids.commitRace as string;
     const snap = await snapshot(id);
     const session = SqlSession.open();
@@ -304,10 +307,14 @@ describe('atomic publish (B2)', () => {
       await session.waitForLockWaiter('bsb_note_index_', pending);
       await session.run('COMMIT;');
       const result = await pending;
-      expect(result.outcome).toBe('indexed');
+      expect(result.outcome).toBe('already_ready');
       const st = await state(id);
-      expect(st).toMatchObject({ status: 'ready', chunk_count: result.chunks });
-      expect(await storedChunks(id, snap.revision)).toBe(result.chunks);
+      expect(st).toMatchObject({
+        status: 'ready',
+        indexed_revision: snap.revision,
+        chunk_count: 1,
+      });
+      expect(await storedChunks(id, snap.revision)).toBe(1);
     } finally {
       await session.close();
     }
