@@ -11,26 +11,65 @@ const CLIENT = path.join(__dirname, 'fixtures', 'lane-client.cjs');
 let lockDir: string;
 let portBase: number;
 const children: Array<ChildProcess> = [];
+const extraPids: Array<number> = [];
+
+/** Binds synchronously (no host), as the lane code does; null when the port is taken. */
+function bindNow(port: number) {
+  const server = net.createServer();
+  server.on('error', () => {});
+  server.listen({ port, exclusive: true });
+  return server.listening ? server : null;
+}
+
+/**
+ * A base with `count` consecutive free ports: ask the OS for a free port, then check the ones after
+ * it, and retry on any collision, so parallel suites and other software can't make the tests flaky.
+ */
+function freePortBase(count = 2) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const probe = bindNow(0);
+    const address = probe?.address();
+    probe?.close();
+    if (!address || typeof address === 'string') continue;
+    const base = address.port;
+    if (base < 1024 || base + count - 1 > 65535) continue;
+    const servers = Array.from({ length: count }, (_, i) => bindNow(base + i));
+    for (const server of servers) server?.close();
+    if (servers.every(Boolean)) return base;
+  }
+  throw new Error('no free port range found');
+}
 
 beforeEach(() => {
   lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-test-'));
-  // A private range per test, away from the real lanes (47321+).
-  portBase = 48_000 + Math.floor(Math.random() * 900);
+  portBase = freePortBase(2);
 });
 
 afterEach(() => {
   for (const child of children.splice(0)) child.kill();
+  for (const pid of extraPids.splice(0)) {
+    try {
+      process.kill(pid);
+    } catch {
+      // Already gone.
+    }
+  }
   fs.rmSync(lockDir, { recursive: true, force: true });
 });
 
-function startClient(mode: string, goFile: string, resultFile: string, arg = '') {
+function startClient(mode: string, name: string, arg = '') {
+  const files = {
+    ready: path.join(lockDir, `${name}.ready`),
+    result: path.join(lockDir, `${name}.result`),
+  };
+  const goFile = path.join(lockDir, 'go');
   const child = spawn(
     process.execPath,
-    [CLIENT, mode, goFile, resultFile, String(portBase), lockDir, arg],
+    [CLIENT, mode, files.ready, goFile, files.result, String(portBase), lockDir, arg],
     { stdio: 'ignore' }
   );
   children.push(child);
-  return child;
+  return { child, ...files };
 }
 
 async function waitFor<T>(read: () => T | null, timeoutMs = 15_000): Promise<T> {
@@ -39,11 +78,26 @@ async function waitFor<T>(read: () => T | null, timeoutMs = 15_000): Promise<T> 
     const value = read();
     if (value !== null) return value;
     if (Date.now() > deadline) throw new Error('timed out waiting');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 
 const readResult = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+
+/** Readiness barrier: wait until every client is loaded and spinning, then release them together. */
+async function releaseTogether(clients: Array<{ ready: string }>) {
+  await Promise.all(clients.map(({ ready }) => waitFor(() => readResult(ready))));
+  fs.writeFileSync(path.join(lockDir, 'go'), '');
+}
+
+function isAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 describe('worktree port derivation', () => {
   it('is deterministic and inside 3200-3997, three ports per worktree', () => {
@@ -79,39 +133,48 @@ describe('worktree port derivation', () => {
 });
 
 describe('lane lock (real processes, real sockets)', () => {
-  it('lets exactly one of several simultaneous runs in', async () => {
-    const goFile = path.join(lockDir, 'go');
-    const results = [1, 2, 3, 4].map((n) => path.join(lockDir, `result-${n}`));
-    for (const file of results) startClient('contend', goFile, file, '4000');
-    // Give every client time to start and spin on the go file, then release them together.
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-    fs.writeFileSync(goFile, '');
-    const outcomes = await Promise.all(results.map((file) => waitFor(() => readResult(file))));
+  it('lets exactly one of several simultaneous runs in, with no startup errors', async () => {
+    const clients = [1, 2, 3, 4].map((n) => startClient('contend', `c${n}`, '4000'));
+    await releaseTogether(clients);
+    const outcomes = await Promise.all(
+      clients.map(({ result }) => waitFor(() => readResult(result)))
+    );
+    expect(outcomes.filter((o) => o.startsWith('error:'))).toEqual([]);
     expect(outcomes.filter((o) => o === 'acquired')).toHaveLength(1);
     expect(outcomes.filter((o) => o === 'busy')).toHaveLength(3);
   }, 30_000);
 
-  it('frees the lane at once when the holder is killed (no stale state)', async () => {
-    const goFile = path.join(lockDir, 'go');
-    fs.writeFileSync(goFile, '');
-    const result = path.join(lockDir, 'held');
-    const child = startClient('hold', goFile, result);
-    expect(await waitFor(() => readResult(result))).toBe('acquired');
+  it('frees the lane at once when the run is killed, even if its child process lives on', async () => {
+    const holder = startClient('hold', 'holder');
+    await releaseTogether([holder]);
+    const result = await waitFor(() => readResult(holder.result));
+    expect(result).toMatch(/^acquired \d+$/);
+    const childPid = Number(result.split(' ')[1]);
+    extraPids.push(childPid);
     expect(lanes.listLanes({ portBase, count: 1, lockDir })).toHaveLength(1);
 
-    child.kill('SIGKILL');
-    // The killed run's holder sees its stdin close and exits; the port is free within a moment.
+    holder.child.kill('SIGKILL');
     const held = lanes.acquireLane({ maxLanes: 1, portBase, lockDir, timeoutMs: 5_000 });
     expect(held.port).toBe(portBase);
+    expect(isAlive(childPid)).toBe(true); // The run's child did not inherit the lane.
     held.release();
   }, 30_000);
 
+  it("keeps the lane while the run lives, even when the run's child process is killed", async () => {
+    const holder = startClient('hold', 'holder');
+    await releaseTogether([holder]);
+    const childPid = Number((await waitFor(() => readResult(holder.result))).split(' ')[1]);
+    process.kill(childPid, 'SIGKILL');
+    await waitFor(() => (isAlive(childPid) ? null : true));
+    expect(() => lanes.acquireLane({ maxLanes: 1, portBase, lockDir, timeoutMs: 1_000 })).toThrow(
+      expect.objectContaining({ code: 'LANE_TIMEOUT' })
+    );
+  }, 30_000);
+
   it('frees the lane on release, while the releasing process is still alive', async () => {
-    const goFile = path.join(lockDir, 'go');
-    fs.writeFileSync(goFile, '');
-    const result = path.join(lockDir, 'released');
-    startClient('release', goFile, result);
-    expect(await waitFor(() => readResult(result))).toBe('released');
+    const client = startClient('release', 'releaser');
+    await releaseTogether([client]);
+    expect(await waitFor(() => readResult(client.result))).toBe('released');
     const held = lanes.acquireLane({ maxLanes: 1, portBase, lockDir, timeoutMs: 3_000 });
     expect(held.lane).toBe(1);
     held.release();
@@ -129,7 +192,7 @@ describe('lane lock (real processes, real sockets)', () => {
         maxLanes: 2,
         portBase,
         lockDir,
-        timeoutMs: 1_500,
+        timeoutMs: 1_000,
         log: (m: string) => messages.push(m),
       })
     ).toThrow(/No free lane/);
@@ -139,6 +202,62 @@ describe('lane lock (real processes, real sockets)', () => {
     first.release();
     second.release();
   }, 30_000);
+});
+
+describe('lane port range', () => {
+  it('rejects a base of 0, a range past 65535, and an overlap with a server port', () => {
+    expect(() => lanes.validateLanePorts({ maxLanes: 1, portBase: 0 })).toThrow(/out of range/);
+    expect(() => lanes.validateLanePorts({ maxLanes: 1, portBase: Number.NaN })).toThrow(
+      /out of range/
+    );
+    expect(() => lanes.validateLanePorts({ maxLanes: 2, portBase: 65535 })).toThrow(/out of range/);
+    expect(() =>
+      lanes.validateLanePorts({ maxLanes: 3, portBase: 3871, reservedPorts: [3872] })
+    ).toThrow(/include port 3872/);
+    expect(() => lanes.validateLanePorts({ maxLanes: 2, portBase: 3000 })).toThrow(
+      /include port 3000/
+    );
+    expect(lanes.validateLanePorts({ maxLanes: 2, portBase: 47321 })).toEqual([47321, 47322]);
+  });
+
+  it('refuses an invalid PLAYWRIGHT_LANE_PORT_BASE before binding anything', () => {
+    const argv = ['node', 'playwright', 'test'];
+    const run = (base: string, port?: number) => () =>
+      lanes.acquirePlaywrightLane({
+        env: { PLAYWRIGHT_LANE_PORT_BASE: base },
+        argv,
+        port,
+        lockDir,
+      });
+    expect(run('0')).toThrow(/out of range/);
+    expect(run('abc')).toThrow(/out of range/);
+    expect(run('3872', 3872)).toThrow(/include port 3872/);
+  });
+
+  it('skips a lane port that is unusable (bound, nothing listening) and takes the next one', () => {
+    // Stand-in for a reserved port: bound here, while the probe reports no listener on it.
+    const blocker = bindNow(portBase);
+    const messages: Array<string> = [];
+    const held = lanes.acquireLane({
+      maxLanes: 2,
+      portBase,
+      lockDir,
+      timeoutMs: 5_000,
+      probe: () => [],
+      log: (m: string) => messages.push(m),
+    });
+    expect(held.port).toBe(portBase + 1);
+    held.release();
+    blocker?.close();
+  });
+
+  it('fails clearly when every lane port is unusable', () => {
+    const blocker = bindNow(portBase);
+    expect(() =>
+      lanes.acquireLane({ maxLanes: 1, portBase, lockDir, timeoutMs: 5_000, probe: () => [] })
+    ).toThrow(/No lane port in \d+-\d+ can be used/);
+    blocker?.close();
+  });
 });
 
 describe('acquirePlaywrightLane', () => {
