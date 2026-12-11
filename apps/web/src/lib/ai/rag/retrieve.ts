@@ -255,17 +255,20 @@ export function keepLiveChunks(
   chunks: ReadonlyArray<RetrievedChunk>,
   live: ReadonlyMap<string, LiveNote>
 ): Array<RetrievedChunk> {
-  return chunks.filter((chunk) => {
-    if (chunk.kind === 'knowledge') return true;
+  return chunks.flatMap((chunk) => {
+    if (chunk.kind === 'knowledge') return [chunk];
     const note = live.get(chunk.sourceId);
-    if (!note || chunk.startOffset === null || chunk.endOffset === null) return false;
+    if (!note || chunk.startOffset === null || chunk.endOffset === null) return [];
     if (
       chunk.sourceRevision !== note.revision ||
       !isSameInstant(chunk.sourceVersion, note.version)
     ) {
-      return false;
+      return [];
     }
-    return note.okf.sourceText.slice(chunk.startOffset, chunk.endOffset) === chunk.chunkText;
+    const text = note.okf.sourceText.slice(chunk.startOffset, chunk.endOffset);
+    if (text !== chunk.chunkText) return [];
+    // B2: the final gate re-reads this Google Doc right before the model request.
+    return [{ ...chunk, driveFileId: note.driveFileId }];
   });
 }
 
@@ -284,6 +287,7 @@ export function toContextSources(chunks: ReadonlyArray<RetrievedChunk>): Array<C
     startOffset: chunk.startOffset,
     endOffset: chunk.endOffset,
     sha256: chunk.contentSha256,
+    ...(chunk.driveFileId ? { driveFileId: chunk.driveFileId } : {}),
   }));
 }
 

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
 import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
@@ -783,5 +784,123 @@ describe('S4: no raw excerpt reaches the client outside a model answer', () => {
         ],
       })
     ).toThrow();
+  });
+});
+
+describe('B2 (re-check): the final gate runs inside each model request', () => {
+  const REVOKED = '2026-12-10T00:00:00Z';
+
+  /** Drives the turn by hand: at the first event `pauseAt` matches, runs `whilePaused`. */
+  async function driveWithPause(
+    deps: TurnDeps,
+    input: TurnInput,
+    pauseAt: (event: StreamEvent) => boolean,
+    whilePaused: () => void
+  ): Promise<{ events: Array<StreamEvent>; outcome: TurnOutcome; paused: boolean }> {
+    const turn = runRagTurn(deps, input);
+    const events: Array<StreamEvent> = [];
+    let paused = false;
+    let next = await turn.next();
+    while (!next.done) {
+      events.push(next.value);
+      if (!paused && pauseAt(next.value)) {
+        // The consumer is paused here: the turn is suspended at this yield.
+        paused = true;
+        whilePaused();
+      }
+      next = await turn.next();
+    }
+    return { events, outcome: next.value, paused };
+  }
+
+  it('answer: a note withdrawn while the consumer is paused after `sources` never reaches the model', async () => {
+    const stream = vi.fn(mockStream);
+    const { outcome, events, paused } = await driveWithPause(
+      await depsFor('admin', { stream }),
+      { question: 'What was decided about the toddler nap time?', history: [] },
+      (event) => event.type === 'sources',
+      () => {
+        noteRowOf('B1').revoked_at = REVOKED;
+      }
+    );
+    expect(paused).toBe(true);
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toBe(WITHHELD_REPLY);
+    expect(outcome.citations).toEqual([]);
+    // The sources frame already named the note, so its ref is kept for provenance.
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId)).toContain(idOf('B1'));
+    expect(outcome.metrics.bsbDropped.db_ineligible).toBe(1);
+    const final = events.find((event) => event.type === 'citations-final');
+    expect(final).toMatchObject({ replaceText: WITHHELD_REPLY });
+  });
+
+  it('answer: a Google Doc edited while paused after `sources` withholds the request (Drive first)', async () => {
+    let edited = false;
+    const readVersion = vi.fn(async (fileId: string) =>
+      edited ? '2027-01-01T00:00:00.000Z' : world.readVersion(fileId)
+    );
+    const stream = vi.fn(mockStream);
+    const { outcome } = await driveWithPause(
+      await depsFor('admin', { stream, gate: { readVersion } }),
+      { question: 'What was decided about the toddler nap time?', history: [] },
+      (event) => event.type === 'sources',
+      () => {
+        edited = true;
+      }
+    );
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toBe(WITHHELD_REPLY);
+    // Every note in the request was re-read from Drive after the pause.
+    const notes = new Set(outcome.bsbRefs.map((ref) => ref.sourceId));
+    expect(notes.size).toBeGreaterThan(0);
+    expect(outcome.metrics.bsbDropped.drive_changed).toBe(notes.size);
+  });
+
+  it('answer: an unchanged note passes the final gate and is answered', async () => {
+    const stream = vi.fn(mockStream);
+    const { outcome } = await drainTurn(await depsFor('admin', { stream }), {
+      question: 'What was decided about the toddler nap time?',
+      history: [],
+    });
+    expect(stream).toHaveBeenCalledOnce();
+    expect(outcome.citations.length).toBeGreaterThan(0);
+  });
+
+  it('map call: a note withdrawn while paused before the map pass reaches no map call', async () => {
+    const mapCall = vi.fn(mockMap);
+    const stream = vi.fn(mockStream);
+    const { outcome, paused } = await driveWithPause(
+      await depsFor('admin', { mapCall, stream }),
+      { question: 'Summarize the Enrolment Planning Meeting', history: [] },
+      (event) => event.type === 'status' && event.phase === 'reading',
+      () => {
+        noteRowOf('B2').revoked_at = REVOKED;
+      }
+    );
+    expect(paused).toBe(true);
+    expect(mapCall).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toContain('not available to you right now');
+  });
+
+  it('reduce: a note withdrawn while paused after `sources` never reaches the reduce', async () => {
+    const mapCall = vi.fn(mockMap);
+    const stream = vi.fn(mockStream);
+    const { outcome, events, paused } = await driveWithPause(
+      await depsFor('admin', { mapCall, stream }),
+      { question: 'Summarize the Enrolment Planning Meeting', history: [] },
+      (event) => event.type === 'sources',
+      () => {
+        noteRowOf('B2').revoked_at = REVOKED;
+      }
+    );
+    expect(paused).toBe(true);
+    expect(mapCall).toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toContain('not available to you right now');
+    expect(outcome.citations).toEqual([]);
+    // Anything already shown (a coverage preface) is replaced by the server text.
+    const final = events.find((event) => event.type === 'citations-final');
+    expect(final).toMatchObject({ replaceText: outcome.text });
   });
 });

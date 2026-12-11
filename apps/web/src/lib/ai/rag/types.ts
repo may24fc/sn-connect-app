@@ -25,6 +25,8 @@ export interface RetrievedChunk {
   vectorRank: number | null;
   ftsRank: number | null;
   rrfScore: number;
+  /** BSB: the Google Doc, set by the live gate so the final gate can re-read its version (B2). */
+  driveFileId?: string;
 }
 
 /**
@@ -45,6 +47,8 @@ export interface ContextSource {
   startOffset: number | null;
   endOffset: number | null;
   sha256: string | null;
+  /** BSB: the Google Doc the final gate re-reads before the model request (B2). */
+  driveFileId?: string;
 }
 
 /** A citation record in the shape `unified_rag_citations_are_valid` accepts (no text). */

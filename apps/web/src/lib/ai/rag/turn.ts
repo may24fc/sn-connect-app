@@ -20,6 +20,7 @@ import {
 import {
   CHITCHAT_REPLY,
   OUT_OF_SCOPE_REPLY,
+  WITHHELD_REPLY,
   type GenerateOutcome,
   type StreamFn,
   abstentionAnswer,
@@ -28,6 +29,7 @@ import {
   splitText,
 } from './generate';
 import { type IntentModelCall, type IntentResult, classifyIntent } from './intent';
+import type { ModelGate } from './model-gate';
 import { PII_REFUSAL, detectsPIIRequest } from './pii';
 import { type ChatMessages, buildAnswerMessages } from './prompt';
 import {
@@ -242,7 +244,8 @@ async function gateChunks(
 /**
  * B2 (round 2): the quota await is a delay between the gate and generation, so the notes about
  * to be used are rechecked for their exact snapshot (one DB statement each). A note that no
- * longer qualifies is removed; knowledge chunks pass through.
+ * longer qualifies is removed; knowledge chunks pass through. Since the re-check this is an early
+ * exit only (it lets the answer go ahead without the note); the guarantee is `finalGate`.
  */
 async function recheckAfterQuota(
   deps: TurnDeps,
@@ -294,6 +297,45 @@ function bsbRefsOf(sources: ReadonlyArray<ContextSource>): TurnOutcome['bsbRefs'
   return [...refs.values()];
 }
 
+/**
+ * B2 (re-check): the final gate for one model request. A full recheck (the Google Doc's version,
+ * then the exact snapshot in the DB) of every note in the request, bounded by the turn's abort and
+ * RECHECK_BOUND_MS. `generateAnswer` runs it inside the request step, after every yield and await,
+ * so a note withdrawn while the consumer was paused never reaches the model. A note without a
+ * revision or Google Doc id fails closed.
+ */
+function finalGate(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  sources: ReadonlyArray<ContextSource>
+): ModelGate | undefined {
+  const notes = sources.filter((source) => source.kind === 'bsb');
+  if (notes.length === 0) return undefined;
+  const refs = new Map<string, SnapshotRef>();
+  let complete = true;
+  for (const note of notes) {
+    if (note.revision === null || !note.driveFileId) complete = false;
+    else if (!refs.has(note.sourceId)) {
+      refs.set(note.sourceId, {
+        sourceId: note.sourceId,
+        version: note.version,
+        revision: note.revision,
+        driveFileId: note.driveFileId,
+      });
+    }
+  }
+  return async () =>
+    complete &&
+    withBound(input.signal, RECHECK_BOUND_MS, async (signal) => {
+      const { eligible, dropped } = await recheckBsbSnapshot({ ...gateDeps(deps, input), signal }, [
+        ...refs.values(),
+      ]);
+      countDrops(outcome, dropped);
+      return [...refs.keys()].every((sourceId) => eligible.has(sourceId));
+    });
+}
+
 async function* answerFromSources(
   deps: TurnDeps,
   input: TurnInput,
@@ -301,32 +343,38 @@ async function* answerFromSources(
   sources: Array<ContextSource>,
   messages: ChatMessages,
   /** Server-authored text shown above the model's answer (#6: partial coverage). */
-  preface?: string | null
+  preface?: string | null,
+  /** Replaces the answer when the final gate withholds the request. */
+  withheldReply: string = WITHHELD_REPLY
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   throwIfAborted(input.signal);
   yield { type: 'sources', sources: toStreamSources(sources) };
   yield { type: 'status', phase: 'writing', label: 'Writing the answer' };
   const lead = preface ? `${preface}\n\n` : '';
   for (const piece of splitText(lead)) yield { type: 'delta', text: piece };
+  const gate = finalGate(deps, input, outcome, sources);
   const generated = yield* generateAnswer({
     messages,
     sources,
+    ...(gate ? { beforeRequest: gate } : {}),
     uncitedReply: abstentionAnswer(
       sources.filter((source) => source.kind === 'knowledge').map((source) => source.title)
     ),
     ...(deps.stream ? { stream: deps.stream } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
+    withheldReply,
   });
   return {
     ...outcome,
     status: generated.status,
     // An uncited answer was replaced by the abstention (no preface: there is no summary to qualify).
     abstained: outcome.abstained || generated.uncited,
-    // The preface is part of the answer only when the answer completed (S1: else no text).
+    // The preface is part of the answer only when the answer completed (S1: else no text). A
+    // withheld or uncited answer was replaced whole, preface included.
     text:
       generated.status !== 'complete'
         ? ''
-        : generated.uncited
+        : generated.uncited || generated.withheld
           ? generated.text
           : lead + generated.text,
     sources,
@@ -460,7 +508,7 @@ async function* retrieveFor(
   return yield* selectAndGate(deps, input, outcome, await search());
 }
 
-/** The most a pre-reduce recheck may take: one Drive read (2.5 s) and one DB statement. */
+/** The most a final-gate recheck may take: one Drive read (2.5 s) and one DB statement. */
 const RECHECK_BOUND_MS = 5_000;
 
 /**
@@ -493,9 +541,9 @@ const NOT_AVAILABLE_REPLY =
   'That document or note is not available to you right now, so I can’t summarize it. Ask what documents are available to see the current list.';
 
 /**
- * B2: a long summary hands the note to the model again later (each map batch, the reduce). Each
- * handoff first rechecks the Google Doc's version (one bounded read) and then the exact
- * snapshot in the DB; a Drive edit, withdrawal or re-approval stops it.
+ * B2: a long summary hands the note to the model again later (each map batch). Each map call's
+ * gate (`runMapPass` runs it inside the call) rechecks the Google Doc's version (one bounded read)
+ * and then the exact snapshot in the DB; a Drive edit, withdrawal or re-approval stops it.
  */
 async function snapshotStillEligible(
   deps: TurnDeps,
@@ -557,7 +605,8 @@ async function loadSummaryText(
     return null;
   }
   throwIfAborted(input.signal);
-  // B2: the quota await is a delay; recheck the exact snapshot before the text is used.
+  // B2: the quota await is a delay; recheck the exact snapshot (early exit: the final gate
+  // before the model request is the guarantee).
   const { source } = loaded;
   if (source.revision === null) return null;
   const { eligible, dropped } = await recheckBsbSnapshot(gateDeps(deps, input), [
@@ -596,14 +645,9 @@ async function* mapReduceSummary(
   outcome.metrics.mapMissed = mapped.missed;
   outcome.metrics.deadlineHit = mapped.deadlineHit;
   throwIfAborted(input.signal);
-  // The pre-reduce check is bounded too: the turn's abort or RECHECK_BOUND_MS, whichever first.
-  const stillOk = mapped.withdrawn
-    ? false
-    : await withBound(input.signal, RECHECK_BOUND_MS, (signal) =>
-        stillEligible(signal).catch(() => false)
-      );
-  throwIfAborted(input.signal);
-  if (!stillOk) {
+  // The reduce's own final gate rechecks the note right before its request (B2, re-check), so the
+  // separate pre-reduce check is gone; a withdrawal seen by a map call still stops here.
+  if (mapped.withdrawn) {
     outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;
     return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
   }
@@ -619,7 +663,8 @@ async function* mapReduceSummary(
     outcome,
     [source],
     buildReducePassMessages(input.question, source.title, mapped),
-    coverageNote(mapped)
+    coverageNote(mapped),
+    NOT_AVAILABLE_REPLY
   );
 }
 
@@ -659,7 +704,9 @@ async function* summarizeTurn(
     input,
     outcome,
     [source],
-    buildSinglePassMessages(input.question, source)
+    buildSinglePassMessages(input.question, source),
+    null,
+    NOT_AVAILABLE_REPLY
   );
 }
 

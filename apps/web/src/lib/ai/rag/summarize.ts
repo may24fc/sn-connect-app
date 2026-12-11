@@ -4,6 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { keptText, stripBoilerplate } from './boilerplate';
 import { type BsbLiveDeps, type LiveNote, gateBsbNotes } from './bsb-live';
+import { guardedModelCall } from './model-gate';
 import {
   type ChatMessages,
   buildAnswerMessages,
@@ -406,6 +407,7 @@ export async function loadBsbText(
       date: note.version,
       version: note.version,
       revision: note.revision,
+      driveFileId: note.driveFileId,
       chunkIndex: 0,
       text,
       startOffset: first.start,
@@ -464,8 +466,10 @@ export interface MapReduceOptions {
   sectionTimeoutMs?: number;
   concurrency?: number;
   /**
-   * B2: runs before each section's model call. Returning false (or throwing) stops the pass and
-   * marks the result `withdrawn`: the source is no longer eligible, so no more of it is sent.
+   * B2: the final gate for each section's model call, run inside the call (`guardedModelCall`),
+   * so nothing awaits between its verdict and the request. Returning false (or throwing) stops
+   * the pass and marks the result `withdrawn`: the source is no longer eligible, so no more of it
+   * is sent.
    * B3: it gets the pass signal (the turn's abort or the 35 s deadline) and is raced against it,
    * so a slow check can't outlive the pass; a check cut off that way is not a withdrawal.
    */
@@ -528,30 +532,34 @@ export async function runMapPass(options: MapReduceOptions): Promise<MapReduceRe
     return ok;
   }
 
-  /** One section's model call, bounded by its own timeout and the pass deadline. */
+  /**
+   * One section's model call, bounded by its own timeout and the pass deadline. B2: the
+   * eligibility check is the call's own gate, so the section text leaves only on a fresh verdict.
+   */
   async function mapSection(section: Section): Promise<void> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), sectionMs);
     const relay = () => controller.abort();
     deadline.signal.addEventListener('abort', relay, { once: true });
     try {
+      const messages = buildMapMessages({
+        title: options.title,
+        part: section.part,
+        of: plan.sections.length,
+        text: options.text.slice(section.start, section.end),
+      });
+      const started = await guardedModelCall(
+        async () => (await stillEligible()) && !controller.signal.aborted,
+        () => options.mapCall(messages, { signal: controller.signal })
+      );
+      if (!started.ok) return;
       const aborted = new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) reject(new Error('aborted'));
         controller.signal.addEventListener('abort', () => reject(new Error('aborted')), {
           once: true,
         });
       });
-      const summary = await Promise.race([
-        options.mapCall(
-          buildMapMessages({
-            title: options.title,
-            part: section.part,
-            of: plan.sections.length,
-            text: options.text.slice(section.start, section.end),
-          }),
-          { signal: controller.signal }
-        ),
-        aborted,
-      ]);
+      const summary = await Promise.race([started.value, aborted]);
       if (summary.trim()) done.set(section.part, summary.trim());
     } catch {
       // Missed sections are reported as not covered.
@@ -564,7 +572,6 @@ export async function runMapPass(options: MapReduceOptions): Promise<MapReduceRe
   async function worker(): Promise<void> {
     for (;;) {
       if (deadline.signal.aborted || queue.length === 0) return;
-      if (!(await stillEligible()) || deadline.signal.aborted) return;
       const section = queue.shift();
       if (!section) return;
       await mapSection(section);

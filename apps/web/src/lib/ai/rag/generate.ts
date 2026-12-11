@@ -10,6 +10,7 @@ import {
 import { buildCitationRecords, validateCitations } from './citations';
 import { INTENT_JSON_SCHEMA, type IntentModelCall, intentModelSchema } from './intent';
 import { escapeInlineMarkdown } from './markdown-escape';
+import { type ModelGate, guardedModelCall } from './model-gate';
 import type { ChatMessages } from './prompt';
 import { type StreamEvent, streamErrorEvent } from './stream-events';
 import type { TextCall } from './summarize';
@@ -85,6 +86,13 @@ export interface GenerateOptions {
    * treated as an abstention (live eval finding).
    */
   uncitedReply?: string;
+  /**
+   * B2: the final gate, run inside the request step (`guardedModelCall`) after every yield and
+   * await. False withholds the request: no source text reaches the provider.
+   */
+  beforeRequest?: ModelGate;
+  /** Server-written text that replaces anything streamed when `beforeRequest` withholds. */
+  withheldReply?: string;
 }
 
 export interface GenerateOutcome {
@@ -98,6 +106,8 @@ export interface GenerateOutcome {
   citations: Array<CitationRecord>;
   /** The answer had no valid citation and was replaced by `uncitedReply`. */
   uncited: boolean;
+  /** `beforeRequest` withheld the request; the text is `withheldReply`. */
+  withheld: boolean;
   usage: { inputTokens: number; outputTokens: number };
   model: string;
 }
@@ -110,9 +120,27 @@ export async function* generateAnswer(
   options: GenerateOptions
 ): AsyncGenerator<StreamEvent, GenerateOutcome> {
   const model = AI_MODELS.strong;
-  const { raw, usage, failed, finished } = yield* readProviderStream(options, model);
+  const { raw, usage, failed, finished, withheld } = yield* readProviderStream(options, model);
 
   const aborted = options.signal?.aborted === true;
+  if (withheld && !aborted) {
+    // No request was made. The reply replaces anything already shown (a preface).
+    const text = options.withheldReply ?? WITHHELD_REPLY;
+    yield { type: 'citations-final', valid: [], removed: [], replaceText: text };
+    return {
+      status: 'complete',
+      text,
+      valid: [],
+      removed: [],
+      removedCount: 0,
+      markerCount: 0,
+      citations: [],
+      uncited: false,
+      withheld: true,
+      usage,
+      model,
+    };
+  }
   const checked = validateCitations(
     raw,
     options.sources.map((source) => source.n)
@@ -137,6 +165,7 @@ export async function* generateAnswer(
       markerCount: checked.markerCount,
       citations: [],
       uncited: false,
+      withheld: false,
       usage,
       model,
     };
@@ -153,6 +182,7 @@ export async function* generateAnswer(
       markerCount: checked.markerCount,
       citations: [],
       uncited: true,
+      withheld: false,
       usage,
       model,
     };
@@ -167,6 +197,7 @@ export async function* generateAnswer(
     markerCount: checked.markerCount,
     citations: buildCitationRecords(checked.valid, [...options.sources]),
     uncited: false,
+    withheld: false,
     usage,
     model,
   };
@@ -189,7 +220,13 @@ interface ProviderRead {
   failed: boolean;
   /** The provider sent `done`. */
   finished: boolean;
+  /** The final gate withheld the request (B2). */
+  withheld: boolean;
 }
+
+/** Shown when a source failed the final gate before the request. */
+export const WITHHELD_REPLY =
+  'A meeting note this answer needed is no longer available to you, so I stopped before answering. Ask again to search what is available now.';
 
 /** Forwards the provider's text as deltas and reports how the stream ended. */
 async function* readProviderStream(
@@ -202,13 +239,25 @@ async function* readProviderStream(
     usage: { inputTokens: 0, outputTokens: 0 },
     failed: false,
     finished: false,
+    withheld: false,
   };
-  for await (const event of stream({
+  const input = {
     ...toCompletionInput(options.messages),
     model,
     maxTokens: options.maxTokens ?? ANSWER_MAX_TOKENS,
     ...(options.signal ? { signal: options.signal } : {}),
-  })) {
+  };
+  // B2: the gate and the request are one step. `next()` runs the stream's body up to the
+  // provider call, so the request starts on the gate's verdict with nothing awaited in between.
+  const started = await guardedModelCall(options.beforeRequest, () => {
+    const events = stream(input);
+    return { events, first: events.next() };
+  });
+  if (!started.ok) {
+    read.withheld = true;
+    return read;
+  }
+  for await (const event of resumeStream(started.value.events, started.value.first)) {
     if (event.type === 'text_delta') {
       read.raw += event.text;
       for (const piece of splitText(event.text)) yield { type: 'delta', text: piece };
@@ -223,6 +272,21 @@ async function* readProviderStream(
     }
   }
   return read;
+}
+
+/** The stream after its first `next()`; closing it (break, consumer stop) closes the provider. */
+async function* resumeStream<T>(
+  events: AsyncGenerator<T>,
+  first: Promise<IteratorResult<T>>
+): AsyncGenerator<T> {
+  try {
+    const head = await first;
+    if (head.done) return;
+    yield head.value;
+    yield* events;
+  } finally {
+    await events.return(undefined);
+  }
 }
 
 /** Splits server-authored text into delta-sized pieces. */
