@@ -143,8 +143,25 @@ export function dropWeakNoteChunks(chunks: ReadonlyArray<RetrievedChunk>): Array
   return chunks.filter((chunk) => chunk.kind === 'knowledge' || meetsEvidenceThreshold(chunk));
 }
 
-function byScore(a: RetrievedChunk, b: RetrievedChunk): number {
-  return b.rrfScore - a.rrfScore || a.chunkId.localeCompare(b.chunkId);
+/** Byte order of lowercase uuids, as Postgres orders `uuid` (not locale order). */
+function compareIds(a: string, b: string): number {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * The RPC's final order (#12): `rrf_score DESC, similarity DESC NULLS LAST, chunk_id`, so the
+ * app and `match_unified_chunks` break ties the same way.
+ */
+export function byScore(a: RetrievedChunk, b: RetrievedChunk): number {
+  if (b.rrfScore !== a.rrfScore) return b.rrfScore - a.rrfScore;
+  if (a.similarity !== b.similarity) {
+    if (a.similarity === null) return 1;
+    if (b.similarity === null) return -1;
+    return b.similarity - a.similarity;
+  }
+  return compareIds(a.chunkId, b.chunkId);
 }
 
 interface SelectState {

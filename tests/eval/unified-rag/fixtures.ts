@@ -16,6 +16,9 @@ export interface KnowledgeFixture {
   accessLevel: 'all' | 'admin';
   sourceType: 'manual' | 'pdf' | 'docx' | 'url' | 'txt';
   updatedAt: string;
+  /** Lifecycle (#12): the RPC skips inactive and soft-deleted sources. Default active. */
+  isActive?: boolean;
+  deletedAt?: string | null;
   /** Null for uploads: their text lives only in `knowledge_embeddings`. */
   content: string | null;
   /** For uploads: the stored chunks, with offsets into the original text. */
@@ -34,6 +37,14 @@ export interface NoteFixture {
   driveVersion: string;
   revoked: boolean;
   contentRevision: number;
+  /**
+   * Index state (#12), mirroring `bsb_note_index_state`: defaults to ready at the approved
+   * version and current revision. Chunks are indexed at `chunkRevision` (default current).
+   */
+  indexStatus?: 'ready' | 'pending' | 'stale';
+  indexedRevision?: number;
+  indexedVersion?: string;
+  chunkRevision?: number;
 }
 
 /** Tokens from the recorder header; none may reach a prompt, a source frame or an answer. */

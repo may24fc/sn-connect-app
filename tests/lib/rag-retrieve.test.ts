@@ -4,6 +4,7 @@ import type { LiveNote } from '@/lib/ai/rag/bsb-live';
 import {
   CONTEXT_CHAR_BUDGET,
   RetrievalError,
+  byScore,
   keepLiveChunks,
   parseRetrievedRows,
   rpcSearch,
@@ -14,6 +15,8 @@ import {
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { scopeFor } from '../eval/unified-rag/scope-for';
+import { buildWorld, fakeEmbed, fuseRanks } from '../eval/unified-rag/world';
+import { NOTES, idOf } from '../eval/unified-rag/fixtures';
 
 let seq = 0;
 function uuid(n: number): string {
@@ -291,5 +294,88 @@ describe('scope brand', () => {
       role: 'super_admin',
     });
     expect(adminScope.includeBsb).toBe(true);
+  });
+});
+
+describe('#12: the app and the eval order and filter like the RPC', () => {
+  it('orders by rrf DESC, similarity DESC NULLS LAST, then chunk id (byte order)', () => {
+    const rrf = 1 / 61;
+    const a = chunk({
+      chunkId: 'b0000000-0000-4000-8000-000000000000',
+      rrfScore: rrf,
+      similarity: 0.4,
+    });
+    const b = chunk({
+      chunkId: 'a0000000-0000-4000-8000-000000000000',
+      rrfScore: rrf,
+      similarity: 0.6,
+    });
+    const c = chunk({
+      chunkId: '00000000-0000-4000-8000-000000000000',
+      rrfScore: rrf,
+      similarity: null,
+    });
+    const d = chunk({
+      chunkId: 'a1000000-0000-4000-8000-000000000000',
+      rrfScore: rrf,
+      similarity: 0.4,
+    });
+    const e = chunk({
+      chunkId: 'ffffffff-0000-4000-8000-000000000000',
+      rrfScore: 1 / 60,
+      similarity: 0.1,
+    });
+    expect([a, b, c, d, e].sort(byScore)).toEqual([e, b, d, a, c]);
+  });
+
+  it('keeps a full-text-only hit (FULL JOIN) with its full-text rank', () => {
+    const ranks = fuseRanks(
+      [
+        { chunk: { chunkId: 'a' }, cos: 0.9, fts: 0 },
+        { chunk: { chunkId: 'b' }, cos: 0.1, fts: 3 },
+      ],
+      1
+    );
+    expect(ranks.get('a')).toEqual({ vr: 1, fr: null, cos: 0.9 });
+    expect(ranks.get('b')).toEqual({ vr: null, fr: 1, cos: 0.1 });
+  });
+
+  it('does not match a meeting note by its title in full-text search', async () => {
+    const base = NOTES.find((note) => note.key === 'B1');
+    if (!base) throw new Error('fixture missing');
+    // "Zephyrine" is only in the title: the chunk text never mentions it.
+    const titled = {
+      ...base,
+      key: 'BT',
+      id: '0e1a3c51-2222-4b52-9b52-0000000000fe',
+      title: 'Zephyrine Quarterly Sync',
+    };
+    expect(titled.sourceText.toLowerCase()).not.toContain('zephyrine');
+    const world = await buildWorld({ embed: fakeEmbed, extraNotes: [titled] });
+    const hits = await world.search({
+      embedding: await fakeEmbed('zephyrine'),
+      queryText: 'zephyrine',
+      scope: admin,
+    });
+    expect(hits.filter((hit) => hit.ftsRank !== null)).toEqual([]);
+  });
+
+  it.each([
+    ['an index that is not ready', { indexStatus: 'pending' as const }],
+    ['an index at an older revision', { indexedRevision: 0 }],
+    ['an index at another version', { indexedVersion: '2026-01-01T00:00:00Z' }],
+    ['chunks from an older revision', { chunkRevision: 0 }],
+  ])('excludes a note with %s', async (_label, patch) => {
+    const base = NOTES.find((note) => note.key === 'B1');
+    if (!base) throw new Error('fixture missing');
+    const extra = { ...base, ...patch, key: 'BX', id: '0e1a3c51-2222-4b52-9b52-0000000000ff' };
+    const world = await buildWorld({ embed: fakeEmbed, extraNotes: [extra] });
+    const hits = await world.search({
+      embedding: await fakeEmbed('nap time toddler room'),
+      queryText: 'nap time toddler room',
+      scope: admin,
+    });
+    expect(hits.some((hit) => hit.sourceId === extra.id)).toBe(false);
+    expect(hits.some((hit) => hit.sourceId === idOf('B1'))).toBe(true);
   });
 });

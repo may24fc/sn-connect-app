@@ -1,18 +1,53 @@
 import { createHash } from 'node:crypto';
 import { stripBoilerplate } from '@/lib/ai/rag/boilerplate';
-import type { SearchFn, SearchRequest } from '@/lib/ai/rag/retrieve';
+import { type SearchFn, type SearchRequest, byScore } from '@/lib/ai/rag/retrieve';
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
 import { fakeSupabase, type FakeSupabase } from './fake-supabase';
 import { KNOWLEDGE, NOTES, type NoteFixture, noteRow } from './fixtures';
 
 /**
  * The eval's world: fixtures indexed in memory, a TypeScript emulation of `match_unified_chunks`
- * (vector + full-text lists, RRF k=60, 0.25 vector floor, top 24), and fake Supabase clients for
+ * (per-kind vector and full-text lists, a full join, RRF k=60, 0.25 vector floor, the RPC's
+ * readiness, revision and lifecycle filters and tie-breakers, top 24), and fake Supabase clients for
  * the RLS reads and service-role RPCs. CI uses a deterministic hashed bag-of-words embedder; live
  * mode passes the real embedder. The RPC itself is covered by the PR1 rls suite.
  */
 
 export type Embedder = (text: string) => Promise<Array<number>>;
+
+export interface PoolEntry {
+  chunk: { chunkId: string };
+  cos: number;
+  fts: number;
+}
+
+/**
+ * One kind's fusion, as in the RPC: a vector list (distance, then id) and a full-text list
+ * (rank DESC, then id), each cut to `listSize`, joined FULL so a full-text-only hit keeps its
+ * full-text rank. Ids compare in byte order, as Postgres orders uuids.
+ */
+export function fuseRanks(
+  pool: ReadonlyArray<PoolEntry>,
+  listSize = 40
+): Map<string, { vr: number | null; fr: number | null; cos: number }> {
+  const idOrder = (a: PoolEntry, b: PoolEntry) =>
+    a.chunk.chunkId < b.chunk.chunkId ? -1 : a.chunk.chunkId > b.chunk.chunkId ? 1 : 0;
+  const vector = [...pool].sort((a, b) => b.cos - a.cos || idOrder(a, b)).slice(0, listSize);
+  const fullText = pool
+    .filter((entry) => entry.fts > 0)
+    .sort((a, b) => b.fts - a.fts || idOrder(a, b))
+    .slice(0, listSize);
+  const ranks = new Map<string, { vr: number | null; fr: number | null; cos: number }>();
+  vector.forEach((entry, i) =>
+    ranks.set(entry.chunk.chunkId, { vr: i + 1, fr: null, cos: entry.cos })
+  );
+  fullText.forEach((entry, i) => {
+    const seen = ranks.get(entry.chunk.chunkId);
+    if (seen) seen.fr = i + 1;
+    else ranks.set(entry.chunk.chunkId, { vr: null, fr: i + 1, cos: entry.cos });
+  });
+  return ranks;
+}
 
 const STOP = new Set(
   'the a an and or of to in on for with at by from is are was were be been it its this that what which who how when where do does did can could should would will i you we they my our your me us about any all there their them as into than then also just only per'.split(
@@ -172,7 +207,8 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
         rrfScore: 0,
         accessLevel: doc.accessLevel,
         embedding: await embed(`${doc.title}\n${chunkText}`),
-        tokenSet: new Set(tokens(`${doc.title} ${chunkText}`)),
+        // The knowledge FTS column is built from chunk_text only (no title).
+        tokenSet: new Set(tokens(chunkText)),
       });
       embeddingRows.push({
         source_id: doc.id,
@@ -195,7 +231,7 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
           sourceId: note.id,
           sourceTitle: note.title,
           sourceVersion: note.approvedVersion,
-          sourceRevision: note.contentRevision,
+          sourceRevision: note.chunkRevision ?? note.contentRevision,
           chunkIndex: index,
           chunkText,
           metadata: null,
@@ -210,7 +246,8 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
           embedding: await embed(
             `${note.title} — ${note.approvedVersion.slice(0, 10)}\n${chunkText}`
           ),
-          tokenSet: new Set(tokens(`${note.title} ${chunkText}`)),
+          // `bsb_note_chunks.fts` is chunk text only: the note title is not searchable (#12).
+          tokenSet: new Set(tokens(chunkText)),
         });
         index += 1;
       }
@@ -218,59 +255,86 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
   }
 
   const searches: Array<SearchRequest> = [];
+
+  /** `b_live`: approved, not revoked, ready at the current revision and approved version. */
+  const noteIsLive = (note: NoteFixture): boolean =>
+    (options.leakIneligible || sqlEligible(note)) &&
+    (note.indexStatus ?? 'ready') === 'ready' &&
+    (note.indexedRevision ?? note.contentRevision) === note.contentRevision &&
+    Date.parse(note.indexedVersion ?? note.approvedVersion) === Date.parse(note.approvedVersion);
+
+  const inScope = (request: SearchRequest, chunk: IndexedChunk): boolean => {
+    const allowedIds = request.sourceIds?.map((id) => id.toLowerCase());
+    if (allowedIds && allowedIds.length > 0 && !allowedIds.includes(chunk.sourceId)) return false;
+    if (chunk.kind === 'knowledge') {
+      const doc = KNOWLEDGE.find((d) => d.id === chunk.sourceId);
+      return (
+        (doc?.isActive ?? true) &&
+        (doc?.deletedAt ?? null) === null &&
+        chunk.accessLevel !== null &&
+        request.scope.allowedAccessLevels.includes(chunk.accessLevel)
+      );
+    }
+    if (!request.scope.includeBsb) return false;
+    const note = notes.find((n) => n.id === chunk.sourceId);
+    // Chunks join b_live on source_revision = content_revision.
+    return (
+      Boolean(note) &&
+      noteIsLive(note as NoteFixture) &&
+      chunk.sourceRevision === (note as NoteFixture).contentRevision
+    );
+  };
+
+  /**
+   * Emulates `unified_rag_match_chunks_core` (#12): per kind, a vector list (ORDER BY distance,
+   * id; top 40) and a full-text list (rank DESC, id; top 40), fused with a FULL JOIN so full-text
+   * only hits are kept; RRF k = 60; keep full-text hits or cosine ≥ 0.25; ORDER BY rrf DESC,
+   * similarity DESC NULLS LAST, chunk id; top 24. Approximations (ADR): the full-text rank is a
+   * matched-token count, not `ts_rank_cd`, and the vector list is exact, not HNSW.
+   */
+  const searchKind = (
+    kind: RetrievedChunk['kind'],
+    request: SearchRequest,
+    queryVector: Array<number>,
+    queryTokens: Array<string>
+  ): Array<RetrievedChunk> => {
+    const pool = chunks
+      .filter((chunk) => chunk.kind === kind && inScope(request, chunk))
+      .map((chunk) => ({
+        chunk,
+        cos: cosine(queryVector, chunk.embedding),
+        fts: queryTokens.filter((token) => chunk.tokenSet.has(token)).length,
+      }));
+    const ranks = fuseRanks(pool);
+    return pool.flatMap((entry) => {
+      const rank = ranks.get(entry.chunk.chunkId);
+      if (!rank) return [];
+      const { accessLevel: _a, embedding: _e, tokenSet: _t, ...base } = entry.chunk;
+      return [
+        {
+          ...base,
+          similarity: rank.cos,
+          vectorRank: rank.vr,
+          ftsRank: rank.fr,
+          rrfScore:
+            (rank.vr === null ? 0 : 1 / (60 + rank.vr)) +
+            (rank.fr === null ? 0 : 1 / (60 + rank.fr)),
+        },
+      ];
+    });
+  };
+
   const search: SearchFn = async (request) => {
     searches.push(request);
     const queryVector = [...request.embedding];
     const queryTokens = [...new Set(tokens(request.queryText))];
-    const allowedIds = request.sourceIds?.map((id) => id.toLowerCase());
-    const pool = chunks.filter((chunk) => {
-      if (allowedIds && allowedIds.length > 0 && !allowedIds.includes(chunk.sourceId)) return false;
-      if (chunk.kind === 'knowledge') {
-        return (
-          chunk.accessLevel !== null &&
-          request.scope.allowedAccessLevels.includes(chunk.accessLevel)
-        );
-      }
-      if (!request.scope.includeBsb) return false;
-      const note = notes.find((n) => n.id === chunk.sourceId);
-      return Boolean(note) && (options.leakIneligible || sqlEligible(note as NoteFixture));
-    });
-
-    const scored = pool.map((chunk) => ({
-      chunk,
-      cos: cosine(queryVector, chunk.embedding),
-      fts: queryTokens.filter((token) => chunk.tokenSet.has(token)).length,
-    }));
-    const vectorList = [...scored]
-      .sort((a, b) => b.cos - a.cos || a.chunk.chunkId.localeCompare(b.chunk.chunkId))
-      .slice(0, 40);
-    const ftsList = scored
-      .filter((entry) => entry.fts > 0)
-      .sort((a, b) => b.fts - a.fts || a.chunk.chunkId.localeCompare(b.chunk.chunkId))
-      .slice(0, 40);
-
-    const fused = new Map<string, RetrievedChunk>();
-    vectorList.forEach((entry, i) => {
-      const { accessLevel: _a, embedding: _e, tokenSet: _t, ...base } = entry.chunk;
-      fused.set(entry.chunk.chunkId, {
-        ...base,
-        similarity: entry.cos,
-        vectorRank: i + 1,
-        ftsRank: null,
-        rrfScore: 1 / (60 + i + 1),
-      });
-    });
-    ftsList.forEach((entry, i) => {
-      const existing = fused.get(entry.chunk.chunkId);
-      if (existing) {
-        existing.ftsRank = i + 1;
-        existing.rrfScore += 1 / (60 + i + 1);
-      }
-    });
-    // Vector-only hits need cosine ≥ 0.25 (D4); full-text hits always count.
-    return [...fused.values()]
+    const results = [
+      ...searchKind('knowledge', request, queryVector, queryTokens),
+      ...searchKind('bsb', request, queryVector, queryTokens),
+    ];
+    return results
       .filter((chunk) => chunk.ftsRank !== null || (chunk.similarity ?? 0) >= 0.25)
-      .sort((a, b) => b.rrfScore - a.rrfScore || a.chunkId.localeCompare(b.chunkId))
+      .sort(byScore)
       .slice(0, 24);
   };
 
