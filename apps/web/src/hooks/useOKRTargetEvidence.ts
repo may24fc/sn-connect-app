@@ -38,7 +38,6 @@ export function useCreateOKRTargetEvidence(okrTargetId: string) {
   const affects = [queryKeys.performance.okrTargetEvidence(okrTargetId)];
 
   return useMutation({
-    meta: { affects },
     mutationFn: async (
       payload:
         | { file: File; label?: string | null }

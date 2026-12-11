@@ -251,7 +251,6 @@ const PROJECTS_AFFECTS = [
 export function useCreateProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: CreateProjectInput) =>
       jsonFetch<{ data: ProjectRecord; pendingInvitationCount: number; pendingPrimary: boolean }>(
         '/api/projects',
@@ -336,7 +335,6 @@ export function usePendingProjectInvitations(projectId: string, enabled = true) 
 export function useRespondProjectInvitation() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [...PROJECTS_AFFECTS, queryKeys.notifications.all] },
     mutationFn: ({
       invitationId,
       action,
@@ -368,7 +366,6 @@ export function useRespondProjectInvitation() {
 export function useCancelProjectInvitation() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [queryKeys.projects.all] },
     mutationFn: ({ projectId, invitationId }: { projectId: string; invitationId: string }) =>
       jsonFetch<{ ok: true }>(
         `/api/projects/${projectId}/invitations?invitationId=${encodeURIComponent(invitationId)}`,
@@ -399,7 +396,6 @@ export interface UpdateProjectInput {
 export function useUpdateProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ projectId, ...input }: UpdateProjectInput) =>
       jsonFetch<{ data: ProjectDetail }>(`/api/projects/${projectId}`, {
         method: 'PATCH',
@@ -420,7 +416,6 @@ export function useUpdateProject() {
 export function useDeleteProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: { projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/${input.projectId}`, { method: 'DELETE' }),
     onSettled: (_data, _error, vars) => {
@@ -438,7 +433,6 @@ export function useCreateProjectDocumentation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: [queryKeys.projects.all] },
     mutationFn: async (input: {
       projectId: string;
       documentationType: 'link' | 'file';
@@ -493,7 +487,6 @@ export function useDeleteProjectDocumentation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: [queryKeys.projects.all] },
     mutationFn: async (input: { projectId: string; documentationId: string }) =>
       jsonFetch<{ success: true }>(
         `/api/projects/${input.projectId}/documentation?documentationId=${input.documentationId}`,
@@ -523,7 +516,6 @@ export interface CreateMilestoneInput {
 export function useCreateMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: CreateMilestoneInput) =>
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/${input.projectId}/milestones`, {
         method: 'POST',
@@ -556,7 +548,6 @@ export interface UpdateMilestoneInput {
 export function useUpdateMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ milestoneId, ...input }: UpdateMilestoneInput) =>
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/milestones/${milestoneId}`, {
         method: 'PATCH',
@@ -576,7 +567,6 @@ export function useUpdateMilestone() {
 export function useDeleteMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: { milestoneId: string; projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/milestones/${input.milestoneId}`, {
         method: 'DELETE',
@@ -595,7 +585,6 @@ export function useDeleteMilestone() {
 export function useCompleteMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [...PROJECTS_AFFECTS, queryKeys.gamification.all] },
     mutationFn: (input: { milestoneId: string; projectId: string }) =>
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/milestones/${input.milestoneId}/submit`, {
         method: 'POST',
@@ -623,7 +612,6 @@ export interface CreateChecklistItemInput {
 export function useCreateChecklistItem() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: CreateChecklistItemInput) =>
       jsonFetch<{ data: ChecklistItemRecord }>(
         `/api/projects/milestones/${input.milestoneId}/checklist`,
@@ -883,7 +871,6 @@ export interface RemoveProjectContributorInput {
 export function useAddProjectContributor() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ projectId, userId, role = 'contributor' }: AddProjectContributorInput) =>
       jsonFetch<{ ok: true; outcome: 'assigned' | 'invited' }>(
         `/api/projects/${projectId}/contributors`,
@@ -910,7 +897,6 @@ export function useAddProjectContributor() {
 export function useRemoveProjectContributor() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ projectId, userId }: RemoveProjectContributorInput) =>
       jsonFetch<{ ok: true }>(
         `/api/projects/${projectId}/contributors?userId=${encodeURIComponent(userId)}`,

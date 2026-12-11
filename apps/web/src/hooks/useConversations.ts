@@ -94,7 +94,6 @@ export function useCreateConversation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: CONVERSATIONS_AFFECTS },
     mutationFn: (title?: string) => createConversation(title),
     onSuccess: (newConversation) => {
       // Targeted prepend of the server-confirmed row; the settle reconciles.

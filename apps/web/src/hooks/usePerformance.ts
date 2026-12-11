@@ -375,7 +375,6 @@ export function useCreatePerformanceReview() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       cycleId: string;
       employeeId: string;
@@ -411,7 +410,6 @@ export function useUpdatePerformanceReview() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       id: string;
       status?: 'pending' | 'self_review' | 'manager_review' | 'completed';
@@ -448,7 +446,6 @@ export function useUpdatePerformanceCycle() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: UpdateReviewCycleInput) => {
       const response = await fetch('/api/performance/cycles', {
         method: 'PATCH',
@@ -684,7 +681,6 @@ export function useCreateKPI() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       name: string;
       targetValue: number;
@@ -723,7 +719,6 @@ export function useCreateOKR() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       objective: string;
       description?: string;
@@ -776,7 +771,6 @@ export function useCreateOKRTarget() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       okrId: string;
       name: string;

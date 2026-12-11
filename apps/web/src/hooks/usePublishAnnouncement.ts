@@ -10,7 +10,6 @@ export function usePublishAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: ANNOUNCEMENTS_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: AnnouncementRecord }> => {
       const response = await fetch(`/api/announcements/${id}/publish`, {
         method: 'POST',
@@ -33,7 +32,6 @@ export function useArchiveAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: ANNOUNCEMENTS_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: AnnouncementRecord }> => {
       const response = await fetch(`/api/announcements/${id}/archive`, {
         method: 'POST',
@@ -56,7 +54,6 @@ export function useRestoreAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: ANNOUNCEMENTS_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: AnnouncementRecord }> => {
       const response = await fetch(`/api/announcements/${id}/restore`, {
         method: 'POST',

@@ -115,7 +115,6 @@ export function useCreateTicket() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: [queryKeys.tickets.all] },
     mutationFn: async (payload: TicketCreateInput): Promise<{ data: TicketRecord }> => {
       const response = await fetch('/api/tickets', {
         method: 'POST',
@@ -140,7 +139,6 @@ export function useUpdateTicket() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: [queryKeys.tickets.all] },
     mutationFn: async ({ id, payload }: { id: string; payload: TicketUpdateInput }): Promise<{ data: TicketRecord }> => {
       const response = await fetch(`/api/tickets/${id}`, {
         method: 'PATCH',

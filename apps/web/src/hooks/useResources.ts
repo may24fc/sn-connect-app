@@ -144,7 +144,6 @@ export function useCreateResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (payload: CreateResourceInput): Promise<{ data: ResourceRecord }> => {
       const response = await fetch('/api/resources', {
         method: 'POST',
@@ -169,7 +168,6 @@ export function useUpdateResource(id: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (payload: UpdateResourceInput): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}`, {
         method: 'PATCH',
@@ -194,7 +192,6 @@ export function useDeleteResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/resources/${id}`, { method: 'DELETE' });
       if (!response.ok) {
@@ -213,7 +210,6 @@ export function usePublishResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}/publish`, { method: 'POST' });
       if (!response.ok) {
@@ -232,7 +228,6 @@ export function useArchiveResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}/archive`, { method: 'POST' });
       if (!response.ok) {
@@ -251,7 +246,6 @@ export function useRestoreResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}/restore`, { method: 'POST' });
       if (!response.ok) {
@@ -345,7 +339,6 @@ export function useUploadResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (
       formData: FormData
     ): Promise<{
@@ -387,7 +380,6 @@ export function usePendingResources() {
 export function useApproveResource() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/resources/${id}/approve`, { method: 'POST' });
       if (!response.ok) {
@@ -409,7 +401,6 @@ export function useApproveResource() {
 export function useRejectResource() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async ({ id, notes }: { id: string; notes?: string }) => {
       const response = await fetch(`/api/resources/${id}/reject`, {
         method: 'POST',
@@ -450,7 +441,6 @@ export function useResourceFolders() {
 export function useCreateResourceFolder() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: RESOURCE_FOLDERS_AFFECTS },
     mutationFn: async (payload: { name: string; description?: string; color?: string; icon?: string }) => {
       const response = await fetch('/api/resources/folders', {
         method: 'POST',
@@ -472,7 +462,6 @@ export function useCreateResourceFolder() {
 export function useUpdateResourceFolder(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: RESOURCE_FOLDERS_AFFECTS },
     mutationFn: async (payload: Record<string, any>) => {
       const response = await fetch(`/api/resources/folders/${id}`, {
         method: 'PATCH',
@@ -494,7 +483,6 @@ export function useUpdateResourceFolder(id: string) {
 export function useDeleteResourceFolder() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: RESOURCE_FOLDERS_AFFECTS },
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/resources/folders/${id}`, { method: 'DELETE' });
       if (!response.ok) {
@@ -528,7 +516,6 @@ export function useBulkUploadResources() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (payload: {
       files: Array<File>;
       isPublic: boolean;

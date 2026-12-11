@@ -88,7 +88,6 @@ const PA_TASKS_AFFECTS = [queryKeys.paTasks.all];
 export function useCreatePaTask() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: PA_TASKS_AFFECTS },
     mutationFn: async (payload: {
       title: string;
       description?: string | null;

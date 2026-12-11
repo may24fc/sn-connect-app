@@ -139,7 +139,6 @@ export function useRemoveBookmark() {
 
 export function useTrackResourceView() {
   return useMutation({
-    meta: { affects: [] },
     mutationFn: async ({
       resourceId,
       durationSeconds,

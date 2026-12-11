@@ -244,7 +244,6 @@ export default function AdminDirectoryPage(): ReactNode {
   };
 
   const terminateEmployeeMutation = useMutation({
-    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async ({ entry, reason }: { entry: DirectoryEntry; reason: string }) => {
       const trimmedReason = reason.trim();
       const response = await fetch(`/api/users/${entry.user_id}`, {
@@ -389,7 +388,6 @@ export default function AdminDirectoryPage(): ReactNode {
 
   // Irreversible and the database may reject it, so this stays server-confirmed.
   const permanentDeleteMutation = useMutation({
-    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async (entry: DirectoryEntry) => {
       const response = await fetch(`/api/users/${entry.user_id}/permanent`, {
         method: 'DELETE',

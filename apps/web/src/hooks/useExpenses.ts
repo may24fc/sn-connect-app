@@ -204,7 +204,6 @@ export function useUploadAndExtractExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       file: File;
       businessJustification?: string | undefined;
@@ -244,7 +243,6 @@ export function useQueueExpenseIngestion() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       files: File[];
       businessJustification?: string | undefined;
@@ -444,7 +442,6 @@ export function useLogExpenseRequest() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: ExpenseLogRequestInput) => {
       const res = await fetch('/api/expenses/log', {
         method: 'POST',
@@ -473,7 +470,6 @@ export function useMatchExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: { id: string; match: ExpenseMatchInput }) => {
       const res = await fetch(`/api/expenses/${params.id}/verify`, {
         method: 'POST',
@@ -506,7 +502,6 @@ export function useLeadershipDecision() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       id: string;
       action: 'approve' | 'reject';
@@ -545,7 +540,6 @@ export function useUpdateOwnExpenseDetails() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       id: string;
       categoryCode: string;

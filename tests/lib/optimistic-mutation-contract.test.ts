@@ -14,6 +14,12 @@ import { describe, expect, it } from 'vitest';
  *      that calls `requestInvalidate(...)`, or both an `onSuccess` and an
  *      `onError` that do.
  *
+ * A server-confirmed mutation (`mutationFn` without `onMutate`) writes no
+ * optimistic state, so it may declare `meta.affects` only when it installs a
+ * full server response through `installOrRefetch` (directly or through a
+ * function in the same file that calls it). Otherwise it would block other
+ * mutations' refetches and rollbacks while protecting nothing.
+ *
  * Files are parsed with the TypeScript compiler, so comments and strings never
  * count, and handlers must be inline functions (a handler passed by reference
  * cannot be checked and is reported).
@@ -21,6 +27,7 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(__dirname, '../../apps/web/src');
 const COORDINATOR_SETTLE = 'requestInvalidate';
+const FULL_RESPONSE_INSTALL = 'installOrRefetch';
 
 function sourceFiles(dir: string): Array<string> {
   const files: Array<string> = [];
@@ -60,7 +67,7 @@ function handlerBody(member: ts.ObjectLiteralElementLike | undefined): ts.Node |
   return null;
 }
 
-function callsCoordinator(node: ts.Node | null): boolean {
+function calls(node: ts.Node | null, names: ReadonlySet<string>): boolean {
   if (!node) return false;
   let found = false;
   const visit = (child: ts.Node): void => {
@@ -68,8 +75,8 @@ function callsCoordinator(node: ts.Node | null): boolean {
     if (ts.isCallExpression(child)) {
       const callee = child.expression;
       if (
-        (ts.isIdentifier(callee) && callee.text === COORDINATOR_SETTLE) ||
-        (ts.isPropertyAccessExpression(callee) && callee.name.text === COORDINATOR_SETTLE)
+        (ts.isIdentifier(callee) && names.has(callee.text)) ||
+        (ts.isPropertyAccessExpression(callee) && names.has(callee.name.text))
       ) {
         found = true;
         return;
@@ -79,6 +86,22 @@ function callsCoordinator(node: ts.Node | null): boolean {
   };
   visit(node);
   return found;
+}
+
+const SETTLE_NAMES = new Set([COORDINATOR_SETTLE]);
+const callsCoordinator = (node: ts.Node | null): boolean => calls(node, SETTLE_NAMES);
+
+/** `installOrRefetch` plus same-file functions whose body calls it. */
+function installerNames(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set([FULL_RESPONSE_INSTALL]);
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name && calls(node.body ?? null, names)) {
+      names.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return names;
 }
 
 function declaresAffects(object: ts.ObjectLiteralExpression): boolean {
@@ -98,10 +121,22 @@ function findViolations(file: string, source: string): Array<Violation> {
   const kind = file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const violations: Array<Violation> = [];
+  const installers = installerNames(sourceFile);
 
   const visit = (node: ts.Node): void => {
     if (ts.isObjectLiteralExpression(node)) {
       const onMutate = findMember(node, 'onMutate');
+      const meta = findMember(node, 'meta');
+      if (!onMutate && meta && findMember(node, 'mutationFn') && declaresAffects(node)) {
+        if (!calls(node, installers)) {
+          const { line } = sourceFile.getLineAndCharacterOfPosition(meta.getStart());
+          violations.push({
+            file,
+            line: line + 1,
+            missing: ['server-confirmed meta.affects needs installOrRefetch'],
+          });
+        }
+      }
       if (onMutate) {
         const missing: Array<string> = [];
         if (!declaresAffects(node)) missing.push('meta.affects');
@@ -184,6 +219,34 @@ describe('mutation coordinator contract', () => {
           onSuccess: () => requestInvalidate(queryClient, [k]),
         });`,
         ['requestInvalidate on success and failure'],
+      ],
+      [
+        'server-confirmed without affects',
+        `useMutation({
+          mutationFn: save,
+          onSettled: () => requestInvalidate(queryClient, [k]),
+        });`,
+        [],
+      ],
+      [
+        'server-confirmed affects without a full-response install',
+        `useMutation({
+          meta: { affects: [k] },
+          mutationFn: save,
+          onSettled: () => requestInvalidate(queryClient, [k]),
+        });`,
+        ['server-confirmed meta.affects needs installOrRefetch'],
+      ],
+      [
+        'server-confirmed affects installing through a same-file wrapper',
+        `function installTree(qc, data) { installOrRefetch(qc, KEY, data); }
+        useMutation({
+          meta: { affects: [KEY] },
+          mutationFn: save,
+          onSuccess: (data) => installTree(queryClient, data),
+          onSettled: () => requestInvalidate(queryClient, [KEY]),
+        });`,
+        [],
       ],
       [
         'handler passed by reference',

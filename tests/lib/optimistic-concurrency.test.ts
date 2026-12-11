@@ -104,8 +104,8 @@ function setup(queryClient: QueryClient = createQueryClient()) {
   }
 
   /**
-   * A server-confirmed mutation that, like the hooks flagged in review,
-   * reconciles only in `onSuccess`.
+   * A mutation that declares `affects` (as a full-response installer does) but,
+   * like the hooks flagged in review, reconciles only in `onSuccess`.
    */
   function serverConfirmed(name: string) {
     const response = gate(name);

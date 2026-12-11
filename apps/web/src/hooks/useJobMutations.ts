@@ -31,7 +31,6 @@ interface UpdateJobPayload extends Partial<CreateJobPayload> {
 export function useCreateJobPosting() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [queryKeys.jobs.all] },
     mutationFn: async (payload: CreateJobPayload) => {
       const res = await fetch('/api/jobs', {
         method: 'POST',
@@ -53,7 +52,6 @@ export function useCreateJobPosting() {
 export function useUpdateJobPosting() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [queryKeys.jobs.all] },
     mutationFn: async ({ id, ...payload }: UpdateJobPayload) => {
       const res = await fetch(`/api/jobs/${id}`, {
         method: 'PATCH',
@@ -75,7 +73,6 @@ export function useUpdateJobPosting() {
 export function useArchiveJobPosting() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [queryKeys.jobs.all] },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
       if (!res.ok) {
@@ -93,7 +90,6 @@ export function useArchiveJobPosting() {
 export function useRestoreJobPosting() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [queryKeys.jobs.all] },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/jobs/${id}/restore`, { method: 'POST' });
       if (!res.ok) {
@@ -243,7 +239,6 @@ export function useRemoveApplication() {
 export function useHireApplication() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: [...APPLICATIONS_AFFECTS, queryKeys.jobs.all] },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/applications/${id}/hire`, {
         method: 'POST',
@@ -275,7 +270,6 @@ export function useHireApplication() {
 export function useBulkImportApplications() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: APPLICATIONS_AFFECTS },
     mutationFn: async ({
       jobPostingId,
       files,
@@ -314,7 +308,6 @@ export function useBulkImportApplications() {
 export function useEvaluateApplication() {
   const queryClient = useQueryClient();
   return useMutation({
-    meta: { affects: APPLICATIONS_AFFECTS },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/applications/${id}/evaluate`, {
         method: 'POST',

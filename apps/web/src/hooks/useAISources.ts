@@ -84,7 +84,6 @@ export function useUploadSource() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    meta: { affects: AI_SOURCES_AFFECTS },
     mutationFn: async ({
       file,
       accessLevel = 'all',
