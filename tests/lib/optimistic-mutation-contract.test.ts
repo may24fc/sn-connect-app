@@ -79,36 +79,66 @@ const DIRECT_CALL_ALLOWLIST: ReadonlyArray<{
  * Keys in optimistic mutations whose path can't be evaluated statically (they
  * come from mutate variables, a rollback context, a parameter or an import),
  * as `file affects|writes <expression>`. Listed so they are reviewed, not
- * silently passed.
+ * silently passed. Each entry's note says whether it is an OPTIMISTIC write or a
+ * rollback restore, and names the declaration that covers it; re-check the note
+ * whenever an entry is added or changes.
  */
 const UNRESOLVED_KEYS: ReadonlyArray<string> = [
+  // rollback restores of getQueriesData(['directory']) snapshots; covered by DIRECTORY_AFFECTS (directory.all).
   'app/(app)/(admin)/admin/directory/page.tsx writes queryKey x4',
+  // template rollback, offboarding.template(); covered by OFFBOARDING_TEMPLATE_AFFECTS.
   'components/admin/OffboardingChecklistDialog.tsx writes context.queryKey',
+  // rollback restores of OFFBOARDING_LIST_QUERY_KEY snapshots; covered by OFFBOARDING_AFFECTS (offboarding.all).
   'components/admin/OffboardingChecklistDialog.tsx writes queryKey x3',
+  // rollbacks to onboarding.checklist(id); covered by CHECKLIST_AFFECTS (onboarding.checklists()).
   'components/admin/OnboardingChecklistDialog.tsx writes context.queryKey x4',
+  // OPTIMISTIC write (onMutate) and its rollbacks to uhp.volumePointsPeriod(from, to), passed in through mutate; covered by VOLUME_POINTS_AFFECTS (uhp.volumePoints()).
   'components/uhp/UhpVolumePointsPage.tsx writes queryKey x8',
+  // delete rollback of getQueriesData(CLIENTS_FAMILY) snapshots; covered by CLIENT_LIST_AFFECTS (uhp.clientsAll()).
   'components/uhp/uhpClientListCache.ts writes key',
+  // OPTIMISTIC write: the create's temporary row in uhp.clients(filters), passed in through mutate; covered by CLIENT_LIST_AFFECTS (uhp.clientsAll()).
   'components/uhp/uhpClientListCache.ts writes listKey',
+  // rollback restores of aiKnowledge.sources() snapshots; covered by AI_SOURCES_AFFECTS.
   'hooks/useAISources.ts writes key x2',
+  // OPTIMISTIC comment swap and rollback in announcements.comments(id); covered by ANNOUNCEMENTS_AFFECTS (announcements.all).
   'hooks/useAnnouncementComments.ts writes context.queryKey x2',
+  // rollback restores of announcements.all snapshots; covered by ANNOUNCEMENTS_AFFECTS.
   'hooks/useAnnouncementStars.ts writes key x2',
+  // rollback restores of aiKnowledge.conversationsList() snapshots; covered by CONVERSATIONS_AFFECTS.
   'hooks/useConversations.ts writes key x2',
+  // rollback restore of reports.all snapshots; covered by REPORTS_AFFECTS.
   'hooks/useDeleteReport.ts writes key',
+  // rollback restores of expenseKeys.lists() snapshots; covered by EXPENSES_AFFECTS (expenseKeys.all).
   'hooks/useExpenses.ts writes key x2',
+  // rollback restores of applications.all snapshots; covered by APPLICATIONS_AFFECTS.
   'hooks/useJobMutations.ts writes key x2',
+  // rollback restore of announcements.all snapshots; covered by ANNOUNCEMENTS_AFFECTS.
   'hooks/useMarkAnnouncementRead.ts writes key',
+  // rollback to notificationPreferenceKeys.user(id); covered by NOTIFICATION_PREFERENCES_AFFECTS (.all).
   'hooks/useNotificationPreferences.ts writes context.queryKey',
+  // rollback restores of notifications.lists() snapshots; covered by NOTIFICATIONS_AFFECTS (notifications.all).
   'hooks/useNotifications.ts writes key x3',
+  // rollback restores of paTasks.lists() snapshots; covered by PA_TASKS_AFFECTS (paTasks.all).
   'hooks/usePaTasks.ts writes key x2',
+  // rollback restores of projects.lists() and workTracker.all snapshots; covered by PROJECTS_AFFECTS.
   'hooks/useProjects.ts writes key x2',
+  // rollback restore of announcements.all snapshots; covered by ANNOUNCEMENTS_AFFECTS.
   'hooks/usePublishAnnouncement.ts writes key',
+  // rollback restore of resources.all snapshots; covered by RESOURCES_AFFECTS.
   'hooks/useResources.ts writes key',
+  // rollback restore of reports.all snapshots; covered by REPORTS_AFFECTS.
   'hooks/useRestoreReport.ts writes key',
+  // rollback restores of revenueForecast.entriesAll() snapshots; covered by REVENUE_FORECAST_AFFECTS (revenueForecast.all).
   'hooks/useRevenueForecastEntries.ts writes key x3',
+  // rollback restores of revenueForecast.goalsAll() snapshots; covered by REVENUE_FORECAST_AFFECTS (revenueForecast.all).
   'hooks/useRevenueForecastGoals.ts writes key x2',
+  // OPTIMISTIC comment swap and rollback in tasks.comments(id); covered by TASK_COMMENTS_AFFECTS (tasks.commentsAll()).
   'hooks/useTaskComments.ts writes context.queryKey x2',
+  // OPTIMISTIC comment swap and rollback in tickets.comments(id); covered by TICKET_COMMENTS_AFFECTS (tickets.commentsAll()).
   'hooks/useTickets.ts writes context.queryKey x2',
+  // rollback restores of tasks.lists() and workTracker.all snapshots; covered by TASK_AFFECTS.
   'hooks/useUpdateTask.ts writes key x4',
+  // createOptimisticMutation's affects, built from its callers' keys; each caller's own declaration is checked.
   'lib/mutation-helpers.ts affects affectedKeys',
 ];
 const DIRECT_METHODS = new Set(['invalidateQueries', 'refetchQueries']);
@@ -417,22 +447,26 @@ function segmentText(segment: unknown): string {
   return JSON.stringify(segment) ?? 'undefined';
 }
 
-function segmentsMatch(a: unknown, b: unknown): boolean {
-  const left = segmentText(a);
-  const right = segmentText(b);
-  return left.includes(WILDCARD) || right.includes(WILDCARD) || left === right;
-}
-
-function isPrefix(prefix: ReadonlyArray<unknown>, key: ReadonlyArray<unknown>): boolean {
+/**
+ * Whether a declared `affects` path covers a written key: it is equal to, or a
+ * prefix of, the written path. Overlap is not enough: declaring a filtered child
+ * list does not cover a write through the whole family. A declared segment the
+ * parser could not resolve (a parameter) matches anything; a written segment it
+ * could not resolve is covered only by an equally unresolved or shorter
+ * declaration, since the write may touch any value there.
+ */
+function declaredCovers(
+  declared: ReadonlyArray<unknown>,
+  written: ReadonlyArray<unknown>
+): boolean {
   return (
-    prefix.length <= key.length &&
-    prefix.every((segment, index) => segmentsMatch(segment, key[index]))
+    declared.length <= written.length &&
+    declared.every((segment, index) => {
+      const declaredText = segmentText(segment);
+      const writtenText = segmentText(written[index]);
+      return declaredText.includes(WILDCARD) || declaredText === writtenText;
+    })
   );
-}
-
-/** Two-way prefix, as the coordinator's `keysOverlap`. */
-function pathsOverlap(a: ReadonlyArray<unknown>, b: ReadonlyArray<unknown>): boolean {
-  return isPrefix(a, b) || isPrefix(b, a);
 }
 
 function pathText(key: ReadonlyArray<unknown>): string {
@@ -556,7 +590,7 @@ function keyProblems(
       result.unresolved.push(`writes ${expressionText(key)}`);
       continue;
     }
-    if (declaredPaths.some((declaredPath) => pathsOverlap(declaredPath, written))) continue;
+    if (declaredPaths.some((declaredPath) => declaredCovers(declaredPath, written))) continue;
     if (everyDeclaredResolved) missing.add(`${pathText(written)} in meta.affects`);
     else result.unresolved.push(`writes ${expressionText(key)} (affects partly unresolved)`);
   }
@@ -830,6 +864,29 @@ describe('mutation coordinator contract', () => {
           onSettled: () => requestInvalidate(qc, CLIENT_DETAIL_AFFECTS),
         });`,
         ['["uhp", "clients"] in meta.affects'],
+      ],
+      [
+        // Overlap is not coverage: the filtered child list is a prefix-overlap of the
+        // family, but the write reaches every filter set, so the family must be declared.
+        'a filtered child list declared, a write through the whole family',
+        `const ACTIVE_LIST_AFFECTS = [queryKeys.uhp.clients({ outreachResult: 'replied' })];
+        useMutation({
+          meta: { affects: ACTIVE_LIST_AFFECTS },
+          onMutate: () => qc.setQueriesData({ queryKey: queryKeys.uhp.clientsAll() }, patch),
+          onSettled: () => requestInvalidate(qc, ACTIVE_LIST_AFFECTS),
+        });`,
+        ['["uhp", "clients"] in meta.affects'],
+      ],
+      [
+        // A key built from an unknown argument may be any value, so a concrete child
+        // declaration does not cover it either.
+        'a concrete child declared, a write through an unknown argument',
+        `useMutation({
+          meta: { affects: [queryKeys.uhp.client('c-1')] },
+          onMutate: () => qc.setQueryData(queryKeys.uhp.client(id), next),
+          onSettled: () => requestInvalidate(qc, [queryKeys.uhp.client('c-1')]),
+        });`,
+        ['["uhp", "client", *] in meta.affects'],
       ],
       [
         'a parameterised key under its declared family prefix',
