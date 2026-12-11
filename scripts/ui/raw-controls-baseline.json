@@ -76,8 +76,6 @@
   "legacyUiControls": {
     "packages/ui/src/components/ai-chat/ChatInput.tsx": 5,
     "packages/ui/src/components/ai-chat/CitationBadge.tsx": 2,
-    "packages/ui/src/components/ai-knowledge/PlaygroundPanel.tsx": 1,
-    "packages/ui/src/components/ai-knowledge/VersionHistory.tsx": 3,
     "packages/ui/src/components/AIChatbot.tsx": 3,
     "packages/ui/src/components/announcements/AnnouncementAnalyticsDashboard.tsx": 1,
     "packages/ui/src/components/announcements/AnnouncementCard.tsx": 1,
@@ -108,12 +106,8 @@
     "packages/ui/src/components/tasks/TaskForm.tsx": 2,
     "packages/ui/src/components/ToggleGroup.tsx": 1
   },
-  "legacyNativeDialogs": {
-    "apps/web/src/app/(app)/ai-chat/UnifiedAIChat.tsx": 1
-  },
+  "legacyNativeDialogs": {},
   "legacyDetails": {
-    "apps/web/src/app/(app)/ai-chat/UnifiedAIChat.tsx": 1,
-    "apps/web/src/components/admin/BsbApprovalRegister.tsx": 1,
     "apps/web/src/components/finance/FinanceDetailDisclosure.tsx": 1,
     "apps/web/src/components/finance/FinancePropertiesPanel.tsx": 1,
     "apps/web/src/components/recognition/RecognitionAdminPage.tsx": 1,
