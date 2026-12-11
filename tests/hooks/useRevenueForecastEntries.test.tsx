@@ -5,6 +5,7 @@ import {
 } from '@/hooks/useRevenueForecastEntries';
 import {
   type RevenueForecastGoal,
+  isOptimisticGoalId,
   useCreateRevenueForecastGoal,
 } from '@/hooks/useRevenueForecastGoals';
 import { createQueryClient } from '@/lib/query-client';
@@ -178,5 +179,49 @@ describe('Revenue Forecast optimistic mutations patch per-year caches', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(queryClient.getQueryData(goals(2026))).toEqual(seed2026);
+  });
+
+  it('goal create replaces its temporary row with the server row on success', async () => {
+    const { queryClient, wrapper } = setup();
+    const { goals } = queryKeys.revenueForecast;
+    queryClient.setQueryData(goals(2026), [goal('g-1', 2026)]);
+
+    const response = deferredResponse();
+    fetchMock.mockReturnValueOnce(response.promise);
+    const { result } = renderHook(() => useCreateRevenueForecastGoal(), { wrapper });
+    act(() => {
+      result.current.mutate({ year: 2026, goalAmountAud: 5000 });
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryData<Array<RevenueForecastGoal>>(goals(2026))).toHaveLength(2);
+    });
+    const temporary = queryClient.getQueryData<Array<RevenueForecastGoal>>(goals(2026))?.[1];
+    expect(temporary && isOptimisticGoalId(temporary.id)).toBe(true);
+
+    const row = (id: string, amount: number, createdAt: string) => ({
+      id,
+      year: 2026,
+      goal_amount_aud: amount,
+      label: null,
+      sort_order: 0,
+      created_at: createdAt,
+      updated_at: createdAt,
+    });
+    await act(async () => {
+      response.resolve(
+        new Response(
+          JSON.stringify({
+            data: [
+              row('g-1', 1000, '2026-01-01T00:00:00.000Z'),
+              row('g-new', 5000, '2026-12-11T00:00:00.000Z'),
+            ],
+          }),
+          { status: 201 }
+        )
+      );
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const ids = queryClient.getQueryData<Array<RevenueForecastGoal>>(goals(2026))?.map((g) => g.id);
+    expect(ids).toEqual(['g-1', 'g-new']);
   });
 });
