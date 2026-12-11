@@ -67,6 +67,10 @@ export interface CatalogDocument {
 export interface Catalog {
   documents: { total: number; items: Array<CatalogDocument> };
   notes: {
+    /**
+     * How many notes are listed (B1, round 3): the count and range cover only the listed notes,
+     * each of which has a ref, so no note contributes to the answer without provenance.
+     */
     total: number;
     oldest: string | null;
     newest: string | null;
@@ -128,7 +132,12 @@ export function isCatalogEligible(row: Record<string, unknown>, now: Date): bool
   );
 }
 
-/** Count, range and the newest titles, all from the same rows (one snapshot). */
+/**
+ * The newest titles, and a count and date range over exactly those notes, from one snapshot.
+ * B1 (round 3): every note behind any rendered field (count, range, title) is in `bsbRefs`.
+ * PR1's answer store accepts at most 50 refs per turn, so the catalog reports over the listed
+ * set (at most CATALOG_NOTE_LIMIT) rather than every eligible note, and says so in its text.
+ */
 export function summarizeNotes(data: unknown, now: Date): Catalog['notes'] {
   const rows = (Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [])
     .filter((row) => isCatalogEligible(row, now))
@@ -143,11 +152,12 @@ export function summarizeNotes(data: unknown, now: Date): Catalog['notes'] {
         Date.parse(b.source_modified_at) - Date.parse(a.source_modified_at) ||
         (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     );
+  const listed = rows.slice(0, CATALOG_NOTE_LIMIT);
   return {
-    total: rows.length,
-    oldest: rows[rows.length - 1]?.source_modified_at ?? null,
-    newest: rows[0]?.source_modified_at ?? null,
-    recent: rows.slice(0, CATALOG_NOTE_LIMIT).map((row) => ({
+    total: listed.length,
+    oldest: listed[listed.length - 1]?.source_modified_at ?? null,
+    newest: listed[0]?.source_modified_at ?? null,
+    recent: listed.map((row) => ({
       title: row.title,
       date: row.source_modified_at,
       ref: {
@@ -238,8 +248,8 @@ export function renderCatalog(catalog: Catalog): string {
       parts.push('### Meeting notes', 'There are no approved meeting notes available right now.');
     } else {
       parts.push(
-        `### Meeting notes (${notes.total}, ${day(notes.oldest)} to ${day(notes.newest)})`,
-        'Most recent:',
+        // The same wording at any count, so the text never hints at notes it doesn't list.
+        `### Meeting notes (showing the ${notes.total} most recent, ${day(notes.oldest)} to ${day(notes.newest)})`,
         notes.recent
           .map((note) => `- ${escapeInlineMarkdown(clip(note.title, 200))} _(${day(note.date)})_`)
           .join('\n')

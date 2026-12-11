@@ -311,7 +311,7 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
       question: 'What documents do you have access to?',
       history: [],
     });
-    expect(outcome.text).toContain('Meeting notes (4');
+    expect(outcome.text).toContain('Meeting notes (showing the 4 most recent');
     expect(outcome.text).not.toContain('Parent Committee Meeting');
     expect(outcome.bsbRefs.map((ref) => ref.sourceId)).not.toContain(idOf('B5'));
   });

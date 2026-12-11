@@ -378,7 +378,9 @@ describe('catalog', () => {
         { title: 'Fees', ref: { sourceId: id(2) } },
       ],
     });
-    expect(renderCatalog(catalog)).toContain('### Meeting notes (3, 2026-01-01 to 2026-03-10)');
+    expect(renderCatalog(catalog)).toContain(
+      '### Meeting notes (showing the 3 most recent, 2026-01-01 to 2026-03-10)'
+    );
   });
 
   it('a revocation after the read changes nothing already derived from it (B1)', async () => {
@@ -421,6 +423,38 @@ describe('catalog', () => {
       [id(6), 9],
       [id(7), 2],
     ]);
+  });
+
+  it('renders count and range only over referenced notes (B1, round 3: 16 notes)', async () => {
+    // 16 eligible notes, one per day from 2026-04-01; the oldest is 2026-04-01.
+    const table = Array.from({ length: 16 }, (_, n) =>
+      noteRowFor(
+        id(n + 10),
+        `Weekly sync ${n + 1}`,
+        `2026-04-${String(n + 1).padStart(2, '0')}T09:00:00+00:00`
+      )
+    );
+    const load = () =>
+      loadCatalog({
+        supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
+        admin: fakeSupabase({ tables: { bsb_okf_sources: table } }).client,
+        scope: admin,
+        now: NOW,
+      });
+    const before = await load();
+    const text = renderCatalog(before);
+    const refs = catalogBsbRefs(before).map((ref) => ref.sourceId);
+    // Every rendered field comes from referenced notes only.
+    expect(refs).toHaveLength(15);
+    expect(text).toContain(
+      '### Meeting notes (showing the 15 most recent, 2026-04-02 to 2026-04-16)'
+    );
+    expect(text).not.toContain('2026-04-01');
+    expect(text).not.toContain('Weekly sync 1 ');
+    expect(refs).not.toContain(id(10));
+    // Revoking the oldest note changes nothing the saved answer shows: it contributed nothing.
+    Object.assign(table[0] ?? {}, { revoked_at: '2026-12-10T00:00:00Z' });
+    expect(renderCatalog(await load())).toBe(text);
   });
 
   it('fails closed when one snapshot would be truncated', async () => {
