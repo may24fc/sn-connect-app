@@ -333,20 +333,28 @@ export function useSaveChristmasStrand() {
     },
     onError: (_error, _payload, context) => {
       if (context?.optimisticId) {
-        queryClient.setQueryData<ChristmasTreeSnapshot>(
-          queryKeys.christmasTree.current(),
-          (old) => {
-            if (!old) return old;
-            const strands = old.strands.filter((strand) => strand.id !== context.optimisticId);
-            return {
-              ...old,
-              strands,
-              manualDecorations:
-                context.previousSnapshot?.manualDecorations ?? old.manualDecorations,
-              decoration: context.previousSnapshot?.decoration ?? old.decoration,
-            };
-          }
+        // A failed light creation always removes its own optimistic strand (an exact
+        // inverse). The unlocked-lights flags come from a snapshot that may predate
+        // another pending tree mutation, so they are restored only when none overlaps;
+        // otherwise the tree is refetched once idle.
+        const { optimisticId, previousSnapshot } = context;
+        queryClient.setQueryData<ChristmasTreeSnapshot>(TREE_KEY, (old) =>
+          old
+            ? { ...old, strands: old.strands.filter((strand) => strand.id !== optimisticId) }
+            : old
         );
+        rollbackOrRefetch(queryClient, TREE_AFFECTS, () => {
+          if (!previousSnapshot) return;
+          queryClient.setQueryData<ChristmasTreeSnapshot>(TREE_KEY, (old) =>
+            old
+              ? {
+                  ...old,
+                  manualDecorations: previousSnapshot.manualDecorations,
+                  decoration: previousSnapshot.decoration,
+                }
+              : old
+          );
+        });
         localSnapshotUpdatedAt.set(queryClient, Date.now());
         return;
       }
