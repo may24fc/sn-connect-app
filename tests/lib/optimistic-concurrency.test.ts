@@ -445,3 +445,57 @@ describe('createQueryClient: reconnect refetches', () => {
     expect(h.notifications.at(-1)).toEqual(['b', 'c']);
   });
 });
+
+describe('createQueryClient: mount refetches (S2)', () => {
+  it('runs a skipped stale mount refetch once the overlapping mutation settles', async () => {
+    const h = await loaded();
+    const DETAIL_KEY = [...ROOT, 'detail'] as const;
+    let detailFetches = 0;
+    const detailOptions = {
+      queryKey: DETAIL_KEY,
+      queryFn: async () => {
+        detailFetches += 1;
+        return `detail-${detailFetches}`;
+      },
+      staleTime: 0,
+    };
+    // Cached but stale detail data, with no observer yet.
+    h.queryClient.setQueryData(DETAIL_KEY, 'cached');
+    await h.queryClient.invalidateQueries({ queryKey: DETAIL_KEY, refetchType: 'none' });
+
+    // The delete declares the whole family but settles only the list.
+    const deleteA = h.deleteItem('a', [ROOT]);
+    await flush();
+    cleanups.push(new QueryObserver(h.queryClient, detailOptions).subscribe(() => undefined));
+    await flush();
+    expect(detailFetches).toBe(0);
+
+    h.resolve('a');
+    await deleteA;
+    await flush();
+    expect(detailFetches).toBe(1);
+  });
+
+  it('does not queue a refetch for fresh data skipped on mount', async () => {
+    const h = await loaded();
+    const DETAIL_KEY = [...ROOT, 'detail'] as const;
+    let detailFetches = 0;
+    h.queryClient.setQueryData(DETAIL_KEY, 'fresh');
+    const deleteA = h.deleteItem('a', [ROOT]);
+    await flush();
+    cleanups.push(
+      new QueryObserver(h.queryClient, {
+        queryKey: DETAIL_KEY,
+        queryFn: async () => {
+          detailFetches += 1;
+          return 'refetched';
+        },
+        staleTime: Number.POSITIVE_INFINITY,
+      }).subscribe(() => undefined)
+    );
+    h.resolve('a');
+    await deleteA;
+    await flush();
+    expect(detailFetches).toBe(0);
+  });
+});

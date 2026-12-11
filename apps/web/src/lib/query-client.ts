@@ -1,5 +1,9 @@
 import { type Query, QueryClient } from '@tanstack/react-query';
-import { attachMutationCoordinator, isQueryKeyBusy } from './mutation-coordinator';
+import {
+  attachMutationCoordinator,
+  isQueryKeyBusy,
+  requestInvalidate,
+} from './mutation-coordinator';
 
 /**
  * Creates a configured QueryClient instance for TanStack Query.
@@ -19,8 +23,13 @@ import { attachMutationCoordinator, isQueryKeyBusy } from './mutation-coordinato
  */
 export function createQueryClient(): QueryClient {
   // `client` is read only when a default runs, which is after construction.
-  const unlessKeyBusy = (query: Query): boolean =>
-    !isQueryKeyBusy(client, query.queryKey);
+  // A skipped refetch of stale data is deferred, so it runs once the key is idle
+  // even when no overlapping mutation invalidates this query when it settles.
+  const unlessKeyBusy = (query: Query): boolean => {
+    if (!isQueryKeyBusy(client, query.queryKey)) return true;
+    if (query.isStale()) requestInvalidate(client, [query.queryKey]);
+    return false;
+  };
 
   const client: QueryClient = new QueryClient({
     defaultOptions: {
