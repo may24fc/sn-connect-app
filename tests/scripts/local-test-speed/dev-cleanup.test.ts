@@ -1,12 +1,13 @@
 // @vitest-environment node
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyKind,
   classifyProcesses,
+  killCommand,
   parsePort,
   paseoBasesFor,
-  sameProcess,
-  stopTargets,
   worktreeFromCommandLine,
 } from '../../../scripts/dev/cleanup.mjs';
 
@@ -130,19 +131,19 @@ describe('dev:cleanup parsing', () => {
   });
 });
 
-const stopped = (rows: Array<{ stop: string | null }>) => rows.filter((row) => row.stop);
+const stopped = (rows: Array<{ orphan: string | null }>) => rows.filter((row) => row.orphan);
 
 describe('dev:cleanup orphan rules', () => {
-  it('stops only the servers whose own command line and port prove they are a Playwright run', () => {
+  it('flags only the servers whose own command line and port prove they are a Playwright run', () => {
     const rows = classify(playwrightTree(LIVE));
     expect(
       stopped(rows)
         .map((row) => row.kind)
         .sort()
     ).toEqual(['next-dev', 'next-server']);
-    // Wrappers carry no path of their own: listed under the inferred worktree, never stopped.
+    // Wrappers carry no path of their own: listed under the inferred worktree, never flagged.
     const web = rows.find((row) => row.kind === 'playwright-web');
-    expect(web).toMatchObject({ worktree: LIVE.toLowerCase(), port: 3872, stop: null });
+    expect(web).toMatchObject({ worktree: LIVE.toLowerCase(), port: 3872, orphan: null });
     expect(web?.keep).toMatch(/^not owned/);
   });
 
@@ -168,7 +169,7 @@ describe('dev:cleanup orphan rules', () => {
       `node "${LIVE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3057"`,
       600
     );
-    expect(classify([other])[0]).toMatchObject({ stop: null, keep: /not a Playwright port/ });
+    expect(classify([other])[0]).toMatchObject({ orphan: null, keep: /not a Playwright port/ });
   });
 
   it('never targets a `pnpm dev:web` server on :3001, even when its worktree is gone', () => {
@@ -193,14 +194,14 @@ describe('dev:cleanup orphan rules', () => {
     expect(rows.every((row) => row.keep === 'dev server port (3000/3001)')).toBe(true);
   });
 
-  it('stops a Playwright server whose worktree directory is gone, whatever its age', () => {
+  it('flags a Playwright server whose worktree directory is gone, whatever its age', () => {
     const server = proc(
       400,
       1,
       `node "${GONE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3872"`,
       1
     );
-    expect(classify([server])[0].stop).toBe('worktree directory is gone');
+    expect(classify([server])[0].orphan).toBe('worktree directory is gone');
   });
 
   it('ignores a recycled parent pid: a newer process cannot lend its worktree to an older child', () => {
@@ -228,40 +229,17 @@ describe('dev:cleanup orphan rules', () => {
   });
 });
 
-describe('dev:cleanup kill step', () => {
-  const target = { ...proc(104, 103, 'node next dev --port 3872'), stop: 'orphan', keep: null };
-
-  it('kills a target only when a fresh lookup shows the same command line and creation time', () => {
-    const killed: Array<number> = [];
-    const outcomes = stopTargets([target], {
-      lookup: () => ({ ...target }),
-      kill: (pid: number) => killed.push(pid),
-    });
-    expect(killed).toEqual([104]);
-    expect(outcomes[0].outcome).toBe('stopped');
+describe('dev:cleanup is list-only', () => {
+  it('prints a single-process command for a human to run, never a tree kill', () => {
+    expect(killCommand(3308, 'win32')).toBe('taskkill /PID 3308 /F');
+    expect(killCommand(3308, 'linux')).toBe('kill 3308');
+    expect(killCommand(3308, 'win32')).not.toMatch(/\/T\b/);
   });
 
-  it('skips a pid that was reused between the snapshot and the kill', () => {
-    const killed: Array<number> = [];
-    const reused = { ...target, startedAt: (target.startedAt ?? 0) + 1_000 };
-    const changed = { ...target, commandLine: 'node "C:/elsewhere/server.js"' };
-    for (const current of [reused, changed, null]) {
-      const [outcome] = stopTargets([target], {
-        lookup: () => current,
-        kill: (pid: number) => killed.push(pid),
-      });
-      expect(outcome.outcome).toBe('skipped');
-    }
-    expect(killed).toEqual([]);
-    expect(sameProcess(target, { ...target, startedAt: null })).toBe(false);
-  });
-
-  it('reports rows without a stop reason as left running', () => {
-    const kept = { ...target, stop: null, keep: 'dev server port (3000/3001)' };
-    const [outcome] = stopTargets([kept], { lookup: () => kept, kill: () => undefined });
-    expect(outcome).toMatchObject({
-      outcome: 'left running',
-      reason: 'dev server port (3000/3001)',
-    });
+  it('has no code path that terminates a process', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'scripts/dev/cleanup.mjs'), 'utf8');
+    // No process.kill, and taskkill/kill appear only inside the printed command string.
+    expect(source).not.toMatch(/process\.kill\(/);
+    expect(source).not.toMatch(/['"](taskkill|kill)['"]/);
   });
 });
