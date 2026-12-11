@@ -266,3 +266,56 @@ rendering the wrong conversation. The other makes chat render Markdown safely.
 | Generated prose follows instructions inside a note | Data framing, no tools, safe rendering, citation validation, and injection probes in the evaluation |
 | The `ALTER` on `knowledge_embeddings` locks the table | No column is added, so nothing is rewritten; the index build holds a share lock briefly, and `lock_timeout` makes the migration fail fast instead of queueing behind traffic |
 | The embedding model changes | The vector dimension is in one marked place in the migration; changing models means re-embedding knowledge chunks too (see `adr.md`) |
+
+## Answer rendering
+
+Answers can echo meeting notes and documents, so the rendered Markdown is treated as untrusted.
+`MarkdownContent` uses `react-markdown` with `remark-gfm` and no `rehype-raw`, so raw HTML stays
+escaped. Images render as their alt text, so no remote request fires. Links go through a strict
+allow-list that never compares hosts or origins:
+
+- (a) Absolute links only when the href starts with exactly `http://` or `https://` plus a host.
+  `https:/x`, `https:x` and `https:\x` are text. `mailto:` allows one address and at most a subject.
+- (b) Root-relative links only when the href is `/` followed by a character other than `/` or `\`.
+- (c) The written path (before `?` or `#`) has no `%`, no `\`, and no `.` or `..` segment.
+- (d) `/api` and `/auth` are refused on every link, whatever the host, using one WHATWG parse that
+  reads only the pathname.
+- (e) Absolute links open as external anchors in a new tab. Root-relative links go through the router
+  link with prefetch off, so showing an answer never fires a request.
+- (f) There is no origin or `window` check, so server and client classify a link the same way.
+- Two stricter rules were added on top: no empty path segment (except a trailing slash), and no
+  whitespace or control characters anywhere in the href.
+
+Source: packages/ui/src/utils/markdown-content.tsx:117-126 @ 13a71a50
+```tsx
+export function toSafeHref(href: string | undefined): SafeHref | null {
+  const value = href?.trim();
+  if (!value || hasControlCharacter(value) || /\s/.test(value)) return null;
+  if (MAILTO.test(value)) return isSafeMailto(value) ? { kind: 'mailto', href: value } : null;
+
+  const isAbsolute = ABSOLUTE_HTTP.test(value);
+  if (!(isAbsolute || ROOT_RELATIVE.test(value))) return null;
+  if (!isPlainPath(writtenPath(value, isAbsolute)) || isBlockedPath(value)) return null;
+  return { kind: isAbsolute ? 'external' : 'internal', href: value };
+}
+```
+
+Source: packages/ui/src/utils/markdown-content.tsx:82-92 @ 13a71a50
+```tsx
+function isPlainPath(path: string): boolean {
+  if (path.includes('%') || path.includes('\\')) return false;
+  return path
+    .split('/')
+    .slice(1)
+    .every((segment, index, segments) => {
+      if (segment === '.' || segment === '..') return false;
+      // An empty segment is only allowed as a trailing slash.
+      return segment !== '' || index === segments.length - 1;
+    });
+}
+```
+
+The trade-offs are deliberate. A full URL to this app opens as an external link in a new tab instead
+of navigating in place. A path containing `%` (an accented name, an encoded space), a bare `/`, and a
+`#fragment` link all render as text. Answers rarely need any of these, and a rule that ignores the
+host leaves no same-origin edge to get wrong.
