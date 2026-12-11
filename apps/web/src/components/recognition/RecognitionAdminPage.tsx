@@ -209,6 +209,8 @@ export function RecognitionAdminPage() {
       setDirty(false);
       return payload as Workspace;
     } catch (caught) {
+      // A superseded load must not report its failure over the newer one.
+      if (seq !== loadSeq.current) return null;
       setError(caught instanceof Error ? caught.message : 'Failed to load recognition workspace');
       return null;
     } finally {
@@ -279,7 +281,10 @@ export function RecognitionAdminPage() {
     await load(periodId);
   };
 
+  // While a period loads (including after an accepted Discard), navigation stays disabled instead of
+  // queueing: the outgoing draft is read-only and no second Discard prompt can open.
   const openPeriod = async (periodId: string, periodType: PeriodType) => {
+    if (loading || confirming.current) return;
     if (dirty) {
       setPendingConfirm({ kind: 'discard-open-period', targetPeriodId: periodId, periodType });
       return;
@@ -296,7 +301,7 @@ export function RecognitionAdminPage() {
   };
 
   const changeView = async (nextView: WorkspaceView) => {
-    if (nextView === view) return;
+    if (nextView === view || loading || confirming.current) return;
     if (dirty) {
       setPendingConfirm({ kind: 'discard-change-view', nextView });
       return;
@@ -348,7 +353,7 @@ export function RecognitionAdminPage() {
   };
 
   const addEvidence = (item: Evidence) => {
-    if (!workspace || locked || item.nominationStatus === 'pending') return;
+    if (!workspace || loading || locked || item.nominationStatus === 'pending') return;
     if (workspace.period.period_type === 'monthly') {
       const existing = selections.find((selection) => selection.category === item.category);
       if (existing && existing.recipientUserId !== item.userId) {
@@ -581,6 +586,7 @@ export function RecognitionAdminPage() {
             <TabsTrigger
               key={item}
               value={item}
+              disabled={loading}
               className="whitespace-nowrap rounded-none border-b-2 border-transparent px-3 py-3 capitalize data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:shadow-none"
             >
               {item === 'weekly'
@@ -613,7 +619,7 @@ export function RecognitionAdminPage() {
       )}
 
       {view === 'history' ? (
-        <HistoryTable periods={workspace.periods} onOpen={openPeriod} />
+        <HistoryTable periods={workspace.periods} disabled={loading} onOpen={openPeriod} />
       ) : !displayedPeriodMatchesView ? (
         <section className="rounded-xl border border-dashed p-8 text-center">
           <h2 className="font-semibold">
@@ -634,6 +640,7 @@ export function RecognitionAdminPage() {
             selections={selections}
             pendingNominations={pendingNominations}
             published={published}
+            disabled={loading}
             onOpen={openPeriod}
           />
           {workspace.period.last_error && (
@@ -673,10 +680,12 @@ export function RecognitionAdminPage() {
               dirty={dirty}
               locked={locked}
               onIntro={(value) => {
+                if (loading) return;
                 setIntro(value);
                 setDirty(true);
               }}
               onSelections={(value) => {
+                if (loading) return;
                 setSelections(value);
                 setDirty(true);
               }}
@@ -703,9 +712,11 @@ export function RecognitionAdminPage() {
 
 function HistoryTable({
   periods,
+  disabled,
   onOpen,
 }: {
   periods: Array<Period>;
+  disabled: boolean;
   onOpen: (id: string, type: PeriodType) => void;
 }) {
   return (
@@ -741,6 +752,7 @@ function HistoryTable({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={disabled}
                     onClick={() => onOpen(period.id, period.period_type)}
                   >
                     Open
@@ -762,6 +774,7 @@ function PeriodSummary({
   selections,
   pendingNominations,
   published,
+  disabled,
   onOpen,
 }: {
   workspace: Workspace;
@@ -770,6 +783,7 @@ function PeriodSummary({
   selections: Array<Selection>;
   pendingNominations: number;
   published: boolean;
+  disabled: boolean;
   onOpen: (id: string, type: PeriodType) => void;
 }) {
   return (
@@ -778,7 +792,11 @@ function PeriodSummary({
         <label htmlFor="recognition-period" className="text-xs font-medium text-muted-foreground">
           Review period
         </label>
-        <Select value={workspace.period.id} onValueChange={(value) => onOpen(value, view)}>
+        <Select
+          value={workspace.period.id}
+          onValueChange={(value) => onOpen(value, view)}
+          disabled={disabled}
+        >
           <SelectTrigger id="recognition-period" className="mt-1 bg-background">
             <SelectValue />
           </SelectTrigger>
@@ -988,7 +1006,9 @@ function EvidencePool({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={locked || isSelected || item.nominationStatus === 'pending'}
+                      disabled={
+                        locked || !!busy || isSelected || item.nominationStatus === 'pending'
+                      }
                       onClick={() => onAdd(item)}
                     >
                       {isSelected
@@ -1071,7 +1091,7 @@ function DraftPanel({
         Introduction
         <Textarea
           id="recognition-introduction"
-          disabled={locked}
+          disabled={locked || !!busy}
           rows={3}
           maxLength={1000}
           value={intro}
@@ -1115,6 +1135,7 @@ function DraftPanel({
                     type="button"
                     variant="ghost"
                     size="xs"
+                    disabled={!!busy}
                     onClick={() =>
                       onSelections(
                         selections.filter((_, itemIndex) => itemIndex !== selectionIndex)
@@ -1127,7 +1148,7 @@ function DraftPanel({
                 )}
               </div>
               <Textarea
-                disabled={locked}
+                disabled={locked || !!busy}
                 rows={4}
                 maxLength={1000}
                 value={selection.publicReason}

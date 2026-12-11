@@ -35,7 +35,7 @@ function runGuard(dir: string, args: Array<string> = [], env: Record<string, str
     cwd: dir,
     encoding: 'utf8',
     // A temp dir is not a git repo, so the base-branch comparison is skipped unless a test opts in.
-    env: { ...process.env, UI_GUARD_BASE_REF: 'refs/none', ...env },
+    env: { ...process.env, CI: '', GITHUB_ACTIONS: '', UI_GUARD_BASE_REF: 'refs/none', ...env },
   });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
@@ -93,6 +93,48 @@ describe('ui guard: native dialogs', () => {
     const { status, output } = runGuard(dir);
     expect(output).not.toContain('native-dialogs');
     expect(status).toBe(0);
+  });
+});
+
+describe('ui guard: lexical scope', () => {
+  it('exempts a shadowed name only where it is shadowed, and flags a real call in the same file', () => {
+    const dir = project({
+      'apps/web/src/a.tsx': [
+        'export function ask(confirm: (m: string) => boolean) {',
+        "  return confirm('shadowed parameter');",
+        '}',
+        'export function local({ prompt }: { prompt: () => void }) {',
+        '  prompt();',
+        '}',
+        'export function shadowedWindow() {',
+        '  const { window } = props;',
+        "  window.confirm('local window');",
+        '}',
+        'export function real() {',
+        "  return confirm('genuine');",
+        '}',
+        'export function realWindow() {',
+        "  return window.alert('genuine');",
+        '}',
+      ].join('\n'),
+    });
+    const { status, output } = runGuard(dir);
+    expect(status).toBe(1);
+    expect(output).toContain('apps/web/src/a.tsx: 2 found');
+    expect(output).toContain('apps/web/src/a.tsx:12 confirm()');
+    expect(output).toContain('apps/web/src/a.tsx:15 alert()');
+    for (const line of [2, 5, 9]) expect(output).not.toContain(`a.tsx:${line} `);
+  });
+
+  it('treats imports, destructuring and top-level declarations as local bindings', () => {
+    const dir = project({
+      'apps/web/src/ok.tsx': [
+        "import { confirm } from './dialogs';",
+        'const [alert] = useThing();',
+        "export const run = () => { confirm('x'); alert('y'); };",
+      ].join('\n'),
+    });
+    expect(runGuard(dir).status).toBe(0);
   });
 });
 
@@ -199,22 +241,62 @@ describe('ui guard: baseline ratchet against the base branch', () => {
     });
   });
 
-  it('skips sections that do not exist at the base (a new rule)', () => {
+  it('compares a section that is new on this PR with a scan of the base tree', () => {
     const dir = repoWithBase({ legacyFiles: {} });
+    // The base tree already has one <details>, so one is allowed; a second is a raise.
     fs.writeFileSync(
       path.join(dir, baselineRelative),
       JSON.stringify({ ...emptyBaseline, legacyDetails: { 'apps/web/src/a.tsx': 1 } })
     );
     expect(runGuard(dir, [], baseEnv).status).toBe(0);
+
+    fs.writeFileSync(
+      path.join(dir, 'apps/web/src/a.tsx'),
+      'export const A = () => <><details /><details /></>;\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, baselineRelative),
+      JSON.stringify({ ...emptyBaseline, legacyDetails: { 'apps/web/src/a.tsx': 2 } })
+    );
+    const { status, output } = runGuard(dir, [], baseEnv);
+    expect(status).toBe(1);
+    expect(output).toContain('[details] apps/web/src/a.tsx: 1 -> 2');
   });
 
-  it('skips the comparison when the base ref is unavailable', () => {
-    const dir = project(
+  const unreadableProject = () =>
+    project(
       { 'apps/web/src/a.tsx': 'export const A = () => <details />;\n' },
       { ...emptyBaseline, legacyDetails: { 'apps/web/src/a.tsx': 1 } }
     );
-    const { status, output } = runGuard(dir);
+
+  it('warns and skips locally when the base ref is unavailable', () => {
+    const { status, output } = runGuard(unreadableProject());
     expect(status).toBe(0);
     expect(output).toContain('ratchet check skipped');
+    expect(output).toContain('refs/none');
+  });
+
+  it('fails in CI when the base cannot be read, naming the ref and the git error', () => {
+    const { status, output } = runGuard(unreadableProject(), [], { CI: 'true' });
+    expect(status).toBe(1);
+    expect(output).toContain('ref: refs/none');
+    expect(output).toMatch(/not a git repository|Not a valid object name/i);
+  });
+
+  it('fails in CI when no base ref is configured', () => {
+    const { status, output } = runGuard(unreadableProject(), [], {
+      CI: 'true',
+      UI_GUARD_BASE_REF: '',
+    });
+    expect(status).toBe(1);
+    expect(output).toContain('UI_GUARD_BASE_REF is not set');
+  });
+
+  it('--write-baseline reports when it could not compare', () => {
+    const local = runGuard(unreadableProject(), ['--write-baseline']);
+    expect(local.status).toBe(0);
+    expect(local.output).toContain('WITHOUT comparing');
+    const ci = runGuard(unreadableProject(), ['--write-baseline'], { CI: 'true' });
+    expect(ci.status).toBe(1);
   });
 });

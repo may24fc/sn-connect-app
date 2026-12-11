@@ -24,10 +24,13 @@
  * When you convert elements, lower the count (or remove the file).
  *
  * The baseline can only go down. The candidate baseline is compared with the one at the merge base
- * with the PR base (`origin/$GITHUB_BASE_REF`, or `origin/main`; override with `UI_GUARD_BASE_REF`).
- * A higher count or a new file in any section that already exists there fails the check, including
- * after `--write-baseline`. A section missing at the base (a new rule) is skipped, and so is the
- * whole comparison when git or the base ref is unavailable.
+ * with the base ref: `UI_GUARD_BASE_REF` (CI's Code Quality job passes its BASE through
+ * `pnpm precheck`: the PR base branch, or the previous commit on a push), else
+ * `origin/$GITHUB_BASE_REF`, else `origin/main` outside CI. A higher count or a new file fails the
+ * check, including after `--write-baseline`. A section that is new on the PR (missing at the base)
+ * is compared with a scan of the base tree. If the base cannot be read, CI (`CI=true`) fails and
+ * prints the ref and the git error; locally the comparison is skipped with a warning (and
+ * `--write-baseline` says it wrote without comparing).
  *
  *   pnpm ui:guard                     # check
  *   pnpm ui:guard -- --write-baseline # reset the baseline; refuses to raise a count over the base
@@ -92,42 +95,115 @@ function jsxElements(names) {
   };
 }
 
-/** Names the file declares itself (functions, variables, parameters, imports). */
-function declaredNames(sourceFile) {
-  const names = new Set();
-  const visit = (node) => {
-    if (
-      (ts.isFunctionDeclaration(node) ||
-        ts.isVariableDeclaration(node) ||
-        ts.isParameter(node) ||
-        ts.isImportSpecifier(node) ||
-        ts.isImportClause(node)) &&
-      node.name &&
-      ts.isIdentifier(node.name)
-    ) {
-      names.add(node.name.text);
+/** Adds every identifier bound by a declaration name or destructuring pattern. */
+function bindingNames(name, out) {
+  if (ts.isIdentifier(name)) out.add(name.text);
+  else {
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) bindingNames(element.name, out);
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
+  }
+}
+
+const FUNCTION_LIKE = (node) =>
+  ts.isFunctionDeclaration(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isArrowFunction(node) ||
+  ts.isMethodDeclaration(node) ||
+  ts.isConstructorDeclaration(node) ||
+  ts.isGetAccessorDeclaration(node) ||
+  ts.isSetAccessorDeclaration(node);
+
+/** `var` declarations and function declarations hoisted to a function or file scope. */
+function collectHoisted(node, out) {
+  ts.forEachChild(node, (child) => {
+    if (FUNCTION_LIKE(child)) {
+      if (ts.isFunctionDeclaration(child) && child.name) out.add(child.name.text);
+      return;
+    }
+    if (ts.isVariableDeclarationList(child) && !(child.flags & ts.NodeFlags.BlockScoped)) {
+      for (const declaration of child.declarations) bindingNames(declaration.name, out);
+    }
+    collectHoisted(child, out);
+  });
+}
+
+function statementNames(statements, out) {
+  for (const statement of statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        bindingNames(declaration.name, out);
+      }
+    } else if (
+      (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
+      statement.name
+    ) {
+      out.add(statement.name.text);
+    } else if (ts.isImportDeclaration(statement) && statement.importClause) {
+      const { name, namedBindings } = statement.importClause;
+      if (name) out.add(name.text);
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) out.add(namedBindings.name.text);
+      if (namedBindings && ts.isNamedImports(namedBindings)) {
+        for (const specifier of namedBindings.elements) out.add(specifier.name.text);
+      }
+    }
+  }
+}
+
+/** Names that `scope` itself introduces (parameters, hoisted vars, block declarations, imports). */
+function scopeNames(scope) {
+  const names = new Set();
+  if (ts.isSourceFile(scope)) {
+    statementNames(scope.statements, names);
+    collectHoisted(scope, names);
+  } else if (FUNCTION_LIKE(scope)) {
+    for (const parameter of scope.parameters) bindingNames(parameter.name, names);
+    if ((ts.isFunctionExpression(scope) || ts.isClassExpression(scope)) && scope.name) {
+      names.add(scope.name.text);
+    }
+    if (scope.body) collectHoisted(scope.body, names);
+    if (scope.body && ts.isBlock(scope.body)) statementNames(scope.body.statements, names);
+  } else if (ts.isBlock(scope) || ts.isModuleBlock(scope)) {
+    statementNames(scope.statements, names);
+  } else if (ts.isCaseBlock(scope)) {
+    for (const clause of scope.clauses) statementNames(clause.statements, names);
+  } else if (ts.isCatchClause(scope) && scope.variableDeclaration) {
+    bindingNames(scope.variableDeclaration.name, names);
+  } else if (
+    (ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) &&
+    scope.initializer &&
+    ts.isVariableDeclarationList(scope.initializer)
+  ) {
+    for (const declaration of scope.initializer.declarations) bindingNames(declaration.name, names);
+  } else if (ts.isClassExpression(scope) && scope.name) {
+    names.add(scope.name.text);
+  }
   return names;
 }
 
+/** True when `identifier` resolves to a binding in an enclosing lexical scope of the file. */
+function isLocallyBound(identifier) {
+  for (let node = identifier.parent; node; node = node.parent) {
+    if (scopeNames(node).has(identifier.text)) return true;
+  }
+  return false;
+}
+
 function nativeDialogCalls(sourceFile) {
-  const shadowed = declaredNames(sourceFile);
   const found = [];
   const visit = (node) => {
     if (ts.isCallExpression(node)) {
       const callee = unwrap(node.expression);
       let name = null;
       if (ts.isIdentifier(callee)) {
-        // A bare call to a name this file declares is its own function, not the browser dialog.
-        if (NATIVE_DIALOGS.has(callee.text) && !shadowed.has(callee.text)) name = callee.text;
+        // A name bound in an enclosing scope is the file's own function, not the browser dialog.
+        if (NATIVE_DIALOGS.has(callee.text) && !isLocallyBound(callee)) name = callee.text;
       } else if (ts.isPropertyAccessExpression(callee)) {
         const owner = unwrap(callee.expression);
         if (
           ts.isIdentifier(owner) &&
           BROWSER_GLOBALS.has(owner.text) &&
+          !isLocallyBound(owner) &&
           NATIVE_DIALOGS.has(callee.name.text)
         ) {
           name = callee.name.text;
@@ -138,6 +214,7 @@ function nativeDialogCalls(sourceFile) {
         if (
           ts.isIdentifier(owner) &&
           BROWSER_GLOBALS.has(owner.text) &&
+          !isLocallyBound(owner) &&
           (ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key)) &&
           NATIVE_DIALOGS.has(key.text)
         ) {
@@ -241,31 +318,78 @@ for (const rule of rules) {
   }
 }
 
-/** The baseline at the merge base with the PR base, or null when git or the ref is unavailable. */
-function baseBaseline() {
+const inCi = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
+const git = (args, input) =>
+  execFileSync('git', args, {
+    cwd: rootDir,
+    input: input === undefined ? undefined : Buffer.from(input),
+    encoding: input === undefined ? 'utf8' : 'buffer',
+    maxBuffer: 1024 * 1024 * 512,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+/**
+ * The baseline at the merge base with the PR base. The ref is `UI_GUARD_BASE_REF` (CI passes the
+ * base its Code Quality job selected through `pnpm precheck`), else `origin/$GITHUB_BASE_REF`, else
+ * `origin/main` outside CI. Returns `{ error }` when it cannot be read.
+ */
+function readBase() {
   const baseRef =
     process.env.UI_GUARD_BASE_REF ||
-    (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : 'origin/main');
-  const git = (args) =>
-    execFileSync('git', args, {
-      cwd: rootDir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    (process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null) ||
+    (inCi ? null : 'origin/main');
+  if (!baseRef) {
+    return {
+      ref: '(none)',
+      error: 'UI_GUARD_BASE_REF is not set and this is not a pull request run',
+    };
+  }
   try {
     const mergeBase = git(['merge-base', 'HEAD', baseRef]).trim();
-    return JSON.parse(git(['show', `${mergeBase}:${baselineRelative}`]));
-  } catch {
-    return null;
+    const baseline = JSON.parse(git(['show', `${mergeBase}:${baselineRelative}`]));
+    return { ref: baseRef, mergeBase, baseline };
+  } catch (caught) {
+    const detail = String(caught?.stderr ?? caught?.message ?? caught)
+      .trim()
+      .split('\n')
+      .at(-1);
+    return { ref: baseRef, error: detail };
   }
 }
 
-/** Entries of `candidate` that raise a count or add a file compared with the base baseline. */
+/** Per-file counts for `rule` in the merge-base tree (for a rule whose section is new on this PR). */
+function countsAtBase(rule, mergeBase) {
+  const listing = git(['ls-tree', '-r', '-z', '--name-only', mergeBase, '--', ...rule.dirs]);
+  const files = listing
+    .split('\0')
+    .filter((file) => rule.extensions.some((extension) => file.endsWith(extension)));
+  const input = `${files.map((file) => `${mergeBase}:${file}`).join('\n')}\n`;
+  const output = git(['cat-file', '--batch'], input);
+  const counts = {};
+  let position = 0;
+  for (const file of files) {
+    const lineEnd = output.indexOf(0x0a, position);
+    const [, type, size] = output.toString('utf8', position, lineEnd).split(' ');
+    if (type !== 'blob') {
+      position = lineEnd + 1;
+      continue;
+    }
+    const start = lineEnd + 1;
+    const source = output.toString('utf8', start, start + Number(size));
+    position = start + Number(size) + 1;
+    if (!rule.prefilter.test(source)) continue;
+    const count = scan(file, source, rule).length;
+    if (count > 0) counts[file] = count;
+  }
+  return counts;
+}
+
+/** Entries of `candidate` that raise a count or add a file compared with the base. */
 function raisedEntries(candidate, base) {
   const raised = [];
   for (const rule of rules) {
-    const baseSection = base[rule.key];
-    if (!baseSection) continue; // new rule: nothing to compare against
+    // A section that is new on this PR is compared with a scan of the base tree.
+    const baseSection = base.baseline[rule.key] ?? countsAtBase(rule, base.mergeBase);
     for (const [file, count] of Object.entries(candidate[rule.key] ?? {})) {
       const allowed = baseSection[file] ?? 0;
       if (count > allowed) raised.push(`[${rule.id}] ${file}: ${allowed} -> ${count}`);
@@ -282,6 +406,33 @@ function reportRaised(raised) {
   console.error('\nFix the code instead of raising the baseline.');
 }
 
+/** The base could not be read: CI fails (and says why), a local run warns and skips. */
+function unreadable(ref, detail) {
+  const message = `ui:guard could not compare the baseline with the base branch (ref: ${ref}): ${detail}`;
+  if (inCi) {
+    console.error(
+      `\n${message}\nCI needs the base to be fetched (fetch-depth: 0) and UI_GUARD_BASE_REF set.`
+    );
+    return { failed: true, skipped: true };
+  }
+  console.warn(`\nWarning: ${message}. The baseline ratchet was not checked.`);
+  return { failed: false, skipped: true };
+}
+
+/** Compares `candidate` with the base. */
+function checkRatchet(candidate) {
+  const base = readBase();
+  if (base.error) return unreadable(base.ref, base.error);
+  let raised;
+  try {
+    raised = raisedEntries(candidate, base);
+  } catch (caught) {
+    return unreadable(base.ref, String(caught?.stderr ?? caught?.message ?? caught).trim());
+  }
+  if (raised.length > 0) reportRaised(raised);
+  return { failed: raised.length > 0, skipped: false };
+}
+
 if (writeBaseline) {
   const baseline = {};
   for (const rule of rules) {
@@ -292,11 +443,10 @@ if (writeBaseline) {
         .sort(([a], [b]) => a.localeCompare(b))
     );
   }
-  const base = baseBaseline();
-  const raised = base ? raisedEntries(baseline, base) : [];
-  if (raised.length > 0) {
-    reportRaised(raised);
-    process.exit(1);
+  const ratchet = checkRatchet(baseline);
+  if (ratchet.failed) process.exit(1);
+  if (ratchet.skipped) {
+    console.warn('Wrote the baseline WITHOUT comparing it to the base branch; CI will compare it.');
   }
   fs.writeFileSync(baselinePath, `${JSON.stringify(baseline, null, 2)}\n`);
   console.info(
@@ -334,8 +484,7 @@ for (const rule of rules) {
   if (ruleErrors.length > 0) errors.push({ rule, ruleErrors });
 }
 
-const base = baseBaseline();
-const raised = base ? raisedEntries(baselineFile, base) : [];
+const ratchet = checkRatchet(baselineFile);
 
 for (const { rule, ruleErrors } of errors) {
   console.error(`\n${rule.hint}:\n`);
@@ -347,8 +496,7 @@ if (stale.length > 0) {
   );
   console.error(`  ${stale.join('\n  ')}`);
 }
-if (raised.length > 0) reportRaised(raised);
-if (errors.length > 0 || stale.length > 0 || raised.length > 0) process.exit(1);
+if (errors.length > 0 || stale.length > 0 || ratchet.failed) process.exit(1);
 console.info(
-  `ui:guard passed (${scannedFiles.size} files, ${legacyCount} legacy entries${base ? '' : '; base baseline unavailable, ratchet check skipped'}).`
+  `ui:guard passed (${scannedFiles.size} files, ${legacyCount} legacy entries${ratchet.skipped ? '; ratchet check skipped' : ''}).`
 );

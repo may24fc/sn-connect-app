@@ -196,4 +196,40 @@ describe('RecognitionAdminPage confirmations', () => {
     expect(publishCalls(fetchMock)).toHaveLength(0);
     expect(publishButton).not.toBeInTheDocument();
   });
+
+  it('keeps the outgoing draft read-only and navigation off while an accepted Discard loads', async () => {
+    let releaseOther: () => void = () => undefined;
+    const otherLoaded = new Promise<void>((resolve) => {
+      releaseOther = resolve;
+    });
+    stubFetch('draft', otherLoaded);
+    render(<RecognitionAdminPage />);
+
+    // Make the draft dirty, leave for History (Discard), then open another weekly period.
+    fireEvent.change(await screen.findByLabelText(/Introduction/), {
+      target: { value: 'Edited introduction, not saved.' },
+    });
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'History' }), { button: 0 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+    const openButtons = await screen.findAllByRole('button', { name: 'Open' });
+    fireEvent.click(openButtons[1] as HTMLElement);
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+
+    // The accepted load is in flight: the old draft cannot be edited and no second prompt opens.
+    await waitFor(() => expect(screen.getByLabelText(/Introduction/)).toBeDisabled());
+    fireEvent.change(screen.getByLabelText(/Introduction/), { target: { value: 'Lost edit' } });
+    expect(screen.getByLabelText(/Introduction/)).toHaveValue('Edited introduction, not saved.');
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'History' }), { button: 0 });
+    expect(
+      screen.queryByText('Discard unsaved recognition draft changes?')
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'History' })).toBeDisabled();
+
+    releaseOther();
+    // The other period replaces the draft and the page is editable again.
+    await waitFor(() => expect(screen.getByLabelText(/Introduction/)).toBeEnabled());
+    expect(
+      screen.queryByText('Discard unsaved recognition draft changes?')
+    ).not.toBeInTheDocument();
+  });
 });

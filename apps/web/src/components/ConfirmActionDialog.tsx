@@ -25,11 +25,26 @@ interface ConfirmActionDialogProps {
   className?: string;
 }
 
-/** Focus target when the control that opened the dialog is gone (for example a closed menu item). */
-function focusFallback(): HTMLElement | null {
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Puts focus back where the user was. If the invoking control is gone or disabled (focus does not
+ * land), use the nearest enabled focusable element around it, then `main`.
+ */
+function restoreFocus(invoker: HTMLElement | null): void {
+  const landed = (element: HTMLElement | null | undefined): boolean => {
+    element?.focus();
+    return element !== null && element !== undefined && document.activeElement === element;
+  };
+  if (invoker?.isConnected && invoker !== document.body && landed(invoker)) return;
+  for (let container = invoker?.parentElement; container; container = container.parentElement) {
+    if (container === document.body) break;
+    if (landed(container.querySelector<HTMLElement>(FOCUSABLE))) return;
+  }
   const main = document.querySelector<HTMLElement>('main, [role="main"]');
   if (main && !main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
-  return main;
+  landed(main);
 }
 
 export function ConfirmActionDialog({
@@ -69,10 +84,7 @@ export function ConfirmActionDialog({
         className={className}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          const invoker = invokerRef.current;
-          const target =
-            invoker?.isConnected && invoker !== document.body ? invoker : focusFallback();
-          target?.focus();
+          restoreFocus(invokerRef.current);
         }}
       >
         <DialogHeader>
