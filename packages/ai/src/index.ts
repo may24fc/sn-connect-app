@@ -38,6 +38,7 @@ export {
   type SourceCitation,
   type ChatResponse,
   type ChatStreamEvent,
+  STREAM_INCOMPLETE_ERROR,
 } from './chat';
 
 export {

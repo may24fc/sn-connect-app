@@ -143,6 +143,22 @@ describe('generateAnswer', () => {
     expect(bare.result).toMatchObject({ text: 'Leave is 20 days.', uncited: false });
   });
 
+  it('treats a truncated finish (length) as an error, with no text or citations', async () => {
+    const { events, result } = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        stream: streamOf([
+          { type: 'text_delta', text: 'Leave is 20 days [1] and' },
+          { type: 'done', usage: { inputTokens: 1, outputTokens: 1 }, finishReason: 'length' },
+        ]),
+      })
+    );
+    expect(events.some((event) => event.type === 'citations-final')).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
+    expect(result).toMatchObject({ status: 'error', text: '', citations: [] });
+  });
+
   it('never forwards provider error text', async () => {
     const { events, result } = await drain(
       generateAnswer({

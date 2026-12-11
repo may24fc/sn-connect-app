@@ -6,12 +6,20 @@ vi.mock('openai', () => ({
   default: vi.fn().mockImplementation(() => ({ chat: { completions: { create } } })),
 }));
 
-const { AI_MODELS, completeText, streamCompletion } = await import('@hr-portal/ai');
+const { AI_MODELS, STREAM_INCOMPLETE_ERROR, completeText, streamCompletion } = await import(
+  '@hr-portal/ai'
+);
 
 async function* chunks() {
   yield { choices: [{ delta: { content: 'Hello' } }] };
-  yield { choices: [{ delta: { content: ' team' } }] };
+  yield { choices: [{ delta: { content: ' team' }, finish_reason: 'stop' }] };
   yield { choices: [], usage: { prompt_tokens: 120, completion_tokens: 4 } };
+}
+
+/** A stream cut off after some text: no finish reason, no usage. */
+async function* truncatedChunks() {
+  yield { choices: [{ delta: { content: 'Hello' } }] };
+  yield { choices: [{ delta: { content: ' te' } }] };
 }
 
 async function collect(generator: AsyncGenerator<unknown>) {
@@ -42,7 +50,7 @@ describe('streamCompletion', () => {
     expect(events).toEqual([
       { type: 'text_delta', text: 'Hello' },
       { type: 'text_delta', text: ' team' },
-      { type: 'done', usage: { inputTokens: 120, outputTokens: 4 } },
+      { type: 'done', usage: { inputTokens: 120, outputTokens: 4 }, finishReason: 'stop' },
     ]);
 
     const [params, options] = create.mock.calls[0] as [
@@ -56,6 +64,30 @@ describe('streamCompletion', () => {
     expect(params).not.toHaveProperty('temperature');
     expect(params.max_completion_tokens).toBe(50);
     expect(options.signal).toBe(controller.signal);
+  });
+
+  it('reports a stream that ends without a finish reason as an error, never done', async () => {
+    create.mockResolvedValue(truncatedChunks());
+    const events = await collect(streamCompletion({ systemPrompt: 'p', messages: [] }));
+    expect(events).toEqual([
+      { type: 'text_delta', text: 'Hello' },
+      { type: 'text_delta', text: ' te' },
+      { type: 'error', error: STREAM_INCOMPLETE_ERROR },
+    ]);
+  });
+
+  it('passes a non-stop finish reason through on done', async () => {
+    create.mockResolvedValue(
+      (async function* () {
+        yield { choices: [{ delta: { content: 'Cut' }, finish_reason: 'length' }] };
+      })()
+    );
+    const events = await collect(streamCompletion({ systemPrompt: 'p', messages: [] }));
+    expect(events.at(-1)).toEqual({
+      type: 'done',
+      usage: { inputTokens: 0, outputTokens: 0 },
+      finishReason: 'length',
+    });
   });
 
   it('includes temperature only when set and reports upstream errors', async () => {

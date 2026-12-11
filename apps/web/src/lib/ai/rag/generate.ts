@@ -214,7 +214,9 @@ async function* readProviderStream(
       for (const piece of splitText(event.text)) yield { type: 'delta', text: piece };
     } else if (event.type === 'done') {
       read.usage = event.usage;
-      read.finished = true;
+      // Only a normal stop is a complete answer: `length` (truncated) or `content_filter` is
+      // an error. The production adapter always reports the reason (#5, round 2).
+      read.finished = event.finishReason === undefined || event.finishReason === 'stop';
     } else if (event.type === 'error') {
       read.failed = true;
       break;

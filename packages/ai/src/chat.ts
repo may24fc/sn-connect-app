@@ -107,8 +107,13 @@ export type ChatStreamEvent =
   | {
       type: 'done';
       usage: { inputTokens: number; outputTokens: number };
+      /** The provider's finish reason (`stop`, `length`, ...), when the adapter knows it. */
+      finishReason?: string;
     }
   | { type: 'error'; error: string };
+
+/** Fixed error text for a stream that ended without the provider's finish reason. */
+export const STREAM_INCOMPLETE_ERROR = 'The response stream ended before it was complete.';
 
 const DEFAULT_MAX_COMPLETION_TOKENS = 4096;
 
@@ -429,21 +434,32 @@ export async function* streamCompletion(
 
     let inputTokens = 0;
     let outputTokens = 0;
+    let finishReason: string | null = null;
 
     for await (const chunk of stream) {
-      const delta = chunk.choices[0]?.delta?.content;
+      const choice = chunk.choices[0];
+      const delta = choice?.delta?.content;
       if (delta) {
         yield { type: 'text_delta', text: delta };
       }
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
       if (chunk.usage) {
         inputTokens = chunk.usage.prompt_tokens ?? 0;
         outputTokens = chunk.usage.completion_tokens ?? 0;
       }
     }
 
+    // A stream that ends without the provider's finish reason was cut off: an error, never a
+    // synthesized `done`.
+    if (finishReason === null) {
+      yield { type: 'error', error: STREAM_INCOMPLETE_ERROR };
+      return;
+    }
+
     yield {
       type: 'done',
       usage: { inputTokens, outputTokens },
+      finishReason,
     };
   } catch (error) {
     yield {
