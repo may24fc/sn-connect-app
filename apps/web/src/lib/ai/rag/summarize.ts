@@ -377,7 +377,9 @@ export async function runMapPass(options: MapReduceOptions): Promise<MapReduceRe
   const sectionMs = options.sectionTimeoutMs ?? MAP_SECTION_TIMEOUT_MS;
   const deadlineTimer = setTimeout(() => deadline.abort(), deadlineMs);
   const onParentAbort = () => deadline.abort();
-  options.signal?.addEventListener('abort', onParentAbort, { once: true });
+  // A listener added to an already-aborted signal never fires.
+  if (options.signal?.aborted) deadline.abort();
+  else options.signal?.addEventListener('abort', onParentAbort, { once: true });
 
   const done = new Map<number, string>();
   const queue = [...plan.sections];
@@ -484,14 +486,14 @@ export function buildReducePassMessages(
 /** The disambiguation answer: up to 5 titles, escaped. */
 export function renderTargetOptions(
   options: ReadonlyArray<TitleCandidate>,
-  escape: (text: string) => string
+  escapeText: (text: string) => string
 ): string {
   return [
     'I found more than one possible match. Which one should I summarize?',
     options
       .map(
         (option, index) =>
-          `${index + 1}. ${escape(option.title)} (${option.kind === 'bsb' ? 'Meeting note' : 'Document'})`
+          `${index + 1}. ${escapeText(option.title)} (${option.kind === 'bsb' ? 'Meeting note' : 'Document'})`
       )
       .join('\n'),
   ].join('\n\n');

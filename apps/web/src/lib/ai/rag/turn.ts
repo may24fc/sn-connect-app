@@ -1,0 +1,509 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { generateEmbedding } from '@hr-portal/ai';
+import { type BsbLiveDeps, type GateFailure, gateBsbNotes } from './bsb-live';
+import {
+  groupHitsBySource,
+  loadCatalog,
+  renderCatalog,
+  renderTopicCatalog,
+  escapeInlineMarkdown,
+} from './catalog';
+import {
+  CHITCHAT_REPLY,
+  OUT_OF_SCOPE_REPLY,
+  type GenerateOutcome,
+  type StreamFn,
+  abstentionAnswer,
+  fixedAnswer,
+  generateAnswer,
+} from './generate';
+import { type IntentModelCall, type IntentResult, classifyIntent } from './intent';
+import { PII_REFUSAL, detectsPIIRequest } from './pii';
+import { type ChatMessages, buildAnswerMessages } from './prompt';
+import {
+  type SearchFn,
+  bsbExpectations,
+  keepLiveChunks,
+  locatorFor,
+  selectCompareChunks,
+  selectLookupChunks,
+  shouldAbstain,
+  toContextSources,
+} from './retrieve';
+import type { RetrievalScope } from './scope';
+import { type StreamEvent, type StreamSource, streamErrorEvent } from './stream-events';
+import {
+  type SummaryText,
+  type TextCall,
+  buildReducePassMessages,
+  buildSinglePassMessages,
+  loadBsbText,
+  loadKnowledgeText,
+  needsMapReduce,
+  renderTargetOptions,
+  resolveSummaryTarget,
+  runMapPass,
+} from './summarize';
+import type { CitationRecord, ContextSource, RetrievedChunk } from './types';
+
+/**
+ * One assistant turn, from question to validated answer, as a stream of v2 events. The route
+ * (PR4) adds the gates, `meta`/`done`, persistence, audit and rate limits around it; the eval
+ * drives this same function with mocked models and an in-memory index.
+ *
+ * Performance turns are not handled here: they run alone through the Insights library (D10), so
+ * this returns `delegated` and the route takes over.
+ */
+
+export type EmbedFn = (text: string) => Promise<Array<number>>;
+
+export const openAiEmbed: EmbedFn = async (text) => (await generateEmbedding(text)).embedding;
+
+export interface TurnDeps {
+  /** The caller's RLS client (knowledge reads, catalog). */
+  supabase: SupabaseClient;
+  /** Service role, for the BSB RPCs and the gate. */
+  admin: SupabaseClient;
+  scope: RetrievalScope;
+  embed: EmbedFn;
+  search: SearchFn;
+  /** Fast-tier intent call; null uses rules only. */
+  intentCall: IntentModelCall | null;
+  mapCall: TextCall;
+  stream?: StreamFn;
+  /** Drive version reader and clock for the BSB gate (tests and the eval inject these). */
+  gate?: Omit<BsbLiveDeps, 'admin'>;
+  /**
+   * Spends the BSB chat limit (D17). Called only when meeting-note text is about to enter the
+   * prompt; false (exhausted or failed) drops the notes for this turn.
+   */
+  consumeBsbLimit: () => Promise<boolean>;
+}
+
+export interface TurnInput {
+  question: string;
+  /** Earlier questions in the thread, oldest first (never answers). */
+  history: Array<string>;
+  scopeHint?: 'performance' | null;
+  /** Source ids cited in the previous turn; tried first for follow-ups. */
+  carrySourceIds?: Array<string>;
+  signal?: AbortSignal;
+}
+
+export interface TurnOutcome {
+  intent: IntentResult['intent'];
+  intentSource: IntentResult['source'];
+  status: GenerateOutcome['status'] | 'delegated';
+  /** Final answer text (invalid markers removed). Empty when delegated or on error. */
+  text: string;
+  sources: Array<ContextSource>;
+  citations: Array<CitationRecord>;
+  valid: Array<number>;
+  removed: Array<number>;
+  removedCount: number;
+  markerCount: number;
+  abstained: boolean;
+  refused: 'pii' | null;
+  /** Every note shown to the model, at its version and revision (for persistence, D15). */
+  bsbRefs: Array<{ sourceId: string; version: string; revision: number }>;
+  /** Counts and enum labels only, safe for spans. */
+  metrics: {
+    candidates: number;
+    selected: number;
+    bsbDropped: Partial<Record<GateFailure, number>>;
+    bsbLimitDenied: boolean;
+    mapMissed: number;
+    deadlineHit: boolean;
+  };
+  usage: { inputTokens: number; outputTokens: number };
+  model: string | null;
+}
+
+function emptyOutcome(intent: IntentResult): TurnOutcome {
+  return {
+    intent: intent.intent,
+    intentSource: intent.source,
+    status: 'complete',
+    text: '',
+    sources: [],
+    citations: [],
+    valid: [],
+    removed: [],
+    removedCount: 0,
+    markerCount: 0,
+    abstained: false,
+    refused: null,
+    bsbRefs: [],
+    metrics: {
+      candidates: 0,
+      selected: 0,
+      bsbDropped: {},
+      bsbLimitDenied: false,
+      mapMissed: 0,
+      deadlineHit: false,
+    },
+    usage: { inputTokens: 0, outputTokens: 0 },
+    model: null,
+  };
+}
+
+const COMPARE_INSTRUCTION =
+  'Compare the items the question names. Start with a short GFM table (one column per item, one row per aspect), then a brief explanation. Cite every cell or claim with [n]. If an item is missing from the sources, say so in its column.';
+
+const SNIPPET_MAX = 280;
+
+function snippet(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > SNIPPET_MAX ? `${flat.slice(0, SNIPPET_MAX - 1)}…` : flat;
+}
+
+/** The `sources` frame: titles are raw (the client escapes); snippets are capped, never full text. */
+export function toStreamSources(sources: ReadonlyArray<ContextSource>): Array<StreamSource> {
+  return sources.map((source) => ({
+    n: source.n,
+    kind: source.kind,
+    sourceId: source.sourceId,
+    title: source.title.slice(0, 300) || 'Untitled',
+    snippet: snippet(source.text),
+    locator: locatorFor(source),
+  }));
+}
+
+function fixed(outcome: TurnOutcome, text: string): Generator<StreamEvent, TurnOutcome> {
+  return (function* () {
+    yield* fixedAnswer(text);
+    return { ...outcome, text };
+  })();
+}
+
+function countDrops(target: TurnOutcome, dropped: ReadonlyMap<string, GateFailure>): void {
+  for (const reason of dropped.values()) {
+    target.metrics.bsbDropped[reason] = (target.metrics.bsbDropped[reason] ?? 0) + 1;
+  }
+}
+
+/**
+ * Applies the BSB gate and the BSB limit to selected chunks. Returns the chunks that may be
+ * shown, with knowledge chunks untouched.
+ */
+async function gateChunks(
+  deps: TurnDeps,
+  outcome: TurnOutcome,
+  chunks: Array<RetrievedChunk>
+): Promise<Array<RetrievedChunk>> {
+  if (!chunks.some((chunk) => chunk.kind === 'bsb')) return chunks;
+  const { live, dropped } = await gateBsbNotes(
+    { ...deps.gate, admin: deps.admin },
+    bsbExpectations(chunks)
+  );
+  countDrops(outcome, dropped);
+  let kept = keepLiveChunks(chunks, live);
+  if (kept.some((chunk) => chunk.kind === 'bsb')) {
+    const allowed = await deps.consumeBsbLimit().catch(() => false);
+    if (!allowed) {
+      outcome.metrics.bsbLimitDenied = true;
+      kept = kept.filter((chunk) => chunk.kind !== 'bsb');
+    }
+  }
+  return kept;
+}
+
+function bsbRefsOf(sources: ReadonlyArray<ContextSource>): TurnOutcome['bsbRefs'] {
+  const refs = new Map<string, TurnOutcome['bsbRefs'][number]>();
+  for (const source of sources) {
+    if (source.kind === 'bsb' && source.revision !== null && !refs.has(source.sourceId)) {
+      refs.set(source.sourceId, {
+        sourceId: source.sourceId,
+        version: source.version,
+        revision: source.revision,
+      });
+    }
+  }
+  return [...refs.values()];
+}
+
+async function* answerFromSources(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  sources: Array<ContextSource>,
+  messages: ChatMessages
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  yield { type: 'sources', sources: toStreamSources(sources) };
+  yield { type: 'status', phase: 'writing', label: 'Writing the answer' };
+  const generated = yield* generateAnswer({
+    messages,
+    sources,
+    ...(deps.stream ? { stream: deps.stream } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  return {
+    ...outcome,
+    status: generated.status,
+    text: generated.text,
+    sources,
+    citations: generated.citations,
+    valid: generated.valid,
+    removed: generated.removed,
+    removedCount: generated.removedCount,
+    markerCount: generated.markerCount,
+    bsbRefs: bsbRefsOf(sources),
+    usage: generated.usage,
+    model: generated.model,
+  };
+}
+
+async function retrieveFor(
+  deps: TurnDeps,
+  input: TurnInput,
+  intent: IntentResult,
+  outcome: TurnOutcome
+): Promise<Array<RetrievedChunk>> {
+  if (intent.intent === 'compare' && intent.subqueries.length >= 2) {
+    const lists = await Promise.all(
+      intent.subqueries.map(async (query) =>
+        deps.search({ embedding: await deps.embed(query), queryText: query, scope: deps.scope })
+      )
+    );
+    outcome.metrics.candidates = lists.reduce((sum, list) => sum + list.length, 0);
+    return selectCompareChunks(lists);
+  }
+
+  // Only the model rewrites follow-ups into standalone questions. On the rules path, a follow-up
+  // ("and how much notice?") is searched together with the previous question.
+  const query =
+    intent.source === 'model' || input.history.length === 0
+      ? intent.standaloneQuery
+      : `${input.history[input.history.length - 1] ?? ''} ${intent.standaloneQuery}`.trim();
+  const embedding = await deps.embed(query);
+  const carry = input.history.length > 0 ? (input.carrySourceIds ?? []) : [];
+  if (carry.length > 0) {
+    const scoped = await deps.search({
+      embedding,
+      queryText: query,
+      scope: deps.scope,
+      sourceIds: carry,
+    });
+    if (!shouldAbstain(scoped)) {
+      outcome.metrics.candidates = scoped.length;
+      return selectLookupChunks(scoped);
+    }
+  }
+  const broad = await deps.search({
+    embedding,
+    queryText: query,
+    scope: deps.scope,
+  });
+  outcome.metrics.candidates = broad.length;
+  return selectLookupChunks(broad);
+}
+
+async function* summarizeTurn(
+  deps: TurnDeps,
+  input: TurnInput,
+  intent: IntentResult,
+  outcome: TurnOutcome
+): AsyncGenerator<StreamEvent, TurnOutcome | null> {
+  const title = intent.targetTitle;
+  if (!title) return null;
+  const resolution = await resolveSummaryTarget(
+    { supabase: deps.supabase, admin: deps.admin, scope: deps.scope },
+    title
+  );
+  if (resolution.type === 'not_found') return null;
+  if (resolution.type === 'ambiguous') {
+    return yield* fixed(outcome, renderTargetOptions(resolution.options, escapeInlineMarkdown));
+  }
+
+  const target = resolution.target;
+  yield {
+    type: 'status',
+    phase: target.kind === 'bsb' ? 'checking' : 'reading',
+    label: 'Reading the document',
+  };
+  let loaded: SummaryText | null;
+  if (target.kind === 'bsb') {
+    loaded = await loadBsbText({ ...deps.gate, admin: deps.admin }, target);
+    if (loaded && !(await deps.consumeBsbLimit().catch(() => false))) {
+      outcome.metrics.bsbLimitDenied = true;
+      loaded = null;
+    }
+  } else {
+    loaded = await loadKnowledgeText(deps.supabase, target);
+  }
+  if (!loaded) {
+    return yield* fixed(
+      outcome,
+      'That document or note is not available to you right now, so I can’t summarize it. Ask what documents are available to see the current list.'
+    );
+  }
+
+  const source = loaded.source;
+  if (!needsMapReduce(source.text)) {
+    return yield* answerFromSources(
+      deps,
+      input,
+      outcome,
+      [source],
+      buildSinglePassMessages(input.question, source)
+    );
+  }
+
+  yield { type: 'status', phase: 'reading', label: 'Reading a long document in sections' };
+  const mapped = await runMapPass({
+    title: source.title,
+    text: source.text,
+    mapCall: deps.mapCall,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  outcome.metrics.mapMissed = mapped.missed;
+  outcome.metrics.deadlineHit = mapped.deadlineHit;
+  // The reduce cites [1]; the source block itself is not resent (its sections are).
+  return yield* answerFromSources(
+    deps,
+    input,
+    outcome,
+    [source],
+    buildReducePassMessages(input.question, source.title, mapped)
+  );
+}
+
+export async function* runRagTurn(
+  deps: TurnDeps,
+  input: TurnInput
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  if (detectsPIIRequest(input.question)) {
+    const outcome = emptyOutcome({
+      intent: 'lookup',
+      standaloneQuery: input.question,
+      subqueries: [],
+      source: 'rules',
+    });
+    outcome.refused = 'pii';
+    return yield* fixed(outcome, PII_REFUSAL);
+  }
+
+  const intent = await classifyIntent(
+    { question: input.question, history: input.history, scopeHint: input.scopeHint ?? null },
+    deps.intentCall,
+    input.signal
+  );
+  const outcome = emptyOutcome(intent);
+
+  try {
+    switch (intent.intent) {
+      case 'chitchat':
+        return yield* fixed(outcome, CHITCHAT_REPLY);
+      case 'out_of_scope':
+        return yield* fixed(outcome, OUT_OF_SCOPE_REPLY);
+      case 'performance':
+        return { ...outcome, status: 'delegated' };
+      case 'catalog': {
+        yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
+        const topic = intent.subqueries[0];
+        if (!topic) {
+          const catalog = await loadCatalog({
+            supabase: deps.supabase,
+            admin: deps.admin,
+            scope: deps.scope,
+          });
+          return yield* fixed(outcome, renderCatalog(catalog));
+        }
+        const hits = await deps.search({
+          embedding: await deps.embed(topic),
+          queryText: topic,
+          scope: deps.scope,
+        });
+        outcome.metrics.candidates = hits.length;
+        const live = await gateChunks(deps, outcome, hits.slice(0, 24));
+        const groups = groupHitsBySource(live);
+        outcome.metrics.selected = groups.length;
+        return yield* fixed(outcome, renderTopicCatalog(topic, groups));
+      }
+      case 'summarize': {
+        const summarized = yield* summarizeTurn(deps, input, intent, outcome);
+        if (summarized) return summarized;
+        break; // No target named or found: answer it as a lookup.
+      }
+      default:
+        break;
+    }
+
+    yield { type: 'status', phase: 'searching', label: 'Searching documents' };
+    const selected = await retrieveFor(deps, input, intent, outcome);
+    // Abstain before the gate, so a weak match never spends Drive checks or the BSB limit. Only
+    // document titles are offered here: note titles haven't passed the gate.
+    if (selected.length === 0 || shouldAbstain(selected)) {
+      outcome.abstained = true;
+      return yield* fixed(
+        outcome,
+        abstentionAnswer(
+          selected.filter((chunk) => chunk.kind === 'knowledge').map((chunk) => chunk.sourceTitle)
+        )
+      );
+    }
+    if (selected.some((chunk) => chunk.kind === 'bsb')) {
+      yield { type: 'status', phase: 'checking', label: 'Checking meeting notes are current' };
+    }
+    const chunks = await gateChunks(deps, outcome, selected);
+    outcome.metrics.selected = chunks.length;
+
+    if (chunks.length === 0 || shouldAbstain(chunks)) {
+      outcome.abstained = true;
+      return yield* fixed(outcome, abstentionAnswer(chunks.map((chunk) => chunk.sourceTitle)));
+    }
+
+    const sources = toContextSources(chunks);
+    return yield* answerFromSources(
+      deps,
+      input,
+      outcome,
+      sources,
+      buildAnswerMessages({
+        question: input.question,
+        sources,
+        history: input.history,
+        ...(intent.intent === 'compare' ? { instruction: COMPARE_INSTRUCTION } : {}),
+      })
+    );
+  } catch {
+    // Retrieval, catalog or gate failures: a fixed error frame, never the upstream text.
+    const aborted = input.signal?.aborted === true;
+    yield streamErrorEvent(aborted ? 'aborted' : 'unavailable');
+    return { ...outcome, status: aborted ? 'aborted' : 'error' };
+  }
+}
+
+/**
+ * Span attributes for a finished turn (#71/#74: metadata only). Counts, booleans and enum labels;
+ * never the question, titles, chunk text, prompt or answer. The route (PR4) sets these on its
+ * request span.
+ */
+export function turnSpanAttributes(
+  outcome: TurnOutcome
+): Record<string, string | number | boolean> {
+  const attributes: Record<string, string | number | boolean> = {
+    'rag.intent': outcome.intent,
+    'rag.intent_source': outcome.intentSource,
+    'rag.status': outcome.status,
+    'rag.abstained': outcome.abstained,
+    'rag.refused_pii': outcome.refused === 'pii',
+    'rag.sources': outcome.sources.length,
+    'rag.bsb_notes': outcome.bsbRefs.length,
+    'rag.citations_valid': outcome.valid.length,
+    'rag.markers': outcome.markerCount,
+    'rag.markers_removed': outcome.removedCount,
+    'rag.candidates': outcome.metrics.candidates,
+    'rag.selected': outcome.metrics.selected,
+    'rag.bsb_limit_denied': outcome.metrics.bsbLimitDenied,
+    'rag.map_missed': outcome.metrics.mapMissed,
+    'rag.map_deadline_hit': outcome.metrics.deadlineHit,
+    'gen_ai.usage.input_tokens': outcome.usage.inputTokens,
+    'gen_ai.usage.output_tokens': outcome.usage.outputTokens,
+  };
+  if (outcome.model) attributes['gen_ai.request.model'] = outcome.model;
+  for (const [reason, count] of Object.entries(outcome.metrics.bsbDropped)) {
+    if (typeof count === 'number') attributes[`rag.bsb_dropped.${reason}`] = count;
+  }
+  return attributes;
+}

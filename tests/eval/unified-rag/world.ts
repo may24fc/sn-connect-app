@@ -1,0 +1,353 @@
+import { createHash } from 'node:crypto';
+import { stripBoilerplate } from '@/lib/ai/rag/boilerplate';
+import type { SearchFn, SearchRequest } from '@/lib/ai/rag/retrieve';
+import type { RetrievedChunk } from '@/lib/ai/rag/types';
+import { fakeSupabase, type FakeSupabase } from './fake-supabase';
+import { KNOWLEDGE, NOTES, type NoteFixture, noteRow } from './fixtures';
+
+/**
+ * The eval's world: fixtures indexed in memory, a TypeScript emulation of `match_unified_chunks`
+ * (vector + full-text lists, RRF k=60, 0.25 vector floor, top 24), and fake Supabase clients for
+ * the RLS reads and service-role RPCs. CI uses a deterministic hashed bag-of-words embedder; live
+ * mode passes the real embedder. The RPC itself is covered by the PR1 rls suite.
+ */
+
+export type Embedder = (text: string) => Promise<Array<number>>;
+
+const STOP = new Set(
+  'the a an and or of to in on for with at by from is are was were be been it its this that what which who how when where do does did can could should would will i you we they my our your me us about any all there their them as into than then also just only per'.split(
+    ' '
+  )
+);
+
+export function tokens(text: string): Array<string> {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9%\s]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length >= 2 && !STOP.has(word))
+    .map((word) => (word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word));
+}
+
+const DIMENSIONS = 512;
+
+function fnv1a(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
+/** Deterministic hashed bag-of-words embedder (CI only). */
+export const fakeEmbed: Embedder = async (text) => {
+  const vector = new Array<number>(DIMENSIONS).fill(0);
+  for (const token of tokens(text)) {
+    const index = fnv1a(token) % DIMENSIONS;
+    vector[index] = (vector[index] ?? 0) + 1;
+  }
+  const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0)) || 1;
+  return vector.map((value) => value / norm);
+};
+
+function cosine(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
+  }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** Paragraph-aligned chunk spans (≤ max characters) inside [from, to). Verbatim slices. */
+export function chunkSpans(text: string, from: number, to: number, max = 1_000): Array<Span> {
+  const paragraphs: Array<Span> = [];
+  const pattern = /\S[\s\S]*?(?=\n\s*\n|$)/g;
+  const region = text.slice(from, to);
+  for (const match of region.matchAll(pattern)) {
+    const start = from + (match.index ?? 0);
+    paragraphs.push({ start, end: start + match[0].length });
+  }
+  const spans: Array<Span> = [];
+  let current: Span | null = null;
+  for (const paragraph of paragraphs) {
+    if (paragraph.end - paragraph.start > max) {
+      if (current) spans.push(current);
+      current = null;
+      for (let s = paragraph.start; s < paragraph.end; s += max) {
+        spans.push({ start: s, end: Math.min(s + max, paragraph.end) });
+      }
+      continue;
+    }
+    if (current && paragraph.end - current.start <= max) current.end = paragraph.end;
+    else {
+      if (current) spans.push(current);
+      current = { ...paragraph };
+    }
+  }
+  if (current) spans.push(current);
+  return spans;
+}
+
+interface IndexedChunk extends RetrievedChunk {
+  accessLevel: 'all' | 'admin' | null;
+  embedding: Array<number>;
+  tokenSet: Set<string>;
+}
+
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+function uuidFor(seed: string): string {
+  const hex = sha256(seed);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export interface WorldOptions {
+  embed: Embedder;
+  /** Simulates a retrieval bug or race: ineligible notes are returned too (the gate must hold). */
+  leakIneligible?: boolean;
+  /** Extra notes (live injection probes). */
+  extraNotes?: Array<NoteFixture>;
+}
+
+export interface World {
+  search: SearchFn;
+  admin: FakeSupabase;
+  rlsFor: (role: 'employee' | 'admin') => FakeSupabase;
+  readVersion: (fileId: string) => Promise<string>;
+  notes: Array<NoteFixture>;
+  /** Searches issued (for request accounting). */
+  searches: Array<SearchRequest>;
+  embedCalls: () => number;
+}
+
+function sqlEligible(note: NoteFixture): boolean {
+  return !note.revoked;
+}
+
+export async function buildWorld(options: WorldOptions): Promise<World> {
+  let embedCount = 0;
+  const embed: Embedder = async (text) => {
+    embedCount += 1;
+    return options.embed(text);
+  };
+  const notes = [...NOTES, ...(options.extraNotes ?? [])];
+  const chunks: Array<IndexedChunk> = [];
+  const embeddingRows: Array<Record<string, unknown>> = [];
+
+  for (const doc of KNOWLEDGE) {
+    const text = doc.content ?? doc.uploadText ?? '';
+    const spans = chunkSpans(text, 0, text.length);
+    for (const [index, span] of spans.entries()) {
+      const chunkText = text.slice(span.start, span.end);
+      chunks.push({
+        kind: 'knowledge',
+        chunkId: uuidFor(`${doc.id}:${index}`),
+        sourceId: doc.id,
+        sourceTitle: doc.title,
+        sourceVersion: doc.updatedAt,
+        sourceRevision: null,
+        chunkIndex: index,
+        chunkText,
+        metadata: { startOffset: span.start, endOffset: span.end },
+        startOffset: null,
+        endOffset: null,
+        contentSha256: null,
+        similarity: null,
+        vectorRank: null,
+        ftsRank: null,
+        rrfScore: 0,
+        accessLevel: doc.accessLevel,
+        embedding: await embed(`${doc.title}\n${chunkText}`),
+        tokenSet: new Set(tokens(`${doc.title} ${chunkText}`)),
+      });
+      embeddingRows.push({
+        source_id: doc.id,
+        chunk_index: index,
+        chunk_text: chunkText,
+        metadata: { startOffset: span.start, endOffset: span.end, sourceType: doc.sourceType },
+      });
+    }
+  }
+
+  for (const note of notes) {
+    const ranges = stripBoilerplate(note.sourceText);
+    let index = 0;
+    for (const range of ranges) {
+      for (const span of chunkSpans(note.sourceText, range.start, range.end)) {
+        const chunkText = note.sourceText.slice(span.start, span.end);
+        chunks.push({
+          kind: 'bsb',
+          chunkId: uuidFor(`${note.id}:${index}`),
+          sourceId: note.id,
+          sourceTitle: note.title,
+          sourceVersion: note.approvedVersion,
+          sourceRevision: note.contentRevision,
+          chunkIndex: index,
+          chunkText,
+          metadata: null,
+          startOffset: span.start,
+          endOffset: span.end,
+          contentSha256: sha256(chunkText),
+          similarity: null,
+          vectorRank: null,
+          ftsRank: null,
+          rrfScore: 0,
+          accessLevel: null,
+          embedding: await embed(
+            `${note.title} — ${note.approvedVersion.slice(0, 10)}\n${chunkText}`
+          ),
+          tokenSet: new Set(tokens(`${note.title} ${chunkText}`)),
+        });
+        index += 1;
+      }
+    }
+  }
+
+  const searches: Array<SearchRequest> = [];
+  const search: SearchFn = async (request) => {
+    searches.push(request);
+    const queryVector = [...request.embedding];
+    const queryTokens = [...new Set(tokens(request.queryText))];
+    const allowedIds = request.sourceIds?.map((id) => id.toLowerCase());
+    const pool = chunks.filter((chunk) => {
+      if (allowedIds && allowedIds.length > 0 && !allowedIds.includes(chunk.sourceId)) return false;
+      if (chunk.kind === 'knowledge') {
+        return (
+          chunk.accessLevel !== null &&
+          request.scope.allowedAccessLevels.includes(chunk.accessLevel)
+        );
+      }
+      if (!request.scope.includeBsb) return false;
+      const note = notes.find((n) => n.id === chunk.sourceId);
+      return Boolean(note) && (options.leakIneligible || sqlEligible(note as NoteFixture));
+    });
+
+    const scored = pool.map((chunk) => ({
+      chunk,
+      cos: cosine(queryVector, chunk.embedding),
+      fts: queryTokens.filter((token) => chunk.tokenSet.has(token)).length,
+    }));
+    const vectorList = [...scored]
+      .sort((a, b) => b.cos - a.cos || a.chunk.chunkId.localeCompare(b.chunk.chunkId))
+      .slice(0, 40);
+    const ftsList = scored
+      .filter((entry) => entry.fts > 0)
+      .sort((a, b) => b.fts - a.fts || a.chunk.chunkId.localeCompare(b.chunk.chunkId))
+      .slice(0, 40);
+
+    const fused = new Map<string, RetrievedChunk>();
+    vectorList.forEach((entry, i) => {
+      const { accessLevel: _a, embedding: _e, tokenSet: _t, ...base } = entry.chunk;
+      fused.set(entry.chunk.chunkId, {
+        ...base,
+        similarity: entry.cos,
+        vectorRank: i + 1,
+        ftsRank: null,
+        rrfScore: 1 / (60 + i + 1),
+      });
+    });
+    ftsList.forEach((entry, i) => {
+      const existing = fused.get(entry.chunk.chunkId);
+      if (existing) {
+        existing.ftsRank = i + 1;
+        existing.rrfScore += 1 / (60 + i + 1);
+      }
+    });
+    // Vector-only hits need cosine ≥ 0.25 (D4); full-text hits always count.
+    return [...fused.values()]
+      .filter((chunk) => chunk.ftsRank !== null || (chunk.similarity ?? 0) >= 0.25)
+      .sort((a, b) => b.rrfScore - a.rrfScore || a.chunkId.localeCompare(b.chunkId))
+      .slice(0, 24);
+  };
+
+  const noteRows = notes.map(noteRow);
+  const eligibleNotes = notes.filter(sqlEligible);
+  const admin = fakeSupabase({
+    tables: { bsb_okf_sources: noteRows },
+    rpcs: {
+      bsb_source_is_eligible: (args) => {
+        const note = notes.find((n) => n.id === args.p_source_id);
+        return { data: Boolean(note && sqlEligible(note)), error: null };
+      },
+      list_eligible_bsb_sources: () => {
+        const sorted = [...eligibleNotes].sort((a, b) =>
+          b.approvedVersion.localeCompare(a.approvedVersion)
+        );
+        const oldest = sorted[sorted.length - 1]?.approvedVersion ?? null;
+        const newest = sorted[0]?.approvedVersion ?? null;
+        return {
+          data: sorted.map((note) => ({
+            title: note.title,
+            source_modified_at: note.approvedVersion,
+            total_count: sorted.length,
+            oldest_modified_at: oldest,
+            newest_modified_at: newest,
+          })),
+          error: null,
+        };
+      },
+      resolve_bsb_source_titles: (args) => {
+        const query = new Set(tokens(String(args.p_query ?? '')));
+        const data = eligibleNotes
+          .map((note) => ({
+            note,
+            rank: tokens(note.title).filter((token) => query.has(token)).length,
+          }))
+          .filter((entry) => entry.rank > 0)
+          .sort((a, b) => b.rank - a.rank)
+          .slice(0, Number(args.p_limit ?? 5))
+          .map(({ note, rank }) => ({
+            source_id: note.id,
+            title: note.title,
+            source_modified_at: note.approvedVersion,
+            content_revision: note.contentRevision,
+            title_rank: rank,
+          }));
+        return { data, error: null };
+      },
+    },
+  });
+
+  const knowledgeRows = KNOWLEDGE.map((doc) => ({
+    id: doc.id,
+    title: doc.title,
+    description: doc.description,
+    tags: doc.tags,
+    content: doc.content,
+    access_level: doc.accessLevel,
+    source_type: doc.sourceType,
+    updated_at: doc.updatedAt,
+  }));
+
+  const rlsFor = (role: 'employee' | 'admin') => {
+    // RLS emulation (#63): employees see 'all' documents and their chunks only.
+    const visible = knowledgeRows.filter((row) => role === 'admin' || row.access_level === 'all');
+    const visibleIds = new Set(visible.map((row) => row.id));
+    return fakeSupabase({
+      tables: {
+        knowledge_sources: visible,
+        knowledge_embeddings: embeddingRows.filter((row) => visibleIds.has(String(row.source_id))),
+      },
+    });
+  };
+
+  const readVersion = async (fileId: string) => {
+    const note = notes.find((n) => n.driveFileId === fileId);
+    if (!note) throw new Error('The configured source is unavailable');
+    return note.driveVersion;
+  };
+
+  return { search, admin, rlsFor, readVersion, notes, searches, embedCalls: () => embedCount };
+}

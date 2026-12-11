@@ -63,6 +63,7 @@ export function validateCitations(
 
   // A fully removed marker leaves a placeholder: drop it with one space before it, so
   // "a claim [9]." becomes "a claim." rather than "a claim ."
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matches our own placeholder
   text = text.replace(/ ?\u0000/g, '');
 
   return { text, valid, removed, removedCount, markerCount };

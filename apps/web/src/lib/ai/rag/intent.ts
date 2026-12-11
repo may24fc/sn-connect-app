@@ -35,7 +35,7 @@ interface RuleMatch {
 }
 
 const CHITCHAT =
-  /^(hi|hello|hey|hiya|thanks|thank you|thx|cheers|good (morning|afternoon|evening)|ok(ay)?|great|nice)[\s!.,]*$/i;
+  /^((hi|hello|hey|hiya)( there| all| team)?|thanks|thank you|thx|cheers|good (morning|afternoon|evening)|ok(ay)?|great|nice)[\s!.,]*$/i;
 
 const CATALOG = [
   /\bwhat (documents?|docs|files|sources|notes|meeting notes|knowledge|information|info)\b.*\b(have|know|see|access|available|there)\b/i,
@@ -186,7 +186,8 @@ export async function classifyIntent(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), INTENT_TIMEOUT_MS);
   const onAbort = () => controller.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const history = input.history
       .slice(-4)
@@ -194,6 +195,7 @@ export async function classifyIntent(
       .join('\n');
     // Race the call against the abort, so a call that ignores its signal can't stall the turn.
     const aborted = new Promise<never>((_, reject) => {
+      if (controller.signal.aborted) reject(new Error('intent aborted'));
       controller.signal.addEventListener('abort', () => reject(new Error('intent timeout')), {
         once: true,
       });

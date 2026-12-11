@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Runs the live unified RAG eval: `pnpm eval:rag:live` (spends OpenAI credit),
+// or `pnpm eval:rag:live -- --estimate` to print the request estimate only.
+// Reads OPENAI_API_KEY from the shell or apps/web/.env.local. Writes scores only, to scratch/.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const estimate = process.argv.includes('--estimate');
+const env = { ...process.env, RAG_EVAL_ESTIMATE_ONLY: estimate ? '1' : '0' };
+
+if (!estimate && !env.OPENAI_API_KEY) {
+  const file = path.join(root, 'apps/web/.env.local');
+  if (existsSync(file)) {
+    const match = readFileSync(file, 'utf8').match(/^OPENAI_API_KEY=(.*)$/m);
+    if (match?.[1]) env.OPENAI_API_KEY = match[1].trim().replace(/^["']|["']$/g, '');
+  }
+}
+
+const result = spawnSync(
+  'pnpm',
+  ['exec', 'vitest', 'run', '--config', 'vitest.eval.config.ts', '--reporter=verbose'],
+  { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' }
+);
+process.exit(result.status ?? 1);

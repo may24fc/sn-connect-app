@@ -1,0 +1,264 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest';
+import type { ChatStreamEvent } from '@hr-portal/ai';
+import { escapeInlineMarkdown, loadCatalog, renderCatalog } from '@/lib/ai/rag/catalog';
+import {
+  type StreamFn,
+  abstentionAnswer,
+  fixedAnswer,
+  generateAnswer,
+  toCompletionInput,
+} from '@/lib/ai/rag/generate';
+import { scopeFromFacts } from '@/lib/ai/rag/scope';
+import { STREAM_ERROR_MESSAGES, type StreamEvent } from '@/lib/ai/rag/stream-events';
+import { turnSpanAttributes } from '@/lib/ai/rag/turn';
+import type { ContextSource } from '@/lib/ai/rag/types';
+import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+
+const SOURCE: ContextSource = {
+  n: 1,
+  kind: 'knowledge',
+  sourceId: '0e1a3c51-6666-4f56-9f56-000000000001',
+  title: 'Leave',
+  date: null,
+  version: '2026-10-01T00:00:00+00:00',
+  revision: null,
+  chunkIndex: 0,
+  text: 'Leave is 20 days.',
+  startOffset: null,
+  endOffset: null,
+  sha256: null,
+};
+
+function streamOf(events: Array<ChatStreamEvent>): StreamFn {
+  return async function* () {
+    for (const event of events) yield event;
+  };
+}
+
+async function drain(generator: AsyncGenerator<StreamEvent, unknown>) {
+  const events: Array<StreamEvent> = [];
+  let next = await generator.next();
+  while (!next.done) {
+    events.push(next.value);
+    next = await generator.next();
+  }
+  return { events, result: next.value };
+}
+
+describe('generateAnswer', () => {
+  it('streams deltas, then validates markers once at the end', async () => {
+    const { events, result } = await drain(
+      generateAnswer({
+        messages: [
+          { role: 'system', content: 'rules' },
+          { role: 'user', content: 'q' },
+        ],
+        sources: [SOURCE],
+        stream: streamOf([
+          { type: 'text_delta', text: 'Leave is 20 days [' },
+          { type: 'text_delta', text: '1]. Also [4].' },
+          { type: 'done', usage: { inputTokens: 10, outputTokens: 5 } },
+        ]),
+      })
+    );
+    expect(events).toEqual([
+      { type: 'delta', text: 'Leave is 20 days [' },
+      { type: 'delta', text: '1]. Also [4].' },
+      { type: 'citations-final', valid: [1], removed: [4] },
+    ]);
+    expect(result).toMatchObject({
+      status: 'complete',
+      text: 'Leave is 20 days [1]. Also.',
+      citations: [{ n: 1, kind: 'knowledge', sourceId: SOURCE.sourceId, chunkIndex: 0 }],
+      usage: { inputTokens: 10, outputTokens: 5 },
+      model: 'gpt-6.2-sol',
+    });
+  });
+
+  it('never forwards provider error text', async () => {
+    const { events, result } = await drain(
+      generateAnswer({
+        messages: [{ role: 'user', content: 'q' }],
+        sources: [SOURCE],
+        stream: streamOf([{ type: 'error', error: 'upstream echoed the prompt: SECRET' }]),
+      })
+    );
+    expect(events).toEqual([
+      { type: 'error', code: 'unavailable', message: STREAM_ERROR_MESSAGES.unavailable },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('SECRET');
+    expect(result).toMatchObject({ status: 'error' });
+  });
+
+  it('reports an aborted turn', async () => {
+    const controller = new AbortController();
+    const stream: StreamFn = async function* () {
+      yield { type: 'text_delta', text: 'partial' };
+      controller.abort();
+      yield { type: 'error', error: 'aborted' };
+    };
+    const { events, result } = await drain(
+      generateAnswer({ messages: [], sources: [SOURCE], stream, signal: controller.signal })
+    );
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'aborted' });
+    expect(result).toMatchObject({ status: 'aborted', text: 'partial' });
+  });
+
+  it('sends the strong model and the abort signal', async () => {
+    const stream = vi.fn(streamOf([{ type: 'done', usage: { inputTokens: 0, outputTokens: 0 } }]));
+    const controller = new AbortController();
+    await drain(
+      generateAnswer({
+        messages: [{ role: 'system', content: 's' }],
+        sources: [],
+        stream,
+        signal: controller.signal,
+      })
+    );
+    expect(stream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'gpt-6.2-sol',
+        signal: controller.signal,
+        systemPrompt: 's',
+        messages: [],
+      })
+    );
+  });
+});
+
+describe('helpers', () => {
+  it('splits system and user messages for streamCompletion', () => {
+    expect(
+      toCompletionInput([
+        { role: 'system', content: 'a' },
+        { role: 'user', content: 'b' },
+      ])
+    ).toEqual({ systemPrompt: 'a', messages: [{ role: 'user', content: 'b' }] });
+  });
+
+  it('chunks long server-authored text into valid deltas', () => {
+    const events = [...fixedAnswer('x'.repeat(9_000))];
+    expect(events.filter((e) => e.type === 'delta')).toHaveLength(3);
+    expect(events.at(-1)).toEqual({ type: 'citations-final', valid: [], removed: [] });
+  });
+
+  it('abstains helpfully, with neutralized titles and without echoing the question', () => {
+    const text = abstentionAnswer(['Doc "A" <b>', 'Doc "A" <b>', 'B', 'C', 'D']);
+    expect(text).toContain("couldn't find");
+    expect(text).not.toMatch(/[<>]/);
+    expect(text.match(/"/g)?.length).toBe(6);
+  });
+});
+
+describe('catalog', () => {
+  const employee = scopeFromFacts({
+    role: 'employee',
+    email: 'e@x',
+    emailConfirmedAt: 'x',
+    userStatus: 'active',
+  });
+  const admin = scopeFromFacts({
+    role: 'admin',
+    email: 'a@x',
+    emailConfirmedAt: 'x',
+    userStatus: 'active',
+  });
+  const rows = [
+    {
+      title: 'Leave',
+      description: 'Leave rules',
+      tags: [],
+      updated_at: '2026-10-01T00:00:00+00:00',
+      access_level: 'all',
+    },
+    {
+      title: 'Bands',
+      description: null,
+      tags: null,
+      updated_at: '2026-11-01T00:00:00+00:00',
+      access_level: 'admin',
+    },
+  ];
+
+  it('never asks for meeting notes for a non-admin', async () => {
+    const service = fakeSupabase({ tables: {}, rpcs: {} });
+    const catalog = await loadCatalog({
+      supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
+      admin: service.client,
+      scope: employee,
+    });
+    expect(service.calls).toEqual([]);
+    expect(catalog.notes).toBeNull();
+    expect(catalog.documents.items.map((d) => d.title)).toEqual(['Leave']);
+  });
+
+  it('lists notes for an admin from the catalog RPC', async () => {
+    const service = fakeSupabase({
+      tables: {},
+      rpcs: {
+        list_eligible_bsb_sources: () => ({
+          data: [
+            {
+              title: 'Ops',
+              source_modified_at: '2026-03-10T09:00:00+00:00',
+              total_count: '3',
+              oldest_modified_at: '2026-01-01T00:00:00+00:00',
+              newest_modified_at: '2026-03-10T09:00:00+00:00',
+            },
+          ],
+          error: null,
+        }),
+      },
+    });
+    const catalog = await loadCatalog({
+      supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
+      admin: service.client,
+      scope: admin,
+    });
+    expect(catalog.notes).toMatchObject({ total: 3, recent: [{ title: 'Ops' }] });
+    expect(renderCatalog(catalog)).toContain('### Meeting notes (3, 2026-01-01 to 2026-03-10)');
+  });
+
+  it('escapes titles so they cannot add links, images, HTML or markers', () => {
+    const escaped = escapeInlineMarkdown('![x](https://exfil.example/a) <img src=x> [3] **bold**');
+    expect(escaped).not.toMatch(/(^|[^\\])[[\]()*<>!]/);
+    expect(escaped).not.toContain('[3]');
+  });
+});
+
+describe('turnSpanAttributes', () => {
+  it('carries counts, booleans and enum labels only', () => {
+    const attributes = turnSpanAttributes({
+      intent: 'lookup',
+      intentSource: 'rules',
+      status: 'complete',
+      text: 'SECRET ANSWER',
+      sources: [SOURCE],
+      citations: [],
+      valid: [1],
+      removed: [],
+      removedCount: 0,
+      markerCount: 1,
+      abstained: false,
+      refused: null,
+      bsbRefs: [],
+      metrics: {
+        candidates: 5,
+        selected: 1,
+        bsbDropped: { drive_changed: 1 },
+        bsbLimitDenied: false,
+        mapMissed: 0,
+        deadlineHit: false,
+      },
+      usage: { inputTokens: 1, outputTokens: 2 },
+      model: 'gpt-6.2-sol',
+    });
+    for (const value of Object.values(attributes)) {
+      expect(['number', 'boolean', 'string']).toContain(typeof value);
+    }
+    expect(JSON.stringify(attributes)).not.toContain('SECRET');
+    expect(JSON.stringify(attributes)).not.toContain('Leave');
+    expect(attributes['rag.bsb_dropped.drive_changed']).toBe(1);
+  });
+});
