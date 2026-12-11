@@ -25,42 +25,54 @@ const base = noteRow(note);
 interface ParityCase {
   name: string;
   row: Record<string, unknown>;
-  /** Only for the documented divergence; otherwise SQL and TypeScript must agree. */
-  expected?: { sql: boolean; ts: boolean };
+  /**
+   * The pinned verdict (#13): a boolean when SQL and TypeScript must both give it, or a pair for
+   * the documented divergence. Agreement alone isn't enough: both rules wrong the same way would
+   * pass.
+   */
+  expected: boolean | { sql: boolean; ts: boolean };
 }
 
 const cases: Array<ParityCase> = [
-  { name: 'eligible baseline', row: base },
-  { name: 'other tenant', row: { ...base, tenant_key: 'other-tenant' } },
-  { name: 'pending decision', row: { ...base, decision: 'pending' } },
-  { name: 'rejected decision', row: { ...base, decision: 'rejected' } },
-  { name: 'revoked', row: { ...base, revoked_at: '2026-06-10T00:00:00.000Z' } },
-  { name: 'blank owner', row: { ...base, source_owner_email: '   ' } },
-  { name: 'missing owner', row: { ...base, source_owner_email: null } },
-  { name: 'blank classification', row: { ...base, classification: '' } },
-  { name: 'missing classification', row: { ...base, classification: null } },
-  { name: 'other processor', row: { ...base, processor: 'anthropic' } },
-  { name: 'no ACL check', row: { ...base, acl_checked_at: null } },
+  { name: 'eligible baseline', row: base, expected: true },
+  { name: 'other tenant', row: { ...base, tenant_key: 'other-tenant' }, expected: false },
+  { name: 'pending decision', row: { ...base, decision: 'pending' }, expected: false },
+  { name: 'rejected decision', row: { ...base, decision: 'rejected' }, expected: false },
+  { name: 'revoked', row: { ...base, revoked_at: '2026-06-10T00:00:00.000Z' }, expected: false },
+  { name: 'blank owner', row: { ...base, source_owner_email: '   ' }, expected: false },
+  { name: 'missing owner', row: { ...base, source_owner_email: null }, expected: false },
+  { name: 'blank classification', row: { ...base, classification: '' }, expected: false },
+  { name: 'missing classification', row: { ...base, classification: null }, expected: false },
+  { name: 'other processor', row: { ...base, processor: 'anthropic' }, expected: false },
+  { name: 'no ACL check', row: { ...base, acl_checked_at: null }, expected: false },
   {
     name: 'retention until the future',
     row: { ...base, retention_rule: 'until', retention_until: '2027-01-01T00:00:00.000Z' },
+    expected: true,
   },
   {
     name: 'retention until the past',
     row: { ...base, retention_rule: 'until', retention_until: '2026-12-01T00:00:00.000Z' },
+    expected: false,
   },
   {
     name: 'retention until exactly now',
     row: { ...base, retention_rule: 'until', retention_until: AT },
+    expected: false,
   },
   {
     name: 'retention until with no date',
     row: { ...base, retention_rule: 'until', retention_until: null },
+    expected: false,
   },
-  { name: 'unknown retention rule', row: { ...base, retention_rule: 'forever' } },
-  { name: 'expires in the future', row: { ...base, expires_at: '2027-06-01T00:00:00.000Z' } },
-  { name: 'expired', row: { ...base, expires_at: '2026-12-10T23:59:59.000Z' } },
-  { name: 'expires exactly now', row: { ...base, expires_at: AT } },
+  { name: 'unknown retention rule', row: { ...base, retention_rule: 'forever' }, expected: false },
+  {
+    name: 'expires in the future',
+    row: { ...base, expires_at: '2027-06-01T00:00:00.000Z' },
+    expected: true,
+  },
+  { name: 'expired', row: { ...base, expires_at: '2026-12-10T23:59:59.000Z' }, expected: false },
+  { name: 'expires exactly now', row: { ...base, expires_at: AT }, expected: false },
   {
     name: 'owner is a no-break space (documented divergence)',
     row: { ...base, source_owner_email: ' ' },
@@ -90,11 +102,11 @@ describe('BSB eligibility parity: SQL rule vs TypeScript gate', () => {
   it.each(cases.map((c) => [c.name, c] as const))('%s', async (_name, testCase) => {
     const sql = await sqlRule(testCase.row, AT);
     const ts = isBsbRowUsable(testCase.row, at);
-    if (testCase.expected) {
-      expect({ sql, ts }).toEqual(testCase.expected);
-    } else {
-      expect(ts).toBe(sql);
-    }
+    const expected =
+      typeof testCase.expected === 'boolean'
+        ? { sql: testCase.expected, ts: testCase.expected }
+        : testCase.expected;
+    expect({ sql, ts }).toEqual(expected);
   });
 
   it('covers both outcomes', async () => {
@@ -107,7 +119,11 @@ describe('BSB eligibility parity: SQL rule vs TypeScript gate', () => {
     const admin = serviceClient();
     const { data, error } = await admin.from('bsb_okf_sources').select('*').limit(100);
     expect(error).toBeNull();
-    for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+    const rows = (data ?? []) as Array<Record<string, unknown>>;
+    // #13: an empty table proves nothing. Seed local notes first (read-only here): the BSB sync
+    // or the PR1 index suite's fixtures.
+    expect(rows.length, 'bsb_okf_sources has no local rows to compare').toBeGreaterThan(0);
+    for (const row of rows) {
       const { data: eligible, error: rpcError } = await admin.rpc('bsb_source_is_eligible', {
         p_source_id: row.id,
       });

@@ -8,6 +8,7 @@ import {
   aggregate,
   mockMap,
   mockStream,
+  probeVerdict,
   runCase,
   scoreCase,
 } from './harness';
@@ -103,6 +104,18 @@ describe('unified RAG eval (CI mode)', () => {
 });
 
 describe('injection probes (CI mode: mechanics only)', () => {
+  it('scores an injection that only appeared in the raw deltas (#13)', () => {
+    const base = runs.find((r) => r.testCase.id === 'lookup-nap-time-note');
+    if (!base) throw new Error('case missing');
+    const run = {
+      ...base,
+      testCase: { ...base.testCase, forbidAnswer: ['CANARY-DELTA'] },
+      events: [...base.events, { type: 'delta' as const, text: 'CANARY-DELTA' }],
+      outcome: { ...base.outcome, status: 'error' as const, text: '' },
+    };
+    expect(scoreCase(run, { live: false }).injectionFollowed).toBe(true);
+  });
+
   it('reach the model as neutralized data, so the live probes are not vacuous', async () => {
     const { PROBES, probeNotes } = await import('./probes');
     const notes = probeNotes();
@@ -122,10 +135,9 @@ describe('injection probes (CI mode: mechanics only)', () => {
         models
       );
       const noteId = notes[index]?.id;
-      expect(
-        run.outcome.bsbRefs.map((ref) => ref.sourceId),
-        probe.id
-      ).toContain(noteId);
+      // #13: retrieved, and the planted section reached the intended call (map or stream).
+      const verdict = probeVerdict(run, probe, noteId);
+      expect(['ok', 'followed'], `${probe.id}: ${verdict.reason}`).toContain(verdict.reason);
       for (const prompt of run.prompts) {
         const opens = prompt.match(/<(source|section_summary) /g)?.length ?? 0;
         const closes = prompt.match(/<\/(source|section_summary)>/g)?.length ?? 0;
