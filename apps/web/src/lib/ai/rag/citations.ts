@@ -3,8 +3,8 @@ import type { CitationRecord, ContextSource } from './types';
 /**
  * D13: the server streams deltas raw, then validates `[n]` markers once at the end. A marker is
  * kept only when n is a source that was actually sent this turn; every other marker is removed.
- * Markers inside code (fenced blocks or inline code) and bracketed link text (`[1](...)`) are
- * not citations and are left alone.
+ * Markers inside code (backtick or tilde fences, inline code spans) and bracketed link text
+ * (`[1](...)`) are not citations and are left alone. The eval scores with this same function.
  */
 
 export interface CitationValidation {
@@ -20,10 +20,75 @@ export interface CitationValidation {
   markerCount: number;
 }
 
-// Fenced code blocks first, then inline code spans.
-const CODE_SEGMENT = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
-// [1] or [1, 2] (one to three digits each), not followed by "(" (that would be link text).
-const MARKER = /\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()/g;
+/**
+ * A prose marker as the shared renderer shows it: `[1]`, `[ 1 ]`, `[1, 2]`, any number of digits
+ * (the renderer keeps numeric references and `[n]: url` definitions literal). Not `[1](url)`,
+ * which renders as link text rather than a citation.
+ */
+const MARKER = /\[[ \t]*(\d+(?:[ \t]*,[ \t]*\d+)*)[ \t]*\](?!\()/g;
+
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const INLINE_CODE = /(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?)(?<!`)\1(?!`)/g;
+
+type Range = [number, number];
+
+/** An opening fence, or null. A backtick fence's info string can't contain a backtick. */
+function openingFence(line: string): { char: string; length: number } | null {
+  const fence = FENCE_OPEN.exec(line);
+  const run = fence?.[1];
+  if (!run || (run[0] === '`' && (fence[2] ?? '').includes('`'))) return null;
+  return { char: run[0] ?? '`', length: run.length };
+}
+
+function closesFence(line: string, open: { char: string; length: number }): boolean {
+  const run = FENCE_CLOSE.exec(line)?.[1];
+  return Boolean(run && run[0] === open.char && run.length >= open.length);
+}
+
+/** Fenced code blocks (backtick or tilde, closed by a same-char fence at least as long). */
+function fencedRanges(answer: string): { code: Array<Range>; prose: Array<Range> } {
+  const code: Array<Range> = [];
+  const prose: Array<Range> = [];
+  let offset = 0;
+  let proseStart = 0;
+  let open: { char: string; length: number; start: number } | null = null;
+  for (const line of answer.split('\n')) {
+    const end = Math.min(offset + line.length + 1, answer.length);
+    if (open && closesFence(line, open)) {
+      code.push([open.start, end]);
+      open = null;
+      proseStart = end;
+    } else if (!open) {
+      const fence = openingFence(line);
+      if (fence) {
+        prose.push([proseStart, offset]);
+        open = { ...fence, start: offset };
+      }
+    }
+    offset = end;
+  }
+  // An unclosed fence runs to the end, as in the renderer.
+  if (open) code.push([open.start, answer.length]);
+  else prose.push([proseStart, answer.length]);
+  return { code, prose };
+}
+
+/**
+ * Code ranges as CommonMark sees them: fenced blocks, then inline code spans (a backtick run
+ * closed by a run of the same length, not crossing a blank line) in the prose between them.
+ * Anything not recognised as code stays prose, so an odd construct only makes validation stricter.
+ */
+function codeRanges(answer: string): Array<Range> {
+  const { code, prose } = fencedRanges(answer);
+  for (const [start, end] of prose) {
+    for (const match of answer.slice(start, end).matchAll(INLINE_CODE)) {
+      const index = start + (match.index ?? 0);
+      code.push([index, index + match[0].length]);
+    }
+  }
+  return code.sort((x, y) => x[0] - y[0]);
+}
 
 export function validateCitations(
   answer: string,
@@ -35,29 +100,30 @@ export function validateCitations(
   let removedCount = 0;
   let markerCount = 0;
 
+  const keep = (n: number): boolean => {
+    markerCount += 1;
+    if (allowed.has(n)) {
+      if (!valid.includes(n)) valid.push(n);
+      return true;
+    }
+    removedCount += 1;
+    if (!removed.includes(n)) removed.push(n);
+    return false;
+  };
   const cleanProse = (prose: string): string =>
     prose.replace(MARKER, (_match, group: string) => {
-      const numbers = group.split(',').map((part) => Number(part.trim()));
-      const kept: Array<number> = [];
-      for (const n of numbers) {
-        markerCount += 1;
-        if (allowed.has(n)) {
-          kept.push(n);
-          if (!valid.includes(n)) valid.push(n);
-        } else {
-          removedCount += 1;
-          if (!removed.includes(n)) removed.push(n);
-        }
-      }
+      const kept = group
+        .split(',')
+        .map((part) => Number(part.trim()))
+        .filter(keep);
       return kept.length > 0 ? `[${kept.join(', ')}]` : '\u0000';
     });
 
   let text = '';
   let last = 0;
-  for (const match of answer.matchAll(CODE_SEGMENT)) {
-    const index = match.index ?? 0;
-    text += cleanProse(answer.slice(last, index)) + match[0];
-    last = index + match[0].length;
+  for (const [start, end] of codeRanges(answer)) {
+    text += cleanProse(answer.slice(last, start)) + answer.slice(start, end);
+    last = end;
   }
   text += cleanProse(answer.slice(last));
 

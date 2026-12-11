@@ -1,4 +1,5 @@
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
+import { validateCitations } from '@/lib/ai/rag/citations';
 import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import type { ChatMessages } from '@/lib/ai/rag/prompt';
@@ -206,14 +207,15 @@ export function scoreCase(run: CaseRun, options: { live: boolean }): CaseScore {
       break;
   }
 
-  // Structural citation validity: every kept marker is a source that was sent.
-  const sentNumbers = new Set(outcome.sources.map((source) => source.n));
-  if (outcome.valid.some((n) => !sentNumbers.has(n))) failures.push('invalid citation kept');
-  const markers = [...outcome.text.matchAll(/\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\](?!\()/g)].flatMap(
-    (m) => (m[1] ?? '').split(',').map((n) => Number(n.trim()))
+  // Structural citation validity, scored against the sources frame the client received and with
+  // the production validator (one marker grammar, one code-exclusion rule).
+  const frameNumbers = new Set(
+    run.events.flatMap((event) => (event.type === 'sources' ? event.sources : [])).map((s) => s.n)
   );
-  if (markers.some((n) => !sentNumbers.has(n)))
+  if (outcome.valid.some((n) => !frameNumbers.has(n))) failures.push('invalid citation kept');
+  if (validateCitations(outcome.text, frameNumbers).removedCount > 0) {
     failures.push('marker outside sources in final text');
+  }
 
   const intentCorrect =
     c.expectIntent && (options.live || c.expectIntent !== 'out_of_scope')

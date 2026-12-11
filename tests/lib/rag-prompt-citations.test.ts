@@ -58,6 +58,39 @@ describe('validateCitations', () => {
     expect(result.valid).toEqual([1]);
     expect(result.removed).toEqual([]);
   });
+
+  it('matches every prose marker form the renderer shows, including 4+ digits and spacing', () => {
+    const result = validateCitations('A [1234]. B [ 2 ]. C [1 ,2]. D [7]: note', [1]);
+    expect(result.text).toBe('A. B. C [1]. D: note');
+    expect(result.removed).toEqual([1234, 2, 7]);
+    expect(result.markerCount).toBe(5);
+  });
+
+  it('treats tilde fences, long backtick fences and matched code-span runs as code', () => {
+    const answer = [
+      '~~~text',
+      'x[4]',
+      '~~~',
+      '````md',
+      '```',
+      'y[5]',
+      '````',
+      'Inline ``a`[6]`b`` stays. Prose [7] goes [1].',
+    ].join('\n');
+    const result = validateCitations(answer, [1]);
+    expect(result.text).toBe(answer.replace(' Prose [7] goes', ' Prose goes'));
+    expect(result.removed).toEqual([7]);
+  });
+
+  it('keeps code exclusion strict: a lone backtick or an unmatched run is prose', () => {
+    expect(validateCitations('A lone ` tick [9].', []).removed).toEqual([9]);
+    expect(validateCitations('Unmatched ``run [8] here`.', []).removed).toEqual([8]);
+  });
+
+  it('treats an unclosed fence as code to the end, like the renderer', () => {
+    const answer = 'Intro [1].\n~~~\nz[9]';
+    expect(validateCitations(answer, [1]).text).toBe(answer);
+  });
 });
 
 describe('buildCitationRecords', () => {
