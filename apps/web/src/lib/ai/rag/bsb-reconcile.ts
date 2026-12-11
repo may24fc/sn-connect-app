@@ -6,11 +6,15 @@ import { z } from 'zod';
  * D3: the safety net behind the index. Three jobs, in this order, each bounded on its own so
  * one can't starve the next:
  *
- * 1. `sweep_ineligible_bsb_content_v2()`: erases stored text for notes that time made ineligible
+ * 1. `sweep_ineligible_bsb_content_v3()`: erases stored text for notes that time made ineligible
  *    (expiry, retention), which no trigger sees. It backs the 24-hour erasure guarantee, so it
  *    runs first and repeats until a run reports `drained` (review round 1, B3: a short run is
  *    not proof, because the sweep stops starting notes after about 4 s and skips locked notes).
- * 2. `purge_deleted_thread_answers()`: answers in threads deleted more than 7 days ago.
+ *    Each call passes the previous call's cursor, so already-clean expired notes are checked once
+ *    per run instead of on every call (round 2, S1).
+ * 2. `purge_deleted_thread_answers_v2()`: answers in threads deleted more than 7 days ago. One
+ *    runner at a time; a runner that finds another one busy reports the purge incomplete
+ *    (round 2, S2). A busy sweep is reported the same way.
  * 3. Re-enqueue: eligible notes whose index is missing or stale, oldest attempt first, at most
  *    RECONCILE_MAX_PER_RUN per run, chosen in the database (`bsb_index_candidates`, S1).
  *
@@ -40,6 +44,8 @@ export interface SweepRun {
   answers_purged: number;
   /** The run went through every candidate it selected, skipped none and was below its limit. */
   drained: boolean;
+  /** Another sweep held the sweep lock: this call did nothing. */
+  busy: boolean;
 }
 
 export type ReconcileFailure =
@@ -125,36 +131,54 @@ const sweepRow = z.object({
   chunks_deleted: z.number().int().nonnegative(),
   answers_purged: z.number().int().nonnegative(),
   drained: z.boolean(),
+  busy: z.boolean(),
+  next_after: z.string().uuid().nullable(),
 });
 
-function toSweepRun(data: unknown): SweepRun | null {
-  const parsed = sweepRow.safeParse(Array.isArray(data) ? data[0] : data);
-  return parsed.success ? parsed.data : null;
+function firstRow(data: unknown): unknown {
+  return Array.isArray(data) ? data[0] : data;
 }
 
-/** Runs the sweep until a run reports `drained` (bounded by runs and time). */
+/**
+ * Runs the sweep until a run reports `drained` (bounded by runs and time). The cursor stays in
+ * this function: it is a note id, so it is never logged or reported.
+ */
 export async function sweepUntilDrained(deps: ErasureDeps, report: ReconcileReport): Promise<void> {
+  let after: string | null = null;
   for (let i = 0; i < SWEEP_MAX_RUNS; i++) {
     if (left(deps) < DB_CALL_TIMEOUT_MS) {
       report.sweepIncomplete = true;
       return;
     }
+    const args: { p_limit: number; p_after: string | null } = {
+      p_limit: SWEEP_LIMIT,
+      p_after: after,
+    };
     const { data, error } = await deps.admin
-      .rpc('sweep_ineligible_bsb_content_v2', { p_limit: SWEEP_LIMIT })
+      .rpc('sweep_ineligible_bsb_content_v3', args)
       .abortSignal(timeout(DB_CALL_TIMEOUT_MS));
-    const run = error ? null : toSweepRun(data);
-    if (!run) {
+    const parsed = error ? null : sweepRow.safeParse(firstRow(data));
+    if (!parsed?.success) {
       report.failed.push('sweep');
       return;
     }
+    const { next_after, ...run } = parsed.data;
+    after = next_after;
     report.sweepRuns.push(run);
     deps.log?.('bsb index sweep run', { run: i + 1, ...run });
     if (run.drained) return;
+    if (run.busy) break;
   }
   report.sweepIncomplete = true;
 }
 
-/** Purges answers in long-deleted threads until a run purges fewer than its limit. */
+const purgeRow = z.object({
+  purged: z.number().int().nonnegative(),
+  drained: z.boolean(),
+  busy: z.boolean(),
+});
+
+/** Purges answers in long-deleted threads until nothing is left or another runner is busy. */
 export async function purgeUntilDrained(deps: ErasureDeps, report: ReconcileReport): Promise<void> {
   for (let i = 0; i < PURGE_MAX_RUNS; i++) {
     if (left(deps) < DB_CALL_TIMEOUT_MS) {
@@ -162,16 +186,19 @@ export async function purgeUntilDrained(deps: ErasureDeps, report: ReconcileRepo
       return;
     }
     const { data, error } = await deps.admin
-      .rpc('purge_deleted_thread_answers', { p_limit: PURGE_LIMIT })
+      .rpc('purge_deleted_thread_answers_v2', { p_limit: PURGE_LIMIT })
       .abortSignal(timeout(DB_CALL_TIMEOUT_MS));
-    if (error || !Number.isSafeInteger(data)) {
+    const parsed = error ? null : purgeRow.safeParse(firstRow(data));
+    if (!parsed?.success) {
       report.failed.push('purge');
       return;
     }
-    const purged = Number(data);
+    const { purged, drained, busy } = parsed.data;
     report.purgeRuns.push(purged);
-    deps.log?.('bsb thread-answer purge run', { run: i + 1, purged });
-    if (purged < PURGE_LIMIT) return;
+    deps.log?.('bsb thread-answer purge run', { run: i + 1, purged, drained, busy });
+    if (drained) return;
+    // Another runner holds the purge: its result is not ours to report as drained.
+    if (busy) break;
   }
   report.purgeIncomplete = true;
 }

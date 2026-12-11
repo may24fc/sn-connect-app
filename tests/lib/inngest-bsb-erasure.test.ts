@@ -59,6 +59,7 @@ describe('bsb-erasure-sweep (Inngest, every 6 hours)', () => {
           chunks_deleted: 5,
           answers_purged: 1,
           drained: true,
+          busy: false,
         },
       ],
       purgeRuns: [0],
