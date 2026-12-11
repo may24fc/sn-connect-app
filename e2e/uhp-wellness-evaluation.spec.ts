@@ -1,14 +1,15 @@
 import { type BrowserContext, type Page, expect, test } from '@playwright/test';
+import { type E2ERole, E2E_ACCOUNTS, E2E_PASSWORD } from './fixtures';
 
-const employeeId = process.env.E2E_UHP_EMPLOYEE_ID ?? 'e14548f9-5fc0-4b7b-8fa9-fb1e8046d97f';
 const clientId = 'client-colleen';
 
 type MockState = { status: string; wellnessEvaluations: number; clients: number };
 
-async function signIn(page: Page, email: string) {
+// The shared sample accounts and password (E2E_SAMPLE_PASSWORD), as the other real-auth specs use.
+async function signIn(page: Page, role: E2ERole) {
   await page.goto('/login');
-  await page.getByLabel('Email').fill(email);
-  await page.locator('#password').fill('password');
+  await page.getByLabel('Email').fill(E2E_ACCOUNTS[role]);
+  await page.locator('#password').fill(E2E_PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).not.toHaveURL(/\/login(?:\?|$)/, { timeout: 90_000 });
 }
@@ -92,14 +93,28 @@ function wellnessCard(page: Page) {
 test.describe('Outreach wellness-evaluation card', () => {
   let adminContext: BrowserContext;
   let createdGrant = false;
+  let employeeId = '';
 
-  test.beforeAll(async ({ browser }) => {
-    test.setTimeout(240_000);
-    adminContext = await browser.newContext({
-      baseURL: process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:3002',
-    });
+  test.beforeAll(async ({ browser }, testInfo) => {
+    test.setTimeout(300_000);
+    // The config's baseURL (PLAYWRIGHT_BASE_URL, else PLAYWRIGHT_WEB_PORT), not a fixed port.
+    const baseURL = testInfo.project.use.baseURL;
+    // The seeded employee's user id: E2E_UHP_EMPLOYEE_ID, else read from the employee's own
+    // record (GET /api/employees returns only the caller's row for a non-admin).
+    employeeId = process.env.E2E_UHP_EMPLOYEE_ID ?? '';
+    if (!employeeId) {
+      const employeeContext = await browser.newContext({ baseURL });
+      await signIn(await employeeContext.newPage(), 'employee');
+      const own = await employeeContext.request.get('/api/employees');
+      expect(own.ok()).toBeTruthy();
+      const rows = (await own.json()).data as Array<{ user_id: string | null }>;
+      employeeId = rows[0]?.user_id ?? '';
+      await employeeContext.close();
+    }
+    expect(employeeId).not.toBe('');
+    adminContext = await browser.newContext({ baseURL });
     const page = await adminContext.newPage();
-    await signIn(page, 'admin@example.com');
+    await signIn(page, 'admin');
     const grantsResponse = await adminContext.request.get(
       '/api/uhp/access-grants?module=client_tracker'
     );
@@ -138,7 +153,7 @@ test.describe('Outreach wellness-evaluation card', () => {
         errors.push(`${request.method()} ${request.url()}`);
       }
     });
-    await signIn(page, 'admin@example.com');
+    await signIn(page, 'admin');
     await mockTracker(page, state);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/uhp/clients');
@@ -178,7 +193,7 @@ test.describe('Outreach wellness-evaluation card', () => {
   }, testInfo) => {
     test.setTimeout(120_000);
     const state: MockState = { status: 'WE form Filled', wellnessEvaluations: 1, clients: 1 };
-    await signIn(page, 'employee@example.com');
+    await signIn(page, 'employee');
     await mockTracker(page, state);
     await page.goto('/uhp/clients');
     await expect(wellnessCard(page)).toHaveText('1');

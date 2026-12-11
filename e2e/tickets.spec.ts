@@ -509,14 +509,18 @@ test.describe('Ticket flows', () => {
 
     await expect(page.getByText('Isaac Handler')).toBeVisible();
 
-    await page.goto('/admin/employee-management');
-    await page.getByRole('button', { name: 'Manage IT Handlers' }).click();
-    const handlerDialog = page.getByRole('dialog');
-    await handlerDialog.locator('button[role="combobox"]').first().click();
+    // Ticket Intake links to the IT Handlers tab of Employee Management (no longer a dialog).
+    const manageHandlers = page.getByRole('link', { name: 'Manage IT Handlers' });
+    await expect(manageHandlers).toHaveAttribute('href', '/admin/employee-management?tab=it-handlers');
+    await manageHandlers.click();
+    await expect(page).toHaveURL(/\/admin\/employee-management\?tab=it-handlers$/);
+    const handlersTab = page.getByRole('tabpanel', { name: 'IT Handlers' });
+    await expect(handlersTab.getByText('IT Ticket Handlers')).toBeVisible();
+    await handlersTab.locator('button[role="combobox"]').first().click();
     await page.getByRole('option', { name: 'Irene Support' }).click();
-    await handlerDialog.getByRole('button', { name: 'Add Handler' }).click();
-    await expect(handlerDialog.getByText('Irene Support')).toBeVisible();
-    await handlerDialog.getByRole('button', { name: 'Remove' }).last().click();
-    await expect(handlerDialog.getByText('Irene Support')).not.toBeVisible();
+    await handlersTab.getByRole('button', { name: 'Add Handler' }).click();
+    await expect(handlersTab.getByText('Irene Support')).toBeVisible();
+    await handlersTab.getByRole('button', { name: 'Remove' }).last().click();
+    await expect(handlersTab.getByText('Irene Support')).not.toBeVisible();
   });
 });

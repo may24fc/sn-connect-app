@@ -1,11 +1,15 @@
 import { type Page, expect, test } from '@playwright/test';
+import { E2E_ACCOUNTS, E2E_PASSWORD } from './fixtures';
+
+// Validation layer: real-stack. Nothing is stubbed: /api/reports needs a real session, so this
+// spec is listed in e2e/spec-map.json realAuthSpecs (run with PLAYWRIGHT_MOCK_AUTH=false).
 
 test.use({ timezoneId: 'Asia/Manila' });
 
 async function signIn(page: Page) {
   await page.goto('/login');
-  await page.getByLabel('Email').fill('admin@example.com');
-  await page.locator('#password').fill('password');
+  await page.getByLabel('Email').fill(E2E_ACCOUNTS.admin);
+  await page.locator('#password').fill(E2E_PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).not.toHaveURL(/\/login(?:\?|$)/, { timeout: 90_000 });
 }
