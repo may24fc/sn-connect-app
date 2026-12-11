@@ -3,6 +3,7 @@ import { inngest } from '@/lib/inngest/client';
 import { processDriveDoc } from '@/lib/inngest/functions/process-drive-doc';
 import { processBsbIntake } from '@/lib/inngest/functions/process-bsb-intake';
 import { indexBsbSourceFunction } from '@/lib/inngest/functions/index-bsb-source';
+import { bsbErasureSweep } from '@/lib/inngest/functions/bsb-erasure-sweep';
 import { parseResume } from '@/lib/inngest/functions/parse-resume';
 import { evaluateResume } from '@/lib/inngest/functions/evaluate-resume';
 import { processProjectIntake } from '@/lib/inngest/functions/process-project-intake';
@@ -19,6 +20,7 @@ export const { GET, POST, PUT } = serve({
     processDriveDoc,
     processBsbIntake,
     indexBsbSourceFunction,
+    bsbErasureSweep,
     parseResume,
     evaluateResume,
     processProjectIntake,

@@ -1,21 +1,24 @@
 import 'server-only';
-import { meetsPublishMetadataRules } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { BSB_TENANT_KEY } from './bsb-live';
+import { z } from 'zod';
 
 /**
- * D3: the daily safety net behind the index, run by `/api/cron/bsb-index-reconcile`. Three jobs,
- * in this order, each bounded on its own so one can't starve the next:
+ * D3: the safety net behind the index. Three jobs, in this order, each bounded on its own so
+ * one can't starve the next:
  *
- * 1. `sweep_ineligible_bsb_content()`: erases stored text for notes that time made ineligible
+ * 1. `sweep_ineligible_bsb_content_v2()`: erases stored text for notes that time made ineligible
  *    (expiry, retention), which no trigger sees. It backs the 24-hour erasure guarantee, so it
- *    runs first and repeats until a run handles fewer notes than its limit.
+ *    runs first and repeats until a run reports `drained` (review round 1, B3: a short run is
+ *    not proof, because the sweep stops starting notes after about 4 s and skips locked notes).
  * 2. `purge_deleted_thread_answers()`: answers in threads deleted more than 7 days ago.
  * 3. Re-enqueue: eligible notes whose index is missing or stale, oldest attempt first, at most
- *    RECONCILE_MAX_PER_RUN per run.
+ *    RECONCILE_MAX_PER_RUN per run, chosen in the database (`bsb_index_candidates`, S1).
  *
- * Every database call carries an abort timeout and every send a timeout. Results and logs are
- * counts only: never note text, titles or ids of people.
+ * `runErasure` (1 and 2) also runs every 6 hours from Inngest, so an incomplete daily sweep gets
+ * a follow-up well inside the 24-hour window. `runReconcile` runs all three from the daily cron.
+ * Anything left undone (a step that failed, stopped early or was skipped for time) is reported,
+ * so the caller can fail loudly. Every database call carries an abort timeout and every send a
+ * timeout. Results and logs are counts only: never note text, titles or ids of people.
  */
 
 export const RECONCILE_MAX_PER_RUN = 200;
@@ -26,8 +29,8 @@ export const PURGE_MAX_RUNS = 5;
 /** Per database call. The sweep itself stops starting notes after 4 s (about 6 s worst case). */
 export const DB_CALL_TIMEOUT_MS = 10_000;
 export const SEND_TIMEOUT_MS = 5_000;
-/** The candidate read takes at most this many approved notes (about 590 today). */
-const CANDIDATE_READ_MAX = 2_000;
+/** The most ids one candidate query returns (bsb_index_candidates caps at the same number). */
+export const CANDIDATE_MAX = 1_000;
 const SEND_BATCH = 100;
 
 export interface SweepRun {
@@ -35,18 +38,35 @@ export interface SweepRun {
   sources_skipped: number;
   chunks_deleted: number;
   answers_purged: number;
+  /** The run went through every candidate it selected, skipped none and was below its limit. */
+  drained: boolean;
 }
+
+export type ReconcileFailure =
+  | 'sweep'
+  | 'purge'
+  | 'candidates'
+  | 'enqueue'
+  /** Not enough time budget left to read candidates. */
+  | 'reconcile_skipped'
+  /** Not enough time budget left to send every selected note. */
+  | 'enqueue_skipped';
 
 export interface ReconcileReport {
   sweepRuns: Array<SweepRun>;
-  /** The sweep stopped at SWEEP_MAX_RUNS or the deadline while a run was still full. */
+  /** The sweep stopped (run cap or deadline) before a run reported `drained`. */
   sweepIncomplete: boolean;
   purgeRuns: Array<number>;
   purgeIncomplete: boolean;
   candidates: number;
   enqueued: number;
-  /** Steps that failed, by fixed label (the others still ran). */
-  failed: Array<'sweep' | 'purge' | 'candidates' | 'enqueue'>;
+  /** Steps that failed or were skipped, by fixed label (the others still ran). */
+  failed: Array<ReconcileFailure>;
+}
+
+/** True when every step finished: nothing failed, skipped or stopped early. */
+export function isComplete(report: ReconcileReport): boolean {
+  return report.failed.length === 0 && !report.sweepIncomplete && !report.purgeIncomplete;
 }
 
 export type SendIndexEvents = (
@@ -56,13 +76,15 @@ export type SendIndexEvents = (
   }>
 ) => Promise<unknown>;
 
-export interface ReconcileDeps {
+export interface ErasureDeps {
   admin: SupabaseClient;
-  send: SendIndexEvents;
-  now?: () => Date;
   /** Epoch ms after which no new call starts. */
   deadline: number;
   log?: (message: string, counts: Record<string, unknown>) => void;
+}
+
+export interface ReconcileDeps extends ErasureDeps {
+  send: SendIndexEvents;
 }
 
 function timeout(ms: number): AbortSignal {
@@ -83,33 +105,42 @@ async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-const left = (deps: ReconcileDeps) => deps.deadline - Date.now();
+const left = (deps: ErasureDeps) => deps.deadline - Date.now();
 
-function toSweepRun(data: unknown): SweepRun | null {
-  const row = Array.isArray(data) ? data[0] : data;
-  if (typeof row !== 'object' || row === null) return null;
-  const record = row as Record<string, unknown>;
-  const n = (key: string) => (Number.isSafeInteger(record[key]) ? Number(record[key]) : 0);
+export function emptyReport(): ReconcileReport {
   return {
-    sources_swept: n('sources_swept'),
-    sources_skipped: n('sources_skipped'),
-    chunks_deleted: n('chunks_deleted'),
-    answers_purged: n('answers_purged'),
+    sweepRuns: [],
+    sweepIncomplete: false,
+    purgeRuns: [],
+    purgeIncomplete: false,
+    candidates: 0,
+    enqueued: 0,
+    failed: [],
   };
 }
 
-/** Runs the sweep until a run handles fewer notes than its limit (bounded by runs and time). */
-export async function sweepUntilDrained(
-  deps: ReconcileDeps,
-  report: ReconcileReport
-): Promise<void> {
+const sweepRow = z.object({
+  sources_swept: z.number().int().nonnegative(),
+  sources_skipped: z.number().int().nonnegative(),
+  chunks_deleted: z.number().int().nonnegative(),
+  answers_purged: z.number().int().nonnegative(),
+  drained: z.boolean(),
+});
+
+function toSweepRun(data: unknown): SweepRun | null {
+  const parsed = sweepRow.safeParse(Array.isArray(data) ? data[0] : data);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Runs the sweep until a run reports `drained` (bounded by runs and time). */
+export async function sweepUntilDrained(deps: ErasureDeps, report: ReconcileReport): Promise<void> {
   for (let i = 0; i < SWEEP_MAX_RUNS; i++) {
     if (left(deps) < DB_CALL_TIMEOUT_MS) {
       report.sweepIncomplete = true;
       return;
     }
     const { data, error } = await deps.admin
-      .rpc('sweep_ineligible_bsb_content', { p_limit: SWEEP_LIMIT })
+      .rpc('sweep_ineligible_bsb_content_v2', { p_limit: SWEEP_LIMIT })
       .abortSignal(timeout(DB_CALL_TIMEOUT_MS));
     const run = error ? null : toSweepRun(data);
     if (!run) {
@@ -118,16 +149,13 @@ export async function sweepUntilDrained(
     }
     report.sweepRuns.push(run);
     deps.log?.('bsb index sweep run', { run: i + 1, ...run });
-    if (run.sources_swept + run.sources_skipped < SWEEP_LIMIT) return;
+    if (run.drained) return;
   }
   report.sweepIncomplete = true;
 }
 
 /** Purges answers in long-deleted threads until a run purges fewer than its limit. */
-export async function purgeUntilDrained(
-  deps: ReconcileDeps,
-  report: ReconcileReport
-): Promise<void> {
+export async function purgeUntilDrained(deps: ErasureDeps, report: ReconcileReport): Promise<void> {
   for (let i = 0; i < PURGE_MAX_RUNS; i++) {
     if (left(deps) < DB_CALL_TIMEOUT_MS) {
       report.purgeIncomplete = true;
@@ -148,82 +176,57 @@ export async function purgeUntilDrained(
   report.purgeIncomplete = true;
 }
 
-interface CandidateRow {
-  id: string;
-  content_revision: number;
-  bsb_note_index_state:
-    | { status: string; indexed_revision: number | null; last_attempt_at: string | null }
-    | Array<{ status: string; indexed_revision: number | null; last_attempt_at: string | null }>
-    | null;
-  [key: string]: unknown;
-}
-
-function stateOf(row: CandidateRow) {
-  const state = row.bsb_note_index_state;
-  return Array.isArray(state) ? (state[0] ?? null) : state;
-}
+const candidatesSchema = z.object({
+  eligible: z.number().int().nonnegative(),
+  stale: z.number().int().nonnegative(),
+  ids: z.array(z.string().uuid()).max(CANDIDATE_MAX),
+});
 
 /**
- * Eligible notes (by the metadata rule; the indexer applies the full gate) whose index is missing
- * or not ready at the current revision, oldest attempt first (never attempted first).
+ * Eligible notes (the database rule) whose index is missing or not ready at the current
+ * revision, oldest attempt first (never attempted first). Filtering, ordering and the limit all
+ * happen in the database, so no row cap can hide a note. `sourceIds` restricts everything to
+ * those notes (local real-stack test only).
  */
 export async function findStaleNotes(
-  deps: { admin: SupabaseClient; now?: () => Date },
+  deps: { admin: SupabaseClient; sourceIds?: ReadonlyArray<string> | undefined },
   limit = RECONCILE_MAX_PER_RUN
 ): Promise<{ candidates: number; ready: number; ids: Array<string> }> {
-  const now = (deps.now ?? (() => new Date()))();
   const { data, error } = await deps.admin
-    .from('bsb_okf_sources')
-    .select(
-      'id,content_revision,tenant_key,decision,revoked_at,expires_at,retention_rule,retention_until,classification,processor,source_owner_email,acl_checked_at,bsb_note_index_state(status,indexed_revision,last_attempt_at)'
-    )
-    .eq('tenant_key', BSB_TENANT_KEY)
-    .eq('decision', 'approved')
-    .is('revoked_at', null)
-    .order('id')
-    .limit(CANDIDATE_READ_MAX)
+    .rpc('bsb_index_candidates', {
+      p_limit: Math.max(1, Math.min(limit, CANDIDATE_MAX)),
+      p_source_ids: deps.sourceIds ? [...deps.sourceIds] : null,
+    })
     .abortSignal(timeout(DB_CALL_TIMEOUT_MS));
   if (error) throw new Error('candidate read failed');
-  const rows = (data ?? []) as Array<CandidateRow>;
-  const stale = rows
-    .filter((row) => meetsPublishMetadataRules(row, now))
-    .filter((row) => {
-      const state = stateOf(row);
-      return !(
-        state?.status === 'ready' && Number(state.indexed_revision) === Number(row.content_revision)
-      );
-    });
-  const attemptedAt = (row: CandidateRow) => {
-    const at = stateOf(row)?.last_attempt_at;
-    return at ? Date.parse(at) : Number.NEGATIVE_INFINITY;
-  };
-  stale.sort((a, b) => attemptedAt(a) - attemptedAt(b) || a.id.localeCompare(b.id));
-  const eligible = rows.filter((row) => meetsPublishMetadataRules(row, now)).length;
+  const parsed = candidatesSchema.safeParse(data);
+  if (!parsed.success) throw new Error('candidate read failed');
   return {
-    candidates: stale.length,
-    ready: eligible - stale.length,
-    ids: stale.slice(0, limit).map((row) => row.id),
+    candidates: parsed.data.stale,
+    ready: parsed.data.eligible - parsed.data.stale,
+    ids: parsed.data.ids,
   };
 }
 
-export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileReport> {
-  const report: ReconcileReport = {
-    sweepRuns: [],
-    sweepIncomplete: false,
-    purgeRuns: [],
-    purgeIncomplete: false,
-    candidates: 0,
-    enqueued: 0,
-    failed: [],
-  };
+/** The erasure jobs only (sweep, then purge). */
+export async function runErasure(deps: ErasureDeps): Promise<ReconcileReport> {
+  const report = emptyReport();
   await sweepUntilDrained(deps, report).catch(() => {
     report.failed.push('sweep');
   });
   await purgeUntilDrained(deps, report).catch(() => {
     report.failed.push('purge');
   });
+  return report;
+}
 
-  if (left(deps) < DB_CALL_TIMEOUT_MS) return report;
+export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileReport> {
+  const report = await runErasure(deps);
+
+  if (left(deps) < DB_CALL_TIMEOUT_MS) {
+    report.failed.push('reconcile_skipped');
+    return report;
+  }
   let ids: Array<string>;
   try {
     const found = await findStaleNotes(deps);
@@ -234,7 +237,10 @@ export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileReport
     return report;
   }
   for (let offset = 0; offset < ids.length; offset += SEND_BATCH) {
-    if (left(deps) < SEND_TIMEOUT_MS) break;
+    if (left(deps) < SEND_TIMEOUT_MS) {
+      report.failed.push('enqueue_skipped');
+      break;
+    }
     const batch = ids.slice(offset, offset + SEND_BATCH);
     try {
       await withTimeout(
@@ -260,4 +266,28 @@ export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileReport
     failed: report.failed,
   });
   return report;
+}
+
+/** Totals for responses, logs and the audit row: counts and fixed labels only. */
+export function summarizeReport(report: ReconcileReport) {
+  const total = (key: 'sources_swept' | 'sources_skipped' | 'chunks_deleted' | 'answers_purged') =>
+    report.sweepRuns.reduce((sum, run) => sum + run[key], 0);
+  return {
+    sweep: {
+      runs: report.sweepRuns.length,
+      sourcesSwept: total('sources_swept'),
+      sourcesSkipped: total('sources_skipped'),
+      chunksDeleted: total('chunks_deleted'),
+      answersPurged: total('answers_purged'),
+      drained: report.sweepRuns.at(-1)?.drained ?? false,
+      incomplete: report.sweepIncomplete,
+    },
+    purge: {
+      runs: report.purgeRuns.length,
+      answersPurged: report.purgeRuns.reduce((sum, n) => sum + n, 0),
+      incomplete: report.purgeIncomplete,
+    },
+    reconcile: { candidates: report.candidates, enqueued: report.enqueued },
+    failed: report.failed as Array<string>,
+  };
 }

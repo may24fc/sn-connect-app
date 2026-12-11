@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/inngest/client', () => ({ inngest: { send: vi.fn() } }));
 vi.mock('@/lib/supabase/server', () => ({ createSupabaseAdminClient: vi.fn(() => ({})) }));
-vi.mock('@/lib/audit', () => ({ insertAuditRow: vi.fn(async () => ({ ok: true })) }));
-vi.mock('@/lib/ai/rag/bsb-reconcile', () => ({ runReconcile: vi.fn() }));
+vi.mock('@/lib/audit', () => ({ insertAuditRow: vi.fn(async () => true) }));
+vi.mock('@/lib/ai/rag/bsb-reconcile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/rag/bsb-reconcile')>()),
+  runReconcile: vi.fn(),
+}));
 
 import { GET } from '@/app/api/cron/bsb-index-reconcile/route';
 import type { ReconcileReport } from '@/lib/ai/rag/bsb-reconcile';
@@ -22,8 +25,14 @@ function request(secret?: string, query = '') {
 function report(overrides: Partial<ReconcileReport> = {}): ReconcileReport {
   return {
     sweepRuns: [
-      { sources_swept: 200, sources_skipped: 0, chunks_deleted: 9, answers_purged: 1 },
-      { sources_swept: 2, sources_skipped: 3, chunks_deleted: 4, answers_purged: 0 },
+      {
+        sources_swept: 200,
+        sources_skipped: 0,
+        chunks_deleted: 9,
+        answers_purged: 1,
+        drained: false,
+      },
+      { sources_swept: 2, sources_skipped: 3, chunks_deleted: 4, answers_purged: 0, drained: true },
     ],
     sweepIncomplete: false,
     purgeRuns: [7],
@@ -40,6 +49,7 @@ describe('BSB index reconcile cron', () => {
     vi.clearAllMocks();
     process.env.CRON_SECRET = 'local-test-secret';
     vi.mocked(runReconcile).mockResolvedValue(report());
+    vi.mocked(insertAuditRow).mockResolvedValue(true);
   });
 
   it('rejects a missing or wrong secret before touching the service role', async () => {
@@ -71,6 +81,7 @@ describe('BSB index reconcile cron', () => {
         sourcesSkipped: 3,
         chunksDeleted: 13,
         answersPurged: 1,
+        drained: true,
         incomplete: false,
       },
       purge: { runs: 1, answersPurged: 7, incomplete: false },
@@ -103,16 +114,42 @@ describe('BSB index reconcile cron', () => {
       performed_by: null,
     });
     expect(row?.metadata).toMatchObject({
-      sweep: { sourcesSkipped: 3 },
+      sweep: { sourcesSkipped: 3, incomplete: false },
       reconcile: { enqueued: 12 },
     });
   });
 
-  it('answers 503 when a step failed, so the cron run shows as failed', async () => {
-    vi.mocked(runReconcile).mockResolvedValue(report({ failed: ['sweep'] }));
+  it('S2: a failed audit write (the helper resolves false) answers 503 and is reported', async () => {
+    vi.mocked(insertAuditRow).mockResolvedValue(false);
     const response = await GET(request('local-test-secret'));
     expect(response.status).toBe(503);
-    expect((await response.json()).failed).toEqual(['sweep']);
+    expect((await response.json()).failed).toEqual(['audit']);
+  });
+
+  it.each([
+    ['a failed step', { failed: ['sweep'] as ReconcileReport['failed'] }],
+    ['a sweep that never drained (B3)', { sweepIncomplete: true }],
+    ['a purge that stopped early', { purgeIncomplete: true }],
+    [
+      'reconcile skipped for time (S2)',
+      { failed: ['reconcile_skipped'] as ReconcileReport['failed'] },
+    ],
+    [
+      'a send batch skipped for time (S2)',
+      { failed: ['enqueue_skipped'] as ReconcileReport['failed'] },
+    ],
+  ])('answers 503 for %s, and the audit row records it', async (_label, overrides) => {
+    vi.mocked(runReconcile).mockResolvedValue(report(overrides));
+    const response = await GET(request('local-test-secret'));
+    expect(response.status).toBe(503);
+    const metadata = vi.mocked(insertAuditRow).mock.calls[0]?.[1]?.metadata as {
+      sweep: { incomplete: boolean };
+      purge: { incomplete: boolean };
+      failed: Array<string>;
+    };
+    expect(
+      metadata.sweep.incomplete || metadata.purge.incomplete || metadata.failed.length > 0
+    ).toBe(true);
   });
 
   it('answers 500 with a fixed message when the run throws', async () => {

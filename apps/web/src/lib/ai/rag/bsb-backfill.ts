@@ -3,6 +3,7 @@ import { isOkfV02 } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chunkBsbNote, embeddingInput } from './bsb-chunks';
 import { type EmbedBatchFn, IndexError, type IndexOutcome, indexBsbSource } from './bsb-index';
+import { auditIndexRun } from './bsb-index-audit';
 import { findStaleNotes } from './bsb-reconcile';
 
 /**
@@ -34,13 +35,11 @@ export interface BackfillPlan {
 
 export async function planBackfill(
   admin: SupabaseClient,
-  options: { limit: number; now?: () => Date }
+  options: { limit: number; sourceIds?: ReadonlyArray<string> | undefined }
 ): Promise<BackfillPlan> {
   const limit = Math.max(1, Math.min(options.limit, BACKFILL_MAX_LIMIT));
-  const found = await findStaleNotes(
-    { admin, ...(options.now ? { now: options.now } : {}) },
-    limit
-  );
+  // S7: `sourceIds` (local only; the CLI refuses it for a remote database) restricts the run.
+  const found = await findStaleNotes({ admin, sourceIds: options.sourceIds }, limit);
   let characters = 0;
   let chunks = 0;
   let inputChars = 0;
@@ -104,4 +103,21 @@ export async function applyBackfill(
     onProgress?.(i + 1, ids.length);
   }
   return report;
+}
+
+/** One counts-only audit row per apply (review round 1, S2). True when the row was written. */
+export function auditBackfill(
+  admin: SupabaseClient,
+  plan: BackfillPlan,
+  report: BackfillReport
+): Promise<boolean> {
+  return auditIndexRun(admin, 'bsb_index_backfill', {
+    eligible: plan.eligible,
+    missingOrStale: plan.missingOrStale,
+    selected: plan.selected.length,
+    outcomes: report.outcomes,
+    errors: report.errors,
+    chunks: report.chunks,
+    embeddingTokens: report.embeddingTokens,
+  });
 }
