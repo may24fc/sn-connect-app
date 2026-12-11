@@ -269,11 +269,11 @@ describe('coordinator: concurrent optimistic deletes', () => {
     expect(h.fetches()).toBe(before + 1);
   });
 
-  it('invalidateAndWait reports refreshed when idle, and deferred at once when busy', async () => {
+  it('invalidateAndWait reports requested when idle, and deferred at once when busy', async () => {
     const h = await loaded();
     let before = h.fetches();
     await expect(invalidateAndWait(h.queryClient, [LIST_KEY])).resolves.toEqual({
-      refreshed: true,
+      requested: true,
       deferred: false,
     });
     // Awaiting it means the refetch already ran.
@@ -285,7 +285,7 @@ describe('coordinator: concurrent optimistic deletes', () => {
     // Deferred behind the pending delete: nothing fetched yet, the promise did not wait,
     // and the outcome says so instead of claiming a refresh.
     await expect(invalidateAndWait(h.queryClient, [ROOT])).resolves.toEqual({
-      refreshed: false,
+      requested: false,
       deferred: true,
     });
     expect(h.fetches()).toBe(before);

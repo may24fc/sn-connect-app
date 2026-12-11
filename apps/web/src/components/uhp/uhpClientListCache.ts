@@ -1,9 +1,9 @@
 'use client';
 
-import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
+import { invalidateAndWait, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { UhpClientContact } from '@/lib/uhp';
-import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 
 // The Outreach Tracker client list lives in the query cache: one entry per
 // filter set under `queryKeys.uhp.clientsAll()`. Create, row edit and delete
@@ -131,6 +131,39 @@ export async function fetchClients(filters: Record<string, string>): Promise<Cli
       ? payload.sources.filter((source): source is string => typeof source === 'string')
       : null,
   };
+}
+
+/**
+ * Reloads the client lists and reports whether `listKey` (the list on screen)
+ * finished a successful fetch after this call began. A reload that was deferred
+ * behind a pending edit, cancelled by one (a row edit cancels list loads, and a
+ * cancel reverts the query), or that failed reports false, so the contact import
+ * keeps its refresh owed. Only a fetched result counts: an optimistic write
+ * (`setQueryData`, dispatched as a manual success) also bumps `dataUpdatedAt`
+ * and `dataUpdateCount`, so neither can tell a reload from a local patch.
+ */
+export async function refreshClientList(
+  queryClient: QueryClient,
+  listKey: ReturnType<typeof queryKeys.uhp.clients>
+): Promise<boolean> {
+  const listHash = hashKey(listKey);
+  let fetched = false;
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type === 'updated' &&
+      event.query.queryHash === listHash &&
+      event.action.type === 'success' &&
+      !event.action.manual
+    ) {
+      fetched = true;
+    }
+  });
+  try {
+    await invalidateAndWait(queryClient, CLIENT_LIST_AFFECTS);
+  } finally {
+    unsubscribe();
+  }
+  return fetched && queryClient.getQueryState(listKey)?.status === 'success';
 }
 
 export type CreateClientResult =

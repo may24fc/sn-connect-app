@@ -16,7 +16,6 @@ import {
   calendarPeriodBounds,
   previousCalendarPeriodBounds,
 } from '@/lib/metrics-period';
-import { invalidateAndWait } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import {
   UHP_CLIENT_SOURCE_DEFAULTS,
@@ -81,7 +80,6 @@ import { UhpClientDetailDialog } from './UhpClientDetailDialog';
 import { UhpSourceSelect } from './UhpSourceSelect';
 import { UhpWorkspaceHeader } from './UhpWorkspaceHeader';
 import {
-  CLIENT_LIST_AFFECTS,
   type Client,
   type ClientRowChanges,
   type CreateClientPayload,
@@ -89,6 +87,7 @@ import {
   fetchClients,
   isOptimisticClientId,
   newOptimisticClientId,
+  refreshClientList,
   useCreateUhpClient,
   useDeleteUhpClient,
   useUpdateUhpClientRow,
@@ -399,17 +398,11 @@ export function UhpClientTrackerPage({
     });
   }, [addToast, clientsErrorMessage, clientsFailed, clientsKeyHash, errorUpdateCount]);
 
-  /**
-   * Reloads the list; true once the current list's latest request succeeded. A reload
-   * deferred behind a pending client edit has not happened yet, so it reports false
-   * (the import dialog then keeps its refresh owed).
-   */
-  const loadClients = useCallback(async (): Promise<boolean> => {
-    const { refreshed } = await invalidateAndWait(queryClient, CLIENT_LIST_AFFECTS);
-    if (!refreshed) return false;
-    const state = queryClient.getQueryState(clientsKey);
-    return state?.status === 'success' && state.dataUpdatedAt >= state.errorUpdatedAt;
-  }, [clientsKey, queryClient]);
+  /** Reloads the list; true only once the list on screen has data fetched after the call. */
+  const loadClients = useCallback(
+    (): Promise<boolean> => refreshClientList(queryClient, clientsKey),
+    [clientsKey, queryClient]
+  );
 
   // Metrics refresh independently from the client list. This makes period changes immediate,
   // while mutation reconciliation can run in the background without hiding optimistic values.

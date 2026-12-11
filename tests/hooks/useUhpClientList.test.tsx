@@ -4,6 +4,7 @@ import {
   fetchClients,
   isOptimisticClientId,
   newOptimisticClientId,
+  refreshClientList,
   useCreateUhpClient,
   useUpdateUhpClientRow,
 } from '@/components/uhp/uhpClientListCache';
@@ -186,5 +187,75 @@ describe('Outreach Tracker row edits', () => {
     });
     const ids = queryClient.getQueryData<ClientsPage>(listKey)?.clients.map((row) => row.id);
     expect(ids).toEqual(['server-1', 'c1']);
+  });
+
+  it('an import refresh reports success only after the list on screen reloads', async () => {
+    const server = fakeServer([client('c1', true)]);
+    vi.stubGlobal('fetch', server.fetchMock);
+    const queryClient = createQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useClientList({}), { wrapper });
+    await waitFor(() => expect(result.current.data?.clients).toHaveLength(1));
+
+    let refreshed = false;
+    await act(async () => {
+      refreshed = await refreshClientList(queryClient, queryKeys.uhp.clients({}));
+    });
+    expect(refreshed).toBe(true);
+  });
+
+  it('a row edit that cancels the import refresh GET leaves the refresh owed', async () => {
+    const server = fakeServer([client('c1', true)]);
+    const heldReads: Array<() => void> = [];
+    let holdReads = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (holdReads && init?.method !== 'PATCH') {
+          return new Promise<Response>((resolve) => {
+            heldReads.push(() => {
+              void server.fetchMock(url, init).then(resolve);
+            });
+          });
+        }
+        return server.fetchMock(url, init);
+      })
+    );
+    const queryClient = createQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => ({ list: useClientList({}), edit: useUpdateUhpClientRow() }),
+      { wrapper }
+    );
+    await waitFor(() => expect(result.current.list.data?.clients).toHaveLength(1));
+    const c1 = result.current.list.data?.clients[0];
+    if (!c1) throw new Error('missing c1');
+
+    // The import asks for a refresh; its GET is held in flight.
+    holdReads = true;
+    let refresh: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      refresh = refreshClientList(queryClient, queryKeys.uhp.clients({}));
+    });
+    await waitFor(() => expect(heldReads).toHaveLength(1));
+
+    // A row edit starts and cancels the list load (its onMutate cancels the family).
+    act(() => {
+      void result.current.edit.mutateAsync({
+        client: c1,
+        changes: { replied: false },
+        body: { replied: false },
+      });
+    });
+    let refreshed = true;
+    await act(async () => {
+      refreshed = await refresh;
+    });
+    // The cancelled GET is not a refresh: the import keeps its refresh owed.
+    expect(refreshed).toBe(false);
   });
 });
