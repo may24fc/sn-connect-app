@@ -47,6 +47,13 @@ export function toCompletionInput(messages: ChatMessages): {
   };
 }
 
+/**
+ * B2 (re-check): no SDK retries on any RAG request. A retry would resend the prompt (note text
+ * included) after the gate passed, without passing it again. This layer doesn't retry either, so
+ * every request that leaves is one that just passed its gate.
+ */
+export const RAG_MAX_RETRIES = 0;
+
 /** The intent call on the fast tier, as `classifyIntent` expects it. */
 export const fastIntentCall: IntentModelCall = async (messages, { signal }) => {
   const input = toCompletionInput(messages);
@@ -58,6 +65,7 @@ export const fastIntentCall: IntentModelCall = async (messages, { signal }) => {
     model: AI_MODELS.fast,
     maxTokens: INTENT_MAX_TOKENS,
     signal,
+    maxRetries: RAG_MAX_RETRIES,
   });
   return value;
 };
@@ -69,6 +77,7 @@ export const fastMapCall: TextCall = async (messages, { signal }) => {
     model: AI_MODELS.fast,
     maxTokens: MAP_MAX_TOKENS,
     signal,
+    maxRetries: RAG_MAX_RETRIES,
   });
   return text;
 };
@@ -246,6 +255,7 @@ async function* readProviderStream(
     model,
     maxTokens: options.maxTokens ?? ANSWER_MAX_TOKENS,
     ...(options.signal ? { signal: options.signal } : {}),
+    maxRetries: RAG_MAX_RETRIES,
   };
   // B2: the gate and the request are one step. `next()` runs the stream's body up to the
   // provider call, so the request starts on the gate's verdict with nothing awaited in between.

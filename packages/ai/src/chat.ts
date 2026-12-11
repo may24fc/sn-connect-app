@@ -398,8 +398,25 @@ export interface CompletionStreamOptions {
   temperature?: number;
   /** Aborts the upstream request, e.g. when the client disconnects. */
   signal?: AbortSignal;
+  /**
+   * SDK retries for this request only. Unset keeps the client default. Callers that gate each
+   * request (the RAG library) pass 0, so a retry can't resend the prompt after the gate.
+   */
+  maxRetries?: number;
   /** OpenAI API key. Falls back to OPENAI_API_KEY env var. */
   apiKey?: string;
+}
+
+/** Per-request SDK options: the abort signal and, when set, the retry count. */
+function requestOptions(options: {
+  signal?: AbortSignal | undefined;
+  maxRetries?: number | undefined;
+}): OpenAI.RequestOptions | undefined {
+  if (!options.signal && options.maxRetries === undefined) return undefined;
+  return {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+  };
 }
 
 /**
@@ -429,7 +446,7 @@ export async function* streamCompletion(
           ...options.messages.map((m) => ({ role: m.role, content: m.content })),
         ],
       },
-      options.signal ? { signal: options.signal } : undefined
+      requestOptions(options)
     );
 
     let inputTokens = 0;
@@ -490,7 +507,7 @@ export async function completeText(
         ...options.messages.map((m) => ({ role: m.role, content: m.content })),
       ],
     },
-    options.signal ? { signal: options.signal } : undefined
+    requestOptions(options)
   );
 
   return {
@@ -522,6 +539,8 @@ export interface CompleteJsonOptions<T> {
   /** Overrides the per-model default reasoning effort (`none` for the fast model). */
   reasoningEffort?: ReasoningEffortSetting;
   signal?: AbortSignal;
+  /** SDK retries for this request only. Unset keeps the client default; the RAG library passes 0. */
+  maxRetries?: number;
   apiKey?: string;
 }
 
@@ -595,7 +614,7 @@ function requestJson<T>(
         ...options.messages.map((m) => ({ role: m.role, content: m.content })),
       ],
     },
-    options.signal ? { signal: options.signal } : undefined
+    requestOptions(options)
   );
 }
 

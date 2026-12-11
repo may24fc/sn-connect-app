@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { WITHHELD_REPLY } from '@/lib/ai/rag/generate';
+import { type StreamFn, WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
 import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
@@ -908,6 +908,52 @@ describe('B2 (re-check): the final gate runs inside each model request', () => {
     });
     expect(stream).toHaveBeenCalledOnce();
     expect(outcome.citations.length).toBeGreaterThan(0);
+  });
+
+  it('answer: a retryable failure, then a revocation, sends no second request with the text', async () => {
+    const inputs: Array<Parameters<StreamFn>[0]> = [];
+    // The provider fails in a retryable way; the note is revoked right after.
+    const stream: StreamFn = async function* (input) {
+      inputs.push(input);
+      noteRowOf('B1').revoked_at = REVOKED;
+      yield { type: 'error', error: 'unavailable' };
+    };
+    const { outcome } = await drainTurn(await depsFor('admin', { stream }), {
+      question: 'What was decided about the toddler nap time?',
+      history: [],
+    });
+    // One request, sent with SDK retries off, and the turn doesn't retry it either.
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.maxRetries).toBe(0);
+    expect(outcome.status).toBe('error');
+    expect(outcome.text).toBe('');
+  });
+
+  it('map call: a retryable failure, then a revocation, sends no later section', async () => {
+    let calls = 0;
+    let startedAfterFailure = 0;
+    let failed = false;
+    const mapCall: TextCall = async () => {
+      calls += 1;
+      if (failed) startedAfterFailure += 1;
+      // Yield once so the sections of the first batch all start before any of them fails.
+      await Promise.resolve();
+      // A retryable provider failure; the note is revoked right after it.
+      failed = true;
+      noteRowOf('B2').revoked_at = REVOKED;
+      throw new Error('unavailable');
+    };
+    const stream = vi.fn(mockStream);
+    const { outcome } = await drainTurn(await depsFor('admin', { mapCall, stream }), {
+      question: 'Summarize the Enrolment Planning Meeting',
+      history: [],
+    });
+    // Only the first batch (one shared gate, before the revocation) was sent; the failed sections
+    // were not resent and no later section started.
+    expect(calls).toBeGreaterThan(0);
+    expect(startedAfterFailure).toBe(0);
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toContain('not available to you right now');
   });
 
   it('map call: a note withdrawn while paused before the map pass reaches no map call', async () => {
