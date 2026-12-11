@@ -5,6 +5,8 @@ import { expect, test } from './fixtures';
 
 // `next dev` compiles each route on first visit, so the first heading can take a while.
 const ROUTE_READY = { timeout: 90_000 };
+// Matches the workspace load and its `?periodId=` reloads, but not `/publish`.
+const recognitionApi = /\/api\/admin\/recognition(\?.*)?$/;
 const periodId = '22222222-2222-4222-8222-222222222222';
 const personId = '11111111-1111-4111-8111-111111111111';
 
@@ -62,7 +64,7 @@ test.describe('Recognition confirmations', () => {
   }) => {
     const nativeDialogs = failOnNativeDialog(page);
     let publishCalls = 0;
-    await page.route('**/api/admin/recognition', (route) =>
+    await page.route(recognitionApi, (route) =>
       route.fulfill({ json: recognitionWorkspace('approved') })
     );
     await page.route('**/api/admin/recognition/publish', async (route) => {
@@ -111,7 +113,7 @@ test.describe('Recognition confirmations', () => {
     loginAs,
   }) => {
     const nativeDialogs = failOnNativeDialog(page);
-    await page.route('**/api/admin/recognition', (route) =>
+    await page.route(recognitionApi, (route) =>
       route.fulfill({ json: recognitionWorkspace('draft') })
     );
     await page.setViewportSize({ width: 1440, height: 1000 });
