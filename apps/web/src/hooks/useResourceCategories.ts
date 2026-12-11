@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export interface ResourceCategoryRecord {
@@ -104,7 +105,7 @@ export function useCreateResourceCategory() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+      requestInvalidate(queryClient, [CATEGORIES_QUERY_KEY]);
     },
   });
 }
@@ -131,7 +132,7 @@ export function useUpdateResourceCategory() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+      requestInvalidate(queryClient, [CATEGORIES_QUERY_KEY]);
     },
   });
 }
@@ -156,7 +157,7 @@ export function useDeleteResourceCategory() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+      requestInvalidate(queryClient, [CATEGORIES_QUERY_KEY]);
     },
   });
 }

@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -21,7 +22,7 @@ export function useInvoicesRealtime({ enabled = true }: UseInvoicesRealtimeOptio
     }
 
     debounceTimerRef.current = setTimeout(() => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
+      requestInvalidate(queryClient, [queryKeys.payroll.all]);
     }, INVALIDATION_DEBOUNCE_MS);
   }, [queryClient]);
 

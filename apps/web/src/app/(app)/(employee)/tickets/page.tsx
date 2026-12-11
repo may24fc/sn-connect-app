@@ -1,5 +1,6 @@
 'use client';
 
+import { invalidateAndWait } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { ServerPagination } from '@/components/data-display/ServerPagination';
 import { StatCard, StatCardGrid } from '@/components/data-display/StatCard';
@@ -218,7 +219,7 @@ export default function TicketsPage(): ReactNode {
       });
       const failedFiles = await uploadTicketAttachments(response.data.id, selectedFiles);
 
-      await queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      await invalidateAndWait(queryClient, [['tickets']]);
 
       if (failedFiles.length > 0) {
         addToast({

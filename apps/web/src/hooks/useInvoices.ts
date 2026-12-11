@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { type InvoiceFilters, queryKeys } from '@/lib/query-keys';
 import type {
   InvoiceApprovalInput,
@@ -158,7 +159,7 @@ export function useCreateInvoice() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
+      requestInvalidate(queryClient, [queryKeys.payroll.all]);
     },
   });
 }
@@ -182,8 +183,8 @@ export function useUpdateInvoice(id: string) {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.detail(id) });
+      requestInvalidate(queryClient, [queryKeys.payroll.all]);
+      requestInvalidate(queryClient, [queryKeys.payroll.detail(id)]);
     },
   });
 }
@@ -203,7 +204,7 @@ export function useDeleteInvoice() {
       return response.json();
     },
     onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
+      requestInvalidate(queryClient, [queryKeys.payroll.all]);
       queryClient.removeQueries({ queryKey: queryKeys.payroll.detail(id) });
     },
   });
@@ -226,8 +227,8 @@ export function useSubmitInvoice() {
       return response.json();
     },
     onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.detail(id) });
+      requestInvalidate(queryClient, [queryKeys.payroll.all]);
+      requestInvalidate(queryClient, [queryKeys.payroll.detail(id)]);
     },
   });
 }
@@ -257,8 +258,8 @@ export function useApproveInvoice() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.payroll.detail(variables.id) });
+      requestInvalidate(queryClient, [queryKeys.payroll.all]);
+      requestInvalidate(queryClient, [queryKeys.payroll.detail(variables.id)]);
     },
   });
 }

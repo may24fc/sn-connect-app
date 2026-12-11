@@ -103,7 +103,8 @@ function coordinatorFor(queryClient: QueryClient): CoordinatorState {
 function invalidateOnce(
   queryClient: QueryClient,
   requests: ReadonlyArray<InvalidateRequest>
-): void {
+): Promise<void> {
+  const running: Array<Promise<void>> = [];
   const unique = new Map<string, InvalidateRequest>();
   for (const request of requests) {
     const hash = hashKey(request.key);
@@ -119,10 +120,13 @@ function invalidateOnce(
     );
     if (covered) continue;
     // Options only when they differ from TanStack's default, so the call shape stays plain.
-    void (request.cancelRefetch
-      ? queryClient.invalidateQueries({ queryKey: request.key })
-      : queryClient.invalidateQueries({ queryKey: request.key }, { cancelRefetch: false }));
+    running.push(
+      request.cancelRefetch
+        ? queryClient.invalidateQueries({ queryKey: request.key })
+        : queryClient.invalidateQueries({ queryKey: request.key }, { cancelRefetch: false })
+    );
   }
+  return Promise.all(running).then(() => undefined);
 }
 
 function drain(queryClient: QueryClient, state: CoordinatorState): void {
@@ -132,7 +136,7 @@ function drain(queryClient: QueryClient, state: CoordinatorState): void {
     state.deferred.delete(hash);
     ready.push(request);
   }
-  invalidateOnce(queryClient, ready);
+  void invalidateOnce(queryClient, ready);
 }
 
 /** Installs the coordinator's listener; `createQueryClient` calls it once. */
@@ -150,6 +154,20 @@ export function requestInvalidate(
   keys: ReadonlyArray<QueryKey>,
   options: InvalidateRequestOptions = {}
 ): void {
+  void invalidateAndWait(queryClient, keys, options);
+}
+
+/**
+ * `requestInvalidate` for callers that must wait for the refetch (for example
+ * to close a dialog only once the list shows the change). The promise settles
+ * when the keys invalidated now have refetched; a key deferred behind a pending
+ * mutation does not hold it, since that mutation's settle refreshes it later.
+ */
+export function invalidateAndWait(
+  queryClient: QueryClient,
+  keys: ReadonlyArray<QueryKey>,
+  options: InvalidateRequestOptions = {}
+): Promise<void> {
   const state = coordinatorFor(queryClient);
   const cancelRefetch = options.cancelRefetch ?? true;
   const now: Array<InvalidateRequest> = [];
@@ -165,7 +183,7 @@ export function requestInvalidate(
       now.push({ key, cancelRefetch });
     }
   }
-  invalidateOnce(queryClient, now);
+  return invalidateOnce(queryClient, now);
 }
 
 function hasDeferredOverlap(queryClient: QueryClient, key: QueryKey): boolean {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useDepartments } from '@/hooks/useDepartments';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import {
   Badge,
@@ -70,7 +71,7 @@ export function ManageProjectDepartmentsDialog({
     },
     onSuccess: ({ pending }) => {
       setDepartmentId('');
-      void queryClient.invalidateQueries({ queryKey: key });
+      requestInvalidate(queryClient, [key]);
       addToast(
         pending
           ? {
@@ -100,8 +101,8 @@ export function ManageProjectDepartmentsDialog({
       return input;
     },
     onSuccess: ({ action }) => {
-      void queryClient.invalidateQueries({ queryKey: key });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
+      requestInvalidate(queryClient, [key]);
+      requestInvalidate(queryClient, [queryKeys.projects.lists()]);
       addToast({
         title: `Department ${action === 'accept' ? 'accepted' : action === 'detach' ? 'detached' : action === 'cancel' ? 'invitation cancelled' : 'invitation rejected'}`,
         variant: 'success',

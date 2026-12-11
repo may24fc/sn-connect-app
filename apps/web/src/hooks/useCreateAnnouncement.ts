@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { CreateAnnouncementInput } from '@/lib/schemas/announcement.schema';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -27,7 +28,7 @@ export function useCreateAnnouncement() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+      requestInvalidate(queryClient, [queryKeys.announcements.all]);
     },
   });
 }

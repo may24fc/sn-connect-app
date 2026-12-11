@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { UpdateOnboardingStepInput } from '@/lib/schemas/onboarding.schema';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -64,8 +65,8 @@ export function useUpdateOnboardingProfile() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.profile() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.all });
+      requestInvalidate(queryClient, [queryKeys.onboarding.profile()]);
+      requestInvalidate(queryClient, [queryKeys.onboarding.all]);
     },
   });
 }

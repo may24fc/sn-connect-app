@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
@@ -51,7 +52,7 @@ export function useInviteUser() {
     },
     onSuccess: () => {
       // Invalidate relevant queries
-      queryClient.invalidateQueries({ queryKey: ['onboarding', 'profiles'] });
+      requestInvalidate(queryClient, [['onboarding', 'profiles']]);
     },
   });
 }
@@ -92,12 +93,12 @@ export function useApproveOnboarding() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.all });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      requestInvalidate(queryClient, [queryKeys.onboarding.all]);
+      requestInvalidate(queryClient, [['employees']]);
       // Refresh internship and probation tables so approved users appear immediately
-      queryClient.invalidateQueries({ queryKey: ['internships'] });
-      queryClient.invalidateQueries({ queryKey: ['probation'] });
-      queryClient.invalidateQueries({ queryKey: ['users'] });
+      requestInvalidate(queryClient, [['internships']]);
+      requestInvalidate(queryClient, [['probation']]);
+      requestInvalidate(queryClient, [['users']]);
     },
   });
 }
@@ -136,11 +137,11 @@ export function useDeleteRejectedOnboardingSubmission() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.all });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
-      queryClient.invalidateQueries({ queryKey: ['internships'] });
-      queryClient.invalidateQueries({ queryKey: ['probation'] });
-      queryClient.invalidateQueries({ queryKey: ['users'] });
+      requestInvalidate(queryClient, [queryKeys.onboarding.all]);
+      requestInvalidate(queryClient, [['employees']]);
+      requestInvalidate(queryClient, [['internships']]);
+      requestInvalidate(queryClient, [['probation']]);
+      requestInvalidate(queryClient, [['users']]);
     },
   });
 }

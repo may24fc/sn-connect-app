@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import {
   getSubmissionEditStatus,
 } from '@/lib/performance/submission-edit-status';
@@ -421,9 +422,7 @@ export function FivePercentReflectionForm() {
 
       setSubmittedRecord(payload.data as FivePercentReflectionRecord);
       reset(toFormValues(payload.data as FivePercentReflectionRecord));
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.fivePercentCommitments(),
-      });
+      requestInvalidate(queryClient, [queryKeys.performance.fivePercentCommitments()]);
     await clearDraft();
     setRestoredDraftAt(null);
 

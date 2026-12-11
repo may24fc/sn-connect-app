@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useRef, useState } from 'react';
@@ -357,7 +358,7 @@ export function useAIChat(options?: UseAIChatOptions): UseAIChatReturn {
     },
 
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.chat() });
+      requestInvalidate(queryClient, [queryKeys.aiKnowledge.chat()]);
     },
   });
 

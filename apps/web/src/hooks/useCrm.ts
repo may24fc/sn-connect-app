@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type CrmSfoFilters, type CrmTechFilters, queryKeys } from '@/lib/query-keys';
 import {
@@ -111,7 +112,7 @@ export function useCreateSfoLead() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.sfo.all() });
+      requestInvalidate(queryClient, [queryKeys.crm.sfo.all()]);
     },
   });
 }
@@ -135,8 +136,8 @@ export function useUpdateSfoLead() {
       return response.json();
     },
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.sfo.all() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.sfo.detail(variables.id) });
+      requestInvalidate(queryClient, [queryKeys.crm.sfo.all()]);
+      requestInvalidate(queryClient, [queryKeys.crm.sfo.detail(variables.id)]);
     },
   });
 }
@@ -156,7 +157,7 @@ export function useDeleteSfoLead() {
       }
     },
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.sfo.all() });
+      requestInvalidate(queryClient, [queryKeys.crm.sfo.all()]);
       queryClient.removeQueries({ queryKey: queryKeys.crm.sfo.detail(variables.id) });
     },
   });
@@ -204,7 +205,7 @@ export function useCreateTechInquiry() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.tech.all() });
+      requestInvalidate(queryClient, [queryKeys.crm.tech.all()]);
     },
   });
 }
@@ -228,8 +229,8 @@ export function useUpdateTechInquiry() {
       return response.json();
     },
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.tech.all() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.tech.detail(variables.id) });
+      requestInvalidate(queryClient, [queryKeys.crm.tech.all()]);
+      requestInvalidate(queryClient, [queryKeys.crm.tech.detail(variables.id)]);
     },
   });
 }
@@ -249,7 +250,7 @@ export function useDeleteTechInquiry() {
       }
     },
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.crm.tech.all() });
+      requestInvalidate(queryClient, [queryKeys.crm.tech.all()]);
       queryClient.removeQueries({ queryKey: queryKeys.crm.tech.detail(variables.id) });
     },
   });

@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { type EmployeeFilters, queryKeys } from '@/lib/query-keys';
 import type { Employee, EmployeeInsert } from '@hr-portal/database';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -98,7 +99,7 @@ export function useCreateEmployee() {
     },
     onSuccess: () => {
       // Invalidate all employee queries to refetch data
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
     },
   });
 }
@@ -126,9 +127,9 @@ export function useUpdateEmployee(id: string) {
     },
     onSuccess: () => {
       // Invalidate specific employee and all lists
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.detail(id) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.lists() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.milestones.all });
+      requestInvalidate(queryClient, [queryKeys.employees.detail(id)]);
+      requestInvalidate(queryClient, [queryKeys.employees.lists()]);
+      requestInvalidate(queryClient, [queryKeys.milestones.all]);
     },
   });
 }
@@ -154,7 +155,7 @@ export function useDeleteEmployee() {
     },
     onSuccess: () => {
       // Invalidate all employee queries
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
     },
   });
 }
@@ -214,8 +215,8 @@ export function useUpdatePreferredName() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.directory.all });
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
+      requestInvalidate(queryClient, [queryKeys.directory.all]);
     },
   });
 }

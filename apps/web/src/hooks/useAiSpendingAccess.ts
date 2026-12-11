@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -88,8 +89,8 @@ export function useGrantAiSpendingAccess() {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.aiSpending.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.aiSpending.access() });
+      requestInvalidate(queryClient, [queryKeys.aiSpending.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.aiSpending.access()]);
     },
   });
 }
@@ -111,8 +112,8 @@ export function useRevokeAiSpendingAccess() {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.aiSpending.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.aiSpending.access() });
+      requestInvalidate(queryClient, [queryKeys.aiSpending.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.aiSpending.access()]);
     },
   });
 }

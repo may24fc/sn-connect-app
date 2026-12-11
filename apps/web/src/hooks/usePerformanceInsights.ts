@@ -1,7 +1,7 @@
 'use client';
 
 import { ApiError, ensureOk, toApiError } from '@/lib/api-error';
-import { createOptimisticMutation } from '@/lib/mutation-helpers';
+import { createOptimisticMutation, invalidateAndWait } from '@/lib/mutation-helpers';
 import type {
   InsightConversation,
   InsightEvaluationKind,
@@ -264,9 +264,9 @@ export function useInsightChat(options: {
 
       // Reconcile with the server before clearing the local turn so the
       // persisted messages replace it without a visible gap.
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.insights.conversations(input.evaluationKind),
-      });
+      await invalidateAndWait(queryClient, [
+        queryKeys.performance.insights.conversations(input.evaluationKind),
+      ]);
       if (conversationId) {
         await queryClient
           .fetchQuery({

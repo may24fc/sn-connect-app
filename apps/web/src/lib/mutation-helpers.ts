@@ -5,6 +5,7 @@ import { requestInvalidate, rollbackOrRefetch } from './mutation-coordinator';
 export {
   attachMutationCoordinator,
   installOrRefetch,
+  invalidateAndWait,
   isQueryKeyBusy,
   keysOverlap,
   requestInvalidate,

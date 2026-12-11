@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
   normalizeAttachmentRecords,
@@ -201,7 +202,7 @@ export function useRealtimeInternDailyLogs() {
           const parseResult = dailyLogPayloadSchema.safeParse(payload.new);
           if (!parseResult.success) {
             console.error('[Realtime Daily Logs] Invalid INSERT payload:', parseResult.error);
-            queryClient.invalidateQueries({ queryKey: ['internships'] });
+            requestInvalidate(queryClient, [['internships']]);
             return;
           }
           console.log('[Realtime Daily Logs] INSERT event:', parseResult.data.id);
@@ -253,8 +254,8 @@ export function useRealtimeInternDailyLogs() {
             console.log('[Realtime Daily Logs] Added new daily log to state');
           }
 
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
-          queryClient.invalidateQueries({ queryKey: ['daily-logs'] });
+          requestInvalidate(queryClient, [['internships']]);
+          requestInvalidate(queryClient, [['daily-logs']]);
         }
       )
       .on(
@@ -268,7 +269,7 @@ export function useRealtimeInternDailyLogs() {
           const parseResult = dailyLogPayloadSchema.safeParse(payload.new);
           if (!parseResult.success) {
             console.error('[Realtime Daily Logs] Invalid UPDATE payload:', parseResult.error);
-            queryClient.invalidateQueries({ queryKey: ['internships'] });
+            requestInvalidate(queryClient, [['internships']]);
             return;
           }
           const updatedId = parseResult.data.id;
@@ -329,8 +330,8 @@ export function useRealtimeInternDailyLogs() {
             console.log('[Realtime Daily Logs] Updated daily log in state');
           }
 
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
-          queryClient.invalidateQueries({ queryKey: ['daily-logs'] });
+          requestInvalidate(queryClient, [['internships']]);
+          requestInvalidate(queryClient, [['daily-logs']]);
         }
       )
       .on(
@@ -344,8 +345,8 @@ export function useRealtimeInternDailyLogs() {
           const deletedId = (payload.old as any).id;
           console.log('[Realtime Daily Logs] DELETE event:', deletedId);
           setDailyLogs((prev) => prev.filter((log) => log.id !== deletedId));
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
-          queryClient.invalidateQueries({ queryKey: ['daily-logs'] });
+          requestInvalidate(queryClient, [['internships']]);
+          requestInvalidate(queryClient, [['daily-logs']]);
         }
       )
       .subscribe((status: string, err?: Error) => {
