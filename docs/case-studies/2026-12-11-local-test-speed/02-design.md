@@ -106,7 +106,7 @@ owns a server on a port.
   holders.
 - **`--kill-orphans`** stops a process tree only if its worktree directory no longer exists, or if it
   is Playwright-owned (started by `start-playwright-web.js` or a Playwright runner), its worktree
-  holds no live lane, and it is older than `--older-than` minutes (default 60). A plain
+  holds no live lane and has no running Playwright runner, and it is older than `--older-than` minutes (default 60). A plain
   `pnpm dev:web` server in a live worktree is never an orphan: a human may be using it.
 
 ## Part 4: lean local Supabase
