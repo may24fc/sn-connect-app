@@ -18,6 +18,7 @@ The older `*.agent.md` files in this folder (`ai-orchestrator`, `security-audit`
 | [`security-reviewer.md`](security-reviewer.md) | Claude Opus | Plan (read-only) | Security review when the diff touches auth, RLS, migrations, API routes, uploads, or sensitive data. Fallback when Codex hits a limit |
 | [`releaser.md`](releaser.md) | Claude Sonnet | Auto | Pre-PR gates, CI, production migration gates, post-deploy verification |
 | [`maintainer.md`](maintainer.md) | Claude Haiku | Auto | Optional scheduled reports: nightly merge review, weekly dependency audit, date-sensitive specs |
+| [`consultant.md`](consultant.md) | Claude Fable 5.2 | Plan (read-only) | Independent second opinion, used sparingly: plan review before a first migration or security-sensitive PR, Blocker tie-breaks, evaluation bars before a flag flip, recurring failures. Gets the artifact, not the lead's conclusion |
 
 ## Pipeline
 
