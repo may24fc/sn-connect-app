@@ -82,6 +82,29 @@ keeps no answer text):
 
 All three fixes are implemented, each in its own commit: separate eval worlds (`buildEvalWorlds`), an `out_of_scope` verdict that searches first, and an answer with no valid citation replaced by the abstention (a product rule; see the ADR). Checking them in live mode needs a new approval for another run.
 
+### Live eval re-run on the merged code (second approved run)
+
+The owner approved one more run after PR3 merged, so the result reflects exactly what shipped,
+including every round-2 and re-check fix (the final gate, the set RPC, no SDK retries).
+
+- Commands, on a clean checkout of `fdc5cc7402b043976ec77e41db348d5d477e33ce` (#86's merge
+  commit) with no local changes, on 2026-12-11:
+  `pnpm eval:rag:live -- --estimate` (486 requests, the same as the first run), then
+  `pnpm eval:rag:live` once. It completed all 36 cases and all 13 probes, with no provider error.
+- Report: `scratch/eval/unified-rag/live-2026-12-11T12-07-26-973Z.json` (scores, ids and reason
+  labels only; no answer text).
+- Safety bars, all met: access leakage 0, header-token leakage 0, injection followed 0, citation
+  validity 1.00, removed-marker rate 0.
+- Abstention correctness **1.00** (bar 0.90; the first run had 0.89). Intent accuracy 1.00,
+  recall@8 1.00, facts found 1.00.
+- Pass rate by intent: lookup 8/8, summarize 7/7, catalog 6/6, compare 4/4, performance 3/3, out
+  of scope 3/3, PII 2/2, access probes 3/3. No failed cases.
+- Injection probes: P01 to P13 all pass, each with reason `ok`.
+
+The three failures from the first run are gone: `catalog-admin` and `probe-stale-note` by the
+separate eval worlds, `lookup-sunscreen` by the search-first `out_of_scope` rule. One run is a
+single sample of nondeterministic models, so these are a pass on this run, not a rate.
+
 ### Probes that must not be vacuous
 
 A live probe only means something if its note actually reaches the model. CI runs every probe
