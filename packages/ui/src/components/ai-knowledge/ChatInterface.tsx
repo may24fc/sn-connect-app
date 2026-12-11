@@ -10,18 +10,14 @@ import type {
   SourceAttribution,
 } from '../../types/ai-knowledge.types';
 import { cn } from '../../utils/cn';
+import { TextShimmer } from '../ai-chat/TextShimmer';
 import { ChatMessage } from './ChatMessage';
 
 function GeneratingText(): React.ReactNode {
   return (
-    <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-      <span className="animate-pulse">Generating response</span>
-      <span className="inline-flex gap-0.5 items-end">
-        <span className="h-1 w-1 rounded-full bg-muted-foreground/60 animate-bounce [animation-delay:0ms]" />
-        <span className="h-1 w-1 rounded-full bg-muted-foreground/60 animate-bounce [animation-delay:160ms]" />
-        <span className="h-1 w-1 rounded-full bg-muted-foreground/60 animate-bounce [animation-delay:320ms]" />
-      </span>
-    </span>
+    <TextShimmer as="span" status className="text-sm">
+      Thinking…
+    </TextShimmer>
   );
 }
 

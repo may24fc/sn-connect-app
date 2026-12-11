@@ -138,6 +138,7 @@ const config: Config = {
         'overlay-out': 'overlay-out 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
         skeleton: 'skeleton 1.5s ease-in-out infinite',
         shimmer: 'shimmer 2s infinite',
+        'text-shimmer': 'text-shimmer 2s linear infinite',
         'xp-float': 'xp-float 1.6s ease-out forwards',
         'confetti-pop': 'confetti-pop 0.9s ease-out forwards',
       },
@@ -174,6 +175,12 @@ const config: Config = {
         skeleton: {
           '0%, 100%': { opacity: '1' },
           '50%': { opacity: '0.5' },
+        },
+        // Text highlight sweep. The gradient is 200% wide and starts and ends on the base colour, so
+        // moving it by one tile (200% of the offset) loops without a jump.
+        'text-shimmer': {
+          '0%': { backgroundPosition: '200% 0' },
+          '100%': { backgroundPosition: '0% 0' },
         },
         shimmer: {
           '0%': { transform: 'translateX(-100%)' },

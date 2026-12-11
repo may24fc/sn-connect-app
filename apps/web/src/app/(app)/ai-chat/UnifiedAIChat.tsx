@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
+  TextShimmer,
   Textarea,
   useFollowLatest,
 } from '@hr-portal/ui';
@@ -28,7 +29,6 @@ import {
   BookOpen,
   ChevronRight,
   History,
-  Loader2,
   MessageSquarePlus,
   MoreHorizontal,
   SendHorizontal,
@@ -879,10 +879,8 @@ function UnifiedAIChatForUser() {
                         streaming={isStreaming && index === messages.length - 1}
                         onRender={index === messages.length - 1 ? scrollToLatest : undefined}
                       />
-                    ) : isStreaming ? (
-                      <p className="flex items-center gap-2 text-muted-foreground">
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Thinking…
-                      </p>
+                    ) : isStreaming && index === messages.length - 1 && item.status !== 'error' ? (
+                      <TextShimmer status>Thinking…</TextShimmer>
                     ) : null}
                     {item.redacted ? <Badge variant="outline">Source access changed</Badge> : null}
                     {item.status === 'error' ? (

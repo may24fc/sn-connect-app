@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { owned } from './ai-chat-owner';
 import { expect, test } from './fixtures';
 
 // ui-mocked: proves how MarkdownContent renders AI answers in real screens, not the API.
@@ -90,11 +91,11 @@ for (const theme of ['light', 'dark'] as const) {
   test(`renders a markdown answer in the AI chat (${theme})`, async ({ page, capture }) => {
     await signIn(page, theme);
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
-      route.fulfill({ json: { data: [thread] } })
+      route.fulfill({ json: owned({ data: [thread] }) })
     );
     await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) =>
       route.fulfill({
-        json: {
+        json: owned({
           data: {
             context: 'unified',
             conversation: thread,
@@ -114,7 +115,7 @@ for (const theme of ['light', 'dark'] as const) {
               },
             ],
           },
-        },
+        }),
       })
     );
 
