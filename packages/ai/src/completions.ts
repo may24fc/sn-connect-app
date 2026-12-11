@@ -64,12 +64,18 @@ export function defaultReasoningEffort(model: string): ReasoningEffortSetting | 
  * Builds the `reasoning_effort` and `temperature` params for a model so call sites cannot send a
  * combination it rejects: the strong model never gets a custom temperature, and the fast model only
  * keeps one while reasoning is `none`. Other ids keep the caller's temperature unchanged.
+ *
+ * Throws when asked for a setting the model rejects (the strong model cannot turn reasoning off),
+ * rather than building a request that returns 400.
  */
 export function modelRequestParams(
   model: string,
   options: ModelRequestOptions = {}
 ): ModelRequestParams {
   const effort = options.reasoningEffort ?? defaultReasoningEffort(model);
+  if (model === AI_MODELS.strong && effort === 'none') {
+    throw new Error(`${model} does not support reasoning_effort "none"; use "low" or higher`);
+  }
   const allowsTemperature =
     model !== AI_MODELS.strong && (model !== AI_MODELS.fast || effort === 'none');
   return {

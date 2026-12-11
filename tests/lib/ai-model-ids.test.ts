@@ -8,11 +8,19 @@ import { describe, expect, it } from 'vitest';
  * Guards the AI model lifecycle (see "Models" in docs/apps/web/api/ai.md):
  *  - model ids live in packages/ai/src/models.ts and nowhere else, except the few local constants that
  *    cannot import it (scripts, Supabase Edge Functions, n8n workflow JSON), which must equal AI_MODELS;
- *  - no known-deprecated id may appear in tracked source.
+ *  - no retired or policy-excluded id may appear in scanned source.
+ *
+ * Scope. Scanned: files git tracks (plus new, not-yet-ignored ones) under apps/, packages/, scripts/,
+ * supabase/functions/, n8n/ and .github/workflows/, with a code or config extension (.ts .tsx .mts
+ * .cts .js .jsx .mjs .cjs .json .yml .yaml .toml).
+ * Not scanned: supabase/migrations/ (append-only history), docs/ and every .md file (prose and
+ * history), node_modules/, build output (.next*, dist/, build/, coverage/, .turbo/), tests/ (which
+ * hold fixtures such as this file), and ignored files. A path matching none of the scanned
+ * extensions is not checked, so add the extension here when introducing a new executable type.
  */
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCAN_DIRS = ['apps', 'packages', 'scripts', 'supabase/functions', 'n8n'];
+const SCAN_DIRS = ['apps', 'packages', 'scripts', 'supabase/functions', 'n8n', '.github/workflows'];
 const EXCLUDED_SEGMENTS = [
   'supabase/migrations/',
   'docs/',
@@ -26,6 +34,8 @@ const EXCLUDED_SEGMENTS = [
 const SCANNED_EXTENSIONS = new Set([
   '.ts',
   '.tsx',
+  '.mts',
+  '.cts',
   '.js',
   '.jsx',
   '.mjs',
@@ -38,23 +48,133 @@ const SCANNED_EXTENSIONS = new Set([
 const MODELS_FILE = 'packages/ai/src/models.ts';
 
 const DEPRECATIONS_URL = 'https://platform.openai.com/docs/deprecations';
-/** Ids OpenAI has announced a shutdown for (or a partial one). Dated snapshots (`<id>-2024-…`) match too. */
-const DEPRECATED_IDS = [
+
+/**
+ * Model ids OpenAI has retired or scheduled for shutdown, from the deprecations page as fetched on
+ * 2026-12-11 (https://developers.openai.com/api/docs/deprecations; the page shows no "last updated"
+ * date, and the older rows were read from a partly summarised copy, so extend this list when a new
+ * announcement appears rather than treating it as exhaustive). Each entry also covers its dated
+ * snapshots (`<id>-YYYY-MM-DD`). Shutdown dates are in the comments.
+ *
+ * `gpt-4o` and `gpt-4o-mini` are listed on the page by snapshot (`gpt-4o-2024-08-06`, `gpt-4o-2024-11-20`,
+ * `gpt-4o-mini-2024-07-18`, shutdown 2027-01-14); the aliases are retired with them.
+ */
+const RETIRED_IDS = [
+  // Shutdown 2026-12-11
+  'gpt-5',
+  'gpt-5-mini',
+  'gpt-5-nano',
+  'gpt-5-pro',
+  'o3',
+  'o3-pro',
+  // 2027-01-06
+  'tts-1',
+  'tts-1-hd',
+  'gpt-4o-mini-tts',
+  // 2027-01-14
   'gpt-4o',
   'gpt-4o-mini',
+  'gpt-4.1',
+  'gpt-4.1-mini',
+  // 2027-01-20
+  'gpt-realtime',
+  'gpt-realtime-mini',
+  'gpt-audio',
+  'gpt-audio-mini',
+  'gpt-4o-audio',
+  'gpt-4o-realtime',
+  'gpt-4o-mini-audio',
+  'gpt-4o-mini-realtime',
+  // 2027-02-01
+  'gpt-5.5-cyber-preview',
+  // 2027-02-26
   'whisper-1',
-  'gpt-5.4-mini',
+  'gpt-4o-transcribe',
+  'gpt-4o-mini-transcribe',
+  'gpt-4o-transcribe-diarize',
+  // 2027-04-01
+  'gpt-5.1',
+  'gpt-5.3-codex',
   'gpt-5.4-nano',
-  'gpt-5.4',
-  'gpt-5.2',
+  // 2027-06-01
+  'gpt-realtime-2',
+  'gpt-live-1',
+  // Already shut down (2025-2026)
+  'gpt-3.5-turbo',
+  'gpt-3.5-turbo-instruct',
+  'gpt-4',
+  'gpt-4-turbo',
+  'gpt-4-turbo-preview',
+  'gpt-4-32k',
+  'gpt-4-vision-preview',
+  'gpt-4.1-nano',
+  'gpt-4.5-preview',
+  'gpt-4o-audio-preview',
+  'gpt-4o-mini-audio-preview',
+  'gpt-4o-realtime-preview',
+  'gpt-4o-mini-realtime-preview',
+  'gpt-4o-search-preview',
+  'gpt-4o-mini-search-preview',
+  'chatgpt-4o-latest',
+  'gpt-5-chat-latest',
+  'gpt-5-codex',
+  'gpt-5.1-chat-latest',
+  'gpt-5.1-codex',
+  'gpt-5.1-codex-max',
+  'gpt-5.1-codex-mini',
+  'gpt-5.2-chat-latest',
+  'gpt-5.2-codex',
+  'gpt-5.3-chat-latest',
+  'gpt-5.4-cyber',
+  'o1',
+  'o1-mini',
+  'o1-preview',
+  'o1-pro',
+  'o3-mini',
+  'o3-deep-research',
+  'o4-mini',
+  'o4-mini-deep-research',
+  'codex-mini-latest',
+  'computer-use-preview',
+  'text-moderation-007',
+  'text-moderation-stable',
+  'text-moderation-latest',
 ];
 
 /**
- * OpenAI-style model ids: `gpt-…`, `text-embedding-…`, `whisper-…`, and quoted o-series ids (`"o3-mini"`).
- * The o-series form must be a whole quoted string so identifiers like `o1` are not mistaken for models.
+ * Not retired, but excluded by owner policy: from 2027-01-11 OpenAI stops serving these with EU data
+ * residency and `service_tier: fast` or `priority` (announced 2026-11-18). Anything in the
+ * `gpt-5.4*` and `gpt-5.2*` families that is not listed in RETIRED_IDS lands here, so `gpt-5.4-pro`
+ * is reported as policy-excluded, never as retired.
+ */
+const POLICY_EXCLUDED_PREFIXES = ['gpt-5.4', 'gpt-5.2'];
+
+type Retirement = { kind: 'retired' | 'policy-excluded'; id: string };
+
+function retirementFor(id: string): Retirement | undefined {
+  const dated = (base: string) =>
+    id === base || new RegExp(`^${escapeRegExp(base)}-\\d{4}-\\d{2}-\\d{2}$`).test(id);
+  const retired = RETIRED_IDS.find(dated);
+  if (retired) return { kind: 'retired', id: retired };
+  const policy = POLICY_EXCLUDED_PREFIXES.find(
+    (prefix) => id === prefix || id.startsWith(`${prefix}-`)
+  );
+  return policy ? { kind: 'policy-excluded', id: policy } : undefined;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * OpenAI-style model ids: `gpt-<version or known family>…`, `text-embedding-<version>…`,
+ * `whisper-<n>…`, `tts-<n>…`, and quoted o-series ids (`"o3-mini"`). Requiring a version digit or a
+ * known family after the prefix keeps look-alikes such as `data-testid="gpt-status"` or
+ * `whisper-mode` out; the o-series form must be a whole quoted string so identifiers like `o1`
+ * are not mistaken for models.
  */
 const MODEL_ID_PATTERN =
-  /\b(?:gpt-[a-z0-9][\w.-]*|text-embedding-[\w.-]+|whisper-[\w.-]+)|(?<=["'`\\])o\d+(?:-[\w.]+)*(?=["'`\\])/g;
+  /(?<![\w.-])(?:gpt-(?:\d|transcribe|live|realtime|audio|image|oss)[\w.-]*|text-embedding-(?:\d|ada)[\w.-]*|whisper-\d[\w.-]*|tts-\d[\w.-]*)|(?<=["'`\\])o\d+(?:-[\w.]+)*(?=["'`\\])/g;
 
 interface IdMatch {
   id: string;
@@ -71,10 +191,6 @@ function findModelIds(text: string): Array<IdMatch> {
   });
 }
 
-function deprecatedIdFor(id: string): string | undefined {
-  return DEPRECATED_IDS.find((deprecated) => id === deprecated || id.startsWith(`${deprecated}-`));
-}
-
 /** Local copies of a model id in code that cannot import `AI_MODELS`. Each must equal it. */
 interface AllowedConstant {
   file: string;
@@ -89,6 +205,11 @@ const ALLOWED_CONSTANTS: Array<AllowedConstant> = [
     file: 'scripts/backfill/backfill-invoice-php-amounts.mjs',
     pattern: /const FAST_MODEL = '([^']+)'/g,
     expected: 'fast',
+  },
+  {
+    file: 'scripts/backfill/backfill-invoice-php-amounts.mjs',
+    pattern: /const STRONG_MODEL = '([^']+)'/g,
+    expected: 'strong',
   },
   {
     file: 'scripts/drive/ingest-drive-doc.mjs',
@@ -112,6 +233,7 @@ const ALLOWED_CONSTANTS: Array<AllowedConstant> = [
   ].map((file) => ({ file, pattern: N8N_LUNA, expected: 'fast' as const })),
 ];
 
+/** Whether the guard reads this repo-relative path. */
 function isScanned(file: string): boolean {
   const normalized = file.replace(/\\/g, '/');
   return (
@@ -163,39 +285,127 @@ describe('model id detection', () => {
     ]);
   });
 
-  it('treats dated snapshots of deprecated ids as deprecated, but not other families', () => {
-    expect(deprecatedIdFor('gpt-4o-mini-2024-07-18')).toBe('gpt-4o');
-    expect(deprecatedIdFor('gpt-5.4-mini')).toBe('gpt-5.4-mini');
-    expect(deprecatedIdFor('gpt-5.4-pro')).toBe('gpt-5.4');
-    expect(deprecatedIdFor('whisper-1')).toBe('whisper-1');
-    expect(deprecatedIdFor('gpt-6-luna')).toBeUndefined();
-    expect(deprecatedIdFor('gpt-6.2-sol')).toBeUndefined();
-    expect(deprecatedIdFor('gpt-transcribe')).toBeUndefined();
+  it('does not match non-model look-alikes', () => {
+    const text = [
+      '<div data-testid="gpt-status">',
+      "const mode = 'whisper-mode'; // chatgpt-style output",
+      "import x from './text-embedding-component';",
+      "const id = 'gpt-4o-status-pill'.length; const t = 'tts-player';",
+      'const ratio = o3 + o1;',
+    ].join('\n');
+    expect(findModelIds(text).map((match) => match.id)).toEqual(['gpt-4o-status-pill']);
+  });
+
+  it('classifies retired ids and their dated snapshots as retired', () => {
+    expect(retirementFor('gpt-4o')).toEqual({ kind: 'retired', id: 'gpt-4o' });
+    expect(retirementFor('gpt-4o-2024-08-06')).toEqual({ kind: 'retired', id: 'gpt-4o' });
+    expect(retirementFor('gpt-4o-mini-2024-07-18')).toEqual({ kind: 'retired', id: 'gpt-4o-mini' });
+    expect(retirementFor('gpt-4o-mini-tts-2025-12-15')).toEqual({
+      kind: 'retired',
+      id: 'gpt-4o-mini-tts',
+    });
+    expect(retirementFor('whisper-1')).toEqual({ kind: 'retired', id: 'whisper-1' });
+    expect(retirementFor('o3')).toEqual({ kind: 'retired', id: 'o3' });
+    expect(retirementFor('o3-2025-04-16')).toEqual({ kind: 'retired', id: 'o3' });
+    expect(retirementFor('o1-pro')).toEqual({ kind: 'retired', id: 'o1-pro' });
+    expect(retirementFor('gpt-5.4-nano-2026-03-17')).toEqual({
+      kind: 'retired',
+      id: 'gpt-5.4-nano',
+    });
+    expect(retirementFor('gpt-5.2-codex')).toEqual({ kind: 'retired', id: 'gpt-5.2-codex' });
+  });
+
+  it('reports the gpt-5.4 and gpt-5.2 families as policy-excluded, not retired', () => {
+    expect(retirementFor('gpt-5.4')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.4' });
+    expect(retirementFor('gpt-5.4-mini')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.4' });
+    expect(retirementFor('gpt-5.4-pro')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.4' });
+    expect(retirementFor('gpt-5.2')).toEqual({ kind: 'policy-excluded', id: 'gpt-5.2' });
+  });
+
+  it('does not flag current models or ids that merely share a retired prefix', () => {
+    for (const id of [
+      'gpt-6-luna',
+      'gpt-6.2-sol',
+      'gpt-6.1-terra',
+      'gpt-transcribe',
+      'gpt-live-transcribe',
+      'text-embedding-3-small',
+      'gpt-4o-future-variant',
+      'o30',
+    ]) {
+      expect(retirementFor(id), id).toBeUndefined();
+    }
+  });
+
+  it('finds ids in executable and config extensions beyond .ts', () => {
+    const line = "const model = 'gpt-4o-mini';";
+    expect(findModelIds(line).map((match) => match.id)).toEqual(['gpt-4o-mini']);
+    for (const file of [
+      'scripts/tools/run.mts',
+      'packages/ai/src/x.cts',
+      'scripts/job.cjs',
+      'apps/web/config.yaml',
+      '.github/workflows/ci.yml',
+      'n8n/workflows/flow.json',
+    ]) {
+      expect(isScanned(file), file).toBe(true);
+    }
+  });
+
+  it('skips documentation, migrations, build output and the guard itself', () => {
+    for (const file of [
+      'supabase/migrations/20261201000001_x.sql',
+      'docs/apps/web/api/ai.md',
+      'packages/ai/README.md',
+      '.github/workflows/README.md',
+      'apps/web/.next-build/server.js',
+      'node_modules/openai/index.js',
+      'tests/lib/ai-model-ids.test.ts',
+    ]) {
+      expect(isScanned(file), file).toBe(false);
+    }
   });
 
   it('scans the source tree', () => {
     expect(files).toContain(MODELS_FILE);
     expect(files.some((file) => file.startsWith('supabase/migrations/'))).toBe(false);
+    expect(files.some((file) => file.endsWith('.md'))).toBe(false);
   });
 });
 
+function offendersOfKind(kind: Retirement['kind']): Array<string> {
+  const offenders: Array<string> = [];
+  for (const [file, text] of contents) {
+    for (const { id } of findModelIds(text)) {
+      if (retirementFor(id)?.kind === kind) offenders.push(`${file}: ${id}`);
+    }
+  }
+  return offenders;
+}
+
 describe('AI model ids', () => {
-  it('does not use a deprecated id for any AI_MODELS key', () => {
+  it('does not use a retired or policy-excluded id for any AI_MODELS key', () => {
     for (const [key, id] of Object.entries(AI_MODELS)) {
-      expect(deprecatedIdFor(id), `AI_MODELS.${key} = ${id} is deprecated`).toBeUndefined();
+      expect(
+        retirementFor(id),
+        `AI_MODELS.${key} = ${id} is retired or policy-excluded`
+      ).toBeUndefined();
     }
   });
 
-  it('has no deprecated model id anywhere in tracked source', () => {
-    const offenders: Array<string> = [];
-    for (const [file, text] of contents) {
-      for (const { id } of findModelIds(text)) {
-        if (deprecatedIdFor(id)) offenders.push(`${file}: ${id}`);
-      }
-    }
+  it('has no retired model id anywhere in scanned source', () => {
+    const offenders = offendersOfKind('retired');
     expect(
       offenders,
-      `Deprecated OpenAI model ids found. Move to a current model in ${MODELS_FILE}; see ${DEPRECATIONS_URL}`
+      `Retired OpenAI model ids found. Move to a current model in ${MODELS_FILE}; see ${DEPRECATIONS_URL}`
+    ).toEqual([]);
+  });
+
+  it('has no policy-excluded model id (gpt-5.4*, gpt-5.2*) anywhere in scanned source', () => {
+    const offenders = offendersOfKind('policy-excluded');
+    expect(
+      offenders,
+      `These ids lose EU fast/priority service on 2027-01-11 and are excluded by policy; use AI_MODELS (${MODELS_FILE}). See ${DEPRECATIONS_URL}`
     ).toEqual([]);
   });
 

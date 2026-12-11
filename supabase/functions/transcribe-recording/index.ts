@@ -2,6 +2,11 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from '@supabase/supabase-js';
 import { writeAuditLog } from '../_shared/audit.ts';
 import { validateAdminAuthFlexible } from '../_shared/auth.ts';
+import {
+  failureFields,
+  requestTranscription,
+  runTranscriptionPipeline,
+} from './transcription.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -56,44 +61,15 @@ function getSupabaseAdmin() {
 // import the package; tests/lib/ai-model-ids.test.ts checks this).
 const TRANSCRIPTION_MODEL = 'gpt-transcribe';
 
-async function transcribeAudio(audioBytes: Uint8Array, filename: string): Promise<string> {
-  const apiKey = Deno.env.get('OPENAI_API_KEY');
-
-  if (!apiKey) {
-    console.warn('OPENAI_API_KEY not configured. Skipping transcription.');
-    return '[Transcription unavailable - OPENAI_API_KEY not configured]';
-  }
-
-  try {
-    const formData = new FormData();
-    formData.append('file', new Blob([audioBytes], { type: 'audio/mpeg' }), filename);
-    formData.append('model', TRANSCRIPTION_MODEL);
-
-    const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: formData,
-      signal: AbortSignal.timeout(300_000), // 5 minutes for large audio files
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.text();
-      throw new Error(`Transcription API error (${response.status}): ${errorBody}`);
-    }
-
-    // The default JSON response carries the transcript in `text`.
-    const result = (await response.json()) as { text?: unknown };
-    if (typeof result.text !== 'string') {
-      throw new Error('Transcription API returned no text');
-    }
-    return result.text;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`Transcription failed: ${message}`);
-    return `[Transcription failed: ${message}]`;
-  }
+function transcribeAudio(audioBytes: Uint8Array, filename: string): Promise<string> {
+  // Throws `TranscriptionError` on any failure, so error text is never mistaken for a transcript.
+  return requestTranscription({
+    apiKey: Deno.env.get('OPENAI_API_KEY'),
+    audioBytes,
+    filename,
+    model: TRANSCRIPTION_MODEL,
+    timeoutMs: 300_000, // 5 minutes for large audio files
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -164,74 +140,79 @@ async function processRecording(recordingId: string): Promise<{ status: string }
     return { status: 'already_processed' };
   }
 
-  try {
-    // 3. Download audio from standup-recordings bucket
-    const { data: audioData, error: downloadError } = await supabase.storage
-      .from('standup-recordings')
-      .download(recording.file_path);
+  // Transcribe, summarize and store. Any failure (download, provider, parse, summary, update) is
+  // recorded by `recordFailure` before it is rethrown, and nothing is stored for it.
+  await runTranscriptionPipeline(
+    {
+      transcribe: async () => {
+        // 3. Download audio from standup-recordings bucket
+        const { data: audioData, error: downloadError } = await supabase.storage
+          .from('standup-recordings')
+          .download(recording.file_path);
 
-    if (downloadError || !audioData) {
-      throw new Error(`Failed to download audio: ${downloadError?.message ?? 'unknown'}`);
-    }
+        if (downloadError || !audioData) {
+          throw new Error(`Failed to download audio: ${downloadError?.message ?? 'unknown'}`);
+        }
 
-    const audioBytes = new Uint8Array(await audioData.arrayBuffer());
-    const filename = recording.file_path.split('/').pop() ?? 'recording.mp3';
+        const audioBytes = new Uint8Array(await audioData.arrayBuffer());
+        const filename = recording.file_path.split('/').pop() ?? 'recording.mp3';
 
-    console.log(`Processing recording ${recordingId}: ${filename} (${audioBytes.length} bytes)`);
+        console.log(`Processing recording ${recordingId}: ${filename} (${audioBytes.length} bytes)`);
 
-    // 4. Transcribe audio via OpenAI
-    let transcript = await transcribeAudio(audioBytes, filename);
-
-    // Truncate if too long
-    if (transcript.length > MAX_TRANSCRIPT_LENGTH) {
-      console.warn(
-        `Transcript truncated from ${transcript.length} to ${MAX_TRANSCRIPT_LENGTH} chars`
-      );
-      transcript = transcript.slice(0, MAX_TRANSCRIPT_LENGTH);
-    }
-
-    // 5. Generate summary via Claude
-    const summary = await generateSummary(transcript);
-
-    // 6. Update recording with transcript and summary
-    const { error: updateError } = await supabase
-      .from('standup_recordings')
-      .update({
-        transcript,
-        summary,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', recordingId);
-
-    if (updateError) {
-      throw new Error(`Failed to update recording: ${updateError.message}`);
-    }
-
-    // 7. Log to audit_logs
-    await writeAuditLog(supabase, {
-      action: 'transcribe_recording',
-      tableName: 'standup_recordings',
-      recordId: recordingId,
-      metadata: {
-        transcript_length: transcript.length,
-        has_summary: summary.length > 0,
+        // 4. Transcribe audio via OpenAI
+        return await transcribeAudio(audioBytes, filename);
       },
-    });
+      // 5. Generate summary via Claude
+      summarize: generateSummary,
+      persist: async (transcript, summary) => {
+        // 6. Update recording with transcript and summary
+        const { error: updateError } = await supabase
+          .from('standup_recordings')
+          .update({
+            transcript,
+            summary,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', recordingId);
 
-    console.log(`Completed transcription for recording ${recordingId}`);
+        if (updateError) {
+          throw new Error(`Failed to update recording: ${updateError.message}`);
+        }
 
-    return { status: 'completed' };
-  } catch (error) {
-    // Log failure to audit_logs
-    await writeAuditLog(supabase, {
-      action: 'transcribe_recording_failed',
-      tableName: 'standup_recordings',
-      recordId: recordingId,
-      metadata: { error_type: error instanceof Error ? error.name : 'unknown' },
-    });
+        // 7. Log to audit_logs
+        await writeAuditLog(supabase, {
+          action: 'transcribe_recording',
+          tableName: 'standup_recordings',
+          recordId: recordingId,
+          metadata: {
+            transcript_length: transcript.length,
+            has_summary: summary.length > 0,
+          },
+        });
+      },
+      recordFailure: async (error) => {
+        // Only the error type, a fixed code and the HTTP status: provider bodies and parser
+        // messages can contain transcript text.
+        const fields = failureFields(error);
+        console.error(
+          `Recording ${recordingId} failed: ${fields.error_type}` +
+            `${fields.error_code ? ` ${fields.error_code}` : ''}` +
+            `${fields.http_status === undefined ? '' : ` HTTP ${fields.http_status}`}`
+        );
+        await writeAuditLog(supabase, {
+          action: 'transcribe_recording_failed',
+          tableName: 'standup_recordings',
+          recordId: recordingId,
+          metadata: fields,
+        });
+      },
+    },
+    MAX_TRANSCRIPT_LENGTH
+  );
 
-    throw error;
-  }
+  console.log(`Completed transcription for recording ${recordingId}`);
+
+  return { status: 'completed' };
 }
 
 // ---------------------------------------------------------------------------

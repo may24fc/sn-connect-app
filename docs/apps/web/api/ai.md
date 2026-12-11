@@ -24,14 +24,22 @@ Every OpenAI model id is defined once, in `AI_MODELS` (`packages/ai/src/models.t
 **Rules**
 
 - Ids come only from `AI_MODELS`. Never write an id as a string literal in app, package, script, Edge Function or workflow code.
-- Chat Completions requests go through `createChatCompletion`, and `modelRequestParams(model, { temperature })` builds `reasoning_effort` and `temperature` so a model never gets a combination it rejects. `createChatCompletion` widens the SDK's `reasoning_effort` type (which lacks `"none"`) in one place.
+- Chat Completions requests go through `createChatCompletion`, and `modelRequestParams(model, { temperature })` builds `reasoning_effort` and `temperature` so a model never gets a combination it rejects. `createChatCompletion` widens the SDK's `reasoning_effort` type (which lacks `"none"`) in one place. `modelRequestParams` throws if asked to turn reasoning off for `strong`, which the API rejects (it accepts `low`, `medium`, `high`, `xhigh`). The backfill script `scripts/backfill/backfill-invoice-php-amounts.mjs` applies the same rules to its `OPENAI_MODEL` override.
 - `max_completion_tokens` counts reasoning tokens. `fast` runs with reasoning off, so its short caps (router 60, BSB selector 80, suggestions 350) hold. Caps for `strong` leave headroom above the expected answer: 4096 for chat and resume evaluation, 3500 for Ask AI insights, 3600 for evaluation summaries.
 - Scripts (`.mjs`), Supabase Edge Functions (Deno) and n8n workflow JSON cannot import the package. Each keeps one local constant (or, in n8n, the `model` field) that equals `AI_MODELS` and points back to `models.ts`. n8n changes reach the live instance only when the workflow is re-imported.
+- Failed transcriptions are never saved as a transcript. `transcribe-recording` validates the JSON `text` field (`supabase/functions/transcribe-recording/transcription.ts`), logs only a fixed code and HTTP status on failure, never a provider body or parser message, and records the failure before anything is summarized or stored.
+
+**What the guard checks** (`tests/lib/ai-model-ids.test.ts`)
+
+- It reads files git tracks (plus new, non-ignored ones) under `apps/`, `packages/`, `scripts/`, `supabase/functions/`, `n8n/` and `.github/workflows/` with a code or config extension: `.ts .tsx .mts .cts .js .jsx .mjs .cjs .json .yml .yaml .toml`.
+- It does not read `supabase/migrations/` (append-only history), `docs/` or any `.md` file, `node_modules/`, build output (`.next*`, `dist/`, `build/`, `coverage/`, `.turbo/`), `tests/`, or ignored files. Add an extension to the test when a new executable file type appears.
+- Ids are matched as `gpt-<version or known family>…`, `text-embedding-<version>…`, `whisper-<n>…`, `tts-<n>…` and quoted o-series ids, so look-alikes such as `data-testid="gpt-status"` are ignored.
+- Two lists: `RETIRED_IDS` (announced shutdowns on the deprecations page, plus their dated snapshots) and `POLICY_EXCLUDED_PREFIXES` (`gpt-5.4*`, `gpt-5.2*`: not retired, but excluded because EU `fast`/`priority` service ends 2027-01-11).
 
 **Rotating a model when OpenAI announces a deprecation**
 
 1. Change the id in `packages/ai/src/models.ts` and update the "last checked" date in its header.
-2. Add the retired id to `DEPRECATED_IDS` in `tests/lib/ai-model-ids.test.ts` and update every local constant listed in `ALLOWED_CONSTANTS` there (scripts, Edge Functions, n8n workflows).
+2. Add the retired id to `RETIRED_IDS` in `tests/lib/ai-model-ids.test.ts` (with its shutdown date, and the date you read the deprecations page) and update every local constant listed in `ALLOWED_CONSTANTS` there (scripts, Edge Functions, n8n workflows).
 3. Check the new model's supported parameters (`temperature`, `reasoning_effort`, token caps) and adjust `modelRequestParams` if they differ.
 4. Run `pnpm exec vitest run tests/lib/ai-model-ids.test.ts`. It fails on a deprecated id anywhere in tracked source, on a model id written outside `models.ts` and the allow-listed constants, and on a constant that differs from `AI_MODELS`.
 

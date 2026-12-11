@@ -5,9 +5,10 @@ import OpenAI from 'openai';
 import { createClient } from '@supabase/supabase-js';
 import { extractText, getDocumentProxy } from 'unpdf';
 
-// Must equal AI_MODELS.fast in packages/ai/src/models.ts (a script cannot import the package;
-// tests/lib/ai-model-ids.test.ts checks this). The fast model takes `reasoning_effort: 'none'` below.
+// Must equal AI_MODELS.fast and AI_MODELS.strong in packages/ai/src/models.ts (a script cannot import
+// the package; tests/lib/ai-model-ids.test.ts checks this). Request rules per model are in samplingParams.
 const FAST_MODEL = 'gpt-6-luna';
+const STRONG_MODEL = 'gpt-6.2-sol';
 const DEFAULT_MODEL = process.env.OPENAI_MODEL || FAST_MODEL;
 const APPLY = process.argv.includes('--apply');
 const CONFIRM_PROD = process.argv.includes('--confirm-prod');
@@ -110,9 +111,13 @@ function getOpenAiClient(env) {
   return new OpenAI({ apiKey });
 }
 
-// The fast model accepts a custom temperature only with reasoning off; another OPENAI_MODEL keeps the old shape.
+// Mirrors modelRequestParams in packages/ai/src/completions.ts. The fast model takes a custom temperature
+// only with reasoning off; the strong model rejects one and runs at low reasoning. Any other
+// OPENAI_MODEL keeps the old shape.
 function samplingParams(model, temperature) {
-  return model === FAST_MODEL ? { reasoning_effort: 'none', temperature } : { temperature };
+  if (model === FAST_MODEL) return { reasoning_effort: 'none', temperature };
+  if (model === STRONG_MODEL) return { reasoning_effort: 'low' };
+  return { temperature };
 }
 
 async function extractFromText(client, text, model) {

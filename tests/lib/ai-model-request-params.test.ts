@@ -27,6 +27,15 @@ describe('modelRequestParams', () => {
     expect(defaultReasoningEffort('custom-model')).toBeUndefined();
   });
 
+  it('rejects turning reasoning off for the strong model, which would return a 400', () => {
+    expect(() => modelRequestParams(AI_MODELS.strong, { reasoningEffort: 'none' })).toThrow(
+      /does not support reasoning_effort "none"/
+    );
+    expect(modelRequestParams(AI_MODELS.strong, { reasoningEffort: 'high' })).toEqual({
+      reasoning_effort: 'high',
+    });
+  });
+
   it('sends no temperature when none is requested', () => {
     expect(modelRequestParams(AI_MODELS.fast)).toEqual({ reasoning_effort: 'none' });
   });
