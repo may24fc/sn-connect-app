@@ -139,19 +139,18 @@ function decide(row, ageMinutes, context) {
   };
 }
 
-/**
- * Fills in the worktree and port of rows whose command line carries no path (wrappers, the start
- * script) from a parent or child. For display only; never used to decide a kill.
- */
 function startedNoLater(a, b) {
   return a.startedAt != null && b.startedAt != null && a.startedAt <= b.startedAt;
 }
 
+/**
+ * Fills in the worktree and port of rows whose command line carries no path (wrappers, the start
+ * script) from a parent or child. For display only; never used to decide a kill.
+ */
 function inferDisplayWorktrees(rows, byPid) {
-  // A parent link counts only if that parent was created before the child: a dead parent's pid
-  // may since belong to an unrelated, newer process. Used for display only.
-  // Walks up through unlisted processes (cmd.exe) to the nearest listed ancestor; every link must
-  // be to a process created no later than its child.
+  // Walks up through unlisted processes (cmd.exe) to the nearest listed ancestor. A link counts only
+  // if the parent was created no later than the child: a dead parent's pid may since belong to an
+  // unrelated, newer process.
   const verifiedParent = (row) => {
     let child = byPid.get(row.pid) ?? row;
     for (let depth = 0; depth < 5; depth += 1) {
