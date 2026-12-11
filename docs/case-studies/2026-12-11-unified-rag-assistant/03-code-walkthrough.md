@@ -586,7 +586,7 @@ is, and removes the single large request.
 **Fixed failure classes.** A failed write is classified from its HTTP status and SQLSTATE only,
 never from the message:
 
-Source: apps/web/src/lib/ai/rag/bsb-index.ts:142-154
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:147-159
 ```ts
 export function classifyWriteError(error: WriteError, status?: number): WriteFailureClass {
   const code = error?.code ?? '';
@@ -595,8 +595,8 @@ export function classifyWriteError(error: WriteError, status?: number): WriteFai
   if (code === '55P03') return 'lock_timeout';
   if (code === 'BSB01') return 'count_mismatch';
   if (code === 'BSB02') return 'incomplete_set';
-  // Supersession is BSB04 in the attempt functions, so a 23514 here is a failed CHECK.
-  if (code === 'BSB07' || code === '23514') return 'invalid_chunk';
+  // Supersession is BSB04 (attempt functions and write guards), so a 23514 is a failed CHECK.
+  if (code === 'BSB07' || code === 'BSB08' || code === '23514') return 'invalid_chunk';
   if (code === 'PGRST003' || status === 504 || status === 544) return 'gateway_timeout';
   if (!status) return 'network';
   return 'write_failed';
@@ -732,3 +732,94 @@ nothing. Migrations go first and the app deploys after, so in between, an index 
 code fails as a retryable write failure with no partial state, and Inngest retries it on the new
 code. The reconcile picks up anything left. The `000008` stage and finalize were never deployed,
 so they are dropped.
+
+**Review round 2: the server checks sets against the source.** Round 2 found three blockers with
+one root cause. Repair was driven by the caller's manifest, so whether a ready set counted as
+broken was decided by whichever worker declared last:
+- Stage tied a chunk to its declared hash, but never to the note. A service-role caller could
+  stage any text, as long as it declared that text's hash.
+- Two workers with different manifests could keep displacing each other's valid set.
+- An incomplete ready set was found only if some worker happened to declare again.
+
+Migration `20261211000010` takes the decision away from the caller. Stage now also checks that
+each chunk is the note's own text at its stored offsets, for the exact (source, revision,
+version) under the note's lock (`BSB08`); the sha256 recompute stays. The offsets are the hard
+part. The TypeScript chunker slices in UTF-16 code units, while SQL's `substr` counts code points,
+so every emoji or other astral character before a chunk shifts the two apart.
+`bsb_utf16_units` inserts U+FFFF after every astral code point, so a code-point position in its
+output is exactly a UTF-16 position in the original:
+
+Source: supabase/migrations/20261211000010_unified_rag_index_source_checks.sql:78-86
+```sql
+  SELECT coalesce(
+    p_start >= 0
+      AND p_end > p_start
+      AND length(public.bsb_utf16_units(p_text)) = p_end - p_start
+      AND (p_start = 0 OR ascii(substr(p_units, p_start, 1)) <= 65535)
+      AND substr(p_units, p_start + 1, p_end - p_start) = public.bsb_utf16_units(p_text),
+    false
+  )
+$$;
+```
+
+The `ascii(...) <= 65535` line is what makes this exact rather than approximate. A start just
+after an astral character would land on its inserted marker, which is the second half of a
+surrogate pair in JavaScript. Reading forward from a boundary is deterministic, so equality then
+means `source.slice(start, end) === text`. The migration header has the full argument. Text
+equality is byte equality, so a composed `é` and `e` plus a combining accent never match.
+
+The validity of a ready set is now a server function, `bsb_index_set_is_valid`. A set is valid
+when its chunks are numbered 0..n-1, n is the count recorded at finalize, every chunk is the
+source's slice at its offsets, and every hash is the sha256 of its text:
+
+Source: supabase/migrations/20261211000010_unified_rag_index_source_checks.sql:122-134
+```sql
+  -- (source, revision, chunk_index) is unique, so n rows with indexes 0 and n-1 are 0..n-1.
+  RETURN coalesce((
+    SELECT count(*) = v_count
+       AND min(c.chunk_index) = 0
+       AND max(c.chunk_index) = v_count - 1
+       AND bool_and(
+         c.source_version = p_version
+         AND c.content_sha256 = encode(sha256(convert_to(c.chunk_text, 'UTF8')), 'hex')
+         AND public.bsb_chunk_is_source_slice(v_units, c.start_offset, c.end_offset, c.chunk_text)
+       )
+      FROM public.bsb_note_chunks c
+     WHERE c.source_id = p_source_id AND c.source_revision = p_revision
+  ), false);
+```
+
+Declare consults only that function. A valid ready set is `already_ready`, whatever manifest the
+caller brings, and it is never deleted. Only an invalid set is unserved and rebuilt:
+
+Source: supabase/migrations/20261211000010_unified_rag_index_source_checks.sql:183-187
+```sql
+  IF v_ready THEN
+    -- The server alone decides: the caller's manifest plays no part here.
+    IF public.bsb_index_set_is_valid(p_source_id, p_revision, p_version) THEN
+      RETURN 'already_ready';
+    END IF;
+```
+
+Invalid sets are now found without waiting for a declaration:
+- **The shared candidate selector** (used by both the reconcile and the backfill) also returns a
+  ready note whose stored chunk count differs from the recorded one. That is one indexed count
+  per ready note.
+- **The backfill's `--verify` mode** runs the full validity check over ready notes, 25 at a
+  time, through `bsb_note_index_verify_ready` (service_role only). A dry run prints counts. With
+  `--apply`, each invalid note goes through the normal indexer, whose declaration rebuilds it.
+
+Three smaller fixes:
+- A manifest is fixed per token: a redeclaration with the same token and a different manifest
+  is `BSB09`.
+- The write guards on chunks and on the ready mark raise `BSB04` instead of `23514`. An
+  eligibility or expiry refusal therefore reads as superseded, and a `23514` is always a CHECK
+  on the row itself (`invalid_chunk`).
+- A deliberate re-index, for example after a chunker format change, has no path here by
+  design. It would be a future, explicit, versioned migration.
+
+One limit is left. The chunker runs in TypeScript, so the server cannot tell a short but
+self-consistent set (true slices, a matching recorded count) from a complete one. Completeness
+is enforced when the set is written, by finalize's manifest check. A set that left that path
+with a consistent count, as the retired single-request publish could, stays valid until the
+note is edited.

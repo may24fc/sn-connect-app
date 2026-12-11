@@ -320,6 +320,34 @@ Results:
   the removed publish tests to make its note ready.
 - **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
 
+### PR2 follow-up review round 2 (the server checks sets against the source)
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/rls/unified-rag-index-source-checks.rls.test.ts` (new) | rls and real-stack (local) | 7 | **Source check.** Edited text whose hash is declared honestly is refused against the source (`BSB08`), as are the real text shifted by one unit and the real text at code-point offsets. The chunker's UTF-16 offsets are accepted, with astral characters both before and inside the chunk. The SQL slice check agrees with `String.prototype.slice` on astral, composed, decomposed and mid-pair cases. **Validity.** A declaration with another manifest (a one-chunk prefix, or reversed hashes) on a valid ready set returns `already_ready`, and the set and `ready_at` are unchanged. A redeclare with the same token and another manifest is `BSB09`. **Repair discovery.** A legacy set with matching hashes but wrong offsets is missed by the cheap selector, found by `--verify` (dry run: counts only, nothing written), repaired by `--verify --apply`, and then verifies clean. A ready set left with one of its chunks is picked by the shared selector and repaired by the backfill CLI. Neither run prints the note id. **Privileges.** The helpers are internal, and `verify_ready` is service_role only |
+| `tests/rls/unified-rag-index-staged.rls.test.ts` | rls (local) | 13 | The fixture carries a composed `é`, a decomposed `e` plus U+0301, and two astral characters. The plain-`23514` case now uses a true source slice over the 12,000-code-point chunk CHECK: inverted offsets are refused first, as `BSB08` |
+| `tests/rls/unified-rag-index.rls.test.ts` | rls (local) | 5 changed | The write guards' refusals (wrong revision or version, a draft note, a lost race with a content change) are `BSB04`, no longer `23514` |
+| `tests/rls/unified-rag-index-publish.rls.test.ts` | rls (local) | 10 | The round-1 R1-B fixture (a true one-chunk slice with a recorded count of 1) is valid under the server's rule, so that regression moved to the new suite as a drifted count |
+| `tests/lib/rag-bsb-index.test.ts`, `tests/lib/backfill-bsb-config.test.ts` | unit | +1 row, +1 test | `BSB08` is `invalid_chunk`. `--verify` parses, and is off by default |
+
+SQL mutation checks, each applied with `CREATE OR REPLACE` on the local stack and restored from
+the migration text. The new suite passed 7 of 7 before and after, and the live bodies were
+compared with the migration at the end:
+- Without the source-slice check in stage, exactly the `BSB08` test fails (the edited text is
+  staged).
+- Without the slice clause in `bsb_index_set_is_valid`, exactly the `--verify` test fails (the
+  wrong-offset set counts as valid).
+- Without the numbering and count clauses, exactly the one-chunk test fails (declare calls the
+  set `already_ready`).
+
+Results:
+- **Unit:** `rag-bsb-index`, `rag-bsb-backfill-failures`, `inngest-bsb-index`,
+  `backfill-bsb-config` and `rag-bsb-reconcile`, 98 tests.
+- **Local RLS and real-stack:** `pnpm db:migrate:local` applied `20261211000010`, on the second
+  try (the first failed on `max(uuid)` and applied nothing). The full `pnpm test:rls` passed 25
+  files and 325 tests.
+- **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
+
 ### How to run
 
 ```bash
