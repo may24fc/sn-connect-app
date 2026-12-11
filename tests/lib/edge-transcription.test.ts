@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateSummary } from '../../supabase/functions/transcribe-recording/providers';
 import {
   SummaryError,
   parseSummaryBody,
@@ -7,6 +8,7 @@ import {
 } from '../../supabase/functions/transcribe-recording/summary';
 import {
   TranscriptionError,
+  type TranscriptionPipeline,
   failureFields,
   parseTranscriptionBody,
   requestTranscription,
@@ -126,6 +128,16 @@ describe('parseTranscriptionBody', () => {
   });
 });
 
+function failureOfSync(run: () => unknown): SummaryError {
+  try {
+    run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(SummaryError);
+    return error as SummaryError;
+  }
+  throw new Error('expected a SummaryError');
+}
+
 describe('requestSummary', () => {
   function summaryRequest(fetchImpl: typeof fetch) {
     return requestSummary({
@@ -139,9 +151,13 @@ describe('requestSummary', () => {
 
   it('returns the summary text and sends a Messages API request with max_tokens', async () => {
     const fetchImpl = fetchReturning(
-      new Response(JSON.stringify({ content: [{ type: 'text', text: '- Shipped it' }] }), {
-        status: 200,
-      })
+      new Response(
+        JSON.stringify({
+          content: [{ type: 'text', text: '- Shipped it' }],
+          stop_reason: 'end_turn',
+        }),
+        { status: 200 }
+      )
     );
 
     await expect(summaryRequest(fetchImpl)).resolves.toBe('- Shipped it');
@@ -220,6 +236,7 @@ describe('requestSummary', () => {
           { type: 'redacted_thinking', data: 'x' },
           { type: 'text', text: '- Two' },
         ],
+        stop_reason: 'end_turn',
       })
     ).toBe('- One\n- Two');
   });
@@ -235,30 +252,52 @@ describe('requestSummary', () => {
     }
   });
 
-  it('reports max_tokens with only a thinking block as truncated, and keeps partial text', () => {
+  it('reports every max_tokens as truncated and discards partial text', () => {
     const thinkingOnly = {
       content: [{ type: 'thinking', thinking: CANARY, signature: 'sig' }],
       stop_reason: 'max_tokens',
     };
     expect(() => parseSummaryBody(thinkingOnly)).toThrow('summary_truncated');
-    expect(
-      parseSummaryBody({
-        content: [{ type: 'text', text: '- Partial' }],
-        stop_reason: 'max_tokens',
-      })
-    ).toBe('- Partial');
+
+    const withPartialText = {
+      content: [{ type: 'text', text: `- Partial ${CANARY}` }],
+      stop_reason: 'max_tokens',
+    };
+    const error = failureOfSync(() => parseSummaryBody(withPartialText));
+    expect(error.code).toBe('truncated');
+    expect(error.message).toBe('summary_truncated');
   });
 
-  it('rejects bodies without a non-empty text block', () => {
-    expect(parseSummaryBody({ content: [{ type: 'text', text: 'ok' }] })).toBe('ok');
+  it('accepts text only on end_turn', () => {
+    expect(
+      parseSummaryBody({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' })
+    ).toBe('ok');
+  });
+
+  it.each([
+    ['pause_turn', { content: [{ type: 'text', text: CANARY }], stop_reason: 'pause_turn' }],
+    ['tool_use', { content: [{ type: 'text', text: CANARY }], stop_reason: 'tool_use' }],
+    ['stop_sequence', { content: [{ type: 'text', text: CANARY }], stop_reason: 'stop_sequence' }],
+    ['a missing stop reason', { content: [{ type: 'text', text: CANARY }] }],
+    ['an empty object', {}],
+    ['a null stop reason', { content: [{ type: 'text', text: CANARY }], stop_reason: null }],
+  ])('reports %s as unexpected_stop even when text is present', (_label, body) => {
+    const error = failureOfSync(() => parseSummaryBody(body));
+    expect(error.code).toBe('unexpected_stop');
+    expect(error.message).toBe('summary_unexpected_stop');
+  });
+
+  it('rejects an end_turn body without non-empty text', () => {
     for (const body of [
       null,
-      {},
-      { content: [] },
-      { content: [{ text: '  ' }] },
-      { content: 'x' },
+      'text',
+      { content: [], stop_reason: 'end_turn' },
+      { content: [{ type: 'text', text: '  ' }], stop_reason: 'end_turn' },
+      { content: [{ type: 'thinking', thinking: 'x' }], stop_reason: 'end_turn' },
+      { content: 'x', stop_reason: 'end_turn' },
     ]) {
-      expect(() => parseSummaryBody(body)).toThrow(SummaryError);
+      const error = failureOfSync(() => parseSummaryBody(body));
+      expect(error.code).toBe('invalid_response');
     }
   });
 });
@@ -299,8 +338,8 @@ describe('runTranscriptionPipeline', () => {
     return {
       transcribe,
       summarize: vi.fn(async (transcript: string) => `summary of ${transcript.length}`),
-      persist: vi.fn(async () => undefined),
-      recordFailure: vi.fn(async () => undefined),
+      persist: vi.fn(async (_result: Parameters<TranscriptionPipeline['persist']>[0]) => undefined),
+      recordFailure: vi.fn(async (_error: unknown) => undefined),
     };
   }
 
@@ -373,16 +412,16 @@ describe('runTranscriptionPipeline', () => {
     function summaryPipeline(response: Response | Error, apiKey: string | null = 'test-key') {
       return {
         transcribe: async () => TRANSCRIPT,
+        // The production wiring (model, token budget, timeout) with only fetch and env injected.
         summarize: (transcript: string) =>
-          requestSummary({
-            apiKey: apiKey ?? undefined,
-            transcript,
-            model: 'claude-haiku-5-5',
-            timeoutMs: 1000,
+          generateSummary(transcript, {
+            env: () => apiKey ?? undefined,
             fetchImpl: fetchReturning(response),
           }),
-        persist: vi.fn(async () => undefined),
-        recordFailure: vi.fn(async () => undefined),
+        persist: vi.fn(
+          async (_result: Parameters<TranscriptionPipeline['persist']>[0]) => undefined
+        ),
+        recordFailure: vi.fn(async (_error: unknown) => undefined),
       };
     }
 
@@ -401,11 +440,50 @@ describe('runTranscriptionPipeline', () => {
       ],
       [
         'a body with no summary text',
-        new Response(JSON.stringify({ content: [{ type: 'tool_use', note: CANARY }] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({ content: [{ type: 'text', text: '  ' }], stop_reason: 'end_turn' }),
+          { status: 200 }
+        ),
         { error_type: 'SummaryError', error_code: 'invalid_response' },
         'SummaryError invalid_response',
+      ],
+      [
+        'a tool_use stop',
+        new Response(
+          JSON.stringify({
+            content: [{ type: 'tool_use', note: CANARY }],
+            stop_reason: 'tool_use',
+          }),
+          { status: 200 }
+        ),
+        { error_type: 'SummaryError', error_code: 'unexpected_stop' },
+        'SummaryError unexpected_stop',
+      ],
+      [
+        'a pause_turn stop with text',
+        new Response(
+          JSON.stringify({ content: [{ type: 'text', text: CANARY }], stop_reason: 'pause_turn' }),
+          { status: 200 }
+        ),
+        { error_type: 'SummaryError', error_code: 'unexpected_stop' },
+        'SummaryError unexpected_stop',
+      ],
+      [
+        'a body with text but no stop reason',
+        new Response(JSON.stringify({ content: [{ type: 'text', text: CANARY }] }), {
+          status: 200,
+        }),
+        { error_type: 'SummaryError', error_code: 'unexpected_stop' },
+        'SummaryError unexpected_stop',
+      ],
+      [
+        'max_tokens reached after partial text',
+        new Response(
+          JSON.stringify({ content: [{ type: 'text', text: CANARY }], stop_reason: 'max_tokens' }),
+          { status: 200 }
+        ),
+        { error_type: 'SummaryError', error_code: 'truncated' },
+        'SummaryError truncated',
       ],
       [
         'a refusal',
@@ -457,10 +535,11 @@ describe('runTranscriptionPipeline', () => {
     it('stores a successful summary and logs no failure', async () => {
       const steps = summaryPipeline(
         new Response(
-          JSON.stringify({ content: [{ type: 'text', text: '- Shipped the feature' }] }),
-          {
-            status: 200,
-          }
+          JSON.stringify({
+            content: [{ type: 'text', text: '- Shipped the feature' }],
+            stop_reason: 'end_turn',
+          }),
+          { status: 200 }
         )
       );
 

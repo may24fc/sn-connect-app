@@ -13,7 +13,8 @@ export type SummaryFailureCode =
   | 'invalid_json'
   | 'invalid_response'
   | 'refused'
-  | 'truncated';
+  | 'truncated'
+  | 'unexpected_stop';
 
 export class SummaryError extends Error {
   readonly code: SummaryFailureCode;
@@ -32,15 +33,23 @@ const MAX_TRANSCRIPT_CHARS_IN_PROMPT = 10_000;
 /**
  * Returns the summary text from a parsed Messages API body, or throws without echoing the body.
  *
- * The answer is the joined `text` blocks: with adaptive thinking the response can begin with an
- * empty `thinking` block, so `content[0]` is not the answer. A refusal is reported as `refused`
- * and a response cut off by `max_tokens` before any text as `truncated`.
+ * Text is accepted only from a reply that ended normally (`stop_reason: 'end_turn'`): the answer is
+ * the joined `text` blocks, because with adaptive thinking the response can begin with an empty
+ * `thinking` block, so `content[0]` is not the answer. Anything else is a fixed failure code and
+ * any text in the body is discarded:
+ *  - `refusal` -> `refused`;
+ *  - `max_tokens` -> `truncated`, even with partial text, because a saved summary could not show
+ *    that an action item was cut off (the transcript is still stored);
+ *  - any other or missing stop reason (`pause_turn`, `tool_use`, ...) -> `unexpected_stop`;
+ *  - `end_turn` with no non-blank text -> `invalid_response`.
  */
 export function parseSummaryBody(body: unknown): string {
   if (typeof body !== 'object' || body === null) throw new SummaryError('invalid_response');
   const { content, stop_reason: stopReason } = body as { content?: unknown; stop_reason?: unknown };
 
   if (stopReason === 'refusal') throw new SummaryError('refused');
+  if (stopReason === 'max_tokens') throw new SummaryError('truncated');
+  if (stopReason !== 'end_turn') throw new SummaryError('unexpected_stop');
 
   const text = (Array.isArray(content) ? content : [])
     .map((block: unknown) => {
@@ -51,7 +60,7 @@ export function parseSummaryBody(body: unknown): string {
     .join('');
   if (text.trim().length > 0) return text;
 
-  throw new SummaryError(stopReason === 'max_tokens' ? 'truncated' : 'invalid_response');
+  throw new SummaryError('invalid_response');
 }
 
 export interface SummaryRequest {

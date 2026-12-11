@@ -2,7 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { AI_MODELS } from '@hr-portal/ai';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  SUMMARY_MODEL,
+  generateSummary,
+  transcribeAudio,
+} from '../../supabase/functions/transcribe-recording/providers';
 
 /**
  * Guards the AI model lifecycle (see "Models" in docs/apps/web/api/ai.md):
@@ -11,12 +16,20 @@ import { describe, expect, it } from 'vitest';
  *  - no retired or policy-excluded id may appear in scanned source.
  *
  * Scope. Scanned: files git tracks (plus new, not-yet-ignored ones) under apps/, packages/, scripts/,
- * supabase/functions/, n8n/ and .github/workflows/, with a code or config extension (.ts .tsx .mts
- * .cts .js .jsx .mjs .cjs .json .yml .yaml .toml).
+ * supabase/functions/, n8n/ and .github/workflows/, with a code, script or config extension (.ts
+ * .tsx .mts .cts .js .jsx .mjs .cjs .json .yml .yaml .toml .sh).
  * Not scanned: supabase/migrations/ (append-only history), docs/ and every .md file (prose and
  * history), node_modules/, build output (.next*, dist/, build/, coverage/, .turbo/), tests/ (which
  * hold fixtures such as this file), and ignored files. A path matching none of the scanned
  * extensions is not checked, so add the extension here when introducing a new executable type.
+ *
+ * Out of scope: ids built at runtime (string concatenation, template pieces) and values supplied by
+ * the environment (`OPENAI_MODEL`, `EMBEDDING_MODEL`, deployment settings). The guard reads source
+ * text only, so check those settings when rotating a model.
+ *
+ * Detection is built from the retired and policy lists themselves, so every id on a list is found
+ * (quoted, bare in comments or shell, and as a plain `model: o3-mini` YAML/env value), with dated
+ * variants. Ids not on any list are found by family patterns and reported as stray.
  */
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -44,6 +57,7 @@ const SCANNED_EXTENSIONS = new Set([
   '.yml',
   '.yaml',
   '.toml',
+  '.sh',
 ]);
 const MODELS_FILE = 'packages/ai/src/models.ts';
 
@@ -161,13 +175,14 @@ const RETIRED_ANTHROPIC_IDS = [
  * Not retired, but excluded by owner policy. A prefix matches itself and everything after it
  * (`gpt-5.4` covers `gpt-5.4-pro`), except ids listed in the retired lists, which are reported as
  * retired instead.
- *  - `gpt-5.4*`, `gpt-5.2*`: from 2027-01-11 OpenAI stops serving these with EU data residency and
- *    `service_tier: fast` or `priority` (announced 2026-11-18).
+ *  - `gpt-5.4*`, `gpt-5.2*`: OpenAI's announced cutoff (2027-01-11) is narrow: it stops serving these
+ *    with EU data residency and `service_tier: fast` or `priority`. The repo's exclusion is broader on
+ *    purpose: it keeps these families out of the code entirely, whatever the tier or region.
  *  - `claude-haiku-4-5*`: previous generation; Claude Haiku 5.5 (`claude-haiku-5-5`) replaces it.
  */
 const POLICY_EXCLUDED = [
-  { prefix: 'gpt-5.4', reason: 'EU fast/priority cutoff 2027-01-11' },
-  { prefix: 'gpt-5.2', reason: 'EU fast/priority cutoff 2027-01-11' },
+  { prefix: 'gpt-5.4', reason: 'repo policy; OpenAI ends EU fast/priority serving 2027-01-11' },
+  { prefix: 'gpt-5.2', reason: 'repo policy; OpenAI ends EU fast/priority serving 2027-01-11' },
   { prefix: 'claude-haiku-4-5', reason: 'previous generation; use claude-haiku-5-5' },
 ];
 
@@ -187,16 +202,45 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Optional dated-snapshot suffix: `-YYYY-MM-DD` (OpenAI) or `-YYYYMMDD` (Anthropic). */
+const DATED_SUFFIX = String.raw`(?:-\d{4}-\d{2}-\d{2}|-\d{8})?`;
+const isOSeries = (id: string): boolean => /^o\d/.test(id);
+
+/** Regex source matching every listed non-o-series id with an optional dated suffix, longest first. */
+const LISTED_IDS = [...RETIRED_IDS, ...RETIRED_ANTHROPIC_IDS]
+  .filter((id) => !isOSeries(id))
+  .sort((a, b) => b.length - a.length)
+  .map((id) => `${escapeRegExp(id)}${DATED_SUFFIX}`)
+  .join('|');
+/** Policy-excluded prefixes match themselves and anything after them (`gpt-5.4-pro`). */
+const POLICY_IDS = POLICY_EXCLUDED.map(({ prefix }) => `${escapeRegExp(prefix)}[\\w.-]*`).join('|');
+/** Family patterns for ids that are on no list; they are reported as stray unless allow-listed. */
+const FAMILY_IDS = [
+  String.raw`gpt-(?:\d|transcribe|live|realtime|audio|image|oss)[\w.-]*`,
+  String.raw`text-embedding-(?:\d|ada)[\w.-]*`,
+  String.raw`whisper-\d[\w.-]*`,
+  String.raw`tts-\d[\w.-]*`,
+  String.raw`claude-(?:\d|haiku|sonnet|opus)[\w.-]*`,
+].join('|');
+// A listed id must end the token; a trailing dot is allowed as sentence punctuation.
+const TOKEN_END = String.raw`(?![\w-]|\.\w)`;
+
 /**
- * Model ids: OpenAI-style `gpt-<version or known family>…`, `text-embedding-<version>…`,
- * `whisper-<n>…`, `tts-<n>…`, quoted o-series ids (`"o3-mini"`), and Anthropic `claude-<version or
- * family>…` (`claude-code` and similar are not model ids). Requiring a version digit or a
- * known family after the prefix keeps look-alikes such as `data-testid="gpt-status"` or
- * `whisper-mode` out; the o-series form must be a whole quoted string so identifiers like `o1`
- * are not mistaken for models.
+ * Model ids. Non-o-series ids are found as tokens (not preceded by a word character, dot or dash, so
+ * `chatgpt-style` and `data-gpt-4o` are not ids): listed ids, policy prefixes, then family patterns
+ * that need a version digit or known family after the prefix, which keeps look-alikes such as
+ * `data-testid="gpt-status"` or `whisper-mode` out. o-series ids (`o3`, `o3-mini`) are also common
+ * words and variable names, so they count only when quoted (`"o3-mini"`) or as the plain value of a
+ * `model` key (`model: o3-mini`, `OPENAI_MODEL=o3-mini`).
  */
-const MODEL_ID_PATTERN =
-  /(?<![\w.-])(?:gpt-(?:\d|transcribe|live|realtime|audio|image|oss)[\w.-]*|text-embedding-(?:\d|ada)[\w.-]*|whisper-\d[\w.-]*|tts-\d[\w.-]*|claude-(?:\d|haiku|sonnet|opus)[\w.-]*)|(?<=["'`\\])o\d+(?:-[\w.]+)*(?=["'`\\])/g;
+const MODEL_ID_PATTERN = new RegExp(
+  [
+    String.raw`(?<![\w.-])(?:(?:${LISTED_IDS})${TOKEN_END}|${POLICY_IDS}|${FAMILY_IDS})`,
+    String.raw`(?<=["'\x60\\])o\d+(?:-[\w.]+)*(?=["'\x60\\])`,
+    String.raw`(?<=[Mm][Oo][Dd][Ee][Ll]\w*["']?\s*[:=]\s*)o\d+(?:-[\w.]+)*${TOKEN_END}`,
+  ].join('|'),
+  'g'
+);
 
 interface IdMatch {
   id: string;
@@ -244,7 +288,7 @@ const ALLOWED_CONSTANTS: Array<AllowedConstant> = [
     expected: 'embedding',
   },
   {
-    file: 'supabase/functions/transcribe-recording/index.ts',
+    file: 'supabase/functions/transcribe-recording/providers.ts',
     pattern: /const TRANSCRIPTION_MODEL = '([^']+)'/g,
     expected: 'transcription',
   },
@@ -346,7 +390,7 @@ describe('model id detection', () => {
       ['gpt-5.4-mini', 'gpt-5.4'],
       ['gpt-5.4-pro', 'gpt-5.4'],
       ['gpt-5.2', 'gpt-5.2'],
-    ]) {
+    ] as const) {
       expect(retirementFor(id), id).toMatchObject({ kind: 'policy-excluded', id: prefix });
     }
   });
@@ -360,7 +404,7 @@ describe('model id detection', () => {
       ['claude-opus-4-20250514', 'claude-opus-4'],
       ['claude-sonnet-4-20250514', 'claude-sonnet-4'],
       ['claude-sonnet-4', 'claude-sonnet-4'],
-    ]) {
+    ] as const) {
       expect(retirementFor(id), id).toMatchObject({ kind: 'retired', id: base });
     }
   });
@@ -417,6 +461,73 @@ describe('model id detection', () => {
     ]) {
       expect(isScanned(file), file).toBe(true);
     }
+  });
+
+  it('finds every retired id on its own list, in each way it can be written, and classifies it', () => {
+    const dated = (id: string) =>
+      id.startsWith('claude-') ? `${id}-20250101` : `${id}-2025-01-01`;
+    for (const id of [...RETIRED_IDS, ...RETIRED_ANTHROPIC_IDS]) {
+      const contexts = [
+        `const m = "${id}";`,
+        `const m = '${id}';`,
+        String.raw`\"model\": \"${id}\"`,
+        `model: ${id}`,
+        `OPENAI_MODEL=${id}`,
+        ...(isOSeries(id) ? [] : [`# switched to ${id}.`, `curl -d model=${id} --data x`]),
+      ];
+      for (const context of contexts) {
+        const found = findModelIds(context).map((match) => match.id);
+        expect(found, `${id} in: ${context}`).toEqual([id]);
+        expect(retirementFor(id), id).toMatchObject({ kind: 'retired', id });
+      }
+      if (/latest|stable/.test(id)) continue;
+      const snapshot = dated(id);
+      expect(
+        findModelIds(`const m = '${snapshot}';`).map((m) => m.id),
+        snapshot
+      ).toEqual([snapshot]);
+      expect(retirementFor(snapshot), snapshot).toMatchObject({ kind: 'retired', id });
+    }
+  });
+
+  it('finds every policy-excluded prefix, its variants and dated snapshots, and classifies them', () => {
+    for (const { prefix } of POLICY_EXCLUDED) {
+      const dated = prefix.startsWith('claude-') ? `${prefix}-20251001` : `${prefix}-2026-03-17`;
+      for (const id of [prefix, `${prefix}-pro`, dated]) {
+        for (const context of [`const m = '${id}';`, `model: ${id}`, `# see ${id}.`]) {
+          expect(
+            findModelIds(context).map((match) => match.id),
+            context
+          ).toEqual([id]);
+        }
+        expect(retirementFor(id), id).toMatchObject({ kind: 'policy-excluded', id: prefix });
+      }
+    }
+  });
+
+  it('finds plain YAML and env values, including o-series ids, but not o-series look-alikes', () => {
+    const yaml = [
+      'steps:',
+      '  - name: Eval',
+      '    env:',
+      '      model: o3-mini',
+      '      OPENAI_MODEL: gpt-4o',
+    ];
+    expect(findModelIds(yaml.join('\n')).map((match) => match.id)).toEqual(['o3-mini', 'gpt-4o']);
+    expect(findModelIds('model = "o4-mini"').map((match) => match.id)).toEqual(['o4-mini']);
+    expect(findModelIds('# o3 is the third output; model: o3').map((match) => match.id)).toEqual([
+      'o3',
+    ]);
+    expect(findModelIds('name: o3-mini-runner-label').map((match) => match.id)).toEqual([]);
+    expect(findModelIds('const x = o3 + o1; // o1 pass').map((match) => match.id)).toEqual([]);
+  });
+
+  it('scans YAML workflows and shell scripts that are tracked', () => {
+    expect(files).toContain('.github/workflows/ci.yml');
+    expect(files).toContain('scripts/deployment/vercel-setup.sh');
+    expect(
+      findModelIds('#!/usr/bin/env bash\nMODEL=whisper-1 ./run.sh').map((match) => match.id)
+    ).toEqual(['whisper-1']);
   });
 
   it('skips documentation, migrations, build output and the guard itself', () => {
@@ -498,11 +609,44 @@ describe('AI model ids', () => {
     ).toEqual([]);
   });
 
-  it('summarizes recordings with the current Claude Haiku, written exactly', () => {
+  it('sends the recording summary to the current Claude Haiku through the production wiring', async () => {
+    // index.ts hands `generateSummary` to the pipeline, so the model is whatever the outbound request
+    // carries. Inject `fetch` and read the request body instead of matching source text.
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] }),
+          {
+            status: 200,
+          }
+        )
+    ) as unknown as typeof fetch;
+    await generateSummary('placeholder transcript', { env: () => 'placeholder', fetchImpl });
+
+    const [url, init] = vi.mocked(fetchImpl).mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'claude-haiku-5-5' });
+    expect(SUMMARY_MODEL).toBe('claude-haiku-5-5');
+  });
+
+  it('sends the recording transcription to the configured transcription model', async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ text: 'ok' }), { status: 200 })
+    ) as unknown as typeof fetch;
+    await transcribeAudio(new Uint8Array([1]), 'a.mp3', { env: () => 'placeholder', fetchImpl });
+
+    const [, init] = vi.mocked(fetchImpl).mock.calls[0] as unknown as [string, RequestInit];
+    expect((init.body as FormData).get('model')).toBe(AI_MODELS.transcription);
+  });
+
+  it('keeps index.ts on those providers and free of its own model ids', () => {
     const text = contents.get('supabase/functions/transcribe-recording/index.ts') ?? '';
-    expect([...text.matchAll(/const SUMMARY_MODEL = '([^']+)'/g)].map((match) => match[1])).toEqual(
-      ['claude-haiku-5-5']
-    );
+    expect(text).toContain("from './providers.ts'");
+    expect(text).toContain('summarize: generateSummary');
+    expect(text).toContain('await transcribeAudio(audioBytes, filename)');
+    // No model literal of its own that could drift from the pinned providers.
+    expect(findModelIds(text).map((match) => match.id)).toEqual([]);
+    expect(text).not.toMatch(/claude-|SUMMARY_MODEL|TRANSCRIPTION_MODEL/);
   });
 
   it('has model ids only in packages/ai/src/models.ts and the allow-listed constants', () => {

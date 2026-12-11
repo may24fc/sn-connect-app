@@ -2,12 +2,8 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from '@supabase/supabase-js';
 import { writeAuditLog } from '../_shared/audit.ts';
 import { validateAdminAuthFlexible } from '../_shared/auth.ts';
-import { requestSummary } from './summary.ts';
-import {
-  failureFields,
-  requestTranscription,
-  runTranscriptionPipeline,
-} from './transcription.ts';
+import { generateSummary, transcribeAudio } from './providers.ts';
+import { failureFields, runTranscriptionPipeline } from './transcription.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -51,43 +47,6 @@ function getSupabaseAdmin() {
   }
   return createClient(url, key, {
     auth: { autoRefreshToken: false, persistSession: false },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Speech-to-text via OpenAI API
-// ---------------------------------------------------------------------------
-
-// Must equal AI_MODELS.transcription in packages/ai/src/models.ts (Edge Functions run on Deno and cannot
-// import the package; tests/lib/ai-model-ids.test.ts checks this).
-const TRANSCRIPTION_MODEL = 'gpt-transcribe';
-
-function transcribeAudio(audioBytes: Uint8Array, filename: string): Promise<string> {
-  // Throws `TranscriptionError` on any failure, so error text is never mistaken for a transcript.
-  return requestTranscription({
-    apiKey: Deno.env.get('OPENAI_API_KEY'),
-    audioBytes,
-    filename,
-    model: TRANSCRIPTION_MODEL,
-    timeoutMs: 300_000, // 5 minutes for large audio files
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Summary generation via Anthropic Claude API
-// ---------------------------------------------------------------------------
-
-// Claude Haiku 5.5 has no dated variant, so the id is used exactly as written.
-// tests/lib/ai-model-ids.test.ts rejects retired and previous-generation Claude ids.
-const SUMMARY_MODEL = 'claude-haiku-5-5';
-
-function generateSummary(transcript: string): Promise<string> {
-  // Throws `SummaryError` on any failure; the pipeline then stores no summary and no error text.
-  return requestSummary({
-    apiKey: Deno.env.get('ANTHROPIC_API_KEY'),
-    transcript,
-    model: SUMMARY_MODEL,
-    timeoutMs: 60_000,
   });
 }
 
@@ -188,7 +147,8 @@ async function processRecording(recordingId: string): Promise<{ status: string }
           action: 'transcribe_recording_failed',
           tableName: 'standup_recordings',
           recordId: recordingId,
-          metadata: fields,
+          // Spread: `FailureFields` has no index signature, `metadata` is a Record<string, unknown>.
+          metadata: { ...fields },
         });
       },
     },
