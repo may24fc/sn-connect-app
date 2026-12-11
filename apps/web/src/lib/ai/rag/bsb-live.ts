@@ -1,3 +1,4 @@
+import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { readDocVersion } from '@/lib/bsb/drive';
 import { isOkfV02, isPublishable, isSameInstant, type OkfV02 } from '@/lib/bsb/okf';

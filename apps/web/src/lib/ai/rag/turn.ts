@@ -1,3 +1,4 @@
+import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateEmbedding } from '@hr-portal/ai';
 import { type BsbLiveDeps, type GateFailure, gateBsbNotes } from './bsb-live';
