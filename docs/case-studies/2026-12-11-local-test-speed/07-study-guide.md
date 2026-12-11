@@ -15,6 +15,10 @@
    it can trace to a checkout, and treats anything ambiguous as not an orphan.
 6. **Measure under similar load, or not at all.** A number taken while seven other lanes run measures
    the other lanes.
+7. **"Compatible on paper" is a hypothesis.** The config review found no Turbopack blocker; one real
+   run found one. Try the cheap empirical check before building switches around it.
+8. **Suspiciously uniform timings are a bug report.** Every spec ending at about 182 s was a 180 s
+   timeout, not a measurement.
 
 ## Glossary
 
@@ -27,7 +31,7 @@
 | Pid reuse | The OS giving a dead process's id to a new, unrelated process |
 | `reuseExistingServer` | Playwright option: use whatever already answers on the port instead of starting a server |
 | Dist dir | The folder `next dev` compiles into; each Playwright mode has its own, so caches persist |
-| Turbopack | Next.js's Rust-based bundler for `next dev`, an alternative to webpack |
+| Turbopack | Next.js's Rust-based bundler for `next dev`; tried here and reverted because it failed to resolve a pnpm transitive dependency |
 | Orphan | A server whose worktree is gone, or a Playwright server with no lane and no runner past the age threshold |
 | `vitest related` | Runs only the test files that import (directly or indirectly) the given source files |
 

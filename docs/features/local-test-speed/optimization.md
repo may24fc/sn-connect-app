@@ -10,15 +10,18 @@ scope and must not change. Task status: [task-tracker.md](./task-tracker.md). Ca
 
 ## Status of measurements
 
-**Waiting on quiet-machine conditions.** On 2026-12-11 the capacity scheduler (the agent the owner
-put in charge of machine load) put all measurements and heavy runs on hold: free RAM was 0.1 GB,
-CPU was at 100% and 7 test lanes were running in other worktrees. A baseline taken then would have
-measured the other agents, not this change. A first baseline attempt was also stopped early for a
-harness bug (results were written under `test-results/`, which Playwright empties at the start of
-every run). No numbers from it are used.
+**Measured on 2026-12-11, 13:59–14:20 UTC, on a quiet machine** (scheduler `GO`; 2.9–6.1 GB free,
+4–8 `node` processes; the only other activity was a network-bound backfill script). Earlier the
+same day, measurement was held: free RAM was 0.1 GB, CPU was at 100% and 7 test lanes were running.
 
-Resume condition: the scheduler sends `GO`. Then run the method below, before and after, under
-similar load.
+Two earlier attempts produced no usable numbers and are excluded:
+
+1. The first baseline wrote under `test-results/`, which Playwright empties at the start of every
+   run. It was stopped.
+2. The first post-`GO` run started before `pnpm install` had picked up a dependency that the rebase
+   brought in (`remark-gfm` in `packages/ui`). Every page failed to compile, so every spec hit the
+   180 s web-server timeout, and the server metric timed a failing compile, because the harness then
+   accepted any HTTP status. The harness now treats a 5xx as "not ready".
 
 ## Method
 
@@ -33,13 +36,15 @@ records each sample's free memory and `node` process count next to its timing, a
 | Warm spec wall time | `... spec-warm --label <before\|after>` |
 | `next dev` first response, first route compile, peak working set of the server tree | `... server-cold` and `... server-warm` |
 | `vitest run` wall time (full unit suite) | `... vitest` |
+| `vitest related` on one widely imported helper (`apps/web/src/lib/api/route.ts`) | `... vitest-related` |
 
 - Spec: `e2e/marketing-report-platform-presets.spec.ts` (small, `@smoke`, mock auth, one route).
 - Port: `--port 3950` for every run, so both sides use the same port and dist dir.
-- **Before** = the same code with every switch off: `PLAYWRIGHT_TURBOPACK=0 PLAYWRIGHT_MAX_LANES=0`.
-  Turning the switches off gives the `main` behaviour for a single run (webpack, no lane), so before
-  and after can be taken back to back under the same load.
-- **After** = defaults (Turbopack on, lane cap 1).
+- **Before** = the same code with `PLAYWRIGHT_MAX_LANES=0`, which gives the `main` behaviour for a
+  single run. **After** = defaults (lane cap 1). Before and after alternate within each round, so
+  load drift hits both sides equally.
+- Turbopack was planned as a third comparison and dropped before measurement because it does not
+  compile this app (O5).
 - The lane cap is judged on correctness (no overlapping runs, no cross-worktree server reuse), not
   single-run speed. Its speed effect is a queue-versus-contention comparison, recorded separately if
   it can be measured.
@@ -48,16 +53,16 @@ records each sample's free memory and `node` process count next to its timing, a
 
 | ID | Finding | Status |
 | --- | --- | --- |
-| O1 | No limit on concurrent Playwright runs across worktrees; memory pressure turns slow compiles into timeouts that look like failures | Implemented (lane cap); speed effect not yet measured |
+| O1 | No limit on concurrent Playwright runs across worktrees; memory pressure turns slow compiles into timeouts that look like failures | Implemented (lane cap); no measurable per-run cost; queueing verified with two real runs |
 | O2 | Shared default ports (3002/3003/3004) let a run silently reuse another worktree's server | Implemented (per-worktree ports) |
 | O3 | Killed runs leave `next dev` servers behind (one 1.7 GB server with no runner was seen on 2026-12-11) | Implemented (`pnpm dev:cleanup`) |
 | O4 | The local Supabase stack runs services no test uses | Implemented (`pnpm supabase:start:lean`); restart and verification deferred to the owner |
-| O5 | `next dev` compiles with webpack | Implemented behind `PLAYWRIGHT_TURBOPACK=0`; kept or reverted once measured |
+| O5 | `next dev` compiles with webpack | Audited and reverted: Turbopack fails to compile the app |
 | O6 | Unit tests are all-or-nothing | Implemented (`pnpm test:affected`) |
 
 ### O1 — Machine-wide Playwright lane cap
 
-- **Status:** Implemented. Speed: Planned (waiting on quiet machine).
+- **Status:** Implemented. Per-run cost: none measurable (see Measurements). Queueing verified.
 - **Evidence:** 2026-12-11, three concurrent Playwright runs from three worktrees, 0.2–0.4 GB free,
   `next dev` servers of about 1,030, 730 and 320 MB.
 - **Solution:** lock files in `<os tmpdir>/sn-connect-playwright-lanes/`, taken when the config loads,
@@ -105,13 +110,21 @@ records each sample's free memory and `node` process count next to its timing, a
 
 ### O5 — Turbopack for the Playwright server
 
-- **Status:** Implemented, pending measurement.
-- **Compatibility:** Next.js 15.5.7; `apps/web/next.config.ts` has no `webpack()` hook, and `distDir`
-  is a plain config value. The bundler is part of the dist-dir fingerprint, so switching clears the
-  cache instead of mixing formats.
-- **Resume condition:** after `GO`, measure spec and server metrics with and without
-  `PLAYWRIGHT_TURBOPACK=0`, and run `pnpm test:e2e:smoke`. Revert if it isn't faster or the smoke set
-  fails.
+- **Status:** Audited; reverted. Not shipped.
+- **Compatibility on paper:** Next.js 15.5.7; `apps/web/next.config.ts` has no `webpack()` hook, and
+  `distDir` is a plain config value.
+- **Evidence against:** with `next dev --turbopack`, the mocked spec never got a page: the server
+  logged `Module not found: Can't resolve '@radix-ui/react-dismissable-layer'` on every request until
+  Playwright's 180 s web-server timeout. No app code imports that package. It is a dependency of
+  `@radix-ui/react-select`, reached through `packages/ui`. The pnpm symlink exists and Node resolves
+  it, and webpack compiled and passed the same spec in the same worktree minutes earlier. The root cause
+  is not established. One hypothesis is path length: the resolved file path is about 270 characters
+  (a deep worktree path plus pnpm's hashed store folder names), although `LongPathsEnabled` is on.
+- **Decision:** reverted to webpack, the `main` behaviour. No `PLAYWRIGHT_TURBOPACK` switch is
+  shipped: an opt-in that fails to compile helps nobody.
+- **Resume condition:** a Next.js upgrade, or a fix for pnpm symlink resolution under Turbopack on
+  Windows. Re-test with `next dev --turbopack` from a short path (for example a worktree directly
+  under a drive root) to test the path-length hypothesis first.
 
 ### O6 — `pnpm test:affected`
 
@@ -122,7 +135,54 @@ records each sample's free memory and `node` process count next to its timing, a
 
 ## Measurements
 
-Pending. See "Status of measurements".
+Date 2026-12-11, commit `feat/local-test-speed` rebased on `c52e9efd`, local mock-auth server on port
+3950, webpack, 3 runs each (medians). Load per sample: 2.9–6.1 GB free, 4–8 `node` processes. Every
+spec run passed (exit 0).
+
+| Metric | Before (`PLAYWRIGHT_MAX_LANES=0`) | After (lane cap 1) | Delta | Raw samples (before / after, s) |
+| --- | --- | --- | --- | --- |
+| Spec wall time, warm compile cache | 49.4 s | 47.2 s | −2.1 s (noise) | 72.9, 49.4, 46.1 / 49.1, 46.6, 47.2 |
+| Spec wall time, cold (dist dir deleted) | 61.9 s | 57.8 s | −4.1 s (noise) | 74.9, 61.9, 54.6 / 75.2, 57.8, 54.1 |
+
+The lane adds no measurable cost to a single run. Paired before/after samples differ by −23.8 to
++1.2 s, and the spread within one side (up to 27 s) is far larger than any difference between the
+sides. No speed-up is claimed for a single run, and none was expected: the lane changes what runs
+together, not how one run works.
+
+Same code on both sides (server metrics, webpack):
+
+| Metric | Median | Raw samples |
+| --- | --- | --- |
+| `next dev` first healthy response (`/login`), cold | 25.0 s | 23.6, 25.0, 25.0 |
+| `next dev` first healthy response, warm | 12.4 s | 13.7, 12.4, 11.4 |
+| Peak working set of one server tree, cold | 2,559 MB | 2,559, 2,497, 2,595 |
+| Peak working set of one server tree, warm | 2,816 MB | 2,747, 2,816, 2,827 |
+
+`routeCompileMs` (the first request to `/reports/new`) is recorded in the raw data but not used. An
+unauthenticated request there is answered by the auth redirect, so it doesn't time the page compile.
+
+Unit tests:
+
+| Metric | Median | Raw samples |
+| --- | --- | --- |
+| `vitest run` (full suite) | 99.8 s | 100.5, 99.8, 97.8 |
+| `vitest related --run apps/web/src/lib/api/route.ts` | 7.6 s | 7.6, 7.6, 7.4 |
+
+For a one-file change to a widely imported helper, `pnpm test:affected` runs in about 1/13 of the
+full-suite time.
+
+**What the numbers say about contention.** One Playwright server tree peaks at about 2.5–2.8 GB. Three
+at once (what was running when the problem was reported) is about 7.5–8.4 GB on a 15.7 GB machine that
+also runs Docker (about 1.45 GB) and the agents themselves. That is consistent with the 0.1–0.4 GB free
+and the timeouts that day. A direct "three runs at once versus three queued" timing was not taken: the
+scheduler limited this lane to one heavy command at a time, and running three servers at once would
+have broken that limit.
+
+**Queueing check (runtime).** Two runs of the same spec started 8 s apart with the default cap. The
+second printed `Waiting for one of 1 lane(s). Held by: lane 1: pid …, worktree local-test-speed, port
+3950, playwright.config.ts`, acquired the lane 40 s later when the first exited, and passed. The first
+took 50 s and the second 87 s end to end. Only one dev server ran at any moment, and the lane directory
+was empty afterwards.
 
 ## Visual Guide
 
@@ -130,7 +190,7 @@ Pending. See "Status of measurements".
 flowchart LR
     A["playwright test<br/>(any worktree)"] --> B{"lane free?"}
     B -->|no| C["wait; print holder"] --> B
-    B -->|yes| D["per-worktree port<br/>next dev (Turbopack)"]
+    B -->|yes| D["per-worktree port<br/>next dev"]
     D --> E["specs"] --> F["exit: lane released"]
     G["pnpm dev:cleanup"] -.->|"lists / stops orphans"| D
 ```
@@ -138,7 +198,7 @@ flowchart LR
 ## Relevant Code Map
 
 - [scripts/playwright/local-lanes.js](../../../scripts/playwright/local-lanes.js): lane lock and port derivation
-- [scripts/playwright/start-playwright-web.js](../../../scripts/playwright/start-playwright-web.js): default port and Turbopack
+- [scripts/playwright/start-playwright-web.js](../../../scripts/playwright/start-playwright-web.js): default port
 - [playwright.config.ts](../../../playwright.config.ts), [playwright.integration.config.ts](../../../playwright.integration.config.ts), [playwright.tickets.local.config.ts](../../../playwright.tickets.local.config.ts), [playwright.tour.config.ts](../../../playwright.tour.config.ts): lane taken at config load
 - [scripts/dev/cleanup.mjs](../../../scripts/dev/cleanup.mjs): `pnpm dev:cleanup`
 - [scripts/test/affected-unit.mjs](../../../scripts/test/affected-unit.mjs): `pnpm test:affected`
@@ -150,3 +210,7 @@ flowchart LR
 - 2026-12-11: Problem and design written. Lane cap, per-worktree ports, `dev:cleanup`,
   `supabase:start:lean`, Turbopack switch and `test:affected` implemented with unit tests.
   Supabase service audit done read-only. All measurements on hold until the machine is quiet.
+- 2026-12-11 (after `GO`): rebased on `c52e9efd`. Measured on a quiet machine. Turbopack fails to
+  compile the app, so it was reverted. Lane cost: none measurable; queueing verified with two real runs.
+  `test:affected` is about 13× faster than the full suite for a one-file change. The lean Supabase
+  switch is still left to the owner.

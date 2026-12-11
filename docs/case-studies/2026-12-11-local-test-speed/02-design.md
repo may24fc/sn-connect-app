@@ -11,7 +11,7 @@
 | Group | Gaps | Fix | Kept only if |
 |---|---|---|---|
 | **Coordination** between worktrees | 1 (no cap), 2 (shared port), 3 (leftover servers) | A machine-wide lane lock, a per-worktree default port, `pnpm dev:cleanup` | Always: these fix correctness, not just speed |
-| **Less work** per run | 4 (idle Supabase services), 5 (webpack compiles) | `pnpm supabase:start:lean`, Turbopack for the Playwright server | Before/after numbers show a win |
+| **Less work** per run | 4 (idle Supabase services), 5 (webpack compiles) | `pnpm supabase:start:lean`, Turbopack for the Playwright server (reverted: it does not compile the app) | Before/after numbers show a win |
 | **Less work** per change | 6 (all-or-nothing unit tests) | `pnpm test:affected` | It runs fewer tests than the full suite and falls back safely |
 
 All of it is local-only. Every new behavior is skipped when `CI` is set, so GitHub Actions keeps its
@@ -134,6 +134,12 @@ set. The bundler joins the dist-dir fingerprint, so switching bundlers clears th
 mixing the two output formats. It stays only if it is faster on cold and warm runs and the mocked
 smoke set passes.
 
+**Outcome (corrected after measurement):** it did not compile the app. Every request failed with
+`Module not found: Can't resolve '@radix-ui/react-dismissable-layer'` (a dependency of
+`@radix-ui/react-select`, reached through `packages/ui`), while webpack passed the same spec in the
+same worktree. Turbopack was reverted before any timing, and no switch ships. See `adr.md` and
+`06-results.md`.
+
 ## Part 6: `pnpm test:affected`
 
 1. Collect changed files: `git diff --name-only <merge-base with origin/main>...HEAD`, plus staged,
@@ -178,5 +184,5 @@ Scores run 1–5; higher is better.
 | A lane is held while a human leaves Playwright UI mode open | Documented; `PLAYWRIGHT_MAX_LANES=0` opts out for one command |
 | The derived port changes what docs and memory notes say | Docs updated; the start script prints the port it uses |
 | `--kill-orphans` kills a human's server | Only Playwright-owned processes in live worktrees, and only past an age threshold |
-| Turbopack renders something differently from webpack | Opt-out env var; CI keeps webpack; the mocked smoke set must pass |
+| Turbopack renders something differently from webpack | Opt-out env var; CI keeps webpack; the mocked smoke set must pass. (It failed to compile instead, and was reverted.) |
 | Measurements are swamped by other worktrees' load | Medians of 3+, load recorded per sample, conclusions stated with their noise |

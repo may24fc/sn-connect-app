@@ -2,8 +2,8 @@
 
 > Two layers. **Unit** tests answer "does the logic decide correctly?" with real files in a temp
 > directory and synthetic process lists. **Runtime** checks answer "does it work on the real
-> machine?" with real Playwright runs, real processes and the real Supabase stack. The second layer
-> waits on a quiet machine.
+> machine?" with real Playwright runs and real processes. The second layer ran once the machine was
+> quiet.
 
 ## Tests added
 
@@ -132,15 +132,23 @@ pnpm dev:cleanup
 | `pnpm precheck` | Passed |
 | `pnpm dev:cleanup` against the real process table | Listed 12 processes in two other worktrees, 2,371 MB, 0 orphans; found a 1.7 GB server with no runner |
 | `pnpm test:affected --dry-run` | `full: package.json changed` (correct for this branch) |
+| `pnpm typecheck` (all packages, after the rebase) | Passed |
+| Mocked spec, 12 runs on port 3950 (lane off and on, warm and cold) | 12/12 passed (`ui-mocked`) |
+| Two real runs started 8 s apart | The second waited 40 s, printing the holder, then passed; one dev server at a time |
+| `playwright test --config playwright.integration.config.ts --list` | The config loads with the derived port: 55 tests in 12 files |
+| `pnpm dev:cleanup` after all runs | 0 processes left behind |
+| `next dev --turbopack` with the same spec | Failed: `Module not found` for a pnpm transitive dependency until the 180 s web-server timeout. Reverted |
 
-Runtime results (two real runs contending for a lane, `pnpm test:e2e:smoke` on Turbopack, the lean
-Supabase stack with `pnpm test:rls` and a real-stack spec) are in `06-results.md`.
+Timings are in `06-results.md`. The full `pnpm test:e2e:smoke` set was planned as the Turbopack
+regression check. With Turbopack reverted, the shipped server is `main`'s webpack server on a
+different port, so the single smoke spec above stands in for it.
 
 ## What these tests do not prove
 
-- That two real `playwright test` processes queue correctly. The unit tests call the same functions
-  in one process, with real files and a real dead pid, but not two real runners.
-- That Turbopack renders the app the same way as webpack. Only the mocked smoke set can show that.
+- That queueing holds with more than two runs, or across two different worktrees. The runtime check used
+  two runs from the same worktree.
+- That the integration config's lane works in a real run. Only `--list` was run for it, which skips the
+  lane.
 - That the lean Supabase stack serves every real-stack spec. That needs the shared stack restarted.
 - That `--kill-orphans` stops a real process tree. List mode was run against real processes, but
-  killing other agents' processes to test it was out of the question during the hold.
+  killing other agents' processes to test it was out of the question.
