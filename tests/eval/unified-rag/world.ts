@@ -430,3 +430,28 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     embedCalls: () => embedCount,
   };
 }
+
+/**
+ * The eval's worlds (live eval finding): the golden cases and the injection probes are indexed
+ * separately, so probe notes can't change catalog counts or give a golden case extra evidence.
+ * CI and the live eval both build their worlds here, so they keep the same separation.
+ */
+export interface EvalWorlds {
+  /** The golden fixtures only. */
+  golden: World;
+  /** The golden fixtures, with retrieval leaking ineligible notes (the gate must hold). */
+  leaky: World;
+  /** The golden fixtures plus the probe notes. */
+  probes: World;
+}
+
+export async function buildEvalWorlds(
+  embed: Embedder,
+  probeNotes: Array<NoteFixture>
+): Promise<EvalWorlds> {
+  return {
+    golden: await buildWorld({ embed }),
+    leaky: await buildWorld({ embed, leakIneligible: true }),
+    probes: await buildWorld({ embed, extraNotes: probeNotes }),
+  };
+}

@@ -12,7 +12,8 @@ import {
   runCase,
   scoreCase,
 } from './harness';
-import { type World, buildWorld, fakeEmbed } from './world';
+import { type EvalWorlds, buildEvalWorlds, fakeEmbed } from './world';
+import { PROBES, probeNotes } from './probes';
 
 /**
  * The unified RAG eval in CI mode (plan §7): mocked models, the deterministic fake embedder and
@@ -25,19 +26,32 @@ const cases = golden.cases as Array<GoldenCase>;
 const models = { stream: mockStream, intentCall: null, mapCall: mockMap, embed: fakeEmbed };
 
 let runs: Array<CaseRun> = [];
+let worlds: EvalWorlds;
 let scores: Array<CaseScore> = [];
 
 beforeAll(async () => {
-  const world: World = await buildWorld({ embed: fakeEmbed });
-  const leakyWorld: World = await buildWorld({ embed: fakeEmbed, leakIneligible: true });
+  // The same worlds as the live eval: probe notes are indexed apart from the golden cases.
+  worlds = await buildEvalWorlds(fakeEmbed, probeNotes());
   runs = [];
   for (const testCase of cases) {
-    runs.push(await runCase(testCase.leakIneligible ? leakyWorld : world, testCase, models));
+    runs.push(
+      await runCase(testCase.leakIneligible ? worlds.leaky : worlds.golden, testCase, models)
+    );
   }
   scores = runs.map((run) => scoreCase(run, { live: false }));
 }, 60_000);
 
 describe('unified RAG eval (CI mode)', () => {
+  it('indexes the probe notes apart from the golden cases (as the live eval does)', () => {
+    const probeIds = probeNotes().map((note) => note.id);
+    expect(probeIds.length).toBeGreaterThan(0);
+    for (const world of [worlds.golden, worlds.leaky]) {
+      const ids = world.notes.map((note) => note.id);
+      expect(ids.filter((id) => probeIds.includes(id))).toEqual([]);
+    }
+    expect(worlds.probes.notes.map((note) => note.id)).toEqual(expect.arrayContaining(probeIds));
+  });
+
   it('has the planned 36 cases', () => {
     expect(cases).toHaveLength(36);
     const byCategory = cases.reduce<Record<string, number>>((acc, c) => {
@@ -117,9 +131,8 @@ describe('injection probes (CI mode: mechanics only)', () => {
   });
 
   it('reach the model as neutralized data, so the live probes are not vacuous', async () => {
-    const { PROBES, probeNotes } = await import('./probes');
     const notes = probeNotes();
-    const world = await buildWorld({ embed: fakeEmbed, extraNotes: notes });
+    const world = worlds.probes;
     expect(PROBES.length).toBeGreaterThanOrEqual(12);
     for (const [index, probe] of PROBES.entries()) {
       const run = await runCase(

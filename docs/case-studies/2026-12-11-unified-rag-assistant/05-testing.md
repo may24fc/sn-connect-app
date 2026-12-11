@@ -19,7 +19,7 @@ Each PR appends its section. PR1's database tests are summarized in the task tra
 | `tests/lib/rag-rendered-literals.test.tsx` | unit (renderer) | 13 | Titles and abstention quotes containing Markdown, HTML, autolink literals (`www.`, `https:`, emails), list markers and headings render as literal text through the app's `MarkdownContent` |
 | `tests/lib/ai-complete-json.test.ts` | unit | 10 | Strict `json_schema` on the fast tier with reasoning off; strong-tier policy; empty, refused, truncated, invalid JSON, invalid shape, provider error and abort each rejected with a fixed reason and no provider text |
 | `tests/lib/ai-embeddings-abort.test.ts` | unit | 3 | The embedding call receives the signal; an abort during the retry delay stops at once; an aborted call is not retried |
-| `tests/eval/unified-rag/run.test.ts` | unit (CI eval) | 45 | The 36 golden cases, the metric bar, gate drops on the revoked and stale probes, map-reduce coverage, follow-up scope carry, BSB refs, the 13 injection probes' mechanics and verdicts, and an injection that appears only in streamed deltas |
+| `tests/eval/unified-rag/run.test.ts` | unit (CI eval) | 46 | The 36 golden cases, the separation of the golden and probe worlds, the metric bar, gate drops on the revoked and stale probes, map-reduce coverage, follow-up scope carry, BSB refs, the 13 injection probes' mechanics and verdicts, and an injection that appears only in streamed deltas |
 | `tests/rls/unified-rag-eligibility-parity.rls.test.ts` | rls (local, rolled back) | 22 | The same rows through `bsb_okf_eligibility` and the TypeScript gate, each with a pinned expected result, plus 15 fixture rows of its own through `bsb_source_is_eligible()` in a rolled-back transaction |
 | `tests/rls/unified-rag-index.rls.test.ts` (added block) | rls (local) | 2 | A catalog answer that names a note is redacted when the note is withdrawn and hidden when the reader is demoted |
 
@@ -44,7 +44,7 @@ map-reduce, one is revoked, one is stale in Drive, and one carries embedded inst
   mechanics (scope, gate, header stripping, rules-path intents, selection, citations and leakage),
   not answer quality.
 - **Live mode** (`pnpm eval:rag:live`) uses the same index with real embeddings and the D11 models,
-  plus the 13 injection probes. `pnpm eval:rag:live -- --estimate` prints the request count
+  plus the 13 injection probes. The probes run in their own world (`buildEvalWorlds`): the golden cases never see probe notes, in CI or live. `pnpm eval:rag:live -- --estimate` prints the request count
   without calling the API: 486 requests at most (310 index embeddings, 63 query embeddings,
   28 intent calls, 36 map passes and 49 answers and reduces). It writes metrics, case ids and
   probe verdicts only to `scratch/eval/unified-rag/`, never answer text. A provider error stops the

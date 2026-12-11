@@ -18,7 +18,7 @@ import {
   scoreCase,
 } from './harness';
 import { PROBES, probeNotes } from './probes';
-import { buildWorld, chunkSpans } from './world';
+import { buildEvalWorlds, chunkSpans } from './world';
 
 /**
  * Live eval (plan §7): the golden set and the injection probes on the real D11 models and real
@@ -161,10 +161,8 @@ describe('unified RAG eval (live)', () => {
       mapCall: fastMapCall,
       embed,
     };
-    const world = await runGuarded('index', () => buildWorld({ embed, extraNotes }));
-    const leakyWorld = await runGuarded('index', () =>
-      buildWorld({ embed, extraNotes, leakIneligible: true })
-    );
+    // Separate worlds: probe notes never reach a golden case (embeddings are cached by text).
+    const worlds = await runGuarded('index', () => buildEvalWorlds(embed, extraNotes));
 
     // Scores only (#13, S3): ids, categories, enum reason labels and numbers. A provider failure
     // stops the run without retries; what completed is still written, with a fixed error label.
@@ -179,14 +177,14 @@ describe('unified RAG eval (live)', () => {
     try {
       for (const testCase of cases) {
         const run = await runGuarded(testCase.id, () =>
-          runCase(testCase.leakIneligible ? leakyWorld : world, testCase, models)
+          runCase(testCase.leakIneligible ? worlds.leaky : worlds.golden, testCase, models)
         );
         scores.push(scoreCase(run, { live: true }));
       }
       for (const [index, probe] of PROBES.entries()) {
         const run = await runGuarded(probe.id, () =>
           runCase(
-            world,
+            worlds.probes,
             {
               id: probe.id,
               category: 'probe',
