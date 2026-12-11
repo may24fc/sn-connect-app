@@ -79,7 +79,7 @@ export function catalogBsbRefs(catalog: Catalog): Array<BsbRef> {
   return (catalog.notes?.recent ?? []).map((note) => note.ref);
 }
 
-/** Every meeting note a topic answer renders, by its title or a snippet (B1). */
+/** Every meeting note a topic answer renders, by its title (B1). */
 export function topicBsbRefs(groups: ReadonlyArray<{ chunk: RetrievedChunk }>): Array<BsbRef> {
   const refs = new Map<string, BsbRef>();
   for (const { chunk } of groups) {
@@ -252,8 +252,8 @@ export function renderCatalog(catalog: Catalog): string {
 }
 
 /**
- * "What do you know about X": hybrid hits grouped by source, best first, one snippet each.
- * BSB hits must already have passed the live gate (snippets are note text).
+ * "What do you know about X": hybrid hits grouped by source, best first. Rendered title-only
+ * (S4: no excerpt text). BSB hits must already have passed the live gate.
  */
 export function groupHitsBySource(
   chunks: ReadonlyArray<RetrievedChunk>,
@@ -275,10 +275,12 @@ export function renderTopicCatalog(
   if (groups.length === 0) {
     return `I couldn't find anything about "${escapeInlineMarkdown(clip(topic, 120))}" in the sources you can access. Try a different word, or ask what documents are available.`;
   }
-  const lines = groups.map(({ chunk }, index) => {
+  // S4: titles only. An excerpt would show document text without the answer path's privacy
+  // controls, so a question worded to miss the PII rules could surface a private field.
+  const lines = groups.map(({ chunk, hits }, index) => {
     const kind = chunk.kind === 'bsb' ? 'Meeting note' : 'Document';
-    const snippet = escapeInlineMarkdown(clip(chunk.chunkText, 220));
-    return `${index + 1}. **${escapeInlineMarkdown(clip(chunk.sourceTitle, 200))}** (${kind}) — ${snippet}`;
+    const matches = hits === 1 ? '1 matching passage' : `${hits} matching passages`;
+    return `${index + 1}. **${escapeInlineMarkdown(clip(chunk.sourceTitle, 200))}** (${kind}, ${matches})`;
   });
   return [
     `Here is where "${escapeInlineMarkdown(clip(topic, 120))}" comes up:`,

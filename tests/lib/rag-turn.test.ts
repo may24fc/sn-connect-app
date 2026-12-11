@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { StreamEvent } from '@/lib/ai/rag/stream-events';
+import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
 import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
@@ -273,7 +273,7 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
     }
   });
 
-  it('records refs for the notes a topic answer renders, by title or snippet', async () => {
+  it('records refs for the notes a topic answer renders, by title', async () => {
     const { outcome } = await drainTurn(await depsFor('admin'), {
       question: 'What do you know about the nap routine?',
       history: [],
@@ -731,5 +731,57 @@ describe('#7 (round 2): the topic view lists only sources that meet the evidence
     });
     expect(outcome.metrics.selected).toBe(1);
     expect(outcome.bsbRefs).toHaveLength(1);
+  });
+});
+
+describe('S4: no raw excerpt reaches the client outside a model answer', () => {
+  /** A readable document that holds a private field (fictional). */
+  const PRIVATE = 'Home phone of the fictional employee Alex Rowe: 0491 570 006';
+  const withPrivateField: World['search'] = async (request) =>
+    (await world.search(request)).map((chunk) =>
+      chunk.kind === 'knowledge' ? { ...chunk, chunkText: `${PRIVATE}. ${chunk.chunkText}` } : chunk
+    );
+
+  it('sends a title-only sources frame on the answer path', async () => {
+    const { events } = await drainTurn(await depsFor('employee', { search: withPrivateField }), {
+      question: 'How often should sunscreen be reapplied during outdoor play?',
+      history: [],
+    });
+    const frames = events.filter((event) => event.type === 'sources');
+    expect(frames.length).toBe(1);
+    for (const frame of frames) {
+      expect(JSON.stringify(frame)).not.toContain('0491 570 006');
+      for (const source of frame.type === 'sources' ? frame.sources : []) {
+        expect(Object.keys(source).sort()).toEqual(['kind', 'locator', 'n', 'sourceId', 'title']);
+      }
+    }
+  });
+
+  it('renders the topic view without excerpts', async () => {
+    const { outcome, events } = await drainTurn(
+      await depsFor('employee', { search: withPrivateField }),
+      { question: 'What do you know about sunscreen?', history: [] }
+    );
+    expect(outcome.metrics.selected).toBeGreaterThan(0);
+    expect(outcome.text).not.toContain('0491 570 006');
+    expect(JSON.stringify(events)).not.toContain('0491 570 006');
+  });
+
+  it('rejects a sources frame that carries an excerpt', () => {
+    expect(() =>
+      encodeStreamEvent({
+        type: 'sources',
+        sources: [
+          {
+            n: 1,
+            kind: 'knowledge',
+            sourceId: idOf('K2'),
+            title: 'Sun safety',
+            locator: 'part 1',
+            snippet: 'text',
+          } as unknown as StreamSource,
+        ],
+      })
+    ).toThrow();
   });
 });

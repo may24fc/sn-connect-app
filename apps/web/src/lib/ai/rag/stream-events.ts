@@ -32,7 +32,8 @@ export const streamSourceSchema = z
     kind: sourceKindSchema,
     sourceId: uuid,
     title: z.string().max(300),
-    snippet: z.string().max(600).optional(),
+    // S4: no excerpt field. Source text reaches the client only inside a model answer, never as
+    // a raw preview, so a question worded to miss the PII rules can't surface a private field.
     /** Where the cited text sits in the source, for the reader; never a URL. */
     locator: z.string().max(120),
   })

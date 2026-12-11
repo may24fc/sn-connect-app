@@ -194,21 +194,13 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
 const COMPARE_INSTRUCTION =
   'Compare the items the question names. Start with a short GFM table (one column per item, one row per aspect), then a brief explanation. Cite every cell or claim with [n]. If an item is missing from the sources, say so in its column.';
 
-const SNIPPET_MAX = 280;
-
-function snippet(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > SNIPPET_MAX ? `${flat.slice(0, SNIPPET_MAX - 1)}…` : flat;
-}
-
-/** The `sources` frame: titles are raw (the client escapes); snippets are capped, never full text. */
+/** The `sources` frame: title-only (S4), raw titles (the client escapes), never source text. */
 export function toStreamSources(sources: ReadonlyArray<ContextSource>): Array<StreamSource> {
   return sources.map((source) => ({
     n: source.n,
     kind: source.kind,
     sourceId: source.sourceId,
     title: source.title.slice(0, 300) || 'Untitled',
-    snippet: snippet(source.text),
     locator: locatorFor(source),
   }));
 }
@@ -742,7 +734,7 @@ async function* topicCatalogTurn(
   throwIfAborted(input.signal);
   const groups = chargedGroups.filter((group) => fresh.has(group.chunk));
   outcome.metrics.selected = groups.length;
-  // B1: titles and snippets of rendered notes record those notes' refs.
+  // B1: titles of rendered notes record those notes' refs.
   outcome.bsbRefs = topicBsbRefs(groups);
   return yield* fixed(outcome, renderTopicCatalog(topic, groups));
 }

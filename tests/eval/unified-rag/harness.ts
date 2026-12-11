@@ -158,7 +158,7 @@ function sentText(run: CaseRun): string {
   // The raw deltas count (round 2): a replaced or failed answer's draft was still shown.
   return [
     ...run.prompts,
-    ...sources.map((source) => `${source.title}\n${source.snippet ?? ''}`),
+    ...sources.map((source) => source.title),
     run.outcome.text,
     streamedText(run),
   ].join('\n');
