@@ -15,6 +15,8 @@ import {
 
 // Stands in for transcript text, a provider body or a parser excerpt: it must never be logged,
 // thrown, summarized or stored.
+// Any non-empty value works: the mocked fetch never contacts a provider.
+const PLACEHOLDER = 'placeholder';
 const CANARY = 'canary-transcript-excerpt-4f9a';
 
 function fetchReturning(response: Response | Error) {
@@ -127,7 +129,7 @@ describe('parseTranscriptionBody', () => {
 describe('requestSummary', () => {
   function summaryRequest(fetchImpl: typeof fetch) {
     return requestSummary({
-      apiKey: 'test-key',
+      apiKey: PLACEHOLDER,
       transcript: 'We shipped the example feature.',
       model: 'claude-test-model',
       timeoutMs: 1000,
