@@ -135,6 +135,7 @@ Notes on this workflow:
 Notes:
 
 - `pnpm supabase:start` wraps `pnpm exec supabase start -x vector` so it works even when `supabase` is not installed globally or not available on `PATH`.
+- `pnpm supabase:start:lean` also skips Studio, postgres-meta, imgproxy, logflare (analytics) and the edge runtime, which no test uses (about 580 MB less). Use it for test runs; use `pnpm supabase:start` when you need Studio or edge functions. Switching an already-running stack means `pnpm supabase:stop` first, so never switch a stack other worktrees are using.
 - This machine cannot reliably bind the default `54321`-`54324` local Supabase ports because Windows reserves that range. The local config uses `55321`-`55324` instead.
 - The local stack is started with `-x vector` on this machine because the optional `vector` container expects Docker to expose the daemon on `tcp://localhost:2375`.
 - `pnpm env:use-staging` will fail fast until the `__FILL_STAGING_*__` placeholders are replaced in both staging profile files.

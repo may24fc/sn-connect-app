@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import type { E2EOptions } from './e2e/fixtures';
+import { acquirePlaywrightLane, playwrightPorts } from './scripts/playwright/local-lanes';
 
 /**
  * UI suite: Control Hub with client-only mock auth (`NEXT_PUBLIC_ENABLE_MOCK_AUTH=true`).
@@ -9,13 +10,20 @@ import type { E2EOptions } from './e2e/fixtures';
  *
  * Specs listed in `e2e/spec-map.json` `realAuthSpecs` open routes whose server-side gate
  * needs a real session; run them with `PLAYWRIGHT_MOCK_AUTH=false`. That mode starts a
- * separate server (port 3004, dist dir `.next-playwright-real`) so it never reuses a
- * mock-auth server on 3002.
+ * separate server (the worktree's real-auth port, dist dir `.next-playwright-real`) so it
+ * never reuses a mock-auth server.
+ *
+ * Locally, each worktree defaults to its own ports (CI keeps 3002/3004), and at most
+ * PLAYWRIGHT_MAX_LANES runs (default 1) execute at once across worktrees: see
+ * scripts/playwright/local-lanes.js. The lane is taken here, at config load, because the
+ * runner starts the webServer before globalSetup.
  */
 const mockAuth = process.env.PLAYWRIGHT_MOCK_AUTH !== 'false';
-const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? (mockAuth ? '3002' : '3004'));
+const ports = playwrightPorts();
+const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? (mockAuth ? ports.mock : ports.real));
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
+acquirePlaywrightLane({ config: 'playwright.config.ts', port: webPort });
 
 export default defineConfig<E2EOptions>({
   // Real-auth runs sign in once first so cold `next dev` compiles do not time out specs.

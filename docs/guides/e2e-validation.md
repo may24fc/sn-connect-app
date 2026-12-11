@@ -8,8 +8,8 @@ How SN Connect proves that a change works, from a developer machine to productio
 | --- | --- | --- | --- | --- |
 | Unit / route | `pnpm exec vitest run` | Mocked Supabase client | Pure logic, route branching | Real queries, RLS |
 | `rls` | `pnpm test:rls` | Local Supabase, real user sessions via PostgREST | Table policies allow the right role and deny the wrong one | UI |
-| `ui-mocked` | `pnpm exec playwright test <spec>`, `pnpm test:e2e:smoke` | `next dev` on 3002 with client-only mock auth; APIs stubbed with `page.route` | Rendering, interaction, responsive layout | Anything server-side |
-| `real-stack` | `pnpm test:e2e:integration` | `next dev` on 3003 with real Supabase Auth against local Supabase | Middleware, route handlers, validation, database, RLS through the browser | Production config, deployed data |
+| `ui-mocked` | `pnpm exec playwright test <spec>`, `pnpm test:e2e:smoke` | `next dev` on the worktree's mock port (3002 in CI) with client-only mock auth; APIs stubbed with `page.route` | Rendering, interaction, responsive layout | Anything server-side |
+| `real-stack` | `pnpm test:e2e:integration` | `next dev` on the worktree's integration port (3003 in CI) with real Supabase Auth against local Supabase | Middleware, route handlers, validation, database, RLS through the browser | Production config, deployed data |
 | Production read-only | `pnpm verify:prod` ([skill](../../.github/skills/verify-production/SKILL.md)) | Live production, GET/HEAD only | The commit is live; routes are deployed; migrations applied | Authenticated behavior |
 
 ```mermaid
@@ -28,7 +28,7 @@ flowchart LR
 ### Setup
 
 ```powershell
-pnpm supabase:start        # local stack (ports 55321/55322)
+pnpm supabase:start:lean   # local stack without Studio/analytics/imgproxy (ports 55321/55322)
 pnpm e2e:seed              # employee/associate/admin/super-admin @example.com, password "password"
 pnpm test:rls
 pnpm test:e2e:integration

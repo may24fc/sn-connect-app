@@ -42,6 +42,7 @@ Keep post-change validation proportional to the risk and scope of the change. Pr
 
 - For instruction-only, documentation-only, comment-only, or other non-runtime edits, review the diff and check links or formatting when relevant. Do not run code tests, builds, Playwright, latency measurements, graph updates, or create a feature tracker solely for those edits.
 - For a small localized code change, run the nearest relevant test, lint/type check, or package-scoped command. One focused validation is normally enough when the change does not cross a contract or application boundary.
+- To pick the tests for a change set, use `pnpm test:affected` for unit tests (`vitest related` on files changed against `origin/main` plus uncommitted files; it runs the full suite when Vitest config, test setup, a `package.json`, the lockfile, or a `tsconfig` changed; `--dry-run` prints the plan) and `pnpm e2e:affected` for Playwright specs and layers.
 - Add broader checks only when the change affects shared packages, public types or APIs, authentication/authorization, database behavior, build configuration, multiple applications, or a critical user flow, or when the focused check reveals a wider issue.
 - Do not run multiple checks that provide substantially duplicate coverage. Do not add tests for a trivial change unless the behavior is regression-prone or the user asks for them.
 - Report exactly what was validated and any meaningful check that was intentionally skipped. Do not describe an unvalidated change as fully verified.
@@ -137,15 +138,15 @@ Every browser check proves one of two different things. Label each one in tracke
 
 | Layer | Command | Proves | Does not prove |
 | --- | --- | --- | --- |
-| `ui-mocked` | `pnpm exec playwright test <spec>` / `pnpm test:e2e:smoke` (port 3002, mock auth) | Rendering, client interaction, responsive layout against stubbed `page.route` responses | API handlers, Zod validation, auth, database, RLS, audit logging |
-| `real-stack` | `pnpm test:e2e:integration` (port 3003, real Supabase Auth, local Supabase) | The full request path: middleware, route handler, database, RLS | Production configuration or data |
+| `ui-mocked` | `pnpm exec playwright test <spec>` / `pnpm test:e2e:smoke` (worktree's mock port, mock auth) | Rendering, client interaction, responsive layout against stubbed `page.route` responses | API handlers, Zod validation, auth, database, RLS, audit logging |
+| `real-stack` | `pnpm test:e2e:integration` (worktree's integration port, real Supabase Auth, local Supabase) | The full request path: middleware, route handler, database, RLS | Production configuration or data |
 | `rls` | `pnpm test:rls` | Table policies for real user sessions through PostgREST | UI behavior |
 
 - Mock auth is client-side only: the server has no session, so unstubbed `/api/` calls return 401. A passing `ui-mocked` spec is UI-only evidence.
 - A change to an API route, auth, middleware, a migration, or an RLS policy is not `Done` on `ui-mocked` evidence alone. It needs a passing `real-stack` spec or `rls` test that exercises the changed path, including the denied case for the wrong role.
 - Every new or changed policy needs an `rls` test that a wrong role is denied. Real-stack specs live in `e2e/integration/` and must not stub APIs.
 - Run `pnpm e2e:affected` to list the specs and layers for the current change set; extend `e2e/spec-map.json` when it reports uncovered files.
-- Prerequisites for `real-stack` and `rls`: `pnpm supabase:start`, then `pnpm e2e:seed` (local-only sample accounts; the tooling refuses non-local Supabase URLs).
+- Prerequisites for `real-stack` and `rls`: `pnpm supabase:start:lean` (skips Studio, postgres-meta, imgproxy, analytics, vector and the edge runtime, which no test uses; `pnpm supabase:start` still starts the full stack), then `pnpm e2e:seed` (local-only sample accounts; the tooling refuses non-local Supabase URLs).
 
 ### Spec conventions
 
@@ -157,7 +158,10 @@ Every browser check proves one of two different things. Label each one in tracke
 ### Running and reporting
 
 - Agents may start a local dev server when that is the most direct way to run Playwright. Do not target production or staging; use local Supabase.
-  - Control Hub: `pnpm dev:web` (port 3001) or `pnpm dev:web:e2e` (port 3002, mock auth enabled). Public site: `pnpm dev` (port 3000). The Playwright configs start their own servers, each with its own persistent dist dir: 3002 mock (`.next-playwright`), 3004 real auth via `PLAYWRIGHT_MOCK_AUTH=false` (`.next-playwright-real`), 3003 real-stack (`.next-playwright-integration`).
+  - Control Hub: `pnpm dev:web` (port 3001) or `pnpm dev:web:e2e` (the worktree's mock port, mock auth enabled). Public site: `pnpm dev` (port 3000). The Playwright configs start their own servers, each with its own persistent dist dir: mock (`.next-playwright`), real auth via `PLAYWRIGHT_MOCK_AUTH=false` (`.next-playwright-real`), real-stack (`.next-playwright-integration`).
+  - Ports are per worktree: a hash of the worktree path picks three consecutive ports in 3200–3997 (mock, real-stack, real auth), so a run never reuses another worktree's server. The start script prints the port; `PLAYWRIGHT_WEB_PORT` / `PLAYWRIGHT_INTEGRATION_PORT` override it. CI keeps 3002/3003/3004. Locally the Playwright server runs `next dev --turbopack`; `PLAYWRIGHT_TURBOPACK=0` switches back to webpack, which CI always uses.
+  - **Lane cap:** at most `PLAYWRIGHT_MAX_LANES` (default 1) local Playwright runs execute at once across all worktrees. A run that finds no free lane waits and prints who holds it (pid, worktree, port, age); a crashed run's lane is reclaimed automatically. Do not bypass the queue with `PLAYWRIGHT_MAX_LANES=0` unless the user asks. A wait is not a failure: run long Playwright commands in the background and let them queue.
+  - **Cleanup:** `pnpm dev:cleanup` lists the dev and test servers of this repo and its worktrees (pid, kind, worktree, port, age, memory) and the lane holders. `pnpm dev:cleanup --kill-orphans` stops only servers whose worktree is gone, or Playwright servers with no lane and no runner that are older than `--older-than` minutes (default 60). Run it before a Playwright run when memory is low, and after a run you had to abort.
   - These dist dirs are reused between runs and cleared only when the auth mode or a `NEXT_PUBLIC_*` value changes. They never touch the `.next` used by `pnpm dev:web`, so Playwright can run alongside it.
   - Specs listed in `e2e/spec-map.json` `realAuthSpecs` sign in with seeded local accounts and need `PLAYWRIGHT_MOCK_AUTH=false`; `pnpm e2e:affected` prints the right command. Use `test.use({ fixedNow })` from `e2e/fixtures` for date-dependent specs.
   - Reuse a server that is already running on the port. Stop any server you started before ending the session.
