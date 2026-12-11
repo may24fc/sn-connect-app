@@ -59,7 +59,9 @@ describe('project leadership mutations', () => {
     }
   });
 
-  it('surfaces a rejected promotion without invalidating confirmed data', async () => {
+  // Every mutation settles through the coordinator on failure too, so a rejected
+  // request still reconciles (the server may have applied part of it).
+  it('surfaces a rejected promotion and reconciles the project once settled', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       JSON.stringify({ error: 'Not eligible' }),
       { status: 403 }
@@ -75,7 +77,7 @@ describe('project leadership mutations', () => {
         projectId: 'project', userId: 'lead', role: 'lead',
       })).rejects.toThrow('Not eligible');
     });
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.projects.detail('project') });
   });
 
   it('reconciles membership, invitation and notification caches after acceptance', async () => {

@@ -1,5 +1,6 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { type AISourceFilters, queryKeys } from '@/lib/query-keys';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import type { AccessLevel, FileStatus, KnowledgeSource } from '@hr-portal/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -26,6 +27,9 @@ interface UpdateSourcePayload {
 /**
  * Hook to fetch AI knowledge sources with filters and pagination
  */
+/** Cache keys touched (`meta.affects`) by every knowledge-source mutation. */
+const AI_SOURCES_AFFECTS = [queryKeys.aiKnowledge.sources()];
+
 export function useAISources(filters: AISourceFilters = {}) {
   return useQuery({
     queryKey: queryKeys.aiKnowledge.sourcesList(filters),
@@ -115,8 +119,8 @@ export function useUploadSource() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.sources() });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.aiKnowledge.sources()]);
     },
   });
 }
@@ -128,6 +132,7 @@ export function useUpdateSource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: AI_SOURCES_AFFECTS },
     mutationFn: async (payload: UpdateSourcePayload): Promise<{ data: KnowledgeSource }> => {
       const { id, ...updates } = payload;
       const response = await fetch(`/api/ai/sources/${id}`, {
@@ -169,14 +174,16 @@ export function useUpdateSource() {
       return { previousSources };
     },
     onError: (_err, _payload, context) => {
-      if (context?.previousSources) {
-        for (const [key, data] of context.previousSources) {
-          queryClient.setQueryData(key, data);
-        }
+      if (context) {
+        rollbackOrRefetch(queryClient, AI_SOURCES_AFFECTS, () => {
+          for (const [key, data] of context.previousSources) {
+            queryClient.setQueryData(key, data);
+          }
+        });
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.sources() });
+      requestInvalidate(queryClient, [queryKeys.aiKnowledge.sources()]);
     },
   });
 }
@@ -188,6 +195,7 @@ export function useDeleteSource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: AI_SOURCES_AFFECTS },
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/ai/sources/${id}`, {
         method: 'DELETE',
@@ -225,14 +233,16 @@ export function useDeleteSource() {
       return { previousSources };
     },
     onError: (_err, _id, context) => {
-      if (context?.previousSources) {
-        for (const [key, data] of context.previousSources) {
-          queryClient.setQueryData(key, data);
-        }
+      if (context) {
+        rollbackOrRefetch(queryClient, AI_SOURCES_AFFECTS, () => {
+          for (const [key, data] of context.previousSources) {
+            queryClient.setQueryData(key, data);
+          }
+        });
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.sources() });
+      requestInvalidate(queryClient, [queryKeys.aiKnowledge.sources()]);
     },
   });
 }

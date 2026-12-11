@@ -1,5 +1,12 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const TASK_PROOFS_AFFECTS = [queryKeys.tasks.proofsAll()];
 
 export interface TaskProof {
   id: string;
@@ -28,8 +35,8 @@ export function useTaskProofs(taskId: string | null | undefined) {
 
 export function useCreateTaskProof(taskId: string) {
   const queryClient = useQueryClient();
-
   return useMutation({
+    meta: { affects: TASK_PROOFS_AFFECTS },
     mutationFn: async (payload: {
       proofType: 'link' | 'note';
       content: string;
@@ -49,7 +56,6 @@ export function useCreateTaskProof(taskId: string) {
     onMutate: async (payload) => {
       const queryKey = queryKeys.tasks.proofs(taskId);
       await queryClient.cancelQueries({ queryKey });
-      const previousProofs = queryClient.getQueryData<{ data: Array<TaskProof> }>(queryKey);
       const optimisticId = `optimistic-proof-${crypto.randomUUID()}`;
       queryClient.setQueryData<{ data: Array<TaskProof> }>(queryKey, (old) =>
         old
@@ -72,31 +78,42 @@ export function useCreateTaskProof(taskId: string) {
             }
           : old
       );
-      return { previousProofs, optimisticId };
+      return { optimisticId };
     },
     onSuccess: (response, _payload, context) => {
       queryClient.setQueryData<{ data: Array<TaskProof> }>(queryKeys.tasks.proofs(taskId), (old) =>
         old && context
           ? {
               ...old,
-              data: old.data.map((proof) => (proof.id === context.optimisticId ? response.data : proof)),
+              data: old.data.map((proof) =>
+                proof.id === context.optimisticId ? response.data : proof
+              ),
             }
           : old
       );
     },
     onError: (_error, _payload, context) => {
-      queryClient.setQueryData(queryKeys.tasks.proofs(taskId), context?.previousProofs);
+      // A failed create removes only its own temporary proof.
+      if (context) {
+        queryClient.setQueryData<{ data: Array<TaskProof> }>(
+          queryKeys.tasks.proofs(taskId),
+          (old) =>
+            old
+              ? { ...old, data: old.data.filter((proof) => proof.id !== context.optimisticId) }
+              : old
+        );
+      }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tasks.proofs(taskId) });
+      requestInvalidate(queryClient, [queryKeys.tasks.proofs(taskId)]);
     },
   });
 }
 
 export function useDeleteTaskProof(taskId: string) {
   const queryClient = useQueryClient();
-
   return useMutation({
+    meta: { affects: TASK_PROOFS_AFFECTS },
     mutationFn: async (proofId: string): Promise<void> => {
       const response = await fetch(`/api/tasks/${taskId}/proofs/${proofId}`, {
         method: 'DELETE',
@@ -116,10 +133,13 @@ export function useDeleteTaskProof(taskId: string) {
       return { previousProofs };
     },
     onError: (_error, _proofId, context) => {
-      queryClient.setQueryData(queryKeys.tasks.proofs(taskId), context?.previousProofs);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, TASK_PROOFS_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.tasks.proofs(taskId), context.previousProofs);
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tasks.proofs(taskId) });
+      requestInvalidate(queryClient, [queryKeys.tasks.proofs(taskId)]);
     },
   });
 }

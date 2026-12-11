@@ -1,3 +1,4 @@
+import { isQueryKeyBusy, requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { QueryClient, UseMutationOptions } from '@tanstack/react-query';
 import { type Conversation, conversationKey, isSameConversation } from './chatTypes';
@@ -7,42 +8,23 @@ import { type SessionGuard, noSessionGuard } from './sessionGuard';
  * Concurrent optimistic mutations on the conversation list (rename, delete).
  *
  * Why: a refetch that was computed before a later DELETE committed would put that conversation
- * back on screen. So every list mutation shares one `mutationKey`, and the list is refetched only
- * when the last in-flight mutation settles, after every change has reached the server. Every key
+ * back on screen. Every list mutation declares the user's list in `meta.affects`, and refreshes
+ * go through the mutation coordinator (`apps/web/src/lib/mutation-coordinator.ts`), which holds
+ * them until no list mutation is in flight, after every change has reached the server. Every key
  * includes the signed-in user's id, so one account's list can never be read by another.
- *
- * TEMPORARY LOCAL COPY. `fix/optimistic-concurrent-mutations` adds the shared helper in
- * `apps/web/src/lib/mutation-helpers.ts`; switch the guard functions to it once both branches merge.
  */
-export function conversationListMutationKey(userId: string) {
-  return queryKeys.unifiedChat.conversationMutations(userId);
-}
 
 /** True while any rename or delete on the user's conversation list is still in flight. */
 export function isConversationListMutating(queryClient: QueryClient, userId: string): boolean {
-  return queryClient.isMutating({ mutationKey: conversationListMutationKey(userId) }) > 0;
+  return isQueryKeyBusy(queryClient, queryKeys.unifiedChat.conversations(userId));
 }
 
 /**
- * Call from a list mutation's `onSettled`. The settling mutation still counts as in flight, so
- * `=== 1` means it is the last one. Fire and forget: awaiting the refetch would keep this mutation
- * "in flight" and make a mutation that settles meanwhile skip its own invalidation.
+ * Refresh the list (for example after a chat turn is saved). While a list mutation is in flight
+ * the coordinator defers it until the last one settles.
  */
-export function invalidateConversationListIfLastMutation(
-  queryClient: QueryClient,
-  userId: string
-): void {
-  if (queryClient.isMutating({ mutationKey: conversationListMutationKey(userId) }) === 1) {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.unifiedChat.conversations(userId) });
-  }
-}
-
-/** Refresh the list from outside a list mutation (for example after a chat turn is saved). */
 export function refreshConversationList(queryClient: QueryClient, userId: string): void {
-  // A running mutation refreshes the list itself when it settles.
-  if (!isConversationListMutating(queryClient, userId)) {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.unifiedChat.conversations(userId) });
-  }
+  requestInvalidate(queryClient, [queryKeys.unifiedChat.conversations(userId)]);
 }
 
 /** Most recently updated first, then by id: the order the list is served in. */
@@ -119,7 +101,8 @@ export function renameMutationOptions(
     if (hooks.isCurrentUser()) run();
   };
   return {
-    mutationKey: conversationListMutationKey(userId),
+    // Keyed by user: the list is per account, and an account switch resets the screen's state.
+    meta: { affects: [listKey] },
     mutationFn: async ({ conversation, title }) => {
       const response = await send(deps.pathFor(conversation), {
         method: 'PATCH',
@@ -162,7 +145,7 @@ export function renameMutationOptions(
     },
     onSettled: (_data, _error, { conversation }) => {
       ui(() => hooks.setRenaming(conversationKey(conversation), false));
-      invalidateConversationListIfLastMutation(queryClient, userId);
+      requestInvalidate(queryClient, [listKey]);
     },
   };
 }
@@ -177,7 +160,8 @@ export function deleteMutationOptions(
     if (hooks.isCurrentUser()) run();
   };
   return {
-    mutationKey: conversationListMutationKey(userId),
+    // Keyed by user: the list is per account, and an account switch resets the screen's state.
+    meta: { affects: [listKey] },
     mutationFn: async (conversation) => {
       const response = await send(deps.pathFor(conversation), { method: 'DELETE' });
       if (!response.ok) throw new Error('Could not delete the conversation.');
@@ -216,7 +200,7 @@ export function deleteMutationOptions(
     },
     onSettled: (_data, _error, conversation) => {
       ui(() => hooks.setDeleting(conversationKey(conversation), false));
-      invalidateConversationListIfLastMutation(queryClient, userId);
+      requestInvalidate(queryClient, [listKey]);
     },
   };
 }

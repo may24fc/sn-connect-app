@@ -1,4 +1,5 @@
 import type { buildChristmasTreeSnapshot } from '@/app/api/christmas-tree/_lib';
+import { installOrRefetch, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import type {
@@ -22,9 +23,29 @@ export type ChristmasTreeSnapshot = Awaited<ReturnType<typeof buildChristmasTree
 const RECENT_LOCAL_MUTATION_WINDOW_MS = 2_000;
 const localSnapshotUpdatedAt = new WeakMap<QueryClient, number>();
 
-function cacheLocalMutationSnapshot(queryClient: QueryClient, data: ChristmasTreeSnapshot) {
-  queryClient.setQueryData(queryKeys.christmasTree.current(), data);
-  localSnapshotUpdatedAt.set(queryClient, Date.now());
+/** Every Christmas Tree mutation patches, installs or invalidates this one snapshot. */
+const TREE_KEY = queryKeys.christmasTree.current();
+const TREE_AFFECTS = [TREE_KEY];
+
+/**
+ * Installs a mutation's server snapshot. While another tree mutation is pending the
+ * snapshot predates it, so the coordinator refetches the tree once idle instead.
+ */
+function installTreeSnapshot(queryClient: QueryClient, data: ChristmasTreeSnapshot) {
+  if (installOrRefetch(queryClient, TREE_KEY, data)) {
+    localSnapshotUpdatedAt.set(queryClient, Date.now());
+  }
+}
+
+/** Restores a whole-snapshot rollback, or refetches when another change overlaps it. */
+function rollbackTreeSnapshot(
+  queryClient: QueryClient,
+  previous: ChristmasTreeSnapshot | undefined
+) {
+  rollbackOrRefetch(queryClient, TREE_AFFECTS, () => {
+    queryClient.setQueryData(TREE_KEY, previous);
+    localSnapshotUpdatedAt.set(queryClient, Date.now());
+  });
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -45,30 +66,35 @@ export function useChristmasTree() {
 export function useDrawChristmasExchangeGiftPartner() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: () =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/exchange-gift', {
         method: 'POST',
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useSaveChristmasExchangeGiftAddress() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasExchangeGiftAddressInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/exchange-gift/address', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function usePlaceChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasOrnamentPlacementInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', {
         method: 'POST',
@@ -78,10 +104,11 @@ export function usePlaceChristmasOrnament() {
     onMutate: async (payload) => {
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
-      const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
+      const id = `optimistic-ornament-${crypto.randomUUID()}`;
+      let placed = false;
       queryClient.setQueryData<ChristmasTreeSnapshot>(queryKey, (old) => {
         if (!old || old.myOrnament) return old;
-        const id = `optimistic-ornament-${crypto.randomUUID()}`;
+        placed = true;
         return {
           ...old,
           myOrnament: {
@@ -104,18 +131,31 @@ export function usePlaceChristmasOrnament() {
           ],
         };
       });
-      return { previousSnapshot };
+      return { optimisticId: placed ? id : null };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      // A failed placement removes only its own optimistic ornament.
+      const optimisticId = context?.optimisticId;
+      if (!optimisticId) return;
+      queryClient.setQueryData<ChristmasTreeSnapshot>(TREE_KEY, (old) =>
+        old
+          ? {
+              ...old,
+              myOrnament: old.myOrnament?.id === optimisticId ? null : old.myOrnament,
+              ornaments: old.ornaments.filter((ornament) => ornament.id !== optimisticId),
+            }
+          : old
+      );
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useDeleteChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: () =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', { method: 'DELETE' }),
     onMutate: async () => {
@@ -134,41 +174,47 @@ export function useDeleteChristmasOrnament() {
       return { previousSnapshot };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context) rollbackTreeSnapshot(queryClient, context.previousSnapshot);
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useAdminDeleteChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (ornamentId: string) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ornamentId }),
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useEnableChristmasDecoration() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasDecorationEnableInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/decorations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useRemoveChristmasDecoration() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasDecorationRemoveInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/decorations', {
         method: 'DELETE',
@@ -195,17 +241,15 @@ export function useRemoveChristmasDecoration() {
       return { previousSnapshot, removedLight };
     },
     onError: (_error, _payload, context) => {
-      if (context?.removedLight && context.previousSnapshot) {
-        queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
-        localSnapshotUpdatedAt.set(queryClient, Date.now());
+      if (!context?.removedLight) return;
+      if (!context.previousSnapshot) {
+        requestInvalidate(queryClient, TREE_AFFECTS);
+        return;
       }
+      rollbackTreeSnapshot(queryClient, context.previousSnapshot);
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
-    onSettled: (_data, _error, _payload, context) => {
-      if (context?.removedLight) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.christmasTree.current() });
-      }
-    },
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
@@ -215,6 +259,7 @@ export function useSaveChristmasStrand() {
   const confirmed = useRef(new Map<string, ChristmasStrandGeometry>());
   const pending = useRef(new Map<string, Promise<ChristmasTreeSnapshot>>());
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasStrandSaveInput) => {
       const send = () =>
         fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/decorations', {
@@ -234,6 +279,8 @@ export function useSaveChristmasStrand() {
       return request;
     },
     onMutate: async (payload) => {
+      // Strand moves keep their own per-strand version ordering and targeted rollback;
+      // `meta.affects` joins them to the tree's coordinated refetches.
       const strandId = payload.strandId;
       if (!strandId) {
         if (payload.decoration !== 'lights')
@@ -303,9 +350,17 @@ export function useSaveChristmasStrand() {
         localSnapshotUpdatedAt.set(queryClient, Date.now());
         return;
       }
-      if (!context?.strandId || versions.current.get(context.strandId) !== context.version) return;
+      // A skipped targeted rollback (superseded move or unknown geometry) refetches the
+      // tree once no other tree mutation is pending.
+      if (!context?.strandId || versions.current.get(context.strandId) !== context.version) {
+        requestInvalidate(queryClient, TREE_AFFECTS);
+        return;
+      }
       const previousGeometry = confirmed.current.get(context.strandId);
-      if (!previousGeometry) return;
+      if (!previousGeometry) {
+        requestInvalidate(queryClient, TREE_AFFECTS);
+        return;
+      }
       queryClient.setQueryData<ChristmasTreeSnapshot>(queryKeys.christmasTree.current(), (old) =>
         old
           ? {
@@ -322,7 +377,7 @@ export function useSaveChristmasStrand() {
         const current = queryClient.getQueryData<ChristmasTreeSnapshot>(
           queryKeys.christmasTree.current()
         );
-        cacheLocalMutationSnapshot(queryClient, {
+        installTreeSnapshot(queryClient, {
           ...data,
           strands: data.strands.map((strand) => {
             const moving = pending.current.has(strand.id);
@@ -335,29 +390,32 @@ export function useSaveChristmasStrand() {
       const saved = data.strands.find((strand) => strand.id === payload.strandId);
       if (saved) confirmed.current.set(payload.strandId, saved.geometry);
       if (versions.current.get(payload.strandId) !== context.version) return;
-      queryClient.setQueryData<ChristmasTreeSnapshot>(queryKeys.christmasTree.current(), (old) =>
-        old && saved
+      if (!saved || !queryClient.getQueryData<ChristmasTreeSnapshot>(TREE_KEY)) {
+        installTreeSnapshot(queryClient, data);
+        return;
+      }
+      queryClient.setQueryData<ChristmasTreeSnapshot>(TREE_KEY, (old) =>
+        old
           ? {
               ...old,
               strands: old.strands.map((strand) =>
                 strand.id === saved.id ? { ...strand, geometry: saved.geometry } : strand
               ),
             }
-          : data
+          : old
       );
       localSnapshotUpdatedAt.set(queryClient, Date.now());
     },
-    onSettled: (_data, _error, payload, context) => {
-      if (payload.strandId && versions.current.get(payload.strandId) !== context?.version) return;
-      if (pending.current.size > 0) return;
-      void queryClient.invalidateQueries({ queryKey: queryKeys.christmasTree.current() });
-    },
+    // A later queued move is still pending, so the coordinator defers this refetch until
+    // the last overlapping tree mutation settles, which keeps the per-strand ordering.
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useMoveChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasOrnamentMoveInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', {
         method: 'PATCH',
@@ -383,15 +441,17 @@ export function useMoveChristmasOrnament() {
       return { previousSnapshot };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context) rollbackTreeSnapshot(queryClient, context.previousSnapshot);
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useUpsertChristmasWish() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasWishUpsertInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/wishes', {
         method: 'PUT',
@@ -433,15 +493,17 @@ export function useUpsertChristmasWish() {
       return { previousSnapshot };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context) rollbackTreeSnapshot(queryClient, context.previousSnapshot);
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
 export function useDeleteChristmasWish() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: TREE_AFFECTS },
     mutationFn: (payload: ChristmasWishDeleteInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/wishes', {
         method: 'DELETE',
@@ -474,9 +536,10 @@ export function useDeleteChristmasWish() {
       return { previousSnapshot };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context) rollbackTreeSnapshot(queryClient, context.previousSnapshot);
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => installTreeSnapshot(queryClient, data),
+    onSettled: () => requestInvalidate(queryClient, TREE_AFFECTS),
   });
 }
 
@@ -510,10 +573,9 @@ export function useChristmasTreeRealtime(
       if (!ignoreRecentLocalMutation && recentlyUpdatedLocally) return;
 
       refreshWhenVisibleRef.current = false;
-      void queryClient.invalidateQueries(
-        { queryKey: queryKeys.christmasTree.current(), refetchType: 'active' },
-        { cancelRefetch: false }
-      );
+      // Deferred while a tree mutation is pending: the refetch would predate that change.
+      // A burst of realtime events must not keep cancelling the refetch in flight.
+      requestInvalidate(queryClient, TREE_AFFECTS, { cancelRefetch: false });
     };
     const invalidate = () => {
       if (invalidationTimerRef.current) clearTimeout(invalidationTimerRef.current);

@@ -39,6 +39,8 @@ const SAMPLE_ACCOUNTS = [
     employmentType: 'associate',
     workArrangement: 'part_time',
     isItHandler: false,
+    // Lets the real-auth Volume Points specs (e2e/uhp-volume-points-quarter) open the page.
+    uhpModules: ['volume_points'],
   },
   {
     email: 'admin@example.com',
@@ -323,6 +325,31 @@ async function main() {
         }),
       });
       console.log('  ✅ IT handler: DEACTIVATED');
+    }
+
+    // 4. Ensure an active UHP module grant for each module the account should reach.
+    for (const module of account.uhpModules ?? []) {
+      const grantsUrl = new URL('/rest/v1/uhp_access_grants', supabaseUrl);
+      grantsUrl.searchParams.set('user_id', `eq.${authUserId}`);
+      grantsUrl.searchParams.set('module', `eq.${module}`);
+      grantsUrl.searchParams.set('deleted_at', 'is.null');
+      grantsUrl.searchParams.set('select', 'id');
+      const activeGrants = await fetchJson(grantsUrl.toString(), { headers: adminHeaders });
+      if (activeGrants?.length) {
+        console.log(`  ✅ UHP ${module} grant: ACTIVE`);
+        continue;
+      }
+      const createGrantUrl = new URL('/rest/v1/uhp_access_grants', supabaseUrl);
+      await fetchJson(createGrantUrl.toString(), {
+        method: 'POST',
+        headers: {
+          ...adminHeaders,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ user_id: authUserId, module }),
+      });
+      console.log(`  ✅ UHP ${module} grant: CREATED`);
     }
 
     console.log(`  ✅ ${account.email} is ready!`);

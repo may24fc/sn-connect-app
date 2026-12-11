@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -84,7 +85,7 @@ export function useReportsRealtime({ enabled = true }: UseReportsRealtimeOptions
       // This single invalidation refreshes all three admin tabs
       // (Submissions, Analytics, Compare) because they all derive from
       // queries under the 'reports' key prefix.
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
+      requestInvalidate(queryClient, [queryKeys.reports.all]);
     }, INVALIDATION_DEBOUNCE_MS);
   }, [queryClient]);
 

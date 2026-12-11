@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type TicketFilters, queryKeys } from '@/lib/query-keys';
 import type {
@@ -7,6 +8,12 @@ import type {
   TicketUpdateInput,
 } from '@/lib/schemas/ticket.schema';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const TICKET_COMMENTS_AFFECTS = [queryKeys.tickets.commentsAll()];
 
 export interface TicketRecord {
   id: string;
@@ -128,8 +135,8 @@ export function useCreateTicket() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tickets.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.tickets.all]);
     },
   });
 }
@@ -152,9 +159,11 @@ export function useUpdateTicket() {
 
       return response.json();
     },
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tickets.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.tickets.detail(variables.id) });
+    onSettled: (_data, _error, variables) => {
+      requestInvalidate(queryClient, [
+        queryKeys.tickets.all,
+        queryKeys.tickets.detail(variables.id),
+      ]);
     },
   });
 }
@@ -205,8 +214,8 @@ export function useTicketComments(ticketId?: string, options: { enabled?: boolea
 
 export function useCreateTicketComment(ticketId?: string) {
   const queryClient = useQueryClient();
-
   return useMutation({
+    meta: { affects: TICKET_COMMENTS_AFFECTS },
     mutationFn: async (payload: { content: string }): Promise<{ data: TicketCommentRecord }> => {
       if (!ticketId) {
         throw new Error('Ticket ID is required to add a comment');
@@ -229,7 +238,6 @@ export function useCreateTicketComment(ticketId?: string) {
       if (!ticketId) return undefined;
       const queryKey = queryKeys.tickets.comments(ticketId);
       await queryClient.cancelQueries({ queryKey });
-      const previousComments = queryClient.getQueryData<{ data: Array<TicketCommentRecord> }>(queryKey);
       const optimisticId = `optimistic-comment-${crypto.randomUUID()}`;
       queryClient.setQueryData<{ data: Array<TicketCommentRecord> }>(queryKey, (old) =>
         old
@@ -249,7 +257,7 @@ export function useCreateTicketComment(ticketId?: string) {
             }
           : old
       );
-      return { queryKey, previousComments, optimisticId };
+      return { queryKey, optimisticId };
     },
     onSuccess: (response, _payload, context) => {
       if (context) {
@@ -266,11 +274,18 @@ export function useCreateTicketComment(ticketId?: string) {
       }
     },
     onError: (_error, _payload, context) => {
-      if (context) queryClient.setQueryData(context.queryKey, context.previousComments);
+      // A failed create removes only its own temporary comment.
+      if (context) {
+        queryClient.setQueryData<{ data: Array<TicketCommentRecord> }>(context.queryKey, (old) =>
+          old
+            ? { ...old, data: old.data.filter((comment) => comment.id !== context.optimisticId) }
+            : old
+        );
+      }
     },
     onSettled: () => {
       if (ticketId) {
-        queryClient.invalidateQueries({ queryKey: queryKeys.tickets.comments(ticketId) });
+        requestInvalidate(queryClient, [queryKeys.tickets.comments(ticketId)]);
       }
     },
   });

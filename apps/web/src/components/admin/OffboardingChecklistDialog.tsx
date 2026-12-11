@@ -1,6 +1,7 @@
 'use client';
 
 import type { OffboardingRecord, OffboardingResponse, OffboardingTaskRecord } from '@/hooks/useOffboarding';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import {
   Badge,
@@ -59,6 +60,9 @@ const DEFAULT_TASK_DRAFT: TaskDraft = {
 
 const TEMPLATE_RECORD_ID = '__template__';
 const OFFBOARDING_LIST_QUERY_KEY = [...queryKeys.offboarding.all, 'list'] as const;
+/** Keys every offboarding checklist mutation patches or invalidates. */
+const OFFBOARDING_AFFECTS = [queryKeys.offboarding.all];
+const OFFBOARDING_TEMPLATE_AFFECTS = [queryKeys.offboarding.template()];
 
 function formatDateLabel(value: string | null): string {
   if (!value) {
@@ -216,14 +220,6 @@ export function OffboardingChecklistManager({
       }))
     : currentRecord?.offboarding_tasks ?? [];
 
-  const invalidateOffboarding = async (): Promise<void> => {
-    await queryClient.invalidateQueries({ queryKey: queryKeys.offboarding.all });
-  };
-
-  const invalidateTemplate = async (): Promise<void> => {
-    await queryClient.invalidateQueries({ queryKey: queryKeys.offboarding.template() });
-  };
-
   const updateOffboardingTasks = (
     recordId: string,
     update: (tasks: OffboardingTaskRecord[]) => OffboardingTaskRecord[]
@@ -279,6 +275,7 @@ export function OffboardingChecklistManager({
   };
 
   const createTaskMutation = useMutation({
+    meta: { affects: OFFBOARDING_AFFECTS },
     mutationFn: async () => {
       if (!currentRecord?.id) {
         throw new Error('Offboarding record not found.');
@@ -301,15 +298,15 @@ export function OffboardingChecklistManager({
       return response.json();
     },
     onMutate: async () => {
-      if (!currentRecord) return {};
+      if (!currentRecord) return undefined;
       const payload = normalizeDraft();
       await queryClient.cancelQueries({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
-      const previousRecords = queryClient.getQueriesData<OffboardingResponse>({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
+      const optimisticId = `optimistic-offboarding-task-${crypto.randomUUID()}`;
       const now = new Date().toISOString();
       updateOffboardingTasks(currentRecord.id, (tasks) => [
         ...tasks,
         {
-          id: `optimistic-offboarding-task-${crypto.randomUUID()}`,
+          id: optimisticId,
           offboarding_id: currentRecord.id,
           title: payload.title,
           description: payload.description,
@@ -326,20 +323,25 @@ export function OffboardingChecklistManager({
           can_complete: false,
         },
       ]);
-      return { previousRecords };
+      return { recordId: currentRecord.id, optimisticId };
     },
     onError: (_error, _variables, context) => {
-      context?.previousRecords?.forEach(([queryKey, data]) => queryClient.setQueryData(queryKey, data));
+      if (context) {
+        updateOffboardingTasks(context.recordId, (tasks) =>
+          tasks.filter((task) => task.id !== context.optimisticId)
+        );
+      }
       addToast({ title: 'Failed to add offboarding task', variant: 'error' });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
-      await invalidateOffboarding();
       addToast({ title: 'Offboarding task added', variant: 'success' });
     },
+    onSettled: () => requestInvalidate(queryClient, OFFBOARDING_AFFECTS),
   });
 
   const updateTaskMutation = useMutation({
+    meta: { affects: OFFBOARDING_AFFECTS },
     mutationFn: async (taskId: string) => {
       if (!currentRecord?.id) {
         throw new Error('Offboarding record not found.');
@@ -362,7 +364,7 @@ export function OffboardingChecklistManager({
       return response.json();
     },
     onMutate: async (taskId) => {
-      if (!currentRecord) return {};
+      if (!currentRecord) return undefined;
       const payload = normalizeDraft();
       await queryClient.cancelQueries({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
       const previousRecords = queryClient.getQueriesData<OffboardingResponse>({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
@@ -382,17 +384,24 @@ export function OffboardingChecklistManager({
       return { previousRecords };
     },
     onError: (_error, _taskId, context) => {
-      context?.previousRecords?.forEach(([queryKey, data]) => queryClient.setQueryData(queryKey, data));
+      if (context) {
+        rollbackOrRefetch(queryClient, OFFBOARDING_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousRecords) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
+      }
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
       setEditingTaskId(null);
-      await invalidateOffboarding();
       addToast({ title: 'Offboarding task updated', variant: 'success' });
     },
+    onSettled: () => requestInvalidate(queryClient, OFFBOARDING_AFFECTS),
   });
 
   const deleteTaskMutation = useMutation({
+    meta: { affects: OFFBOARDING_AFFECTS },
     mutationFn: async (taskId: string) => {
       if (!currentRecord?.id) {
         throw new Error('Offboarding record not found.');
@@ -414,24 +423,31 @@ export function OffboardingChecklistManager({
       return response.json();
     },
     onMutate: async (taskId) => {
-      if (!currentRecord) return {};
+      if (!currentRecord) return undefined;
       await queryClient.cancelQueries({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
       const previousRecords = queryClient.getQueriesData<OffboardingResponse>({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
       updateOffboardingTasks(currentRecord.id, (tasks) => tasks.filter((task) => task.id !== taskId));
       return { previousRecords };
     },
     onError: (_error, _taskId, context) => {
-      context?.previousRecords?.forEach(([queryKey, data]) => queryClient.setQueryData(queryKey, data));
+      if (context) {
+        rollbackOrRefetch(queryClient, OFFBOARDING_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousRecords) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
+      }
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
       setEditingTaskId(null);
-      await invalidateOffboarding();
       addToast({ title: 'Offboarding task removed', variant: 'success' });
     },
+    onSettled: () => requestInvalidate(queryClient, OFFBOARDING_AFFECTS),
   });
 
   const clearChecklistMutation = useMutation({
+    meta: { affects: OFFBOARDING_AFFECTS },
     mutationFn: async () => {
       if (!currentRecord?.id) {
         throw new Error('Offboarding record not found.');
@@ -453,24 +469,33 @@ export function OffboardingChecklistManager({
       }
     },
     onMutate: async () => {
-      if (!currentRecord) return {};
+      if (!currentRecord) return undefined;
       await queryClient.cancelQueries({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
-      const previousRecords = queryClient.getQueriesData<OffboardingResponse>({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
+      const previousRecords = queryClient.getQueriesData<OffboardingResponse>({
+        queryKey: OFFBOARDING_LIST_QUERY_KEY,
+      });
       updateOffboardingTasks(currentRecord.id, () => []);
       return { previousRecords };
     },
     onError: (_error, _variables, context) => {
-      context?.previousRecords?.forEach(([queryKey, data]) => queryClient.setQueryData(queryKey, data));
+      if (context) {
+        rollbackOrRefetch(queryClient, OFFBOARDING_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousRecords) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
+      }
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
       setEditingTaskId(null);
-      await invalidateOffboarding();
       addToast({ title: 'Offboarding checklist cleared', variant: 'success' });
     },
+    onSettled: () => requestInvalidate(queryClient, OFFBOARDING_AFFECTS),
   });
 
   const saveTemplateMutation = useMutation({
+    meta: { affects: OFFBOARDING_TEMPLATE_AFFECTS },
     mutationFn: async ({ tasks }: { tasks: Array<OffboardingTemplateTaskRecord> }) => {
       const response = await fetch('/api/checklist-templates?flowType=offboarding&scope=default', {
         method: 'PUT',
@@ -497,21 +522,26 @@ export function OffboardingChecklistManager({
       return { previousTemplate, queryKey };
     },
     onError: (error, _variables, context) => {
-      if (context?.queryKey) queryClient.setQueryData(context.queryKey, context.previousTemplate);
+      if (context) {
+        rollbackOrRefetch(queryClient, OFFBOARDING_TEMPLATE_AFFECTS, () => {
+          queryClient.setQueryData(context.queryKey, context.previousTemplate);
+        });
+      }
       addToast({
         title: 'Unable to save default offboarding checklist',
         description: error instanceof Error ? error.message : 'Please try again.',
         variant: 'error',
       });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
       setEditingTaskId(null);
-      await invalidateTemplate();
     },
+    onSettled: () => requestInvalidate(queryClient, OFFBOARDING_TEMPLATE_AFFECTS),
   });
 
   const applyDefaultTemplateMutation = useMutation({
+    meta: { affects: OFFBOARDING_AFFECTS },
     mutationFn: async () => {
       if (!currentRecord?.id) {
         throw new Error('Offboarding record not found.');
@@ -560,7 +590,7 @@ export function OffboardingChecklistManager({
       return tasksToInsert.length;
     },
     onMutate: async () => {
-      if (!currentRecord) return {};
+      if (!currentRecord) return undefined;
       const existingKeys = new Set(
         currentRecord.offboarding_tasks.map(
           (task) => `${task.category.toLowerCase()}::${task.title.trim().toLowerCase()}`
@@ -570,12 +600,15 @@ export function OffboardingChecklistManager({
         (task) => !existingKeys.has(`${task.category.toLowerCase()}::${task.title.trim().toLowerCase()}`)
       );
       await queryClient.cancelQueries({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
-      const previousRecords = queryClient.getQueriesData<OffboardingResponse>({ queryKey: OFFBOARDING_LIST_QUERY_KEY });
+      const optimisticTasks = tasksToInsert.map((task) => ({
+        task,
+        id: `optimistic-offboarding-template-task-${crypto.randomUUID()}`,
+      }));
       const now = new Date().toISOString();
       updateOffboardingTasks(currentRecord.id, (tasks) => [
         ...tasks,
-        ...tasksToInsert.map((task) => ({
-          id: `optimistic-offboarding-template-task-${crypto.randomUUID()}`,
+        ...optimisticTasks.map(({ task, id }) => ({
+          id,
           offboarding_id: currentRecord.id,
           title: task.title,
           description: task.description,
@@ -592,24 +625,31 @@ export function OffboardingChecklistManager({
           can_complete: false,
         })),
       ]);
-      return { previousRecords };
+      return {
+        recordId: currentRecord.id,
+        optimisticIds: new Set(optimisticTasks.map(({ id }) => id)),
+      };
     },
     onError: (error, _variables, context) => {
-      context?.previousRecords?.forEach(([queryKey, data]) => queryClient.setQueryData(queryKey, data));
+      if (context) {
+        updateOffboardingTasks(context.recordId, (tasks) =>
+          tasks.filter((task) => !context.optimisticIds.has(task.id))
+        );
+      }
       addToast({
         title: 'Unable to apply default checklist',
         description: error instanceof Error ? error.message : 'Please try again.',
         variant: 'error',
       });
     },
-    onSuccess: async (count) => {
-      await invalidateOffboarding();
+    onSuccess: (count) => {
       addToast({
         title: 'Default checklist applied',
         description: `${count} offboarding task${count === 1 ? '' : 's'} added.`,
         variant: 'success',
       });
     },
+    onSettled: () => requestInvalidate(queryClient, OFFBOARDING_AFFECTS),
   });
 
   const isSavingTask =

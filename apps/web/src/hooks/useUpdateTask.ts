@@ -1,8 +1,26 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { TaskUpdateInput } from '@/lib/schemas/task.schema';
-import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  type QueryKey,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useRef } from 'react';
 import type { TaskRecord } from './useTasks';
+
+/**
+ * Cache keys every task update touches (`meta.affects`). The Work Tracker key is
+ * shared with project checklist mutations, so the two coordinate (B3). Project
+ * progress and health are server-computed from child tasks.
+ */
+export const TASK_AFFECTS: Array<QueryKey> = [
+  queryKeys.tasks.all,
+  queryKeys.workTracker.all,
+  queryKeys.projects.all,
+  queryKeys.adminProjects.all,
+];
 
 interface TaskMutationContext {
   previousTaskLists: Array<[ReadonlyArray<unknown>, unknown]>;
@@ -106,30 +124,37 @@ function rollbackOptimisticTaskUpdate(
   taskId: string,
   context: TaskMutationContext | undefined
 ): void {
-  for (const [key, data] of context?.previousTaskLists ?? []) {
-    queryClient.setQueryData(key, data);
-  }
-  if (context?.previousTask !== undefined) {
-    queryClient.setQueryData(queryKeys.tasks.detail(taskId), context.previousTask);
-  }
-  for (const [key, data] of context?.previousWorkTracker ?? []) {
-    queryClient.setQueryData(key, data);
-  }
+  if (!context) return;
+  rollbackOrRefetch(queryClient, TASK_AFFECTS, () => {
+    for (const [key, data] of context.previousTaskLists) {
+      queryClient.setQueryData(key, data);
+    }
+    if (context.previousTask !== undefined) {
+      queryClient.setQueryData(queryKeys.tasks.detail(taskId), context.previousTask);
+    }
+    for (const [key, data] of context.previousWorkTracker) {
+      queryClient.setQueryData(key, data);
+    }
+  });
 }
 
-function invalidateTaskQueries(queryClient: QueryClient, taskId: string): void {
-  void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.detail(taskId) });
-  // Project progress and health are server-computed from all child tasks.
-  void queryClient.invalidateQueries({ queryKey: queryKeys.projects.all });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.all });
+/** Keys reconciled once no overlapping mutation is pending. */
+function taskReconcileKeys(taskId: string): Array<QueryKey> {
+  return [
+    queryKeys.tasks.all,
+    queryKeys.workTracker.all,
+    queryKeys.tasks.detail(taskId),
+    // Project progress and health are server-computed from all child tasks.
+    queryKeys.projects.all,
+    queryKeys.adminProjects.all,
+  ];
 }
 
 export function useUpdateTask(taskId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: TASK_AFFECTS },
     mutationFn: async (payload: TaskUpdateInput): Promise<{ data: TaskRecord }> => {
       const response = await fetch(`/api/tasks/${taskId}`, {
         method: 'PATCH',
@@ -149,7 +174,7 @@ export function useUpdateTask(taskId: string) {
       rollbackOptimisticTaskUpdate(queryClient, taskId, context);
     },
     onSettled: () => {
-      invalidateTaskQueries(queryClient, taskId);
+      requestInvalidate(queryClient, taskReconcileKeys(taskId));
     },
   });
 }
@@ -160,6 +185,7 @@ export function useUpdateTaskStatus() {
   const latestMutationByTask = useRef(new Map<string, number>());
 
   return useMutation({
+    meta: { affects: TASK_AFFECTS },
     mutationFn: async ({
       taskId,
       status,
@@ -211,15 +237,17 @@ export function useUpdateTaskStatus() {
       return { ...context, mutationVersion };
     },
     onError: (_error, { taskId }, context) => {
+      // A superseded move never rolls back: the newer move for this card owns its state.
       if (context?.mutationVersion === latestMutationByTask.current.get(taskId)) {
         rollbackOptimisticTaskUpdate(queryClient, taskId, context);
       }
     },
     onSettled: (_data, _error, { taskId }, context) => {
-      if (context?.mutationVersion === latestMutationByTask.current.get(taskId)) {
-        latestMutationByTask.current.delete(taskId);
-        invalidateTaskQueries(queryClient, taskId);
-      }
+      const latest = context?.mutationVersion === latestMutationByTask.current.get(taskId);
+      if (latest) latestMutationByTask.current.delete(taskId);
+      // Only the latest move for a card requests its reconcile; the coordinator drains
+      // it once no overlapping mutation is pending, whichever move settles last.
+      requestInvalidate(queryClient, latest ? taskReconcileKeys(taskId) : []);
     },
   });
 }

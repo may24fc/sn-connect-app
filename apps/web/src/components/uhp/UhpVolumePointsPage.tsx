@@ -1,12 +1,13 @@
 'use client';
 
-import { usePeriodRequestGuard } from '@/hooks/usePeriodRequestGuard';
 import {
   calendarMonthKey,
   calendarQuarterKeyFromMonth,
   calendarQuarterMonthRange,
   calendarQuarterOptions,
 } from '@/lib/metrics-period';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
+import { queryKeys } from '@/lib/query-keys';
 import { UHP_VP_CATEGORY_LABELS } from '@/lib/uhp';
 import {
   type VolumePointMonthlyActual,
@@ -32,8 +33,9 @@ import {
   TableRow,
   useToast,
 } from '@hr-portal/ui';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Pencil, Plus, RefreshCw, Send, Trash2 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { UhpAccessManagerButton } from './UhpAccessManagerDialog';
 import { UhpVolumePointsChart } from './UhpVolumePointsChart';
 import { UhpWorkspaceHeader } from './UhpWorkspaceHeader';
@@ -172,8 +174,50 @@ function updateSummaryEntries(
   };
 }
 
+type PeriodData = { summary: Summary; entries: Array<Entry> };
+type PeriodQueryKey = ReturnType<typeof queryKeys.uhp.volumePointsPeriod>;
+type SaveEntryVariables = { queryKey: PeriodQueryKey; editing: Entry | null; entry: Entry };
+type DeleteEntryVariables = { queryKey: PeriodQueryKey; entry: Entry };
+type SaveTargetsVariables = {
+  queryKey: PeriodQueryKey;
+  drafts: TargetDrafts;
+  scope: TargetScope;
+  reset: boolean;
+  reportingMonth: string;
+};
+
+/** Every Volume Points change touches, and reconciles, all loaded periods. */
+const VOLUME_POINTS_AFFECTS = [queryKeys.uhp.volumePoints()];
+const OPTIMISTIC_ID_PREFIX = 'optimistic-vp-';
+
+/** A row created optimistically has no server id until its POST returns. */
+function hasServerId(entry: Entry): boolean {
+  return !entry.id.startsWith(OPTIMISTIC_ID_PREFIX);
+}
+
+async function readPayload(response: Response): Promise<{ data?: unknown; error?: string }> {
+  return (await response.json()) as { data?: unknown; error?: string };
+}
+
+async function fetchPeriod(fromMonth: string, toMonth: string): Promise<PeriodData> {
+  const query = new URLSearchParams({ fromMonth, toMonth });
+  const [summaryResponse, entriesResponse] = await Promise.all([
+    fetch(`/api/uhp/volume-points/summary?${query}`),
+    fetch(`/api/uhp/volume-points/entries?${query}`),
+  ]);
+  const summaryPayload = await readPayload(summaryResponse);
+  const entriesPayload = await readPayload(entriesResponse);
+  if (!(summaryResponse.ok && entriesResponse.ok))
+    throw new Error(summaryPayload.error ?? entriesPayload.error ?? 'Failed to load volume points');
+  return {
+    summary: summaryPayload.data as Summary,
+    entries: entriesPayload.data as Array<Entry>,
+  };
+}
+
 export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) {
   const { addToast } = useToast();
+  const queryClient = useQueryClient();
   const currentMonth = useMemo(() => calendarMonthKey(new Date(), 'viewer'), []);
   const [periodMode, setPeriodMode] = useState<PeriodMode>('month');
   const [month, setMonth] = useState(currentMonth);
@@ -182,22 +226,23 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
     periodMode === 'month'
       ? { fromMonth: month, toMonth: month }
       : calendarQuarterMonthRange(quarter);
-  const periodKey = `${periodMode}:${periodRange.fromMonth}:${periodRange.toMonth}`;
+  const periodQueryKey = queryKeys.uhp.volumePointsPeriod(
+    periodRange.fromMonth,
+    periodRange.toMonth
+  );
   const quarterOptions = useMemo(() => calendarQuarterOptions(currentMonth), [currentMonth]);
-  const { begin: beginPeriodRequest, isCurrent: isCurrentPeriodRequest } =
-    usePeriodRequestGuard(periodKey);
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [entries, setEntries] = useState<Array<Entry>>([]);
-  const [loadedPeriod, setLoadedPeriod] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const periodQuery = useQuery({
+    queryKey: periodQueryKey,
+    queryFn: () => fetchPeriod(periodRange.fromMonth, periodRange.toMonth),
+    retry: false,
+  });
+  const summary = periodQuery.data?.summary ?? null;
+  const entries = periodQuery.data?.entries ?? [];
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
   const [showTargets, setShowTargets] = useState(false);
   const [targetScope, setTargetScope] = useState<TargetScope>('month');
-  const [savingTargets, setSavingTargets] = useState(false);
   const [targetDrafts, setTargetDrafts] = useState<TargetDrafts>({});
   const monthLabel = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-US', {
     month: 'long',
@@ -205,146 +250,217 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
     timeZone: 'UTC',
   });
   const hasMonthOverrides = summary?.effectiveTargets?.some((row) => row.source === 'override');
-  const load = useCallback(async () => {
-    const requestId = beginPeriodRequest();
-    setLoading(true);
-    setLoadError(false);
-    const query = new URLSearchParams({
-      fromMonth: periodRange.fromMonth,
-      toMonth: periodRange.toMonth,
-    });
-    try {
-      const [summaryResponse, entriesResponse] = await Promise.all([
-        fetch(`/api/uhp/volume-points/summary?${query}`),
-        fetch(`/api/uhp/volume-points/entries?${query}`),
-      ]);
-      const summaryPayload = await summaryResponse.json();
-      const entriesPayload = await entriesResponse.json();
-      if (!(summaryResponse.ok && entriesResponse.ok))
-        throw new Error(
-          summaryPayload.error ?? entriesPayload.error ?? 'Failed to load volume points'
-        );
-      if (!isCurrentPeriodRequest(periodKey, requestId)) return;
-      setSummary(summaryPayload.data);
-      setEntries(entriesPayload.data);
-      setLoadedPeriod(periodKey);
-    } catch (error) {
-      if (!isCurrentPeriodRequest(periodKey, requestId)) return;
-      setLoadError(true);
-      addToast({
-        variant: 'error',
-        title: 'Could not load volume points',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    } finally {
-      if (isCurrentPeriodRequest(periodKey, requestId)) setLoading(false);
-    }
-  }, [
-    addToast,
-    beginPeriodRequest,
-    isCurrentPeriodRequest,
-    periodKey,
-    periodRange.fromMonth,
-    periodRange.toMonth,
-  ]);
-  useEffect(() => {
-    void load();
-  }, [load]);
 
-  async function addEntry(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    const category = String(form.get('category'));
-    const memberName = String(form.get('memberName'));
-    const orderDate = String(form.get('orderDate'));
-    const orderId = String(form.get('orderId') || '') || null;
-    const volumePoints = Number(form.get('volumePoints'));
-    const amount = form.get('amount') ? Number(form.get('amount')) : null;
-    const optimisticEntry: Entry = {
-      id: editingEntry?.id ?? `optimistic-vp-${crypto.randomUUID()}`,
-      member_name: memberName,
-      category,
-      order_date: orderDate,
-      order_id: orderId,
-      volume_points: volumePoints,
-      amount,
-      currency: amount === null ? null : 'PHP',
-    };
-    const previousEntries = entries;
-    const previousSummary = summary;
-    setSaving(true);
-    setEntries((current) =>
-      editingEntry
-        ? current.map((entry) => (entry.id === editingEntry.id ? optimisticEntry : entry))
-        : [optimisticEntry, ...current]
-    );
-    setSummary((current) => updateSummaryEntries(current, editingEntry, optimisticEntry));
-    try {
+  const { isError: loadFailed, errorUpdateCount, error: loadError } = periodQuery;
+  const loadErrorMessage = loadError instanceof Error ? loadError.message : null;
+  const toastedLoadErrors = useRef(0);
+  useEffect(() => {
+    if (!loadFailed || errorUpdateCount <= toastedLoadErrors.current) return;
+    toastedLoadErrors.current = errorUpdateCount;
+    addToast({
+      variant: 'error',
+      title: 'Could not load volume points',
+      description: loadErrorMessage ?? 'Please try again.',
+    });
+  }, [addToast, errorUpdateCount, loadErrorMessage, loadFailed]);
+
+  const saveEntryMutation = useMutation({
+    meta: { affects: VOLUME_POINTS_AFFECTS },
+    mutationFn: async ({ editing, entry }: SaveEntryVariables): Promise<Entry> => {
       const response = await fetch(
-        editingEntry
-          ? `/api/uhp/volume-points/entries/${editingEntry.id}`
-          : '/api/uhp/volume-points/entries',
+        editing ? `/api/uhp/volume-points/entries/${editing.id}` : '/api/uhp/volume-points/entries',
         {
-          method: editingEntry ? 'PATCH' : 'POST',
+          method: editing ? 'PATCH' : 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            reportingMonth: `${orderDate.slice(0, 7)}-01`,
-            category,
-            memberName,
-            orderDate,
-            orderId: orderId || undefined,
-            volumePoints,
-            amount: amount ?? undefined,
-            currency: amount === null ? undefined : 'PHP',
+            reportingMonth: `${entry.order_date.slice(0, 7)}-01`,
+            category: entry.category,
+            memberName: entry.member_name,
+            orderDate: entry.order_date,
+            orderId: entry.order_id || undefined,
+            volumePoints: entry.volume_points,
+            amount: entry.amount ?? undefined,
+            currency: entry.amount === null ? undefined : 'PHP',
           }),
         }
       );
-      const payload = await response.json();
+      const payload = await readPayload(response);
       if (!response.ok) throw new Error(payload.error ?? 'Failed to add entry');
-      setShowForm(false);
-      setEditingEntry(null);
-      formElement.reset();
-      await load();
-      addToast({
-        variant: 'success',
-        title: editingEntry ? 'Volume-point entry updated' : 'Volume points added',
-      });
-    } catch (error) {
-      setEntries(previousEntries);
-      setSummary(previousSummary);
-      addToast({
-        variant: 'error',
-        title: 'Could not add volume points',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    } finally {
-      setSaving(false);
-    }
-  }
+      return payload.data as Entry;
+    },
+    onMutate: async ({ queryKey, editing, entry }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.uhp.volumePoints() });
+      const previous = queryClient.getQueryData<PeriodData>(queryKey);
+      queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+        current
+          ? {
+              summary: updateSummaryEntries(current.summary, editing, entry) ?? current.summary,
+              entries: editing
+                ? current.entries.map((item) => (item.id === editing.id ? entry : item))
+                : [entry, ...current.entries],
+            }
+          : current
+      );
+      return { previous };
+    },
+    onSuccess: (saved, { queryKey, entry }) => {
+      // Swap the optimistic row (or the pre-edit values) for the server record,
+      // so the row gets its real id and its row actions unlock.
+      queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+        current
+          ? {
+              ...current,
+              entries: current.entries.map((item) => (item.id === entry.id ? saved : item)),
+            }
+          : current
+      );
+    },
+    onError: (_error, { queryKey, editing, entry }, context) => {
+      if (!editing) {
+        // A failed create removes only its own temporary row and VP delta;
+        // that inverse is exact even while other mutations are in flight.
+        queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+          current
+            ? {
+                summary: updateSummaryEntries(current.summary, entry, null) ?? current.summary,
+                entries: current.entries.filter((item) => item.id !== entry.id),
+              }
+            : current
+        );
+        return;
+      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, VOLUME_POINTS_AFFECTS, () =>
+        queryClient.setQueryData(queryKey, context.previous)
+      );
+    },
+    onSettled: () => {
+      requestInvalidate(queryClient, VOLUME_POINTS_AFFECTS);
+    },
+  });
 
-  async function deleteEntry(entry: Entry) {
-    const previousEntries = entries;
-    const previousSummary = summary;
-    setEntries((current) => current.filter((item) => item.id !== entry.id));
-    setSummary((current) => updateSummaryEntries(current, entry, null));
-    try {
+  const deleteEntryMutation = useMutation({
+    meta: { affects: VOLUME_POINTS_AFFECTS },
+    mutationFn: async ({ entry }: DeleteEntryVariables) => {
       const response = await fetch(`/api/uhp/volume-points/entries/${entry.id}`, {
         method: 'DELETE',
       });
-      const payload = await response.json();
+      const payload = await readPayload(response);
       if (!response.ok) throw new Error(payload.error ?? 'Failed to delete entry');
-      addToast({ variant: 'success', title: 'Volume-point entry removed' });
-      await load();
-    } catch (error) {
-      setEntries(previousEntries);
-      setSummary(previousSummary);
+    },
+    onMutate: async ({ queryKey, entry }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.uhp.volumePoints() });
+      const previous = queryClient.getQueryData<PeriodData>(queryKey);
+      queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+        current
+          ? {
+              summary: updateSummaryEntries(current.summary, entry, null) ?? current.summary,
+              entries: current.entries.filter((item) => item.id !== entry.id),
+            }
+          : current
+      );
+      return { previous };
+    },
+    onSuccess: () => addToast({ variant: 'success', title: 'Volume-point entry removed' }),
+    onError: (error, { queryKey }, context) => {
       addToast({
         variant: 'error',
         title: 'Could not remove entry',
         description: error instanceof Error ? error.message : 'Please try again.',
       });
+      if (!context) return;
+      rollbackOrRefetch(queryClient, VOLUME_POINTS_AFFECTS, () =>
+        queryClient.setQueryData(queryKey, context.previous)
+      );
+    },
+    onSettled: () => {
+      requestInvalidate(queryClient, VOLUME_POINTS_AFFECTS);
+    },
+  });
+
+  const saveTargetsMutation = useMutation({
+    meta: { affects: VOLUME_POINTS_AFFECTS },
+    mutationFn: async ({ drafts, scope, reset, reportingMonth }: SaveTargetsVariables) => {
+      const response = await fetch('/api/uhp/volume-points/targets', {
+        method: reset ? 'DELETE' : 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope,
+          reportingMonth,
+          targets: Object.entries(drafts).map(([category, values]) => ({
+            category,
+            ...values,
+          })),
+        }),
+      });
+      const payload = await readPayload(response);
+      if (!response.ok) throw new Error(payload.error ?? 'Failed to save targets');
+    },
+    onMutate: async ({ queryKey, drafts, scope, reset }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.uhp.volumePoints() });
+      const previous = queryClient.getQueryData<PeriodData>(queryKey);
+      queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+        current
+          ? {
+              ...current,
+              summary: updateSummaryTargets(current.summary, drafts, reset ? 'reset' : scope),
+            }
+          : current
+      );
+      return { previous };
+    },
+    onError: (_error, { queryKey }, context) => {
+      if (!context) return;
+      rollbackOrRefetch(queryClient, VOLUME_POINTS_AFFECTS, () =>
+        queryClient.setQueryData(queryKey, context.previous)
+      );
+    },
+    onSettled: () => {
+      requestInvalidate(queryClient, VOLUME_POINTS_AFFECTS);
+    },
+  });
+
+  const saving = saveEntryMutation.isPending;
+  const savingTargets = saveTargetsMutation.isPending;
+  const periodReady = Boolean(periodQuery.data) && !periodQuery.isError && !periodQuery.isFetching;
+
+  async function addEntry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const orderId = String(form.get('orderId') || '') || null;
+    const amount = form.get('amount') ? Number(form.get('amount')) : null;
+    const editing = editingEntry;
+    const entry: Entry = {
+      id: editing?.id ?? `${OPTIMISTIC_ID_PREFIX}${crypto.randomUUID()}`,
+      member_name: String(form.get('memberName')),
+      category: String(form.get('category')),
+      order_date: String(form.get('orderDate')),
+      order_id: orderId,
+      volume_points: Number(form.get('volumePoints')),
+      amount,
+      currency: amount === null ? null : 'PHP',
+    };
+    try {
+      await saveEntryMutation.mutateAsync({ queryKey: periodQueryKey, editing, entry });
+      setShowForm(false);
+      setEditingEntry(null);
+      formElement.reset();
+      addToast({
+        variant: 'success',
+        title: editing ? 'Volume-point entry updated' : 'Volume points added',
+      });
+    } catch (error) {
+      addToast({
+        variant: 'error',
+        title: 'Could not add volume points',
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
     }
+  }
+
+  function deleteEntry(entry: Entry) {
+    deleteEntryMutation.mutate({ queryKey: periodQueryKey, entry });
   }
 
   async function sendTelegramUpdate() {
@@ -396,43 +512,30 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
   async function saveTargets(event?: FormEvent<HTMLFormElement>, reset = false) {
     event?.preventDefault();
     if (!summary) return;
-    const previous = summary;
-    setSavingTargets(true);
-    setSummary(updateSummaryTargets(summary, targetDrafts, reset ? 'reset' : targetScope));
+    const scope = targetScope;
     try {
-      const response = await fetch('/api/uhp/volume-points/targets', {
-        method: reset ? 'DELETE' : 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scope: targetScope,
-          reportingMonth: `${month}-01`,
-          targets: Object.entries(targetDrafts).map(([category, values]) => ({
-            category,
-            ...values,
-          })),
-        }),
+      await saveTargetsMutation.mutateAsync({
+        queryKey: periodQueryKey,
+        drafts: targetDrafts,
+        scope,
+        reset,
+        reportingMonth: `${month}-01`,
       });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error ?? 'Failed to save targets');
       setShowTargets(false);
-      await load();
       addToast({
         variant: 'success',
         title: reset
           ? 'Month now uses standards'
-          : targetScope === 'standards'
+          : scope === 'standards'
             ? 'Standard targets and forecasts saved'
             : `Targets and forecasts saved for ${monthLabel}`,
       });
     } catch (error) {
-      setSummary(previous);
       addToast({
         variant: 'error',
         title: 'Could not save targets',
         description: error instanceof Error ? error.message : 'Please try again.',
       });
-    } finally {
-      setSavingTargets(false);
     }
   }
 
@@ -531,18 +634,14 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
               <Button
                 variant="outline"
                 onClick={() => openTargets('standards')}
-                disabled={
-                  loading || loadError || loadedPeriod !== periodKey || savingTargets || saving
-                }
+                disabled={!periodReady || savingTargets || saving}
               >
                 Edit standards
               </Button>
               <Button
                 variant="outline"
                 onClick={() => openTargets('month')}
-                disabled={
-                  loading || loadError || loadedPeriod !== periodKey || savingTargets || saving
-                }
+                disabled={!periodReady || savingTargets || saving}
               >
                 Edit this month
               </Button>
@@ -758,15 +857,15 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
           </CardContent>
         </Card>
       )}
-      {loading || (loadedPeriod !== periodKey && !loadError) ? (
+      {periodQuery.isPending ? (
         <div className="py-16 text-center text-muted-foreground">
           <Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
           Loading volume points...
         </div>
-      ) : loadError && loadedPeriod !== periodKey ? (
+      ) : !periodQuery.data ? (
         <div className="py-16 text-center text-muted-foreground">
           Could not load volume points for this period.
-          <Button variant="outline" className="ml-3" onClick={() => void load()}>
+          <Button variant="outline" className="ml-3" onClick={() => void periodQuery.refetch()}>
             Retry
           </Button>
         </div>
@@ -820,7 +919,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => void load()}
+                  onClick={() => void periodQuery.refetch()}
                   disabled={savingTargets}
                   aria-label="Refresh volume points"
                 >
@@ -904,6 +1003,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
                             <Button
                               size="sm"
                               variant="ghost"
+                              disabled={!hasServerId(entry)}
                               onClick={() => {
                                 setEditingEntry(entry);
                                 setShowForm(true);
@@ -915,7 +1015,8 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => void deleteEntry(entry)}
+                              disabled={!hasServerId(entry)}
+                              onClick={() => deleteEntry(entry)}
                               aria-label={`Delete ${entry.member_name}`}
                             >
                               <Trash2 className="h-4 w-4" />

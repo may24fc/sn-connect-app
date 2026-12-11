@@ -1,6 +1,13 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const OKR_TARGET_EVIDENCE_AFFECTS = [queryKeys.performance.okrTargetEvidenceAll()];
 
 export interface OKRTargetEvidenceRow {
   id: string;
@@ -33,6 +40,8 @@ export function useOKRTargetEvidence(okrTargetId: string | null | undefined) {
 
 export function useCreateOKRTargetEvidence(okrTargetId: string) {
   const queryClient = useQueryClient();
+
+  const affects = [queryKeys.performance.okrTargetEvidence(okrTargetId)];
 
   return useMutation({
     mutationFn: async (
@@ -68,10 +77,8 @@ export function useCreateOKRTargetEvidence(okrTargetId: string) {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargetEvidence(okrTargetId),
-      });
+    onSettled: () => {
+      requestInvalidate(queryClient, affects);
     },
   });
 }
@@ -79,7 +86,10 @@ export function useCreateOKRTargetEvidence(okrTargetId: string) {
 export function useDeleteOKRTargetEvidence(okrTargetId: string) {
   const queryClient = useQueryClient();
 
+  const affects = [queryKeys.performance.okrTargetEvidence(okrTargetId)];
+
   return useMutation({
+    meta: { affects: OKR_TARGET_EVIDENCE_AFFECTS },
     mutationFn: async (evidenceId: string): Promise<void> => {
       const response = await fetch(
         `/api/performance/okr-targets/${okrTargetId}/evidence?evidenceId=${evidenceId}`,
@@ -101,12 +111,16 @@ export function useDeleteOKRTargetEvidence(okrTargetId: string) {
       return { previousEvidence };
     },
     onError: (_error, _evidenceId, context) => {
-      queryClient.setQueryData(queryKeys.performance.okrTargetEvidence(okrTargetId), context?.previousEvidence);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargetEvidence(okrTargetId),
+      if (!context) return;
+      rollbackOrRefetch(queryClient, OKR_TARGET_EVIDENCE_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.performance.okrTargetEvidence(okrTargetId),
+          context.previousEvidence
+        );
       });
+    },
+    onSettled: () => {
+      requestInvalidate(queryClient, affects);
     },
   });
 }

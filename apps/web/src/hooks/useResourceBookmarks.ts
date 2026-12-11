@@ -1,6 +1,10 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ResourceRecord } from './useResources';
+
+/** Bookmarks share the resource-library family with every resource mutation. */
+const RESOURCES_AFFECTS = [queryKeys.resources.all];
 
 export interface BookmarkRecord {
   id: string;
@@ -30,6 +34,7 @@ export function useBookmarkResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async ({
       resourceId,
       notes,
@@ -75,11 +80,16 @@ export function useBookmarkResource() {
       return { previousBookmarks };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.resources.bookmarks(), context?.previousBookmarks);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, RESOURCES_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.resources.bookmarks(), context.previousBookmarks);
+      });
     },
     onSettled: (_data, _error, { resourceId }) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(resourceId) });
+      requestInvalidate(queryClient, [
+        queryKeys.resources.bookmarks(),
+        queryKeys.resources.detail(resourceId),
+      ]);
     },
   });
 }
@@ -88,6 +98,7 @@ export function useRemoveBookmark() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async (resourceId: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/resources/${resourceId}/bookmark`, {
         method: 'DELETE',
@@ -112,11 +123,16 @@ export function useRemoveBookmark() {
       return { previousBookmarks };
     },
     onError: (_error, _resourceId, context) => {
-      queryClient.setQueryData(queryKeys.resources.bookmarks(), context?.previousBookmarks);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, RESOURCES_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.resources.bookmarks(), context.previousBookmarks);
+      });
     },
     onSettled: (_data, _error, resourceId) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(resourceId) });
+      requestInvalidate(queryClient, [
+        queryKeys.resources.bookmarks(),
+        queryKeys.resources.detail(resourceId),
+      ]);
     },
   });
 }

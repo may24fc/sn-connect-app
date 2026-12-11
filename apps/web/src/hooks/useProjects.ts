@@ -1,3 +1,4 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type ProjectFilters, queryKeys } from '@/lib/query-keys';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
@@ -236,6 +237,17 @@ export interface CreateProjectInput {
   isCompletedAlready?: boolean;
 }
 
+/**
+ * Cache keys project, milestone, and checklist mutations patch or refetch.
+ * Optimistic checklist changes patch the Work Tracker too, so it is listed
+ * here and in the task mutations' affects, keeping both families coordinated.
+ */
+const PROJECTS_AFFECTS = [
+  queryKeys.projects.all,
+  queryKeys.workTracker.all,
+  queryKeys.adminProjects.all,
+];
+
 export function useCreateProject() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -248,10 +260,12 @@ export function useCreateProject() {
           body: JSON.stringify(input),
         }
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.overview() });
+    onSettled: () => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.lists(),
+        queryKeys.workTracker.all,
+        queryKeys.adminProjects.overview(),
+      ]);
     },
   });
 }
@@ -336,13 +350,15 @@ export function useRespondProjectInvitation() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       }),
-    onSuccess: (result) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.invitations() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(result.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.overview() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
+    onSettled: (result) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.invitations(),
+        ...(result ? [queryKeys.projects.detail(result.projectId)] : []),
+        queryKeys.projects.lists(),
+        queryKeys.workTracker.all,
+        queryKeys.adminProjects.overview(),
+        queryKeys.notifications.all,
+      ]);
     },
   });
 }
@@ -355,13 +371,11 @@ export function useCancelProjectInvitation() {
         `/api/projects/${projectId}/invitations?invitationId=${encodeURIComponent(invitationId)}`,
         { method: 'DELETE' }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.projectInvitations(vars.projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.contributorCandidatesFor(vars.projectId),
-      });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.projectInvitations(vars.projectId),
+        queryKeys.projects.contributorCandidatesFor(vars.projectId),
+      ]);
     },
   });
 }
@@ -388,11 +402,13 @@ export function useUpdateProject() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       }),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.overview() });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+        queryKeys.workTracker.all,
+        queryKeys.adminProjects.overview(),
+      ]);
     },
   });
 }
@@ -402,11 +418,13 @@ export function useDeleteProject() {
   return useMutation({
     mutationFn: (input: { projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/${input.projectId}`, { method: 'DELETE' }),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.overview() });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+        queryKeys.workTracker.all,
+        queryKeys.adminProjects.overview(),
+      ]);
     },
   });
 }
@@ -459,10 +477,8 @@ export function useCreateProjectDocumentation() {
         }
       );
     },
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.documentation(vars.projectId),
-      });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [queryKeys.projects.documentation(vars.projectId)]);
     },
   });
 }
@@ -476,10 +492,8 @@ export function useDeleteProjectDocumentation() {
         `/api/projects/${input.projectId}/documentation?documentationId=${input.documentationId}`,
         { method: 'DELETE' }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.documentation(vars.projectId),
-      });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [queryKeys.projects.documentation(vars.projectId)]);
     },
   });
 }
@@ -508,11 +522,11 @@ export function useCreateMilestone() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       }),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.milestones(vars.projectId),
+        queryKeys.projects.detail(vars.projectId),
+      ]);
     },
   });
 }
@@ -540,12 +554,12 @@ export function useUpdateMilestone() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       }),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.milestones(vars.projectId),
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+      ]);
     },
   });
 }
@@ -557,12 +571,12 @@ export function useDeleteMilestone() {
       jsonFetch<{ ok: true }>(`/api/projects/milestones/${input.milestoneId}`, {
         method: 'DELETE',
       }),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.milestones(vars.projectId),
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+      ]);
     },
   });
 }
@@ -575,14 +589,14 @@ export function useCompleteMilestone() {
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/milestones/${input.milestoneId}/submit`, {
         method: 'POST',
       }),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.gamification.all });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.milestones(vars.projectId),
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+        queryKeys.workTracker.all,
+        queryKeys.gamification.all,
+      ]);
     },
   });
 }
@@ -607,14 +621,12 @@ export function useCreateChecklistItem() {
           body: JSON.stringify(input),
         }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.checklist(vars.milestoneId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.checklist(vars.milestoneId),
+        queryKeys.projects.milestones(vars.projectId),
+        queryKeys.projects.detail(vars.projectId),
+      ]);
     },
   });
 }
@@ -631,6 +643,7 @@ export interface UpdateChecklistItemInput {
 export function useUpdateChecklistItem() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ itemId, ...input }: UpdateChecklistItemInput) =>
       jsonFetch<{ data: ChecklistItemRecord }>(`/api/projects/checklist/${itemId}`, {
         method: 'PATCH',
@@ -772,32 +785,36 @@ export function useUpdateChecklistItem() {
       };
     },
     onError: (_error, vars, context) => {
-      queryClient.setQueryData(
-        queryKeys.projects.checklist(vars.milestoneId),
-        context?.previousChecklist
-      );
-      queryClient.setQueryData(
-        queryKeys.projects.milestones(vars.projectId),
-        context?.previousMilestones
-      );
-      queryClient.setQueryData(queryKeys.projects.detail(vars.projectId), context?.previousProject);
-      for (const [key, data] of context?.previousProjectLists ?? []) {
-        queryClient.setQueryData(key, data);
-      }
-      for (const [key, data] of context?.previousWorkTracker ?? []) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PROJECTS_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.projects.checklist(vars.milestoneId),
+          context.previousChecklist
+        );
+        queryClient.setQueryData(
+          queryKeys.projects.milestones(vars.projectId),
+          context.previousMilestones
+        );
+        queryClient.setQueryData(
+          queryKeys.projects.detail(vars.projectId),
+          context.previousProject
+        );
+        for (const [key, data] of context.previousProjectLists) {
+          queryClient.setQueryData(key, data);
+        }
+        for (const [key, data] of context.previousWorkTracker) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_data, _error, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.checklist(vars.milestoneId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
+      requestInvalidate(queryClient, [
+        queryKeys.projects.checklist(vars.milestoneId),
+        queryKeys.projects.milestones(vars.projectId),
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+        queryKeys.workTracker.all,
+      ]);
     },
   });
 }
@@ -805,6 +822,7 @@ export function useUpdateChecklistItem() {
 export function useDeleteChecklistItem() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: { itemId: string; milestoneId: string; projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/checklist/${input.itemId}`, { method: 'DELETE' }),
     onMutate: async (vars) => {
@@ -819,18 +837,19 @@ export function useDeleteChecklistItem() {
       return { previousChecklist };
     },
     onError: (_error, vars, context) => {
-      queryClient.setQueryData(
-        queryKeys.projects.checklist(vars.milestoneId),
-        context?.previousChecklist
-      );
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PROJECTS_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.projects.checklist(vars.milestoneId),
+          context.previousChecklist
+        );
+      });
     },
     onSettled: (_data, _error, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.checklist(vars.milestoneId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.milestones(vars.projectId),
-      });
+      requestInvalidate(queryClient, [
+        queryKeys.projects.checklist(vars.milestoneId),
+        queryKeys.projects.milestones(vars.projectId),
+      ]);
     },
   });
 }
@@ -861,17 +880,15 @@ export function useAddProjectContributor() {
           body: JSON.stringify({ userId, role }),
         }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.contributorCandidatesFor(vars.projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.projectInvitations(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.overview() });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+        queryKeys.projects.contributorCandidatesFor(vars.projectId),
+        queryKeys.projects.projectInvitations(vars.projectId),
+        queryKeys.workTracker.all,
+        queryKeys.adminProjects.overview(),
+      ]);
     },
   });
 }
@@ -885,17 +902,15 @@ export function useRemoveProjectContributor() {
         `/api/projects/${projectId}/contributors?userId=${encodeURIComponent(userId)}`,
         { method: 'DELETE' }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.detail(vars.projectId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.contributorCandidatesFor(vars.projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.projectInvitations(vars.projectId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.overview() });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.detail(vars.projectId),
+        queryKeys.projects.lists(),
+        queryKeys.projects.contributorCandidatesFor(vars.projectId),
+        queryKeys.projects.projectInvitations(vars.projectId),
+        queryKeys.workTracker.all,
+        queryKeys.adminProjects.overview(),
+      ]);
     },
   });
 }

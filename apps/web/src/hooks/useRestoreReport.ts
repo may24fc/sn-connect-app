@@ -1,10 +1,15 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+
+/** Cache keys touched (`meta.affects`) by report delete, restore, and list transitions. */
+const REPORTS_AFFECTS = [queryKeys.reports.all];
 
 export function useRestoreReport() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: REPORTS_AFFECTS },
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/reports/${id}/restore`, {
         method: 'POST',
@@ -29,11 +34,16 @@ export function useRestoreReport() {
       return { previousReports };
     },
     onError: (_error, _id, context) => {
-      context?.previousReports.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REPORTS_AFFECTS, () => {
+        for (const [key, data] of context.previousReports) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_data, _error, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
       queryClient.removeQueries({ queryKey: queryKeys.reports.detail(id) });
+      requestInvalidate(queryClient, [queryKeys.reports.all]);
     },
   });
 }

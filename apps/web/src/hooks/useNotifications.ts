@@ -1,5 +1,10 @@
 'use client';
 
+import {
+  requestInvalidate,
+  rollbackOrRefetch,
+  useKeysIdle,
+} from '@/lib/mutation-helpers';
 import type { NotificationType } from '@/lib/notifications/presentation';
 import { type NotificationFilters, queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,6 +38,9 @@ export interface NotificationListResponse {
 
 // --- Hooks ---
 
+/** Cache keys every notification mutation touches (`meta.affects`). */
+const NOTIFICATIONS_AFFECTS = [queryKeys.notifications.all];
+
 /** Fetch paginated notifications for the current user */
 export function useNotifications(filters: NotificationFilters = {}) {
   return useQuery({
@@ -53,6 +61,7 @@ export function useNotifications(filters: NotificationFilters = {}) {
 
 /** Poll unread notification count every 30s */
 export function useUnreadCount() {
+  const familyIdle = useKeysIdle(NOTIFICATIONS_AFFECTS);
   return useQuery({
     queryKey: queryKeys.notifications.unreadCount(),
     queryFn: async (): Promise<number> => {
@@ -62,7 +71,8 @@ export function useUnreadCount() {
       const data: NotificationListResponse = await response.json();
       return data.unreadCount;
     },
-    refetchInterval: 30_000, // Poll every 30 seconds
+    // Poll every 30 seconds, paused while a notification mutation is pending
+    refetchInterval: familyIdle ? 30_000 : false,
     staleTime: 15_000,
   });
 }
@@ -71,6 +81,7 @@ export function useUnreadCount() {
 export function useMarkNotificationRead() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: NOTIFICATIONS_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: NotificationRecord }> => {
       const response = await fetch('/api/notifications', {
         method: 'PATCH',
@@ -109,11 +120,14 @@ export function useMarkNotificationRead() {
       return { previousLists, previousUnreadCount };
     },
     onError: (_error, _id, context) => {
-      context?.previousLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      queryClient.setQueryData(queryKeys.notifications.unreadCount(), context?.previousUnreadCount);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, NOTIFICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
+        queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
+      requestInvalidate(queryClient, [queryKeys.notifications.all]);
     },
   });
 }
@@ -122,6 +136,7 @@ export function useMarkNotificationRead() {
 export function useMarkAllRead() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: NOTIFICATIONS_AFFECTS },
     mutationFn: async (): Promise<{ success: boolean }> => {
       const response = await fetch('/api/notifications', {
         method: 'POST',
@@ -153,11 +168,14 @@ export function useMarkAllRead() {
       return { previousLists, previousUnreadCount };
     },
     onError: (_error, _variables, context) => {
-      context?.previousLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      queryClient.setQueryData(queryKeys.notifications.unreadCount(), context?.previousUnreadCount);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, NOTIFICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
+        queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
+      requestInvalidate(queryClient, [queryKeys.notifications.all]);
     },
   });
 }
@@ -166,6 +184,7 @@ export function useMarkAllRead() {
 export function useDeleteNotification() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: NOTIFICATIONS_AFFECTS },
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/notifications?id=${id}`, {
         method: 'DELETE',
@@ -207,11 +226,14 @@ export function useDeleteNotification() {
       return { previousLists, previousUnreadCount };
     },
     onError: (_error, _id, context) => {
-      context?.previousLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      queryClient.setQueryData(queryKeys.notifications.unreadCount(), context?.previousUnreadCount);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, NOTIFICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
+        queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
+      requestInvalidate(queryClient, [queryKeys.notifications.all]);
     },
   });
 }

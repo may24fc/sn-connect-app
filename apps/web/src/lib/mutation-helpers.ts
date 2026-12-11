@@ -1,4 +1,17 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { requestInvalidate, rollbackOrRefetch } from './mutation-coordinator';
+
+// Concurrency rules for optimistic mutations live in ./mutation-coordinator.
+export {
+  attachMutationCoordinator,
+  installOrRefetch,
+  isQueryKeyBusy,
+  keysOverlap,
+  requestInvalidate,
+  rollbackOrRefetch,
+  useKeysIdle,
+} from './mutation-coordinator';
+export type { InvalidateRequestOptions, MutationMeta } from './mutation-coordinator';
 
 // ──────────────────────────────────────────────────────────────
 // Optimistic Mutation Helpers
@@ -11,8 +24,13 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 export interface OptimisticMutationConfig<TData, TVariables> {
   /** The async function that performs the actual mutation (API call). */
   mutationFn: (variables: TVariables) => Promise<TData>;
-  /** Query key(s) to invalidate after the mutation settles. */
+  /** Query key(s) to update optimistically and reconcile after settling. */
   queryKey: QueryKey | QueryKey[];
+  /**
+   * Every cache key the mutation touches (`meta.affects`). Defaults to
+   * `queryKey` plus `additionalCancelKeys`; add keys other mutations patch.
+   */
+  affects?: QueryKey[];
   /**
    * Optional function to compute optimistic data from the current cache and the
    * variables being sent. Return the new cache value, or `undefined` to skip
@@ -27,15 +45,19 @@ export interface OptimisticMutationConfig<TData, TVariables> {
   onErrorCallback?: (error: Error, variables: TVariables) => void;
 }
 
+export interface OptimisticMutationContext {
+  previousData: Map<string, unknown>;
+}
+
 /**
  * Builds a TanStack Query `useMutation` options object that implements the
- * Optimistic UI pattern:
+ * Optimistic UI pattern under the mutation coordinator:
  *
  * 1. **onMutate** — cancels in-flight queries, snapshots the cache, applies
  *    the optimistic update.
- * 2. **onError** — rolls back the cache to the snapshot.
- * 3. **onSettled** — always invalidates the affected queries so the UI
- *    converges to server truth.
+ * 2. **onError** — restores the snapshot, or refetches once idle when another
+ *    overlapping mutation is pending (`rollbackOrRefetch`).
+ * 3. **onSettled** — requests reconciliation through the coordinator.
  *
  * Usage:
  * ```ts
@@ -55,6 +77,7 @@ export function createOptimisticMutation<TData, TVariables>(
   const {
     mutationFn,
     queryKey,
+    affects,
     optimisticUpdate,
     additionalCancelKeys,
     onSuccessCallback,
@@ -63,11 +86,13 @@ export function createOptimisticMutation<TData, TVariables>(
 
   // Normalise queryKey to an array of keys
   const queryKeys: QueryKey[] = Array.isArray(queryKey[0]) ? (queryKey as QueryKey[]) : [queryKey];
+  const affectedKeys: QueryKey[] = affects ?? [...queryKeys, ...(additionalCancelKeys ?? [])];
 
   return {
     mutationFn,
+    meta: { affects: affectedKeys },
 
-    onMutate: async (variables: TVariables) => {
+    onMutate: async (variables: TVariables): Promise<OptimisticMutationContext> => {
       // 1. Cancel any in-flight queries for the affected keys
       const cancelPromises = queryKeys.map((key) => queryClient.cancelQueries({ queryKey: key }));
       if (additionalCancelKeys) {
@@ -100,14 +125,17 @@ export function createOptimisticMutation<TData, TVariables>(
     onError: (
       _error: Error,
       _variables: TVariables,
-      context: { previousData: Map<string, unknown> } | undefined
+      context: OptimisticMutationContext | undefined
     ) => {
-      // Rollback to snapshots
-      if (context?.previousData) {
-        for (const [keyStr, data] of context.previousData) {
-          const key = JSON.parse(keyStr) as QueryKey;
-          queryClient.setQueryData(key, data);
-        }
+      // Restore the snapshots, or refetch once idle if another overlapping
+      // mutation is pending (its optimistic change is not in the snapshot).
+      if (context) {
+        rollbackOrRefetch(queryClient, affectedKeys, () => {
+          for (const [keyStr, data] of context.previousData) {
+            const key = JSON.parse(keyStr) as QueryKey;
+            queryClient.setQueryData(key, data);
+          }
+        });
       }
       if (onErrorCallback) {
         onErrorCallback(_error, _variables);
@@ -121,10 +149,7 @@ export function createOptimisticMutation<TData, TVariables>(
     },
 
     onSettled: () => {
-      // Always refetch to converge with server state
-      for (const key of queryKeys) {
-        queryClient.invalidateQueries({ queryKey: key });
-      }
+      requestInvalidate(queryClient, queryKeys);
     },
   };
 }

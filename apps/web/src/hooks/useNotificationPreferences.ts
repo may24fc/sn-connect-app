@@ -1,6 +1,12 @@
 'use client';
 
 import {
+  installOrRefetch,
+  requestInvalidate,
+  rollbackOrRefetch,
+  useKeysIdle,
+} from '@/lib/mutation-helpers';
+import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   type NotificationPreferences,
   extractNotificationPreferencesUpdate,
@@ -19,7 +25,11 @@ export const notificationPreferenceKeys = {
   user: (userId: string) => [...notificationPreferenceKeys.all, userId] as const,
 };
 
+/** Cache keys touched (`meta.affects`) by every notification-preference mutation. */
+const NOTIFICATION_PREFERENCES_AFFECTS = [notificationPreferenceKeys.all];
+
 export function useNotificationPreferences(userId: string | undefined) {
+  const familyIdle = useKeysIdle(NOTIFICATION_PREFERENCES_AFFECTS);
   return useQuery({
     queryKey: notificationPreferenceKeys.user(userId ?? ''),
     queryFn: async (): Promise<NotificationPreferences> => {
@@ -38,7 +48,9 @@ export function useNotificationPreferences(userId: string | undefined) {
     enabled: Boolean(userId),
     staleTime: 60_000,
     placeholderData: DEFAULT_NOTIFICATION_PREFERENCES,
-    refetchInterval: (query) => (query.state.data?.telegramLinkState === 'pending' ? 5_000 : false),
+    // Poll while a Telegram link is pending, paused while a preference mutation is pending
+    refetchInterval: (query) =>
+      familyIdle && query.state.data?.telegramLinkState === 'pending' ? 5_000 : false,
   });
 }
 
@@ -46,6 +58,7 @@ export function useUpdateNotificationPreferences(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: NOTIFICATION_PREFERENCES_AFFECTS },
     mutationFn: async (payload: NotificationPreferences): Promise<NotificationPreferences> => {
       const response = await fetch(`/api/users/${userId}/notification-preferences`, {
         method: 'PUT',
@@ -75,20 +88,18 @@ export function useUpdateNotificationPreferences(userId: string | undefined) {
     },
     onError: (_error, _payload, context) => {
       if (context) {
-        queryClient.setQueryData(context.queryKey, context.previousPreferences);
+        rollbackOrRefetch(queryClient, NOTIFICATION_PREFERENCES_AFFECTS, () => {
+          queryClient.setQueryData(context.queryKey, context.previousPreferences);
+        });
       }
     },
     onSuccess: (data) => {
-      if (!userId) {
-        return;
-      }
-
-      queryClient.setQueryData(notificationPreferenceKeys.user(userId), data);
+      // A later pending save already shows its own optimistic state; writing this
+      // older response would briefly revert it, so it refetches once idle instead.
+      if (userId) installOrRefetch(queryClient, notificationPreferenceKeys.user(userId), data);
     },
     onSettled: () => {
-      if (userId) {
-        queryClient.invalidateQueries({ queryKey: notificationPreferenceKeys.user(userId) });
-      }
+      requestInvalidate(queryClient, userId ? [notificationPreferenceKeys.user(userId)] : []);
     },
   });
 }
@@ -97,6 +108,7 @@ export function useCreateTelegramLink(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: NOTIFICATION_PREFERENCES_AFFECTS },
     mutationFn: async (): Promise<CreateTelegramLinkResponse> => {
       const response = await fetch(`/api/users/${userId}/notification-preferences/telegram-link`, {
         method: 'POST',
@@ -121,7 +133,7 @@ export function useCreateTelegramLink(userId: string | undefined) {
         return;
       }
 
-      queryClient.setQueryData(notificationPreferenceKeys.user(userId), data.preferences);
+      installOrRefetch(queryClient, notificationPreferenceKeys.user(userId), data.preferences);
     },
   });
 }
@@ -130,6 +142,7 @@ export function useDisconnectTelegram(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: NOTIFICATION_PREFERENCES_AFFECTS },
     mutationFn: async (): Promise<NotificationPreferences> => {
       const response = await fetch(`/api/users/${userId}/notification-preferences/telegram-link`, {
         method: 'DELETE',
@@ -144,14 +157,10 @@ export function useDisconnectTelegram(userId: string | undefined) {
       return normalizeNotificationPreferences(json.data);
     },
     onSuccess: (data) => {
-      if (userId) {
-        queryClient.setQueryData(notificationPreferenceKeys.user(userId), data);
-      }
+      if (userId) installOrRefetch(queryClient, notificationPreferenceKeys.user(userId), data);
     },
     onSettled: () => {
-      if (userId) {
-        queryClient.invalidateQueries({ queryKey: notificationPreferenceKeys.user(userId) });
-      }
+      requestInvalidate(queryClient, userId ? [notificationPreferenceKeys.user(userId)] : []);
     },
   });
 }

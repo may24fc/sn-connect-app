@@ -1,6 +1,10 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AnnouncementRecord } from './useAnnouncements';
+
+/** Cache keys touched (`meta.affects`) by every announcement mutation. */
+const ANNOUNCEMENTS_AFFECTS = [queryKeys.announcements.all];
 
 interface StarRecord {
   id: string;
@@ -54,6 +58,7 @@ export function useStarAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: ANNOUNCEMENTS_AFFECTS },
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/announcements/${id}/star`, {
         method: 'POST',
@@ -78,11 +83,15 @@ export function useStarAnnouncement() {
       return { previousAnnouncements };
     },
     onError: (_error, _id, context) => {
-      context?.previousAnnouncements.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context) return;
+      rollbackOrRefetch(queryClient, ANNOUNCEMENTS_AFFECTS, () => {
+        for (const [key, data] of context.previousAnnouncements) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.starred() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+      requestInvalidate(queryClient, [queryKeys.announcements.all]);
     },
   });
 }
@@ -91,6 +100,7 @@ export function useUnstarAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: ANNOUNCEMENTS_AFFECTS },
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/announcements/${id}/star`, {
         method: 'DELETE',
@@ -118,11 +128,15 @@ export function useUnstarAnnouncement() {
       return { previousAnnouncements };
     },
     onError: (_error, _id, context) => {
-      context?.previousAnnouncements.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context) return;
+      rollbackOrRefetch(queryClient, ANNOUNCEMENTS_AFFECTS, () => {
+        for (const [key, data] of context.previousAnnouncements) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.starred() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+      requestInvalidate(queryClient, [queryKeys.announcements.all]);
     },
   });
 }

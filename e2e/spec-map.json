@@ -167,6 +167,15 @@
       "paths": ["apps/web/src/components/tickets/**"],
       "specs": ["e2e/tickets.spec.ts", "e2e/ticket-resolution-telegram-share.spec.ts"],
       "layers": ["smoke"]
+    },
+    {
+      "paths": [
+        "apps/web/src/lib/mutation-helpers.ts",
+        "apps/web/src/lib/query-client.ts",
+        "apps/web/src/hooks/useNotifications.ts"
+      ],
+      "specs": ["e2e/optimistic-concurrent-deletes.spec.ts"],
+      "layers": ["smoke"]
     }
   ]
 }

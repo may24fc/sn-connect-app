@@ -3,9 +3,13 @@ import type {
   BingoPartnerOption,
   WellnessBingoSnapshot,
 } from '@/app/api/wellness-bingo/_lib';
+import { installOrRefetch, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/** Cache keys every Wellness Bingo mutation touches (`meta.affects`). */
+const BINGO_AFFECTS = [queryKeys.bingo.all];
 
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
@@ -58,6 +62,7 @@ export function useUpdateBingoBoard() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: BINGO_AFFECTS },
     mutationFn: async (payload: {
       tileId?: string;
       checked?: boolean;
@@ -106,14 +111,17 @@ export function useUpdateBingoBoard() {
       return { previousSnapshot };
     },
     onError: (_error, _payload, context) => {
-      queryClient.setQueryData(queryKeys.bingo.current(), context?.previousSnapshot);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, BINGO_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.bingo.current(), context.previousSnapshot);
+      });
     },
     onSuccess: (response) => {
-      queryClient.setQueryData(queryKeys.bingo.current(), response);
+      // A response that settles while another Bingo change is pending predates it.
+      installOrRefetch(queryClient, queryKeys.bingo.current(), response);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.current() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.all });
+      requestInvalidate(queryClient, BINGO_AFFECTS);
     },
   });
 }
@@ -122,6 +130,7 @@ export function useUpdateBingoPartner() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: BINGO_AFFECTS },
     mutationFn: async (partnerUserId: string | null) => {
       const response = await fetch('/api/wellness-bingo/partner', {
         method: 'PUT',
@@ -150,15 +159,17 @@ export function useUpdateBingoPartner() {
       return { previousSnapshot };
     },
     onError: (_error, _partnerUserId, context) => {
-      queryClient.setQueryData(queryKeys.bingo.current(), context?.previousSnapshot);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, BINGO_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.bingo.current(), context.previousSnapshot);
+      });
     },
     onSuccess: (response) => {
-      queryClient.setQueryData(queryKeys.bingo.current(), response);
+      // A response that settles while another Bingo change is pending predates it.
+      installOrRefetch(queryClient, queryKeys.bingo.current(), response);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.current() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.partners() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.all });
+      requestInvalidate(queryClient, BINGO_AFFECTS);
     },
   });
 }
@@ -167,6 +178,7 @@ export function useUpdateBingoWeeklyRecording() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: BINGO_AFFECTS },
     mutationFn: async (recordingUrl: string | null) => {
       const response = await fetch('/api/wellness-bingo/recording', {
         method: 'PUT',
@@ -202,14 +214,17 @@ export function useUpdateBingoWeeklyRecording() {
       return { previousSnapshot };
     },
     onError: (_error, _recordingUrl, context) => {
-      queryClient.setQueryData(queryKeys.bingo.current(), context?.previousSnapshot);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, BINGO_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.bingo.current(), context.previousSnapshot);
+      });
     },
     onSuccess: (response) => {
-      queryClient.setQueryData(queryKeys.bingo.current(), response);
+      // A response that settles while another Bingo change is pending predates it.
+      installOrRefetch(queryClient, queryKeys.bingo.current(), response);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.current() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bingo.all });
+      requestInvalidate(queryClient, BINGO_AFFECTS);
     },
   });
 }

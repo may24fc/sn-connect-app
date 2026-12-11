@@ -1,6 +1,11 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
+import type {
+  ExpenseLogRequestInput,
+  ExpenseMatchInput,
+  ExpenseVerifyInput,
+} from '@/lib/schemas/expense.schema';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ExpenseLogRequestInput, ExpenseMatchInput, ExpenseVerifyInput } from '@/lib/schemas/expense.schema';
 
 export interface ExpenseEntry {
   id: string;
@@ -79,8 +84,12 @@ export const expenseKeys = {
   }) => [...expenseKeys.lists(), filters] as const,
   details: () => [...expenseKeys.all, 'detail'] as const,
   detail: (id: string) => [...expenseKeys.details(), id] as const,
-  fxRateToAud: (sourceCurrency: string) => [...expenseKeys.all, 'fx-rate-to-aud', sourceCurrency] as const,
+  fxRateToAud: (sourceCurrency: string) =>
+    [...expenseKeys.all, 'fx-rate-to-aud', sourceCurrency] as const,
 };
+
+/** Cache keys touched (`meta.affects`) by every expense mutation (lists and details). */
+const EXPENSES_AFFECTS = [expenseKeys.all];
 
 type ExchangeRateToAudResponse = {
   data: {
@@ -95,17 +104,19 @@ type ExchangeRateToAudResponse = {
 /**
  * Hook to retrieve a list of expenses with optional filtering
  */
-export function useExpenses(filters: {
-  status?: string;
-  userId?: string | null | undefined;
-  departmentId?: string | null | undefined;
-  expenseType?: string | null | undefined;
-  search?: string | null | undefined;
-  dateFrom?: string | null | undefined;
-  dateTo?: string | null | undefined;
-  sourceType?: string | null | undefined;
-  matchStatus?: string | null | undefined;
-} = {}) {
+export function useExpenses(
+  filters: {
+    status?: string;
+    userId?: string | null | undefined;
+    departmentId?: string | null | undefined;
+    expenseType?: string | null | undefined;
+    search?: string | null | undefined;
+    dateFrom?: string | null | undefined;
+    dateTo?: string | null | undefined;
+    sourceType?: string | null | undefined;
+    matchStatus?: string | null | undefined;
+  } = {}
+) {
   // Allow safe optional assignment or fallback to undefined if exactOptionalPropertyTypes is strict
   const finalFilters: {
     status?: string;
@@ -193,7 +204,10 @@ export function useUploadAndExtractExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (params: { file: File; businessJustification?: string | undefined }): Promise<{ data: { expenseEntry: ExpenseEntry } }> => {
+    mutationFn: async (params: {
+      file: File;
+      businessJustification?: string | undefined;
+    }): Promise<{ data: { expenseEntry: ExpenseEntry } }> => {
       const formData = new FormData();
       formData.append('file', params.file);
       if (params.businessJustification) {
@@ -212,8 +226,8 @@ export function useUploadAndExtractExpense() {
 
       return res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -234,11 +248,14 @@ export function useQueueExpenseIngestion() {
       businessJustification?: string | undefined;
       categoryCode?: string;
       paymentSource?: string;
-      metadataByFile?: Record<string, {
-        businessJustification: string;
-        categoryCode: string;
-        paymentSource: string;
-      }>;
+      metadataByFile?: Record<
+        string,
+        {
+          businessJustification: string;
+          categoryCode: string;
+          paymentSource: string;
+        }
+      >;
       concurrency?: number | undefined;
     }): Promise<{
       summary: { total: number; queued: number; failed: number };
@@ -328,8 +345,8 @@ export function useQueueExpenseIngestion() {
         results,
       };
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -341,6 +358,7 @@ export function useVerifyExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: { id: string; verification: ExpenseVerifyInput }) => {
       const res = await fetch(`/api/expenses/${params.id}/verify`, {
         method: 'POST',
@@ -359,21 +377,40 @@ export function useVerifyExpense() {
     },
     onMutate: async ({ id, verification }) => {
       await queryClient.cancelQueries({ queryKey: expenseKeys.all });
-      const previousExpenses = queryClient.getQueriesData<{ data: ExpenseEntry[] }>({ queryKey: expenseKeys.lists() });
-      const previousExpense = queryClient.getQueryData<{ data: ExpenseEntry }>(expenseKeys.detail(id));
+      const previousExpenses = queryClient.getQueriesData<{ data: ExpenseEntry[] }>({
+        queryKey: expenseKeys.lists(),
+      });
+      const previousExpense = queryClient.getQueryData<{ data: ExpenseEntry }>(
+        expenseKeys.detail(id)
+      );
       const applyVerification = (expense: ExpenseEntry): ExpenseEntry => ({
         ...expense,
         verified_debit_account: verification.verifiedDebitAccount,
         verified_credit_account: verification.verifiedCreditAccount,
-        ...(verification.reviewerNotes !== undefined ? { reviewer_notes: verification.reviewerNotes } : {}),
-        ...(verification.taxAmount !== undefined && verification.taxAmount !== null ? { tax_amount: verification.taxAmount } : {}),
-        ...(verification.totalAmount !== undefined && verification.totalAmount !== null ? { total_amount: verification.totalAmount } : {}),
+        ...(verification.reviewerNotes !== undefined
+          ? { reviewer_notes: verification.reviewerNotes }
+          : {}),
+        ...(verification.taxAmount !== undefined && verification.taxAmount !== null
+          ? { tax_amount: verification.taxAmount }
+          : {}),
+        ...(verification.totalAmount !== undefined && verification.totalAmount !== null
+          ? { total_amount: verification.totalAmount }
+          : {}),
         ...(verification.exchangeRateToAud !== undefined && verification.exchangeRateToAud !== null
           ? { exchange_rate_to_aud: verification.exchangeRateToAud }
           : {}),
       });
-      queryClient.setQueriesData<{ data: ExpenseEntry[] }>({ queryKey: expenseKeys.lists() }, (old) =>
-        old ? { ...old, data: old.data.map((expense) => (expense.id === id ? applyVerification(expense) : expense)) } : old
+      queryClient.setQueriesData<{ data: ExpenseEntry[] }>(
+        { queryKey: expenseKeys.lists() },
+        (old) =>
+          old
+            ? {
+                ...old,
+                data: old.data.map((expense) =>
+                  expense.id === id ? applyVerification(expense) : expense
+                ),
+              }
+            : old
       );
       queryClient.setQueryData<{ data: ExpenseEntry }>(expenseKeys.detail(id), (old) =>
         old ? { ...old, data: applyVerification(old.data) } : old
@@ -381,12 +418,19 @@ export function useVerifyExpense() {
       return { previousExpenses, previousExpense };
     },
     onError: (_error, { id }, context) => {
-      context?.previousExpenses.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      queryClient.setQueryData(expenseKeys.detail(id), context?.previousExpense);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, EXPENSES_AFFECTS, () => {
+        for (const [key, data] of context.previousExpenses) {
+          queryClient.setQueryData(key, data);
+        }
+        queryClient.setQueryData(expenseKeys.detail(id), context.previousExpense);
+      });
     },
     onSettled: (_, _error, variables) => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
-      queryClient.invalidateQueries({ queryKey: expenseKeys.detail(variables.id) });
+      requestInvalidate(queryClient, [
+        expenseKeys.all,
+        expenseKeys.detail(variables.id),
+      ]);
     },
   });
 }
@@ -412,8 +456,8 @@ export function useLogExpenseRequest() {
 
       return res.json() as Promise<{ data: { expenseEntry: ExpenseEntry } }>;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -443,8 +487,10 @@ export function useMatchExpense() {
       return res.json();
     },
     onSettled: (_, _error, variables) => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
-      queryClient.invalidateQueries({ queryKey: expenseKeys.detail(variables.id) });
+      requestInvalidate(queryClient, [
+        expenseKeys.all,
+        expenseKeys.detail(variables.id),
+      ]);
     },
   });
 }
@@ -456,7 +502,11 @@ export function useLeadershipDecision() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (params: { id: string; action: 'approve' | 'reject'; notes?: string | null }) => {
+    mutationFn: async (params: {
+      id: string;
+      action: 'approve' | 'reject';
+      notes?: string | null;
+    }) => {
       const res = await fetch(`/api/expenses/${params.id}/decide`, {
         method: 'POST',
         headers: {
@@ -473,8 +523,10 @@ export function useLeadershipDecision() {
       return res.json();
     },
     onSettled: (_, _error, variables) => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
-      queryClient.invalidateQueries({ queryKey: expenseKeys.detail(variables.id) });
+      requestInvalidate(queryClient, [
+        expenseKeys.all,
+        expenseKeys.detail(variables.id),
+      ]);
     },
   });
 }
@@ -506,8 +558,8 @@ export function useUpdateOwnExpenseDetails() {
       }
       return res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -516,6 +568,7 @@ export function useDeleteExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/expenses/${id}`, {
         method: 'DELETE',
@@ -530,17 +583,25 @@ export function useDeleteExpense() {
     },
     onMutate: async (id) => {
       await queryClient.cancelQueries({ queryKey: expenseKeys.all });
-      const previousExpenses = queryClient.getQueriesData<{ data: ExpenseEntry[] }>({ queryKey: expenseKeys.lists() });
-      queryClient.setQueriesData<{ data: ExpenseEntry[] }>({ queryKey: expenseKeys.lists() }, (old) =>
-        old ? { ...old, data: old.data.filter((expense) => expense.id !== id) } : old
+      const previousExpenses = queryClient.getQueriesData<{ data: ExpenseEntry[] }>({
+        queryKey: expenseKeys.lists(),
+      });
+      queryClient.setQueriesData<{ data: ExpenseEntry[] }>(
+        { queryKey: expenseKeys.lists() },
+        (old) => (old ? { ...old, data: old.data.filter((expense) => expense.id !== id) } : old)
       );
       return { previousExpenses };
     },
     onError: (_error, _id, context) => {
-      context?.previousExpenses.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context) return;
+      rollbackOrRefetch(queryClient, EXPENSES_AFFECTS, () => {
+        for (const [key, data] of context.previousExpenses) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }

@@ -1,3 +1,4 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type {
   UpdateReviewCycleInput,
@@ -281,6 +282,9 @@ function toUiKPI(row: KpiRow): KPI {
   };
 }
 
+/** Cache keys every performance (cycle, OKR, KPI, target) mutation patches or refetches. */
+const PERFORMANCE_AFFECTS = [queryKeys.performance.all];
+
 export function usePerformanceCycles() {
   return useQuery({
     queryKey: queryKeys.performance.cycles(),
@@ -396,9 +400,8 @@ export function useCreatePerformanceReview() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.reviews() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.reviews(), queryKeys.performance.all]);
     },
   });
 }
@@ -433,9 +436,8 @@ export function useUpdatePerformanceReview() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.reviews() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.reviews(), queryKeys.performance.all]);
     },
   });
 }
@@ -458,9 +460,8 @@ export function useUpdatePerformanceCycle() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.cycles() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.cycles(), queryKeys.performance.all]);
     },
   });
 }
@@ -469,6 +470,7 @@ export function useDeletePerformanceCycle() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/performance/cycles?id=${id}`, { method: 'DELETE' });
 
@@ -496,13 +498,15 @@ export function useDeletePerformanceCycle() {
       return { previousCycles };
     },
     onError: (_error, _id, context) => {
-      if (context?.previousCycles) {
-        queryClient.setQueryData(queryKeys.performance.cycles(), context.previousCycles);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PERFORMANCE_AFFECTS, () => {
+        if (context.previousCycles) {
+          queryClient.setQueryData(queryKeys.performance.cycles(), context.previousCycles);
+        }
+      });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.cycles() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.cycles(), queryKeys.performance.all]);
     },
   });
 }
@@ -510,6 +514,7 @@ export function useDeletePerformanceCycle() {
 export function useUpdateOKR() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       id: string;
       objective?: string;
@@ -555,11 +560,13 @@ export function useUpdateOKR() {
       return { previousOkrs };
     },
     onError: (_error, _payload, context) => {
-      queryClient.setQueryData(queryKeys.performance.okrs(), context?.previousOkrs);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PERFORMANCE_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.performance.okrs(), context.previousOkrs);
+      });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.okrs(), queryKeys.performance.all]);
     },
   });
 }
@@ -568,6 +575,7 @@ export function useDeleteOKR() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: { id: string }) => {
       const response = await fetch(`/api/performance/okrs?id=${payload.id}`, {
         method: 'DELETE',
@@ -584,15 +592,19 @@ export function useDeleteOKR() {
       const queryKey = queryKeys.performance.okrs();
       await queryClient.cancelQueries({ queryKey });
       const previousOkrs = queryClient.getQueryData<OKR[]>(queryKey);
-      queryClient.setQueryData<OKR[]>(queryKey, (current) => current?.filter((okr) => okr.id !== id));
+      queryClient.setQueryData<OKR[]>(queryKey, (current) =>
+        current?.filter((okr) => okr.id !== id)
+      );
       return { previousOkrs };
     },
     onError: (_error, _payload, context) => {
-      queryClient.setQueryData(queryKeys.performance.okrs(), context?.previousOkrs);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PERFORMANCE_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.performance.okrs(), context.previousOkrs);
+      });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.okrs(), queryKeys.performance.all]);
     },
   });
 }
@@ -600,6 +612,7 @@ export function useDeleteOKR() {
 export function useUpdateKPI() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       id: string;
       name?: string;
@@ -653,11 +666,13 @@ export function useUpdateKPI() {
       return { previousKpis };
     },
     onError: (_error, _payload, context) => {
-      queryClient.setQueryData(queryKeys.performance.kpis(), context?.previousKpis);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PERFORMANCE_AFFECTS, () => {
+        queryClient.setQueryData(queryKeys.performance.kpis(), context.previousKpis);
+      });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.kpis() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.kpis(), queryKeys.performance.all]);
     },
   });
 }
@@ -694,9 +709,8 @@ export function useCreateKPI() {
 
       return response.json() as Promise<{ data: KpiRow }>;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.kpis() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.kpis(), queryKeys.performance.all]);
     },
   });
 }
@@ -728,9 +742,8 @@ export function useCreateOKR() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.performance.okrs(), queryKeys.performance.all]);
     },
   });
 }
@@ -787,12 +800,12 @@ export function useCreateOKRTarget() {
 
       return response.json() as Promise<{ data: OkrTargetRow }>;
     },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargets(variables.okrId),
-      });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    onSettled: (_data, _error, variables) => {
+      requestInvalidate(queryClient, [
+        queryKeys.performance.okrTargets(variables.okrId),
+        queryKeys.performance.okrs(),
+        queryKeys.performance.all,
+      ]);
     },
   });
 }
@@ -801,6 +814,7 @@ export function useUpdateOKRTarget() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: {
       id: string;
       okrId: string; // needed for cache invalidation
@@ -865,14 +879,20 @@ export function useUpdateOKRTarget() {
       return { previousTargets };
     },
     onError: (_error, payload, context) => {
-      queryClient.setQueryData(queryKeys.performance.okrTargets(payload.okrId), context?.previousTargets);
-    },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargets(variables.okrId),
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PERFORMANCE_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.performance.okrTargets(payload.okrId),
+          context.previousTargets
+        );
       });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    },
+    onSettled: (_data, _error, variables) => {
+      requestInvalidate(queryClient, [
+        queryKeys.performance.okrTargets(variables.okrId),
+        queryKeys.performance.okrs(),
+        queryKeys.performance.all,
+      ]);
     },
   });
 }
@@ -881,6 +901,7 @@ export function useDeleteOKRTarget() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: PERFORMANCE_AFFECTS },
     mutationFn: async (payload: { id: string; okrId: string }) => {
       const response = await fetch(`/api/performance/okr-targets?id=${payload.id}`, {
         method: 'DELETE',
@@ -897,18 +918,26 @@ export function useDeleteOKRTarget() {
       const queryKey = queryKeys.performance.okrTargets(okrId);
       await queryClient.cancelQueries({ queryKey });
       const previousTargets = queryClient.getQueryData<OKRTarget[]>(queryKey);
-      queryClient.setQueryData<OKRTarget[]>(queryKey, (current) => current?.filter((target) => target.id !== id));
+      queryClient.setQueryData<OKRTarget[]>(queryKey, (current) =>
+        current?.filter((target) => target.id !== id)
+      );
       return { previousTargets };
     },
     onError: (_error, payload, context) => {
-      queryClient.setQueryData(queryKeys.performance.okrTargets(payload.okrId), context?.previousTargets);
-    },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargets(variables.okrId),
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PERFORMANCE_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.performance.okrTargets(payload.okrId),
+          context.previousTargets
+        );
       });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+    },
+    onSettled: (_data, _error, variables) => {
+      requestInvalidate(queryClient, [
+        queryKeys.performance.okrTargets(variables.okrId),
+        queryKeys.performance.okrs(),
+        queryKeys.performance.all,
+      ]);
     },
   });
 }

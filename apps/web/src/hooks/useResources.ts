@@ -1,8 +1,13 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { ensureOk } from '@/lib/api-error';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { type ResourceFilters, queryKeys } from '@/lib/query-keys';
 import type { CreateResourceInput, UpdateResourceInput } from '@/lib/schemas/resource.schema';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/** Cache keys touched (`meta.affects`) by every resource-library mutation (lists, details, bookmarks). */
+const RESOURCES_AFFECTS = [queryKeys.resources.all];
+const RESOURCE_FOLDERS_AFFECTS = [['resource_folders']];
 
 // ============================================
 // Types
@@ -153,8 +158,8 @@ export function useCreateResource() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.resources.all]);
     },
   });
 }
@@ -177,9 +182,8 @@ export function useUpdateResource(id: string) {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.resources.all, queryKeys.resources.detail(id)]);
     },
   });
 }
@@ -196,8 +200,8 @@ export function useDeleteResource() {
       }
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.resources.all]);
     },
   });
 }
@@ -214,9 +218,8 @@ export function usePublishResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: (_data, _error, id) => {
+      requestInvalidate(queryClient, [queryKeys.resources.all, queryKeys.resources.detail(id)]);
     },
   });
 }
@@ -233,9 +236,8 @@ export function useArchiveResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: (_data, _error, id) => {
+      requestInvalidate(queryClient, [queryKeys.resources.all, queryKeys.resources.detail(id)]);
     },
   });
 }
@@ -252,9 +254,8 @@ export function useRestoreResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: (_data, _error, id) => {
+      requestInvalidate(queryClient, [queryKeys.resources.all, queryKeys.resources.detail(id)]);
     },
   });
 }
@@ -263,6 +264,7 @@ export function useToggleResourceFeatured() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: RESOURCES_AFFECTS },
     mutationFn: async ({
       id,
       featured,
@@ -311,17 +313,24 @@ export function useToggleResourceFeatured() {
       return { previousResourceLists, previousResource };
     },
     onError: (_err, { id }, context) => {
-      // Rollback on error
-      context?.previousResourceLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      if (context?.previousResource) {
-        queryClient.setQueryData(queryKeys.resources.detail(id), context.previousResource);
-      }
+      // Rollback on error, unless a later resource mutation has started since
+      if (!context) return;
+      rollbackOrRefetch(queryClient, RESOURCES_AFFECTS, () => {
+        for (const [key, data] of context.previousResourceLists) {
+          queryClient.setQueryData(key, data);
+        }
+        if (context.previousResource) {
+          queryClient.setQueryData(queryKeys.resources.detail(id), context.previousResource);
+        }
+      });
     },
     onSettled: (_, __, { id }) => {
-      // Always refetch after mutation completes
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.featured() });
+      // Refetch once no resource mutation is pending
+      requestInvalidate(queryClient, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+        queryKeys.resources.featured(),
+      ]);
     },
   });
 }
@@ -347,8 +356,8 @@ export function useUploadResource() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.resources.all]);
     },
   });
 }
@@ -361,7 +370,7 @@ export function usePendingResources() {
   return useQuery({
     queryKey: ['resources', 'pending'],
     queryFn: async () => {
-      const response = await fetch(`/api/resources/pending`);
+      const response = await fetch('/api/resources/pending');
       if (!response.ok) throw new Error('Failed to fetch pending resources');
       return response.json();
     },
@@ -379,10 +388,12 @@ export function useApproveResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
-      queryClient.invalidateQueries({ queryKey: ['resources', 'pending'] });
+    onSettled: (_data, _error, id) => {
+      requestInvalidate(queryClient, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+        queryKeys.resources.pending(),
+      ]);
     },
   });
 }
@@ -402,10 +413,12 @@ export function useRejectResource() {
       }
       return response.json();
     },
-    onSuccess: (_, { id }) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
-      queryClient.invalidateQueries({ queryKey: ['resources', 'pending'] });
+    onSettled: (_data, _error, { id }) => {
+      requestInvalidate(queryClient, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+        queryKeys.resources.pending(),
+      ]);
     },
   });
 }
@@ -440,8 +453,8 @@ export function useCreateResourceFolder() {
       }
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['resource_folders'] });
+    onSettled: () => {
+      requestInvalidate(queryClient, RESOURCE_FOLDERS_AFFECTS);
     },
   });
 }
@@ -461,8 +474,8 @@ export function useUpdateResourceFolder(id: string) {
       }
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['resource_folders'] });
+    onSettled: () => {
+      requestInvalidate(queryClient, RESOURCE_FOLDERS_AFFECTS);
     },
   });
 }
@@ -478,8 +491,8 @@ export function useDeleteResourceFolder() {
       }
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['resource_folders'] });
+    onSettled: () => {
+      requestInvalidate(queryClient, RESOURCE_FOLDERS_AFFECTS);
     },
   });
 }
@@ -533,8 +546,8 @@ export function useBulkUploadResources() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.resources.all]);
     },
   });
 }

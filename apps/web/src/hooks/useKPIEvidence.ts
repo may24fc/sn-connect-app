@@ -1,6 +1,13 @@
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { KPIEvidenceType } from '@hr-portal/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const KPI_EVIDENCE_AFFECTS = [queryKeys.performance.kpiEvidenceAll()];
 
 export interface KPIEvidenceRow {
   id: string;
@@ -34,7 +41,10 @@ export function useKPIEvidence(kpiId: string | null | undefined) {
 export function useDeleteKPIEvidence(kpiId: string) {
   const queryClient = useQueryClient();
 
+  const affects = [queryKeys.performance.kpiEvidence(kpiId)];
+
   return useMutation({
+    meta: { affects: KPI_EVIDENCE_AFFECTS },
     mutationFn: async (evidenceId: string): Promise<void> => {
       const response = await fetch(
         `/api/performance/kpis/${kpiId}/evidence?evidenceId=${evidenceId}`,
@@ -57,12 +67,16 @@ export function useDeleteKPIEvidence(kpiId: string) {
       return { previousEvidence };
     },
     onError: (_error, _evidenceId, context) => {
-      queryClient.setQueryData(queryKeys.performance.kpiEvidence(kpiId), context?.previousEvidence);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.kpiEvidence(kpiId),
+      if (!context) return;
+      rollbackOrRefetch(queryClient, KPI_EVIDENCE_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.performance.kpiEvidence(kpiId),
+          context.previousEvidence
+        );
       });
+    },
+    onSettled: () => {
+      requestInvalidate(queryClient, affects);
     },
   });
 }

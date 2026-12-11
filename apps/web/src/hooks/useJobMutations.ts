@@ -1,6 +1,13 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+
+/**
+ * Cache keys every application-list mutation patches or refetches. The
+ * applications page pauses its polling while a mutation affecting them is pending.
+ */
+export const APPLICATIONS_AFFECTS = [queryKeys.applications.all];
 
 interface CreateJobPayload {
   title: string;
@@ -36,8 +43,8 @@ export function useCreateJobPosting() {
       }
       return res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.jobs.all]);
     },
   });
 }
@@ -57,8 +64,8 @@ export function useUpdateJobPosting() {
       }
       return res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.jobs.all]);
     },
   });
 }
@@ -74,8 +81,8 @@ export function useArchiveJobPosting() {
       }
       return res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.jobs.all]);
     },
   });
 }
@@ -91,8 +98,8 @@ export function useRestoreJobPosting() {
       }
       return res.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.jobs.all]);
     },
   });
 }
@@ -100,6 +107,7 @@ export function useRestoreJobPosting() {
 export function useUpdateApplicationStatus() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: APPLICATIONS_AFFECTS },
     mutationFn: async ({
       id,
       status,
@@ -166,10 +174,15 @@ export function useUpdateApplicationStatus() {
       return { previousApplications };
     },
     onError: (_error, _variables, context) => {
-      context?.previousApplications.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context) return;
+      rollbackOrRefetch(queryClient, APPLICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousApplications) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+      requestInvalidate(queryClient, [queryKeys.applications.all]);
     },
   });
 }
@@ -177,6 +190,7 @@ export function useUpdateApplicationStatus() {
 export function useRemoveApplication() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: APPLICATIONS_AFFECTS },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/applications/${id}`, {
         method: 'DELETE',
@@ -208,10 +222,15 @@ export function useRemoveApplication() {
       return { previousApplications };
     },
     onError: (_error, _id, context) => {
-      context?.previousApplications.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context) return;
+      rollbackOrRefetch(queryClient, APPLICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousApplications) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_data, _error, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+      requestInvalidate(queryClient, [queryKeys.applications.all]);
       queryClient.removeQueries({ queryKey: queryKeys.applications.detail(id) });
     },
   });
@@ -242,9 +261,8 @@ export function useHireApplication() {
         };
       }>;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.applications.all, queryKeys.jobs.all]);
     },
   });
 }
@@ -281,8 +299,8 @@ export function useBulkImportApplications() {
         };
       }>;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.applications.all]);
     },
   });
 }
@@ -302,8 +320,8 @@ export function useEvaluateApplication() {
         data: { status: string; applicationId: string };
       }>;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.applications.all]);
     },
   });
 }
