@@ -315,6 +315,8 @@ describe('#9 and S5: resolving a summary target', () => {
     failNotes?: boolean;
     hybrid?: Array<Partial<RetrievedChunk>>;
     live?: Array<string>;
+    /** The title each note has at the live gate (defaults to its lookup title). */
+    liveTitles?: Record<string, string>;
   }) {
     const liveCheck = vi.fn(async (ids: ReadonlyArray<string>) => {
       const live = new Map<string, LiveNote>();
@@ -322,7 +324,11 @@ describe('#9 and S5: resolving a summary target', () => {
         if (options.live?.includes(id)) {
           live.set(id, {
             sourceId: id,
-            title: 'x',
+            title:
+              options.liveTitles?.[id] ??
+              options.notes?.find((n) => n.source_id === id)?.title ??
+              'Meeting note',
+            driveFileId: `drive-${id}`,
             version: '2026-05-01T00:00:00Z',
             revision: 2,
             okf: { version: '0.2', sourceText: 'x', facts: [] },
@@ -394,6 +400,29 @@ describe('#9 and S5: resolving a summary target', () => {
       'Excursion Checklist',
       'Outdoor Play Procedure',
     ]);
+  });
+
+  it('renders a note option with the title from the gated snapshot, not the lookup row (S5)', async () => {
+    const { deps: d } = await deps({
+      notes: [
+        { source_id: noteId(1), title: 'Fee Review Meeting March' },
+        { source_id: noteId(2), title: 'Fee Review Meeting April' },
+      ],
+      docs: [doc(3, 'Fee Review Policy')],
+      live: [noteId(1), noteId(2)],
+      liveTitles: { [noteId(2)]: 'Fee Review Meeting April (rescheduled)' },
+    });
+    const result = await resolveSummaryTarget(d, 'Fee Review');
+    expect(result.type).toBe('ambiguous');
+    if (result.type !== 'ambiguous') return;
+    const renamed = result.options.find((o) => o.sourceId === noteId(2));
+    expect(renamed?.title).toBe('Fee Review Meeting April (rescheduled)');
+    expect(renamed?.ref).toEqual({
+      sourceId: noteId(2),
+      version: '2026-05-01T00:00:00Z',
+      revision: 2,
+    });
+    expect(result.options.map((o) => o.title)).not.toContain('Fee Review Meeting April');
   });
 
   it('shows a meeting-note option only after its note passes the live gate, with its ref', async () => {

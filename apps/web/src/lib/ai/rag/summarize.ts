@@ -239,9 +239,12 @@ async function liveCheckOptions(
     if (candidate.kind !== 'bsb') return [candidate];
     const note = live.get(candidate.sourceId);
     if (!(note && noteIds.includes(candidate.sourceId))) return [];
+    // S5 (round 2): the title shown comes from the snapshot that passed the gate, the same
+    // snapshot as the ref, never from the earlier candidate row (which may be an old title).
     return [
       {
         ...candidate,
+        title: note.title,
         ref: { sourceId: note.sourceId, version: note.version, revision: note.revision },
       },
     ];

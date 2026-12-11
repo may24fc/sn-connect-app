@@ -700,7 +700,7 @@ describe('#7 (round 2): the topic view lists only sources that meet the evidence
     const doc = (
       await world.search({ ...request, embedding: await fakeEmbed(other), queryText: other })
     ).find((chunk) => chunk.kind === 'knowledge');
-    if (!note || !doc) throw new Error('fixture hits missing');
+    if (!(note && doc)) throw new Error('fixture hits missing');
     return [
       { ...note, ftsRank: 0.5, similarity: 0.6, rrfScore: 0.05 },
       { ...doc, ftsRank: null, similarity: 0.26, rrfScore: 0.04 },
