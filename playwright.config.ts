@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import type { E2EOptions } from './e2e/fixtures';
-import { acquirePlaywrightLane, playwrightPorts } from './scripts/playwright/local-lanes';
+import {
+  acquirePlaywrightLane,
+  assertServerPortFree,
+  playwrightPorts,
+  reuseExistingServer,
+} from './scripts/playwright/local-lanes';
 
 /**
  * UI suite: Control Hub with client-only mock auth (`NEXT_PUBLIC_ENABLE_MOCK_AUTH=true`).
@@ -24,6 +29,9 @@ const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? (mockAuth ? ports.mock
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
 acquirePlaywrightLane({ config: 'playwright.config.ts', port: webPort });
+// A PLAYWRIGHT_BASE_URL server is someone else's by design; otherwise never reuse a stranger's server.
+const externalServer = !!process.env.PLAYWRIGHT_BASE_URL;
+if (!externalServer) assertServerPortFree({ port: webPort, envVar: 'PLAYWRIGHT_WEB_PORT' });
 
 export default defineConfig<E2EOptions>({
   // Real-auth runs sign in once first so cold `next dev` compiles do not time out specs.
@@ -53,7 +61,8 @@ export default defineConfig<E2EOptions>({
   webServer: {
     command: 'node scripts/playwright/start-playwright-web.js',
     url: baseURL,
-    reuseExistingServer: !isCI,
+    // CI: false, as before. Locally: only with PLAYWRIGHT_REUSE_SERVER=1 (or an external base URL).
+    reuseExistingServer: externalServer ? !isCI : reuseExistingServer(),
     timeout: 180_000,
     env: { PLAYWRIGHT_WEB_PORT: String(webPort) },
   },

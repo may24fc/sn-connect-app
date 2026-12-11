@@ -1,32 +1,49 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import lanes from '../../../scripts/playwright/local-lanes.js';
 
+const CLIENT = path.join(__dirname, 'fixtures', 'lane-client.cjs');
 let lockDir: string;
+let portBase: number;
+const children: Array<ChildProcess> = [];
 
 beforeEach(() => {
   lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-test-'));
+  // A private range per test, away from the real lanes (47321+).
+  portBase = 48_000 + Math.floor(Math.random() * 900);
 });
 
 afterEach(() => {
+  for (const child of children.splice(0)) child.kill();
   fs.rmSync(lockDir, { recursive: true, force: true });
 });
 
-function owner(pid: number, worktree = 'C:/work/a') {
-  return { pid, worktree, port: 3200, config: 'playwright.config.ts' };
+function startClient(mode: string, goFile: string, resultFile: string, arg = '') {
+  const child = spawn(
+    process.execPath,
+    [CLIENT, mode, goFile, resultFile, String(portBase), lockDir, arg],
+    { stdio: 'ignore' }
+  );
+  children.push(child);
+  return child;
 }
 
-/** A pid that existed a moment ago and has exited. */
-function deadPid(): number {
-  const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {
-    encoding: 'utf8',
-  });
-  return Number(child.stdout);
+async function waitFor<T>(read: () => T | null, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = read();
+    if (value !== null) return value;
+    if (Date.now() > deadline) throw new Error('timed out waiting');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
+
+const readResult = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
 
 describe('worktree port derivation', () => {
   it('is deterministic and inside 3200-3997, three ports per worktree', () => {
@@ -35,13 +52,9 @@ describe('worktree port derivation', () => {
     expect(base).toBeGreaterThanOrEqual(3200);
     expect(base + 2).toBeLessThanOrEqual(3997);
     expect((base - 3200) % 3).toBe(0);
-
-    const ports = lanes.playwrightPorts({
-      rootDir: '/repo/worktrees/feature-a',
-      env: {},
-      platform: 'linux',
-    });
-    expect(ports).toEqual({ mock: base, integration: base + 1, real: base + 2 });
+    expect(
+      lanes.playwrightPorts({ rootDir: '/repo/worktrees/feature-a', env: {}, platform: 'linux' })
+    ).toEqual({ mock: base, integration: base + 1, real: base + 2 });
   });
 
   it('gives different worktrees different ports', () => {
@@ -51,9 +64,9 @@ describe('worktree port derivation', () => {
   });
 
   it('ignores drive-letter case and slash style on Windows', () => {
-    const upper = lanes.worktreePortBase('C:\\Work\\Repo', 'win32');
-    const lower = lanes.worktreePortBase('c:/work/repo', 'win32');
-    expect(upper).toBe(lower);
+    expect(lanes.worktreePortBase('C:\\Work\\Repo', 'win32')).toBe(
+      lanes.worktreePortBase('c:/work/repo', 'win32')
+    );
   });
 
   it('keeps the fixed ports in CI', () => {
@@ -65,79 +78,67 @@ describe('worktree port derivation', () => {
   });
 });
 
-describe('lane lock', () => {
-  it('lets one run in and reports the holder to the next one', () => {
-    const first = lanes.tryAcquireLane({ owner: owner(process.pid), lockDir });
-    expect(first.acquired).toBe(true);
+describe('lane lock (real processes, real sockets)', () => {
+  it('lets exactly one of several simultaneous runs in', async () => {
+    const goFile = path.join(lockDir, 'go');
+    const results = [1, 2, 3, 4].map((n) => path.join(lockDir, `result-${n}`));
+    for (const file of results) startClient('contend', goFile, file, '4000');
+    // Give every client time to start and spin on the go file, then release them together.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    fs.writeFileSync(goFile, '');
+    const outcomes = await Promise.all(results.map((file) => waitFor(() => readResult(file))));
+    expect(outcomes.filter((o) => o === 'acquired')).toHaveLength(1);
+    expect(outcomes.filter((o) => o === 'busy')).toHaveLength(3);
+  }, 30_000);
 
-    const second = lanes.tryAcquireLane({ owner: owner(process.ppid, 'C:/work/b'), lockDir });
-    expect(second.acquired).toBe(false);
-    expect(second.holders).toHaveLength(1);
-    expect(second.holders[0]).toMatchObject({ lane: 1, pid: process.pid, worktree: 'C:/work/a' });
-  });
+  it('frees the lane at once when the holder is killed (no stale state)', async () => {
+    const goFile = path.join(lockDir, 'go');
+    fs.writeFileSync(goFile, '');
+    const result = path.join(lockDir, 'held');
+    const child = startClient('hold', goFile, result);
+    expect(await waitFor(() => readResult(result))).toBe('acquired');
+    expect(lanes.listLanes({ portBase, count: 1, lockDir })).toHaveLength(1);
 
-  it('allows N concurrent runs when PLAYWRIGHT_MAX_LANES is N', () => {
-    expect(lanes.tryAcquireLane({ owner: owner(process.pid), lockDir, maxLanes: 2 }).acquired).toBe(
-      true
-    );
-    const second = lanes.tryAcquireLane({ owner: owner(process.ppid), lockDir, maxLanes: 2 });
-    expect(second).toMatchObject({ acquired: true, lane: 2 });
-    expect(
-      lanes.tryAcquireLane({ owner: owner(process.ppid), lockDir, maxLanes: 2 }).acquired
-    ).toBe(false);
-  });
+    child.kill('SIGKILL');
+    // The killed run's holder sees its stdin close and exits; the port is free within a moment.
+    const held = lanes.acquireLane({ maxLanes: 1, portBase, lockDir, timeoutMs: 5_000 });
+    expect(held.port).toBe(portBase);
+    held.release();
+  }, 30_000);
 
-  it('recovers a lane whose pid has exited', () => {
-    const gone = deadPid();
-    expect(lanes.isPidAlive(gone)).toBe(false);
-    lanes.tryAcquireLane({ owner: owner(gone), lockDir });
+  it('frees the lane on release, while the releasing process is still alive', async () => {
+    const goFile = path.join(lockDir, 'go');
+    fs.writeFileSync(goFile, '');
+    const result = path.join(lockDir, 'released');
+    startClient('release', goFile, result);
+    expect(await waitFor(() => readResult(result))).toBe('released');
+    const held = lanes.acquireLane({ maxLanes: 1, portBase, lockDir, timeoutMs: 3_000 });
+    expect(held.lane).toBe(1);
+    held.release();
+  }, 30_000);
 
-    const next = lanes.tryAcquireLane({ owner: owner(process.pid), lockDir });
-    expect(next.acquired).toBe(true);
-    expect(next.recovered).toEqual([expect.objectContaining({ lane: 1, pid: gone })]);
-  });
+  it('uses N lanes when the cap is N, then waits, naming the advisory holder', () => {
+    const owner = { worktree: '/work/other', serverPort: 3300, config: 'playwright.config.ts' };
+    const first = lanes.acquireLane({ maxLanes: 2, portBase, lockDir, owner, timeoutMs: 5_000 });
+    const second = lanes.acquireLane({ maxLanes: 2, portBase, lockDir, owner, timeoutMs: 5_000 });
+    expect([first.lane, second.lane].sort()).toEqual([1, 2]);
 
-  it('recovers a lane older than the maximum age even if its pid is alive (pid reuse)', () => {
-    const start = Date.parse('2026-12-11T00:00:00Z');
-    lanes.tryAcquireLane({ owner: owner(process.ppid), lockDir, now: () => start });
+    const messages: Array<string> = [];
+    expect(() =>
+      lanes.acquireLane({
+        maxLanes: 2,
+        portBase,
+        lockDir,
+        timeoutMs: 1_500,
+        log: (m: string) => messages.push(m),
+      })
+    ).toThrow(/No free lane/);
+    expect(messages[0]).toMatch(/Held by: lane \d: pid \d+, worktree other, port 3300/);
+    expect(lanes.listLanes({ portBase, count: 2, lockDir }).map((l) => l.lane)).toEqual([1, 2]);
 
-    const later = () => start + 181 * 60_000;
-    const next = lanes.tryAcquireLane({ owner: owner(process.pid), lockDir, now: later });
-    expect(next.acquired).toBe(true);
-    expect(next.recovered).toHaveLength(1);
-  });
-
-  it('recovers an unreadable lane file', () => {
-    fs.writeFileSync(path.join(lockDir, 'lane-1.json'), '{not json');
-    expect(lanes.tryAcquireLane({ owner: owner(process.pid), lockDir }).acquired).toBe(true);
-  });
-
-  it('breaks a guard file abandoned by a crashed process', () => {
-    const guard = path.join(lockDir, 'guard.lock');
-    fs.writeFileSync(guard, '999999');
-    const old = new Date(Date.now() - 60_000);
-    fs.utimesSync(guard, old, old);
-
-    expect(lanes.tryAcquireLane({ owner: owner(process.pid), lockDir }).acquired).toBe(true);
-    expect(fs.existsSync(guard)).toBe(false);
-  });
-
-  it('releases only a lane it still owns', () => {
-    const result = lanes.tryAcquireLane({ owner: owner(process.pid), lockDir });
-    lanes.releaseLane(result.lanePath, process.ppid);
-    expect(fs.existsSync(result.lanePath)).toBe(true);
-    lanes.releaseLane(result.lanePath, process.pid);
-    expect(fs.existsSync(result.lanePath)).toBe(false);
-  });
-
-  it('lists only live lanes', () => {
-    lanes.tryAcquireLane({ owner: owner(deadPid()), lockDir, maxLanes: 2 });
-    lanes.tryAcquireLane({ owner: owner(process.pid), lockDir, maxLanes: 2 });
-    // The dead lane was recovered by the second call, so one live lane remains.
-    expect(lanes.listLanes({ lockDir }).map((lane: { pid: number }) => lane.pid)).toEqual([
-      process.pid,
-    ]);
-  });
+    first.release();
+    second.release();
+  }, 30_000);
 });
 
 describe('acquirePlaywrightLane', () => {
@@ -146,38 +147,77 @@ describe('acquirePlaywrightLane', () => {
   it('skips CI, workers, listing, non-test commands and runs that already hold a lane', () => {
     expect(lanes.shouldSkipLane({ CI: 'true' }, argv)).toBe(true);
     expect(lanes.shouldSkipLane({ TEST_WORKER_INDEX: '0' }, argv)).toBe(true);
-    expect(lanes.shouldSkipLane({ PLAYWRIGHT_LANE_HELD: 'x' }, argv)).toBe(true);
+    expect(lanes.shouldSkipLane({ PLAYWRIGHT_LANE_HELD: '47321' }, argv)).toBe(true);
     expect(lanes.shouldSkipLane({}, [...argv, '--list'])).toBe(true);
     expect(lanes.shouldSkipLane({}, ['node', 'playwright', 'show-report'])).toBe(true);
     expect(lanes.shouldSkipLane({}, argv)).toBe(false);
   });
 
-  it('acquires, marks the environment, and is skipped by the workers that inherit it', () => {
-    const env: Record<string, string | undefined> = {};
-    const lanePath = lanes.acquirePlaywrightLane({ env, argv, lockDir, log: () => {} });
-    expect(lanePath).toBe(path.join(lockDir, 'lane-1.json'));
-    expect(env.PLAYWRIGHT_LANE_HELD).toBe(lanePath);
-    expect(lanes.acquirePlaywrightLane({ env, argv, lockDir, log: () => {} })).toBeNull();
-    lanes.releaseLane(lanePath);
-  });
+  it('acquires, marks the environment for workers, and is disabled by PLAYWRIGHT_MAX_LANES=0', () => {
+    const env: Record<string, string | undefined> = { PLAYWRIGHT_LANE_PORT_BASE: String(portBase) };
+    const held = lanes.acquirePlaywrightLane({ env, argv, lockDir, log: () => {} });
+    expect(env.PLAYWRIGHT_LANE_HELD).toBe(String(portBase));
+    expect(lanes.acquirePlaywrightLane({ env, argv, lockDir })).toBeNull();
+    held?.release();
+    expect(lanes.acquirePlaywrightLane({ env: { PLAYWRIGHT_MAX_LANES: '0' }, argv })).toBeNull();
+  }, 30_000);
+});
 
-  it('is disabled by PLAYWRIGHT_MAX_LANES=0', () => {
-    expect(
-      lanes.acquirePlaywrightLane({ env: { PLAYWRIGHT_MAX_LANES: '0' }, argv, lockDir })
-    ).toBeNull();
-  });
+describe('server port ownership', () => {
+  const argv = ['node', 'playwright', 'test'];
 
-  it('waits, names the holder, and gives up after the timeout', () => {
-    lanes.tryAcquireLane({ owner: owner(process.ppid, 'C:/work/other'), lockDir });
-    const messages: Array<string> = [];
+  it('refuses an occupied port with the port and the fix in the message', () => {
     expect(() =>
-      lanes.acquirePlaywrightLane({
-        env: { PLAYWRIGHT_LANE_TIMEOUT_MIN: '0' },
+      lanes.assertServerPortFree({
+        port: 3872,
+        envVar: 'PLAYWRIGHT_WEB_PORT',
+        env: {},
         argv,
-        lockDir,
-        log: (message: string) => messages.push(message),
+        isListening: () => true,
       })
-    ).toThrow(/No free lane .*pid \d+, worktree other/);
-    expect(messages[0]).toMatch(/Waiting for one of 1 lane\(s\)\. Held by: lane 1: pid \d+/);
+    ).toThrow(/Port 3872 is already in use.*PLAYWRIGHT_WEB_PORT/);
+  });
+
+  it('passes a free port and marks it checked for child processes', () => {
+    const env: Record<string, string | undefined> = {};
+    lanes.assertServerPortFree({ port: 3872, envVar: 'X', env, argv, isListening: () => false });
+    expect(env.PLAYWRIGHT_PORT_CHECKED).toBe('3872');
+  });
+
+  it('does not check in CI, in workers, when listing, or with an explicit reuse opt-in', () => {
+    const busy = () => true;
+    for (const env of [
+      { CI: 'true' },
+      { TEST_WORKER_INDEX: '0' },
+      { PLAYWRIGHT_REUSE_SERVER: '1' },
+    ]) {
+      expect(() =>
+        lanes.assertServerPortFree({ port: 1, envVar: 'X', env, argv, isListening: busy })
+      ).not.toThrow();
+    }
+    expect(() =>
+      lanes.assertServerPortFree({
+        port: 1,
+        envVar: 'X',
+        env: {},
+        argv: [...argv, '--list'],
+        isListening: busy,
+      })
+    ).not.toThrow();
+  });
+
+  it('never reuses a server in CI and only reuses locally on opt-in', () => {
+    expect(lanes.reuseExistingServer({ CI: 'true', PLAYWRIGHT_REUSE_SERVER: '1' })).toBe(false);
+    expect(lanes.reuseExistingServer({})).toBe(false);
+    expect(lanes.reuseExistingServer({ PLAYWRIGHT_REUSE_SERVER: '1' })).toBe(true);
+  });
+
+  it('detects a real listener', async () => {
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as net.AddressInfo;
+    expect(lanes.isPortListening(port)).toBe(true);
+    await new Promise((resolve) => server.close(resolve));
+    expect(lanes.isPortListening(port)).toBe(false);
   });
 });

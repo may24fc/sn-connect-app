@@ -1,29 +1,37 @@
 /**
  * Local-only coordination for Playwright runs across git worktrees on one machine.
  *
- * Lane cap: at most PLAYWRIGHT_MAX_LANES (default 1) Playwright runs at once, machine-wide.
- * Each lane is a file `<os tmpdir>/sn-connect-playwright-lanes/lane-<n>.json` holding the owner's
- * pid, worktree, port, config and start time. Every scan-and-claim happens under a short exclusive
- * guard file (`wx` create is atomic on Windows and POSIX). A lane whose pid is gone, or that is
- * older than PLAYWRIGHT_LANE_MAX_AGE_MIN (default 180), is stale and reclaimed.
+ * Lane cap: at most PLAYWRIGHT_MAX_LANES (default 1) Playwright runs at once, machine-wide. Lane n
+ * is the loopback port PLAYWRIGHT_LANE_PORT_BASE + n - 1 (default base 47321). A run holds a lane
+ * while a small holder process (lane-holder.js) listens on that port. The OS frees the port the
+ * moment the holder dies, and the holder exits when the runner that spawned it exits or crashes
+ * (its stdin pipe closes). There are no lock files, pid checks or age limits to get wrong. A JSON
+ * file per lane records who holds it, for the "waiting for ..." message only.
  *
- * Ports: each worktree defaults to its own three ports, derived from its path, so a run never
- * silently reuses another worktree's server. PLAYWRIGHT_WEB_PORT / PLAYWRIGHT_INTEGRATION_PORT win.
+ * Ports: each worktree defaults to its own three server ports, derived from its path. Local runs
+ * never reuse a server they didn't start (see assertServerPortFree), so a hash collision fails
+ * loudly instead of testing another checkout. PLAYWRIGHT_WEB_PORT / PLAYWRIGHT_INTEGRATION_PORT win.
  *
- * Both are skipped in CI, which keeps ports 3002/3003/3004 and no lock.
+ * Everything here is skipped in CI, which keeps ports 3002/3003/3004 and no lane.
  */
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const HOLDER = path.join(__dirname, 'lane-holder.js');
 const CI_PORTS = Object.freeze({ mock: 3002, integration: 3003, real: 3004 });
 // 3200-3997: clear of 3000/3001 (dev servers) and 3101 (`pnpm performance:serve`).
 const PORT_BASE = 3200;
 const PORT_SLOTS = 266;
-const GUARD_STALE_MS = 10_000;
-const POLL_MS = 2_000;
+// Outside this machine's Windows excluded port ranges; override with PLAYWRIGHT_LANE_PORT_BASE.
+const DEFAULT_LANE_PORT_BASE = 47321;
+// `pnpm dev:cleanup` probes this many lanes, whatever the current cap.
+const LANE_PROBE_COUNT = 8;
+const POLL_MS = 100;
+const HOLDER_START_MS = 15_000;
 const REPORT_EVERY_MS = 30_000;
 
 function defaultLockDir() {
@@ -49,132 +57,164 @@ function playwrightPorts({ rootDir = REPO_ROOT, env = process.env, platform } = 
   return { mock: base, integration: base + 1, real: base + 2 };
 }
 
+/** The last complete line the holder appended to its status file, or an empty string. */
+function latestStatus(statusFile) {
+  let text = '';
+  try {
+    text = fs.readFileSync(statusFile, 'utf8');
+  } catch {
+    return '';
+  }
+  const lines = text.split('\n');
+  lines.pop(); // An unterminated last line may still be being written.
+  return lines.at(-1) ?? '';
+}
+
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM: the process exists but belongs to someone else.
-    return error.code === 'EPERM';
-  }
-}
-
-/** Runs `fn` while holding the exclusive guard file; waits briefly if another process holds it. */
-function withGuard(lockDir, fn, now = Date.now) {
-  fs.mkdirSync(lockDir, { recursive: true });
-  const guardPath = path.join(lockDir, 'guard.lock');
-  const deadline = now() + 5 * GUARD_STALE_MS;
-  for (;;) {
-    let fd;
-    try {
-      fd = fs.openSync(guardPath, 'wx');
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      try {
-        if (now() - fs.statSync(guardPath).mtimeMs > GUARD_STALE_MS)
-          fs.rmSync(guardPath, { force: true });
-      } catch {
-        // Removed by its owner between the open and the stat.
-      }
-      if (now() > deadline) throw new Error(`[playwright-lane] guard ${guardPath} stayed locked`);
-      sleepSync(25);
-      continue;
-    }
-    try {
-      fs.writeSync(fd, String(process.pid));
-      return fn();
-    } finally {
-      fs.closeSync(fd);
-      fs.rmSync(guardPath, { force: true });
-    }
-  }
-}
-
-function readLane(filePath) {
-  try {
-    const lane = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return lane && typeof lane === 'object' ? lane : null;
-  } catch {
-    return null;
-  }
-}
-
-function isStale(lane, { isAlive, now, maxAgeMs }) {
-  if (!lane) return true;
-  if (!isAlive(lane.pid)) return true;
-  const started = Date.parse(lane.startedAt);
-  // Also covers Windows handing a dead run's pid to an unrelated process.
-  return !Number.isFinite(started) || now() - started > maxAgeMs;
-}
-
-/**
- * One attempt to claim a lane. Returns `{ acquired: true, lanePath, recovered }` or
- * `{ acquired: false, holders, recovered }`, where `recovered` lists stale lanes that were removed.
- */
-function tryAcquireLane({
-  owner,
-  maxLanes = 1,
-  lockDir = defaultLockDir(),
-  isAlive = isPidAlive,
-  now = Date.now,
-  maxAgeMs = 180 * 60_000,
-}) {
-  return withGuard(
-    lockDir,
-    () => {
-      const holders = [];
-      const recovered = [];
-      for (let n = 1; n <= maxLanes; n += 1) {
-        const lanePath = path.join(lockDir, `lane-${n}.json`);
-        if (fs.existsSync(lanePath)) {
-          const lane = readLane(lanePath);
-          if (!isStale(lane, { isAlive, now, maxAgeMs })) {
-            holders.push({ lane: n, ...lane });
-            continue;
-          }
-          fs.rmSync(lanePath, { force: true });
-          recovered.push({ lane: n, ...(lane ?? {}) });
-        }
-        const record = { ...owner, startedAt: new Date(now()).toISOString() };
-        fs.writeFileSync(lanePath, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
-        return { acquired: true, lane: n, lanePath, recovered };
-      }
-      return { acquired: false, holders, recovered };
-    },
-    now
-  );
-}
-
-/** Removes the lane only if it still belongs to `pid` (a recovered lane may have a new owner). */
-function releaseLane(lanePath, pid = process.pid) {
-  const lane = readLane(lanePath);
-  if (lane && lane.pid === pid) fs.rmSync(lanePath, { force: true });
-}
-
-/** Live lanes, for `pnpm dev:cleanup` and waiting messages. */
-function listLanes({ lockDir = defaultLockDir(), isAlive = isPidAlive } = {}) {
-  if (!fs.existsSync(lockDir)) return [];
-  return fs
-    .readdirSync(lockDir)
-    .filter((name) => /^lane-\d+\.json$/.test(name))
-    .map((name) => readLane(path.join(lockDir, name)))
-    .filter((lane) => lane && isAlive(lane.pid));
-}
-
-function describeHolder(holder, now = Date.now) {
-  const minutes = Math.max(0, Math.round((now() - Date.parse(holder.startedAt)) / 60_000));
-  return `lane ${holder.lane}: pid ${holder.pid}, worktree ${path.basename(holder.worktree ?? '?')}, port ${holder.port ?? '?'}, ${holder.config ?? 'playwright'}, ${minutes} min`;
 }
 
 function readPositiveInt(value, fallback) {
   if (value === undefined || value === '') return fallback;
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function lanePorts(maxLanes, portBase) {
+  return Array.from({ length: maxLanes }, (_, i) => portBase + i);
+}
+
+function advisoryPath(lockDir, port) {
+  return path.join(lockDir, `lane-${port}.json`);
+}
+
+/** Who says they hold a lane. Advisory only: never used to decide whether a lane is free. */
+function readAdvisory(lockDir, port) {
+  try {
+    const info = JSON.parse(fs.readFileSync(advisoryPath(lockDir, port), 'utf8'));
+    return info && typeof info === 'object' ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Lane ports that something is listening on right now (one short-lived probe process). */
+function probeBusyPorts(ports) {
+  const result = spawnSync(process.execPath, [HOLDER, '--probe', ...ports.map(String)], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  try {
+    const busy = JSON.parse(result.stdout);
+    return Array.isArray(busy) ? busy : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Held lanes with their advisory holder info, for `pnpm dev:cleanup` and waiting messages. */
+function listLanes({
+  portBase = readPositiveInt(process.env.PLAYWRIGHT_LANE_PORT_BASE, DEFAULT_LANE_PORT_BASE),
+  count = LANE_PROBE_COUNT,
+  lockDir = defaultLockDir(),
+} = {}) {
+  return probeBusyPorts(lanePorts(count, portBase)).map((port) => ({
+    lane: port - portBase + 1,
+    port,
+    holder: readAdvisory(lockDir, port),
+  }));
+}
+
+function describeHolders(lanes, now = Date.now) {
+  return lanes
+    .map(({ lane, port, holder }) => {
+      if (!holder) return `lane ${lane} (port ${port}): holder unknown`;
+      const minutes = Math.max(0, Math.round((now() - Date.parse(holder.startedAt)) / 60_000));
+      return `lane ${lane}: pid ${holder.pid}, worktree ${path.basename(holder.worktree ?? '?')}, port ${holder.serverPort ?? '?'}, ${holder.config ?? 'playwright'}, ${minutes} min (advisory)`;
+    })
+    .join('; ');
+}
+
+/**
+ * Blocks until this process holds a lane, then returns `{ lane, port, release }`. The lane stays
+ * held until `release()` or until this process exits, whichever comes first.
+ */
+function acquireLane({
+  maxLanes = 1,
+  portBase = DEFAULT_LANE_PORT_BASE,
+  owner = {},
+  lockDir = defaultLockDir(),
+  timeoutMs = 30 * 60_000,
+  log = () => {},
+}) {
+  fs.mkdirSync(lockDir, { recursive: true });
+  const ports = lanePorts(maxLanes, portBase);
+  const statusFile = path.join(lockDir, `status-${process.pid}-${Date.now()}.txt`);
+  const holder = spawn(process.execPath, [HOLDER, statusFile, ...ports.map(String)], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+    windowsHide: true,
+  });
+  const started = Date.now();
+  let lastReport = 0;
+  try {
+    for (;;) {
+      const status = latestStatus(statusFile);
+      if (status.startsWith('acquired:')) {
+        const port = Number(status.slice('acquired:'.length));
+        const lane = port - portBase + 1;
+        // Let this process exit normally; the holder dies with it when the pipe closes.
+        holder.unref();
+        holder.stdin.unref();
+        const info = { ...owner, pid: process.pid, startedAt: new Date().toISOString() };
+        fs.writeFileSync(advisoryPath(lockDir, port), `${JSON.stringify(info, null, 2)}\n`);
+        const release = () => {
+          if (readAdvisory(lockDir, port)?.pid === process.pid) {
+            fs.rmSync(advisoryPath(lockDir, port), { force: true });
+          }
+          holder.kill();
+        };
+        process.on('exit', release);
+        if (lastReport) {
+          log(
+            `[playwright-lane] Lane ${lane}/${maxLanes} acquired after ${Math.round((Date.now() - started) / 1000)} s.`
+          );
+        }
+        return { lane, port, release };
+      }
+      if (status.startsWith('error:')) {
+        const [, code, port] = status.split(':');
+        throw new Error(
+          `[playwright-lane] Lane port ${port} can't be used (${code}). Set PLAYWRIGHT_LANE_PORT_BASE to a free range.`
+        );
+      }
+      // The event loop is blocked here, so `holder.exitCode` never updates: use a startup deadline.
+      if (!status && Date.now() - started > HOLDER_START_MS) {
+        throw new Error('[playwright-lane] The lane holder did not start.');
+      }
+      if (status === 'waiting' && (!lastReport || Date.now() - lastReport >= REPORT_EVERY_MS)) {
+        lastReport = Date.now();
+        const held = ports.map((port) => ({
+          lane: port - portBase + 1,
+          port,
+          holder: readAdvisory(lockDir, port),
+        }));
+        log(
+          `[playwright-lane] Waiting for one of ${maxLanes} lane(s). Held by: ${describeHolders(held)}`
+        );
+      }
+      if (Date.now() - started >= timeoutMs) {
+        throw new Error(
+          `[playwright-lane] No free lane after ${Math.round(timeoutMs / 60_000)} min. Run \`pnpm dev:cleanup\` to see the holders, raise PLAYWRIGHT_MAX_LANES, or set PLAYWRIGHT_MAX_LANES=0 to skip the cap.`
+        );
+      }
+      sleepSync(POLL_MS);
+    }
+  } catch (error) {
+    holder.kill();
+    throw error;
+  } finally {
+    fs.rmSync(statusFile, { force: true });
+  }
 }
 
 /** Commands that load the config but run no tests (and the workers of a run already holding a lane). */
@@ -196,7 +236,7 @@ function shouldSkipLane(env, argv) {
  *   log?: (message: string) => void,
  *   lockDir?: string,
  * }} [options]
- * @returns {string | null} the lane file, or null when the cap does not apply
+ * @returns {{ lane: number, port: number, release: () => void } | null} null when the cap does not apply
  */
 function acquirePlaywrightLane({
   config,
@@ -209,53 +249,77 @@ function acquirePlaywrightLane({
   if (shouldSkipLane(env, argv)) return null;
   const maxLanes = readPositiveInt(env.PLAYWRIGHT_MAX_LANES, 1);
   if (maxLanes === 0) return null;
-  const timeoutMs = readPositiveInt(env.PLAYWRIGHT_LANE_TIMEOUT_MIN, 30) * 60_000;
-  const maxAgeMs = readPositiveInt(env.PLAYWRIGHT_LANE_MAX_AGE_MIN, 180) * 60_000;
-  const owner = { pid: process.pid, worktree: REPO_ROOT, port, config };
-  const started = Date.now();
-  let lastReport = 0;
-  for (;;) {
-    const result = tryAcquireLane({ owner, maxLanes, lockDir, maxAgeMs });
-    for (const lane of result.recovered) {
-      log(`[playwright-lane] Recovered stale lane ${lane.lane} (pid ${lane.pid ?? '?'} is gone).`);
-    }
-    if (result.acquired) {
-      env.PLAYWRIGHT_LANE_HELD = result.lanePath;
-      process.on('exit', () => releaseLane(result.lanePath));
-      if (lastReport)
-        log(
-          `[playwright-lane] Lane ${result.lane}/${maxLanes} acquired after ${Math.round((Date.now() - started) / 1000)} s.`
-        );
-      return result.lanePath;
-    }
-    const holders = result.holders.map((holder) => describeHolder(holder)).join('; ');
-    if (!lastReport || Date.now() - lastReport >= REPORT_EVERY_MS) {
-      lastReport = Date.now();
-      log(`[playwright-lane] Waiting for one of ${maxLanes} lane(s). Held by: ${holders}`);
-    }
-    const waited = Date.now() - started;
-    if (waited >= timeoutMs) {
-      const advice =
-        'Run `pnpm dev:cleanup`, raise PLAYWRIGHT_MAX_LANES, or set PLAYWRIGHT_MAX_LANES=0 to skip the cap.';
-      throw new Error(
-        `[playwright-lane] No free lane after ${Math.round(waited / 60_000)} min. Held by: ${holders}. ${advice}`
-      );
-    }
-    sleepSync(POLL_MS);
+  const held = acquireLane({
+    maxLanes,
+    portBase: readPositiveInt(env.PLAYWRIGHT_LANE_PORT_BASE, DEFAULT_LANE_PORT_BASE),
+    owner: { worktree: REPO_ROOT, serverPort: port, config },
+    lockDir,
+    timeoutMs: readPositiveInt(env.PLAYWRIGHT_LANE_TIMEOUT_MIN, 30) * 60_000,
+    log,
+  });
+  // Workers and child processes inherit this and skip the lane.
+  env.PLAYWRIGHT_LANE_HELD = String(held.port);
+  return held;
+}
+
+/** True when something accepts TCP connections on localhost:<port> (IPv4 or IPv6). */
+function isPortListening(port) {
+  const script = `
+const net = require('node:net');
+const hosts = ['127.0.0.1', '::1'];
+let pending = hosts.length;
+for (const host of hosts) {
+  const socket = net.connect({ port: ${Number(port)}, host });
+  socket.setTimeout(1000);
+  socket.once('connect', () => process.exit(0));
+  const done = () => { socket.destroy(); if (--pending === 0) process.exit(1); };
+  socket.once('error', done);
+  socket.once('timeout', done);
+}`;
+  return spawnSync(process.execPath, ['-e', script], { windowsHide: true }).status === 0;
+}
+
+/**
+ * Local runs never reuse a server they didn't start: a listener on the port could belong to another
+ * checkout (a port-hash collision) or another auth mode. Fails with the port and the fix instead.
+ * PLAYWRIGHT_REUSE_SERVER=1 opts back into reuse for a server you started yourself.
+ */
+function assertServerPortFree({
+  port,
+  envVar,
+  env = process.env,
+  argv = process.argv,
+  isListening = isPortListening,
+}) {
+  if (env.CI || env.TEST_WORKER_INDEX !== undefined || env.PLAYWRIGHT_PORT_CHECKED) return;
+  if (!argv.includes('test') || argv.includes('--list')) return;
+  if (env.PLAYWRIGHT_REUSE_SERVER === '1') return;
+  if (isListening(port)) {
+    throw new Error(
+      `[playwright-port] Port ${port} is already in use, and local runs don't reuse a server they didn't start (it may belong to another checkout or auth mode). Stop it (\`pnpm dev:cleanup\` shows who owns it), set ${envVar} to a free port, or set PLAYWRIGHT_REUSE_SERVER=1 to reuse a server you started from this checkout.`
+    );
   }
+  env.PLAYWRIGHT_PORT_CHECKED = String(port);
+}
+
+/** Matches the configs' `reuseExistingServer`: never in CI (unchanged), opt-in locally. */
+function reuseExistingServer(env = process.env) {
+  return !env.CI && env.PLAYWRIGHT_REUSE_SERVER === '1';
 }
 
 module.exports = {
   CI_PORTS,
+  DEFAULT_LANE_PORT_BASE,
   REPO_ROOT,
+  acquireLane,
   acquirePlaywrightLane,
+  assertServerPortFree,
   defaultLockDir,
-  isPidAlive,
+  isPortListening,
   listLanes,
   normalizeRoot,
   playwrightPorts,
-  releaseLane,
+  reuseExistingServer,
   shouldSkipLane,
-  tryAcquireLane,
   worktreePortBase,
 };

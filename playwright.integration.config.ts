@@ -1,6 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import type { E2EOptions } from './e2e/fixtures';
-import { acquirePlaywrightLane, playwrightPorts } from './scripts/playwright/local-lanes';
+import {
+  acquirePlaywrightLane,
+  assertServerPortFree,
+  playwrightPorts,
+  reuseExistingServer,
+} from './scripts/playwright/local-lanes';
 
 /**
  * Real-stack suite: Control Hub with real Supabase Auth against the LOCAL Supabase stack.
@@ -15,6 +20,7 @@ const webPort = Number(process.env.PLAYWRIGHT_INTEGRATION_PORT ?? playwrightPort
 const baseURL = `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
 acquirePlaywrightLane({ config: 'playwright.integration.config.ts', port: webPort });
+assertServerPortFree({ port: webPort, envVar: 'PLAYWRIGHT_INTEGRATION_PORT' });
 
 export default defineConfig<E2EOptions>({
   testDir: './e2e/integration',
@@ -44,7 +50,8 @@ export default defineConfig<E2EOptions>({
   webServer: {
     command: 'node scripts/playwright/start-playwright-web.js',
     url: `${baseURL}/login`,
-    reuseExistingServer: !isCI,
+    // CI: false, as before. Locally: only with PLAYWRIGHT_REUSE_SERVER=1.
+    reuseExistingServer: reuseExistingServer(),
     timeout: 180_000,
     env: {
       PLAYWRIGHT_WEB_PORT: String(webPort),
