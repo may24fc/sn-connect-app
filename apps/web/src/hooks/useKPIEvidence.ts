@@ -3,6 +3,12 @@ import { queryKeys } from '@/lib/query-keys';
 import type { KPIEvidenceType } from '@hr-portal/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const KPI_EVIDENCE_AFFECTS = [queryKeys.performance.kpiEvidenceAll()];
+
 export interface KPIEvidenceRow {
   id: string;
   kpi_id: string;
@@ -38,7 +44,7 @@ export function useDeleteKPIEvidence(kpiId: string) {
   const affects = [queryKeys.performance.kpiEvidence(kpiId)];
 
   return useMutation({
-    meta: { affects },
+    meta: { affects: KPI_EVIDENCE_AFFECTS },
     mutationFn: async (evidenceId: string): Promise<void> => {
       const response = await fetch(
         `/api/performance/kpis/${kpiId}/evidence?evidenceId=${evidenceId}`,
@@ -62,7 +68,7 @@ export function useDeleteKPIEvidence(kpiId: string) {
     },
     onError: (_error, _evidenceId, context) => {
       if (!context) return;
-      rollbackOrRefetch(queryClient, affects, () => {
+      rollbackOrRefetch(queryClient, KPI_EVIDENCE_AFFECTS, () => {
         queryClient.setQueryData(
           queryKeys.performance.kpiEvidence(kpiId),
           context.previousEvidence

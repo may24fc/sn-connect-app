@@ -75,6 +75,12 @@ type ClientDetail = {
 type ActivityInput = { fields: Record<string, unknown>; screenshot: File | null };
 
 const NO_SELECTION = '__none__';
+/**
+ * Stable family declared in `meta.affects`: every optimistic change here edits a
+ * client detail and its metrics. It must not depend on `clientId`, because a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const CLIENT_DETAIL_AFFECTS = [queryKeys.uhp.clientDetails(), queryKeys.uhp.clientMetricsAll()];
 const UNASSIGNED_CLIENT_TYPE = '__unassigned__';
 
 function ScreenshotThumbnails({
@@ -158,9 +164,9 @@ export function UhpClientDetailDialog({
   const [prospectOutcome, setProspectOutcome] = useState(NO_SELECTION);
   const [appointmentType, setAppointmentType] = useState(NO_SELECTION);
   const appointmentTouched = useRef(false);
-  // Every optimistic change in this dialog edits the client detail (`meta.affects`).
   const key = queryKeys.uhp.client(clientId ?? 'none');
-  const affects = [key, queryKeys.uhp.clientMetrics()];
+  /** What a settled change refreshes. */
+  const refreshKeys = [key, queryKeys.uhp.clientMetrics()];
   const detail = useQuery({
     queryKey: key,
     enabled: open && Boolean(clientId),
@@ -168,7 +174,7 @@ export function UhpClientDetailDialog({
   });
 
   const updateClient = useMutation({
-    meta: { affects },
+    meta: { affects: CLIENT_DETAIL_AFFECTS },
     mutationFn: async (updates: Record<string, unknown>) =>
       json<{ data: ClientDetail['client'] }>(
         await fetch(`/api/uhp/clients/${clientId}`, {
@@ -213,7 +219,7 @@ export function UhpClientDetailDialog({
     onError: (error, _updates, context) => {
       const previous = context?.previous;
       if (previous)
-        rollbackOrRefetch(queryClient, affects, () => queryClient.setQueryData(key, previous));
+        rollbackOrRefetch(queryClient, CLIENT_DETAIL_AFFECTS, () => queryClient.setQueryData(key, previous));
       addToast({
         variant: 'error',
         title: 'Could not update client',
@@ -227,12 +233,12 @@ export function UhpClientDetailDialog({
       onChanged();
     },
     onSettled: () => {
-      requestInvalidate(queryClient, affects);
+      requestInvalidate(queryClient, refreshKeys);
     },
   });
 
   const addActivity = useMutation({
-    meta: { affects },
+    meta: { affects: CLIENT_DETAIL_AFFECTS },
     mutationFn: async ({ fields, screenshot }: ActivityInput) => {
       const created = await json<{ data: ClientDetail['activities'][number] }>(
         await fetch(`/api/uhp/clients/${clientId}/activities`, {
@@ -304,14 +310,14 @@ export function UhpClientDetailDialog({
       onChanged();
     },
     onSettled: () => {
-      requestInvalidate(queryClient, affects);
+      requestInvalidate(queryClient, refreshKeys);
     },
   });
 
   // Optimistic after confirmation: the thumbnail disappears at once and comes back if the
   // server rejects the delete.
   const deleteScreenshot = useMutation({
-    meta: { affects },
+    meta: { affects: CLIENT_DETAIL_AFFECTS },
     mutationFn: async (attachmentId: string) =>
       json<{ data: { id: string } }>(
         await fetch(`/api/uhp/clients/${clientId}/attachments/${attachmentId}`, {
@@ -336,7 +342,7 @@ export function UhpClientDetailDialog({
     onError: (error, _attachmentId, context) => {
       const previous = context?.previous;
       if (previous)
-        rollbackOrRefetch(queryClient, affects, () => queryClient.setQueryData(key, previous));
+        rollbackOrRefetch(queryClient, CLIENT_DETAIL_AFFECTS, () => queryClient.setQueryData(key, previous));
       addToast({
         variant: 'error',
         title: 'Could not delete screenshot',
@@ -350,7 +356,7 @@ export function UhpClientDetailDialog({
   });
 
   const addNote = useMutation({
-    meta: { affects },
+    meta: { affects: CLIENT_DETAIL_AFFECTS },
     mutationFn: async (input: { title: string; body?: string }) =>
       json<{ data: ClientDetail['notes'][number] }>(
         await fetch(`/api/uhp/clients/${clientId}/notes`, {

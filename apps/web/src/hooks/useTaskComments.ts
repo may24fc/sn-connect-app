@@ -3,6 +3,12 @@ import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const TASK_COMMENTS_AFFECTS = [queryKeys.tasks.commentsAll()];
+
 export interface TaskComment {
   id: string;
   task_id: string;
@@ -39,11 +45,8 @@ export function useTaskComments(taskId?: string | null, options: { enabled?: boo
 
 export function useCreateTaskComment(taskId?: string | null) {
   const queryClient = useQueryClient();
-  // Cache keys this mutation touches: this task's comment list.
-  const affects = [queryKeys.tasks.comments(taskId ?? 'unknown')];
-
   return useMutation({
-    meta: { affects },
+    meta: { affects: TASK_COMMENTS_AFFECTS },
     mutationFn: async (payload: { content: string }): Promise<{ data: TaskComment }> => {
       if (!taskId) {
         throw new Error('Task ID is required to add a comment');

@@ -3,6 +3,12 @@ import { queryKeys } from '@/lib/query-keys';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const OKR_TARGET_EVIDENCE_AFFECTS = [queryKeys.performance.okrTargetEvidenceAll()];
+
 export interface OKRTargetEvidenceRow {
   id: string;
   okr_target_id: string;
@@ -83,7 +89,7 @@ export function useDeleteOKRTargetEvidence(okrTargetId: string) {
   const affects = [queryKeys.performance.okrTargetEvidence(okrTargetId)];
 
   return useMutation({
-    meta: { affects },
+    meta: { affects: OKR_TARGET_EVIDENCE_AFFECTS },
     mutationFn: async (evidenceId: string): Promise<void> => {
       const response = await fetch(
         `/api/performance/okr-targets/${okrTargetId}/evidence?evidenceId=${evidenceId}`,
@@ -106,7 +112,7 @@ export function useDeleteOKRTargetEvidence(okrTargetId: string) {
     },
     onError: (_error, _evidenceId, context) => {
       if (!context) return;
-      rollbackOrRefetch(queryClient, affects, () => {
+      rollbackOrRefetch(queryClient, OKR_TARGET_EVIDENCE_AFFECTS, () => {
         queryClient.setQueryData(
           queryKeys.performance.okrTargetEvidence(okrTargetId),
           context.previousEvidence

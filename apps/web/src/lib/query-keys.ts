@@ -347,8 +347,10 @@ export const queryKeys = {
     lists: () => [...queryKeys.tasks.all, 'list'] as const,
     list: (filters: TaskFilters) => [...queryKeys.tasks.lists(), filters] as const,
     detail: (id: string) => [...queryKeys.tasks.all, 'detail', id] as const,
-    proofs: (taskId: string) => [...queryKeys.tasks.all, 'proofs', taskId] as const,
-    comments: (taskId: string) => [...queryKeys.tasks.all, 'comments', taskId] as const,
+    proofsAll: () => [...queryKeys.tasks.all, 'proofs'] as const,
+    proofs: (taskId: string) => [...queryKeys.tasks.proofsAll(), taskId] as const,
+    commentsAll: () => [...queryKeys.tasks.all, 'comments'] as const,
+    comments: (taskId: string) => [...queryKeys.tasks.commentsAll(), taskId] as const,
   },
 
   workTracker: {
@@ -427,10 +429,12 @@ export const queryKeys = {
     cycle: (id: string) => [...queryKeys.performance.cycles(), id] as const,
     evaluationCadence: () => [...queryKeys.performance.all, 'evaluation-cadence'] as const,
     kpis: () => [...queryKeys.performance.all, 'kpis'] as const,
-    kpiEvidence: (kpiId: string) => [...queryKeys.performance.all, 'kpi-evidence', kpiId] as const,
+    kpiEvidenceAll: () => [...queryKeys.performance.all, 'kpi-evidence'] as const,
+    kpiEvidence: (kpiId: string) => [...queryKeys.performance.kpiEvidenceAll(), kpiId] as const,
     okrs: () => [...queryKeys.performance.all, 'okrs'] as const,
+    okrTargetEvidenceAll: () => [...queryKeys.performance.all, 'okr-target-evidence'] as const,
     okrTargetEvidence: (okrTargetId: string) =>
-      [...queryKeys.performance.all, 'okr-target-evidence', okrTargetId] as const,
+      [...queryKeys.performance.okrTargetEvidenceAll(), okrTargetId] as const,
     okrTargets: (okrId?: string) =>
       [...queryKeys.performance.all, 'okr-targets', okrId || 'all'] as const,
     individual: (employeeId: string) =>
@@ -465,10 +469,11 @@ export const queryKeys = {
     all: ['onboarding'] as const,
     progress: () => [...queryKeys.onboarding.all, 'progress'] as const,
     tasks: () => [...queryKeys.onboarding.all, 'tasks'] as const,
-    checklist: (employeeId: string) =>
-      [...queryKeys.onboarding.all, 'checklist', employeeId] as const,
+    checklists: () => [...queryKeys.onboarding.all, 'checklist'] as const,
+    checklist: (employeeId: string) => [...queryKeys.onboarding.checklists(), employeeId] as const,
+    templates: () => [...queryKeys.onboarding.all, 'template'] as const,
     template: (scope: 'employee' | 'associate') =>
-      [...queryKeys.onboarding.all, 'template', scope] as const,
+      [...queryKeys.onboarding.templates(), scope] as const,
     profile: () => [...queryKeys.onboarding.all, 'profile'] as const,
     pendingApprovals: (role?: 'employee' | 'associate') =>
       [...queryKeys.onboarding.all, 'pending-approvals', role ?? 'all'] as const,
@@ -650,7 +655,8 @@ export const queryKeys = {
     detail: (id: string) => [...queryKeys.tickets.details(), id] as const,
     assignees: () => [...queryKeys.tickets.all, 'assignees'] as const,
     attachments: (id: string) => [...queryKeys.tickets.all, 'attachments', id] as const,
-    comments: (id: string) => [...queryKeys.tickets.all, 'comments', id] as const,
+    commentsAll: () => [...queryKeys.tickets.all, 'comments'] as const,
+    comments: (id: string) => [...queryKeys.tickets.commentsAll(), id] as const,
   },
 
   crm: {
@@ -690,13 +696,16 @@ export const queryKeys = {
   uhp: {
     all: ['uhp'] as const,
     access: () => [...queryKeys.uhp.all, 'access'] as const,
+    accessGrantsAll: () => [...queryKeys.uhp.all, 'access-grants'] as const,
     accessGrants: (module?: 'client_tracker' | 'portal_reminders' | 'volume_points') =>
-      [...queryKeys.uhp.all, 'access-grants', module ?? 'all'] as const,
+      [...queryKeys.uhp.accessGrantsAll(), module ?? 'all'] as const,
     clients: (filters?: Record<string, string>) =>
       [...queryKeys.uhp.all, 'clients', filters ?? {}] as const,
-    client: (id: string) => [...queryKeys.uhp.all, 'client', id] as const,
+    clientDetails: () => [...queryKeys.uhp.all, 'client'] as const,
+    client: (id: string) => [...queryKeys.uhp.clientDetails(), id] as const,
+    clientMetricsAll: () => [...queryKeys.uhp.all, 'client-metrics'] as const,
     clientMetrics: (from?: string, to?: string) =>
-      [...queryKeys.uhp.all, 'client-metrics', from ?? '', to ?? ''] as const,
+      [...queryKeys.uhp.clientMetricsAll(), from ?? '', to ?? ''] as const,
     reminders: () => [...queryKeys.uhp.all, 'reminders'] as const,
     /** Volume Points family: summary and entries for every loaded period. */
     volumePoints: () => [...queryKeys.uhp.all, 'volume-points'] as const,

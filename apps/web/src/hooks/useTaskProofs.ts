@@ -2,6 +2,12 @@ import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const TASK_PROOFS_AFFECTS = [queryKeys.tasks.proofsAll()];
+
 export interface TaskProof {
   id: string;
   task_id: string;
@@ -29,11 +35,8 @@ export function useTaskProofs(taskId: string | null | undefined) {
 
 export function useCreateTaskProof(taskId: string) {
   const queryClient = useQueryClient();
-  // Cache keys this mutation touches: this task's proof list.
-  const affects = [queryKeys.tasks.proofs(taskId)];
-
   return useMutation({
-    meta: { affects },
+    meta: { affects: TASK_PROOFS_AFFECTS },
     mutationFn: async (payload: {
       proofType: 'link' | 'note';
       content: string;
@@ -109,11 +112,8 @@ export function useCreateTaskProof(taskId: string) {
 
 export function useDeleteTaskProof(taskId: string) {
   const queryClient = useQueryClient();
-  // Cache keys this mutation touches: this task's proof list.
-  const affects = [queryKeys.tasks.proofs(taskId)];
-
   return useMutation({
-    meta: { affects },
+    meta: { affects: TASK_PROOFS_AFFECTS },
     mutationFn: async (proofId: string): Promise<void> => {
       const response = await fetch(`/api/tasks/${taskId}/proofs/${proofId}`, {
         method: 'DELETE',
@@ -134,7 +134,7 @@ export function useDeleteTaskProof(taskId: string) {
     },
     onError: (_error, _proofId, context) => {
       if (!context) return;
-      rollbackOrRefetch(queryClient, affects, () => {
+      rollbackOrRefetch(queryClient, TASK_PROOFS_AFFECTS, () => {
         queryClient.setQueryData(queryKeys.tasks.proofs(taskId), context.previousProofs);
       });
     },

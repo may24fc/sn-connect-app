@@ -112,6 +112,14 @@ const DEFAULT_TASK_DRAFT: TaskDraft = {
 
 const TEMPLATE_PROFILE_ID = '__template__';
 
+/**
+ * Stable families declared in `meta.affects`. They must not depend on the
+ * selected employee or role: a re-render copies new options, `meta` included,
+ * onto a pending mutation.
+ */
+const CHECKLIST_AFFECTS = [queryKeys.onboarding.checklists()];
+const TEMPLATE_AFFECTS = [queryKeys.onboarding.templates()];
+
 function formatSubmissionTypeLabel(value: TaskDraft['submissionType']): string {
   switch (value) {
     case 'link':
@@ -322,11 +330,11 @@ export function OnboardingChecklistManager({
       }))
     : (checklist?.onboarding_tasks ?? []);
 
-  /** Keys the checklist mutations patch or invalidate for the selected employee. */
+  /** Keys the checklist mutations refresh for the selected employee. */
   const checklistAffects = selectedProfile?.employee_id
     ? [queryKeys.onboarding.checklist(selectedProfile.employee_id)]
     : [];
-  /** Keys the default-template mutation patches or invalidates. */
+  /** Keys the default-template mutation refreshes. */
   const templateAffects = [queryKeys.onboarding.template(roleLabel)];
 
   const updateChecklistTasks = (
@@ -451,7 +459,7 @@ export function OnboardingChecklistManager({
   };
 
   const createTaskMutation = useMutation({
-    meta: { affects: checklistAffects },
+    meta: { affects: CHECKLIST_AFFECTS },
     mutationFn: async () => {
       const payload = normalizeDraft();
       const checklistId = await ensureChecklist();
@@ -515,7 +523,7 @@ export function OnboardingChecklistManager({
   });
 
   const updateTaskMutation = useMutation({
-    meta: { affects: checklistAffects },
+    meta: { affects: CHECKLIST_AFFECTS },
     mutationFn: async (taskId: string) => {
       const payload = normalizeDraft();
       if (!checklist?.id) {
@@ -583,7 +591,7 @@ export function OnboardingChecklistManager({
   });
 
   const deleteTaskMutation = useMutation({
-    meta: { affects: checklistAffects },
+    meta: { affects: CHECKLIST_AFFECTS },
     mutationFn: async (taskId: string) => {
       if (!checklist?.id) {
         throw new Error('Checklist not found.');
@@ -633,7 +641,7 @@ export function OnboardingChecklistManager({
   });
 
   const clearChecklistMutation = useMutation({
-    meta: { affects: checklistAffects },
+    meta: { affects: CHECKLIST_AFFECTS },
     mutationFn: async () => {
       if (!checklist?.id) {
         throw new Error('Checklist not found.');
@@ -685,7 +693,7 @@ export function OnboardingChecklistManager({
   });
 
   const saveTemplateMutation = useMutation({
-    meta: { affects: templateAffects },
+    meta: { affects: TEMPLATE_AFFECTS },
     mutationFn: async ({ tasks }: { tasks: Array<OnboardingTemplateTaskRecord> }) => {
       const response = await fetch(
         `/api/checklist-templates?flowType=onboarding&scope=${roleLabel}`,

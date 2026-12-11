@@ -5,6 +5,12 @@ import { queryKeys } from '@/lib/query-keys';
 import type { UhpModule } from '@/lib/uhp';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const UHP_ACCESS_AFFECTS = [queryKeys.uhp.accessGrantsAll(), queryKeys.uhp.access()];
+
 async function readJson<T>(response: Response, fallback: string): Promise<T> {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({ error: fallback }));
@@ -60,10 +66,10 @@ export function useUhpAccessGrants(module: UhpModule, enabled = true) {
 
 export function useGrantUhpAccess(module: UhpModule) {
   const client = useQueryClient();
-  // Every cache key a grant change touches (`meta.affects`).
+  // What a settled grant change refreshes for this module.
   const affects = [queryKeys.uhp.accessGrants(module), queryKeys.uhp.access()];
   return useMutation({
-    meta: { affects },
+    meta: { affects: UHP_ACCESS_AFFECTS },
     mutationFn: async (userId: string) => {
       const response = await fetch('/api/uhp/access-grants', {
         method: 'POST',
@@ -85,7 +91,7 @@ export function useGrantUhpAccess(module: UhpModule) {
     onError: (_error, _userId, context) => {
       const previous = context?.previous;
       if (!previous) return;
-      rollbackOrRefetch(client, affects, () => {
+      rollbackOrRefetch(client, UHP_ACCESS_AFFECTS, () => {
         client.setQueryData(queryKeys.uhp.accessGrants(module), previous);
       });
     },
@@ -97,10 +103,10 @@ export function useGrantUhpAccess(module: UhpModule) {
 
 export function useRevokeUhpAccess(module: UhpModule) {
   const client = useQueryClient();
-  // Every cache key a grant change touches (`meta.affects`).
+  // What a settled grant change refreshes for this module.
   const affects = [queryKeys.uhp.accessGrants(module), queryKeys.uhp.access()];
   return useMutation({
-    meta: { affects },
+    meta: { affects: UHP_ACCESS_AFFECTS },
     mutationFn: async (userId: string) => {
       const response = await fetch('/api/uhp/access-grants', {
         method: 'DELETE',
@@ -125,7 +131,7 @@ export function useRevokeUhpAccess(module: UhpModule) {
     onError: (_error, _userId, context) => {
       const previous = context?.previous;
       if (!previous) return;
-      rollbackOrRefetch(client, affects, () => {
+      rollbackOrRefetch(client, UHP_ACCESS_AFFECTS, () => {
         client.setQueryData(queryKeys.uhp.accessGrants(module), previous);
       });
     },

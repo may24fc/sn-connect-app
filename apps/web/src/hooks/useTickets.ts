@@ -9,6 +9,12 @@ import type {
 } from '@/lib/schemas/ticket.schema';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+/**
+ * Stable family declared in `meta.affects`. It must not depend on props: a
+ * re-render copies new options, `meta` included, onto a pending mutation.
+ */
+const TICKET_COMMENTS_AFFECTS = [queryKeys.tickets.commentsAll()];
+
 export interface TicketRecord {
   id: string;
   title: string;
@@ -208,11 +214,8 @@ export function useTicketComments(ticketId?: string, options: { enabled?: boolea
 
 export function useCreateTicketComment(ticketId?: string) {
   const queryClient = useQueryClient();
-  // Cache keys this mutation touches: this ticket's comment list.
-  const affects = [queryKeys.tickets.comments(ticketId ?? 'unknown')];
-
   return useMutation({
-    meta: { affects },
+    meta: { affects: TICKET_COMMENTS_AFFECTS },
     mutationFn: async (payload: { content: string }): Promise<{ data: TicketCommentRecord }> => {
       if (!ticketId) {
         throw new Error('Ticket ID is required to add a comment');
