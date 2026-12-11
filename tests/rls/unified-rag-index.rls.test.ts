@@ -1211,6 +1211,79 @@ describe('expiry, renewal and the sweep', () => {
       await session.close();
     }
   }, 180_000);
+  it('skips a note it cannot lock in time, keeps its other purges and reports the skip', async () => {
+    const held = await insertNote('sweepHeld');
+    await indexNote('sweepHeld', 'Held note text.');
+    const heldTurn = await answerUsing([held], [held]);
+    const free = await insertNote('sweepFree');
+    await indexNote('sweepFree', 'Free note text.');
+    const freeTurn = await answerUsing([free], [free]);
+    const session = SqlSession.open();
+    try {
+      await session.run(
+        `UPDATE public.bsb_okf_sources SET expires_at = clock_timestamp() + interval '2 seconds' WHERE id IN ('${held.id}', '${free.id}');`
+      );
+      await session.run(sleepPastExpirySql(held.id));
+      // Held for longer than the sweep's 2 s lock timeout: the sweep gives up on this note only.
+      await session.run(
+        `BEGIN; SELECT 1 FROM public.bsb_okf_sources WHERE id = '${held.id}' FOR SHARE;`
+      );
+      const pending = sweep();
+      await session.waitForLockWaiter('sweep_ineligible_bsb_content', pending);
+      const { data, error } = await pending;
+      expect(error).toBeNull();
+      const counts = (data as Array<Record<string, number>>)[0];
+      expect(counts?.sources_skipped).toBeGreaterThanOrEqual(1);
+      expect(await rawAnswer(session, freeTurn)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+      expect(await rawAnswer(session, heldTurn)).toEqual({ reason: null, answerIsNull: false });
+      await session.run('ROLLBACK;');
+      // The next run retries the skipped note.
+      const retry = await sweep();
+      expect(retry.error).toBeNull();
+      expect(await rawAnswer(session, heldTurn)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it('takes notes with stored text first, so filler candidates cannot starve them', async () => {
+    // Fillers sort ahead by id and have nothing to erase: expired a minute ago, no chunks or answers.
+    for (const key of ['filler0', 'filler1', 'filler2']) {
+      await insertNote(key, { id: `00000000-${randomUUID().slice(9)}`, expires_at: at(-1) });
+    }
+    // Revoked with a deadline still ahead: not a candidate at all (its deadline hasn't passed).
+    await insertNote('futureDeadline', {
+      id: `00000000-${randomUUID().slice(9)}`,
+      decision: 'revoked',
+      revoked_at: new Date().toISOString(),
+      expires_at: at(60),
+    });
+    const target = await insertNote('starved', { id: `00000001-${randomUUID().slice(9)}` });
+    await indexNote('starved', 'Starved note text.');
+    const turnId = await answerUsing([target], [target]);
+    const session = SqlSession.open();
+    try {
+      await session.run(expireSoonSql(target.id, 2));
+      await session.run(sleepPastExpirySql(target.id));
+
+      // Two slots, three fillers ahead of the target by id.
+      const swept = await service.rpc('sweep_ineligible_bsb_content', { p_limit: 2 });
+      expect(swept.error).toBeNull();
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+      expect(await chunkCount(target.id)).toBe(0);
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
 });
 
 describe('retention of answers in deleted threads', () => {

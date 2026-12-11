@@ -613,7 +613,7 @@ CREATE TRIGGER bsb_answers_invalidate_on_delete
 -- -----------------------------------------------------------------------------
 -- retention_until and expires_at pass without any row update, so no trigger fires. Reads never
 -- depend on this (retrieval and read_unified_turn_answers judge eligibility live); it makes the
--- erasure permanent. For each candidate note:
+-- erasure permanent. For each candidate note, in its own subtransaction:
 --   1. lock it FOR UPDATE. That conflicts with the FOR SHARE that persist and the write guards
 --      hold, so the sweep waits for any in-flight writer to commit, and a renewal in flight
 --      either commits first or waits for the sweep;
@@ -621,73 +621,101 @@ CREATE TRIGGER bsb_answers_invalidate_on_delete
 --      skipped;
 --   3. delete its chunks, mark its index stale and purge its answers, all scoped to revisions up
 --      to the locked one, so nothing written for a newer revision is touched.
--- Candidates are ineligible notes with indexed content or unpurged answers, plus notes whose
--- deadline passed in the last day even if nothing visibly depends on them: an answer whose
--- persist passed its check just before the deadline can still be uncommitted, invisible to this
--- query. Persists take seconds, so a day is a wide margin for a daily job. Up to p_limit notes
--- per run; chunks left at a superseded revision are removed too. Returns counts only.
+-- A note whose lock isn't granted within lock_timeout is counted in sources_skipped and left for
+-- the next run; earlier purges in the same run are kept (only that note's subtransaction rolls
+-- back). query_canceled is NOT caught: a cancel or statement timeout must stop the whole call.
+-- Timing: the API's statement timeout is about 8 s, so each lock waits at most 2 s and no new
+-- note is started after 4 s (worst case about 6 s); notes not reached wait for the next run.
+-- Candidates: ineligible notes with stored text (chunks or unpurged answers) or a ready index
+-- mark, plus notes whose deadline passed within the last day even with no visible dependents (an
+-- answer whose persist passed its check just before the deadline can still be uncommitted,
+-- invisible to this query). Notes with stored text go first, so notes with nothing to erase can't
+-- take every slot. Up to p_limit notes per run; chunks left at a superseded revision are removed
+-- too. Returns counts only.
 CREATE FUNCTION public.sweep_ineligible_bsb_content(p_limit integer DEFAULT 200)
-RETURNS TABLE (sources_swept integer, chunks_deleted integer, answers_purged integer)
+RETURNS TABLE (
+  sources_swept integer,
+  sources_skipped integer,
+  chunks_deleted integer,
+  answers_purged integer
+)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-SET lock_timeout = '30s'
+SET lock_timeout = '2s'
 AS $$
 DECLARE
   v_id uuid;
   v_src public.bsb_okf_sources%ROWTYPE;
+  v_started timestamptz := clock_timestamp();
   v_sources integer := 0;
+  v_skipped integer := 0;
   v_chunks integer := 0;
   v_answers integer := 0;
   v_n integer;
 BEGIN
   FOR v_id IN
-    SELECT s.id
-    FROM public.bsb_okf_sources s
-    WHERE NOT public.bsb_okf_eligibility(
+    SELECT c.id
+    FROM (
+      SELECT
+        s.id,
+        (
+          EXISTS (SELECT 1 FROM public.bsb_note_chunks ch WHERE ch.source_id = s.id)
+          OR EXISTS (
+            SELECT 1
+            FROM public.unified_ai_turn_answer_bsb_sources r
+            JOIN public.unified_ai_turn_answers a ON a.turn_id = r.turn_id
+            WHERE r.bsb_source_id = s.id AND a.purged_at IS NULL
+          )
+        ) AS has_stored_text,
+        EXISTS (
+          SELECT 1 FROM public.bsb_note_index_state st
+          WHERE st.source_id = s.id AND st.status = 'ready'
+        ) AS is_ready,
+        (
+          (s.expires_at <= clock_timestamp()
+            AND s.expires_at > clock_timestamp() - interval '1 day')
+          OR (s.retention_rule = 'until'
+            AND s.retention_until <= clock_timestamp()
+            AND s.retention_until > clock_timestamp() - interval '1 day')
+        ) AS deadline_just_passed
+      FROM public.bsb_okf_sources s
+      WHERE NOT public.bsb_okf_eligibility(
         s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
         s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at,
         clock_timestamp()
       )
-      AND (
-        EXISTS (SELECT 1 FROM public.bsb_note_chunks c WHERE c.source_id = s.id)
-        OR EXISTS (
-          SELECT 1 FROM public.bsb_note_index_state st
-          WHERE st.source_id = s.id AND st.status = 'ready'
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM public.unified_ai_turn_answer_bsb_sources r
-          JOIN public.unified_ai_turn_answers a ON a.turn_id = r.turn_id
-          WHERE r.bsb_source_id = s.id AND a.purged_at IS NULL
-        )
-        OR s.expires_at > clock_timestamp() - interval '1 day'
-        OR (s.retention_rule = 'until' AND s.retention_until > clock_timestamp() - interval '1 day')
-      )
-    ORDER BY s.id
+    ) c
+    WHERE c.has_stored_text OR c.is_ready OR c.deadline_just_passed
+    ORDER BY c.has_stored_text DESC, c.id
     LIMIT least(greatest(coalesce(p_limit, 200), 1), 1000)
   LOOP
-    SELECT * INTO v_src FROM public.bsb_okf_sources s WHERE s.id = v_id FOR UPDATE;
-    CONTINUE WHEN NOT FOUND;
-    CONTINUE WHEN public.bsb_okf_eligibility(
-      v_src.tenant_key, v_src.decision, v_src.revoked_at, v_src.source_owner_email,
-      v_src.classification, v_src.processor, v_src.acl_checked_at, v_src.retention_rule,
-      v_src.retention_until, v_src.expires_at, clock_timestamp()
-    );
+    EXIT WHEN clock_timestamp() - v_started > interval '4 seconds';
+    BEGIN
+      SELECT * INTO v_src FROM public.bsb_okf_sources s WHERE s.id = v_id FOR UPDATE;
+      CONTINUE WHEN NOT FOUND;
+      CONTINUE WHEN public.bsb_okf_eligibility(
+        v_src.tenant_key, v_src.decision, v_src.revoked_at, v_src.source_owner_email,
+        v_src.classification, v_src.processor, v_src.acl_checked_at, v_src.retention_rule,
+        v_src.retention_until, v_src.expires_at, clock_timestamp()
+      );
 
-    DELETE FROM public.bsb_note_chunks
-     WHERE source_id = v_id AND source_revision <= v_src.content_revision;
-    GET DIAGNOSTICS v_n = ROW_COUNT;
-    v_chunks := v_chunks + v_n;
-    UPDATE public.bsb_note_index_state
-       SET status = 'stale', indexed_revision = NULL, indexed_version = NULL, ready_at = NULL,
-           chunk_count = 0
-     WHERE source_id = v_id AND status <> 'stale'
-       AND (indexed_revision IS NULL OR indexed_revision <= v_src.content_revision);
-    v_answers := v_answers + public.unified_rag_purge_answers_for_source(
-      v_id, 'bsb_source_ineligible', v_src.content_revision
-    );
-    v_sources := v_sources + 1;
+      DELETE FROM public.bsb_note_chunks
+       WHERE source_id = v_id AND source_revision <= v_src.content_revision;
+      GET DIAGNOSTICS v_n = ROW_COUNT;
+      v_chunks := v_chunks + v_n;
+      UPDATE public.bsb_note_index_state
+         SET status = 'stale', indexed_revision = NULL, indexed_version = NULL, ready_at = NULL,
+             chunk_count = 0
+       WHERE source_id = v_id AND status <> 'stale'
+         AND (indexed_revision IS NULL OR indexed_revision <= v_src.content_revision);
+      v_answers := v_answers + public.unified_rag_purge_answers_for_source(
+        v_id, 'bsb_source_ineligible', v_src.content_revision
+      );
+      v_sources := v_sources + 1;
+    EXCEPTION WHEN lock_not_available THEN
+      v_skipped := v_skipped + 1;
+    END;
   END LOOP;
 
   DELETE FROM public.bsb_note_chunks c
@@ -696,7 +724,7 @@ BEGIN
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_chunks := v_chunks + v_n;
 
-  RETURN QUERY SELECT v_sources, v_chunks, v_answers;
+  RETURN QUERY SELECT v_sources, v_skipped, v_chunks, v_answers;
 END;
 $$;
 
