@@ -3,7 +3,10 @@ import {
   useDeleteRevenueForecastEntry,
   useUpsertRevenueForecastEntry,
 } from '@/hooks/useRevenueForecastEntries';
-import { type RevenueForecastGoal, useCreateRevenueForecastGoal } from '@/hooks/useRevenueForecastGoals';
+import {
+  type RevenueForecastGoal,
+  useCreateRevenueForecastGoal,
+} from '@/hooks/useRevenueForecastGoals';
 import { createQueryClient } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { QueryClientProvider, partialMatchKey } from '@tanstack/react-query';
@@ -97,7 +100,9 @@ describe('Revenue Forecast optimistic mutations patch per-year caches', () => {
     });
 
     await waitFor(() => {
-      expect(queryClient.getQueryData<Array<RevenueForecastEntry>>(entries(2026))?.[0]?.actualRevenueAud).toBe(999);
+      expect(
+        queryClient.getQueryData<Array<RevenueForecastEntry>>(entries(2026))?.[0]?.actualRevenueAud
+      ).toBe(999);
     });
     expect(
       queryClient.getQueryData<Array<RevenueForecastEntry>>(entries())?.find((e) => e.year === 2026)
@@ -121,7 +126,10 @@ describe('Revenue Forecast optimistic mutations patch per-year caches', () => {
   it('delete removes the entry from a per-year list', async () => {
     const { queryClient, wrapper } = setup();
     const { entries } = queryKeys.revenueForecast;
-    queryClient.setQueryData(entries(2026), [entry('e-1', 2026, 1, 100), entry('e-2', 2026, 2, 200)]);
+    queryClient.setQueryData(entries(2026), [
+      entry('e-1', 2026, 1, 100),
+      entry('e-2', 2026, 2, 200),
+    ]);
 
     const response = deferredResponse();
     fetchMock.mockReturnValueOnce(response.promise);
@@ -132,9 +140,9 @@ describe('Revenue Forecast optimistic mutations patch per-year caches', () => {
     });
 
     await waitFor(() => {
-      expect(queryClient.getQueryData<Array<RevenueForecastEntry>>(entries(2026))?.map((e) => e.id)).toEqual([
-        'e-2',
-      ]);
+      expect(
+        queryClient.getQueryData<Array<RevenueForecastEntry>>(entries(2026))?.map((e) => e.id)
+      ).toEqual(['e-2']);
     });
 
     await act(async () => {
