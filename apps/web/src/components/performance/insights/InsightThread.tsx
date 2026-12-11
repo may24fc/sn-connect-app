@@ -38,7 +38,11 @@ function AssistantBubble({
   return (
     <div className="max-w-full space-y-2" data-testid="insight-answer">
       {content ? (
-        <MarkdownContent content={content} className="text-foreground/90" />
+        <MarkdownContent
+          content={content}
+          streaming={status === 'streaming'}
+          className="text-foreground/90"
+        />
       ) : status === 'streaming' ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

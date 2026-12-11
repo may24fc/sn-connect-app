@@ -6,27 +6,89 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AppLink } from '../primitives/app-link';
 import { cn } from './cn';
+import { remarkLiteralCitations, remarkSoftBreaks } from './markdown-plugins';
 
 /**
  * AI answers can echo documents and meeting notes, so the markdown is untrusted:
  * - raw HTML is never rendered (react-markdown's default; no `rehype-raw`);
  * - images render as their alt text, so no remote request fires;
- * - links keep only `http:`, `https:`, `mailto:` and internal `/` paths; anything else is text.
+ * - links keep only `http:`, `https:`, single-address `mailto:` and internal `/` page paths
+ *   (never `/api` or `/auth`), and internal links never prefetch; anything else is text.
  */
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
 type SafeHref = { kind: 'internal' | 'external' | 'mailto'; href: string };
 
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+// One address: no separators that would add recipients, no quoting or comments.
+const MAIL_ADDRESS = /^[^\s@,;:<>()[\]"\\]+@[^\s@,;:<>()[\]"\\]+\.[^\s@,;:<>()[\]"\\]+$/;
+
+/** `mailto:` with exactly one address and at most a `subject`; no cc/bcc/to/body headers. */
+function isSafeMailto(value: string): boolean {
+  const rest = value.slice('mailto:'.length);
+  if (rest.includes('#')) return false;
+  const queryStart = rest.indexOf('?');
+  const rawAddress = queryStart === -1 ? rest : rest.slice(0, queryStart);
+  let address: string;
+  try {
+    address = decodeURIComponent(rawAddress);
+  } catch {
+    return false;
+  }
+  if (hasControlCharacter(address) || !MAIL_ADDRESS.test(address)) return false;
+  if (queryStart === -1) return true;
+  const params = [...new URLSearchParams(rest.slice(queryStart + 1))];
+  return (
+    params.every(
+      ([key, paramValue]) => key.toLowerCase() === 'subject' && !hasControlCharacter(paramValue)
+    ) && params.length <= 1
+  );
+}
+
+/** True for `/api` and `/api/...`, after dot-segment and percent-decoding normalization. */
+const BLOCKED_PATH = /^\/(?:api|auth)(?:\/|$)/i;
+
+/**
+ * True for `/api` and `/auth` paths (and anything below them). The path is normalized
+ * the way a server might read it before matching: percent-decoding (repeated, so double
+ * encoding cannot hide a slash), backslashes as slashes, repeated slashes collapsed and
+ * dot segments resolved. Anything that cannot be decoded counts as blocked.
+ */
+function isBlockedPath(value: string): boolean {
+  let path = value;
+  try {
+    for (let round = 0; round < 3; round += 1) {
+      const decoded = decodeURIComponent(path);
+      if (decoded === path) break;
+      path = decoded;
+    }
+    path = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    path = new URL(path, 'http://internal.invalid').pathname.replace(/\/{2,}/g, '/');
+  } catch {
+    return true;
+  }
+  return BLOCKED_PATH.test(path);
+}
+
 /** Classifies a link target, or returns null when it must render as plain text. */
 export function toSafeHref(href: string | undefined): SafeHref | null {
   const value = href?.trim();
   if (!value) return null;
-  // `//host` and `/\host` are protocol-relative in browsers, so they are not internal.
   if (value.startsWith('/')) {
-    return value.startsWith('//') || value.startsWith('/\\')
-      ? null
-      : { kind: 'internal', href: value };
+    // `//host` and `/\host` are protocol-relative in browsers, so they are not internal.
+    if (value.startsWith('//') || value.startsWith('/\\')) return null;
+    // API and auth routes are not pages to send a reader to (e.g. an OAuth start or
+    // sign-out route), so links to them stay text.
+    if (isBlockedPath(value)) return null;
+    return { kind: 'internal', href: value };
   }
   let url: URL;
   try {
@@ -35,7 +97,10 @@ export function toSafeHref(href: string | undefined): SafeHref | null {
     return null;
   }
   if (!ALLOWED_PROTOCOLS.has(url.protocol)) return null;
-  return { kind: url.protocol === 'mailto:' ? 'mailto' : 'external', href: value };
+  if (url.protocol === 'mailto:') {
+    return isSafeMailto(value) ? { kind: 'mailto', href: value } : null;
+  }
+  return { kind: 'external', href: value };
 }
 
 const linkClassName =
@@ -44,7 +109,7 @@ const linkClassName =
 const headingBase = 'font-semibold tracking-tight text-foreground';
 
 // Module-level so the streaming path (many renders per second) reuses the same objects.
-const remarkPlugins = [remarkGfm];
+const remarkPlugins = [remarkGfm, remarkLiteralCitations, remarkSoftBreaks];
 
 const components: Components = {
   h1: ({ node: _node, ...props }) => (
@@ -154,7 +219,8 @@ const components: Components = {
     if (!safe) return <span>{children}</span>;
     if (safe.kind === 'internal') {
       return (
-        <AppLink href={safe.href} className={linkClassName}>
+        // No prefetch: merely displaying an answer must never fire a request.
+        <AppLink href={safe.href} prefetch={false} className={linkClassName}>
           {children}
         </AppLink>
       );
@@ -176,6 +242,40 @@ const components: Components = {
 export interface MarkdownContentProps {
   content: string;
   className?: string;
+  /**
+   * Set while this answer is still streaming. Re-parsing the whole answer on every chunk
+   * is quadratic over a stream, so parses are throttled to one per `STREAMING_PARSE_MS`
+   * (always including the latest text); the final content is parsed as soon as it ends.
+   */
+  streaming?: boolean;
+}
+
+export const STREAMING_PARSE_MS = 120;
+
+/** Trailing throttle: returns `content` at most once per interval while `active`. */
+function useThrottledContent(content: string, active: boolean): string {
+  const [shown, setShown] = React.useState(content);
+  const lastParseRef = React.useRef(0);
+
+  React.useEffect(() => {
+    if (!active) {
+      setShown(content);
+      return;
+    }
+    const wait = STREAMING_PARSE_MS - (Date.now() - lastParseRef.current);
+    if (wait <= 0) {
+      lastParseRef.current = Date.now();
+      setShown(content);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastParseRef.current = Date.now();
+      setShown(content);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [content, active]);
+
+  return active ? shown : content;
 }
 
 /**
@@ -185,7 +285,19 @@ export interface MarkdownContentProps {
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
   className,
+  streaming = false,
 }: MarkdownContentProps): React.ReactNode {
+  const parsedContent = useThrottledContent(content, streaming);
+  // Memoized so renders between throttled parses reuse the element and skip re-parsing.
+  const rendered = React.useMemo(
+    () => (
+      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+        {parsedContent}
+      </ReactMarkdown>
+    ),
+    [parsedContent]
+  );
+
   return (
     <div
       className={cn(
@@ -193,9 +305,7 @@ export const MarkdownContent = React.memo(function MarkdownContent({
         className
       )}
     >
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
-        {content}
-      </ReactMarkdown>
+      {rendered}
     </div>
   );
 });

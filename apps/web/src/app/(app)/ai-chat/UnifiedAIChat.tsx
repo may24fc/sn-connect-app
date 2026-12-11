@@ -657,7 +657,7 @@ export function UnifiedAIChat() {
                 </p>
               </div>
             ) : null}
-            {messages.map((item) => (
+            {messages.map((item, index) => (
               <div
                 key={item.id}
                 className={`mx-auto max-w-3xl ${item.role === 'user' ? 'flex justify-end' : ''}`}
@@ -672,7 +672,10 @@ export function UnifiedAIChat() {
                       <Badge variant="outline">{contextNames[item.context]}</Badge>
                     ) : null}
                     {item.content ? (
-                      <MarkdownContent content={item.content} />
+                      <MarkdownContent
+                        content={item.content}
+                        streaming={isStreaming && index === messages.length - 1}
+                      />
                     ) : isStreaming ? (
                       <p className="flex items-center gap-2 text-muted-foreground">
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Thinking…

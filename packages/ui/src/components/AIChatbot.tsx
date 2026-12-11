@@ -750,7 +750,7 @@ export function AIChatbot({
                                   onCitationClick={(id) => handleCitationClick(id, message.citations ?? [])}
                                 />
                               ) : message.role === 'assistant' ? (
-                                <MarkdownContent content={message.content} />
+                                <MarkdownContent content={message.content} streaming={message.isStreaming === true} />
                               ) : (
                                 <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
                                   {message.content}
