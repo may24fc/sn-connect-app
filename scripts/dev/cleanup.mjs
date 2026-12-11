@@ -7,16 +7,22 @@
  *   pnpm dev:cleanup --kill-orphans        stop orphans (see below)
  *   pnpm dev:cleanup --kill-orphans --older-than 30
  *
- * In scope: node processes whose command line (or an ancestor's or descendant's) is inside the main
- * checkout or a sibling worktree, and that are `next dev`, `next start`, Next's server child,
- * `start-playwright-web.js`, or a Playwright runner or worker. Nothing else is listed or killed.
+ * Listed: node processes that are `next dev`, `next start`, Next's server child,
+ * `start-playwright-web.js`, or a Playwright runner, whose own command line is inside the main
+ * checkout or a sibling worktree. Wrappers whose command line carries no path are listed under a
+ * worktree inferred from a verified parent or child, but only for display.
  *
- * An orphan is a process whose worktree directory no longer exists, or a Playwright-owned server
- * (started by `start-playwright-web.js` or a Playwright runner) in a worktree with no live lane
- * and no running Playwright runner, older than --older-than minutes (default 60). A plain
- * `pnpm dev:web` server in a live worktree is never an orphan.
+ * Stopped (with --kill-orphans), only on the process's own evidence, never on ancestry:
+ *   - its own command line contains the worktree's absolute path, and
+ *   - the worktree directory is gone, or the process's own port (its `--port` argument or the port it
+ *     is listening on) is one of that worktree's derived Playwright ports, no Playwright runner runs
+ *     in that worktree, no lane names it, and it is older than --older-than minutes (default 60), and
+ *   - it does not listen on, or take, port 3000 or 3001 (the `pnpm dev` / `pnpm dev:web` servers).
+ * Right before each kill, the process is looked up again; a different command line or creation time
+ * (a reused pid) means it is skipped. Only that one pid is killed (no process-tree kill).
  *
- * Windows lists processes with PowerShell `Get-CimInstance Win32_Process`; elsewhere with `ps`.
+ * Windows uses PowerShell `Get-CimInstance Win32_Process` and `Get-NetTCPConnection`; elsewhere `ps`
+ * (no listening-port data, so live-worktree servers are only stopped by their `--port` argument).
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,7 +33,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { listLanes } = require('../playwright/local-lanes.js');
+const { listLanes, playwrightPorts } = require('../playwright/local-lanes.js');
 
 const KINDS = [
   { kind: 'playwright-web', pattern: /start-playwright-web\.js/ },
@@ -45,14 +51,8 @@ const KINDS = [
     pattern: /pnpm\.c?js["']?\s+.*\b(next["']?\s+["']?(dev|start)|playwright["']?\s+["']?test)\b/,
   },
 ];
-const PLAYWRIGHT_KINDS = new Set(['playwright-web', 'playwright-runner', 'playwright-worker']);
-const SERVER_KINDS = new Set([
-  'next-dev',
-  'next-start',
-  'next-server',
-  'playwright-web',
-  'pnpm-wrapper',
-]);
+const SERVER_KINDS = new Set(['next-dev', 'next-start', 'next-server']);
+const PROTECTED_PORTS = new Set([3000, 3001]);
 
 /** Lower-cases on Windows and uses forward slashes, so paths compare reliably. */
 export function normalizePath(value, platform = process.platform) {
@@ -108,132 +108,248 @@ export function paseoBasesFor(knownRoots, homeDir) {
   return [...bases];
 }
 
+/** The worktree's derived Playwright ports (never the CI ports: this is a local tool). */
+function defaultWorktreePorts(worktree, platform) {
+  return Object.values(playwrightPorts({ rootDir: worktree, env: {}, platform }));
+}
+
 /**
- * Turns raw processes into report rows. Pure: every input (process list, roots, lanes, clock,
- * filesystem check) is passed in.
+ * Whether a row may be stopped, decided only from the process's own evidence: its own command
+ * line names the worktree, and its own `--port` or listening port is a Playwright port there.
+ */
+function decide(row, ageMinutes, context) {
+  if (!row.ownWorktree) return { keep: 'not owned: worktree inferred from a parent or child' };
+  const ports = [...new Set([parsePort(row.commandLine), ...row.listening].filter(Boolean))];
+  if (ports.some((port) => PROTECTED_PORTS.has(port)))
+    return { keep: 'dev server port (3000/3001)' };
+  if (!context.exists(row.ownWorktree)) return { stop: 'worktree directory is gone' };
+  if (!SERVER_KINDS.has(row.kind)) return { keep: 'not a server' };
+  const derived = new Set(context.worktreePorts(row.ownWorktree));
+  const playwrightPort = ports.find((port) => derived.has(port));
+  if (!playwrightPort) return { keep: 'not a Playwright port of its worktree' };
+  if (context.unknownLane) return { keep: 'a lane is held by an unknown run' };
+  if (context.laneWorktrees.has(row.ownWorktree)) return { keep: 'its worktree holds a lane' };
+  if (context.runnerWorktrees.has(row.ownWorktree)) {
+    return { keep: 'a Playwright runner is running there' };
+  }
+  const limit = context.olderThanMinutes;
+  if (ageMinutes <= limit) return { keep: `younger than ${limit} min` };
+  return {
+    stop: `Playwright server on port ${playwrightPort}, no lane or runner, older than ${limit} min`,
+  };
+}
+
+/**
+ * Fills in the worktree and port of rows whose command line carries no path (wrappers, the start
+ * script) from a parent or child. For display only; never used to decide a kill.
+ */
+function startedNoLater(a, b) {
+  return a.startedAt != null && b.startedAt != null && a.startedAt <= b.startedAt;
+}
+
+function inferDisplayWorktrees(rows, byPid) {
+  // A parent link counts only if that parent was created before the child: a dead parent's pid
+  // may since belong to an unrelated, newer process. Used for display only.
+  // Walks up through unlisted processes (cmd.exe) to the nearest listed ancestor; every link must
+  // be to a process created no later than its child.
+  const verifiedParent = (row) => {
+    let child = byPid.get(row.pid) ?? row;
+    for (let depth = 0; depth < 5; depth += 1) {
+      const parent = byPid.get(child.ppid);
+      if (!parent || parent.pid === child.pid || !startedNoLater(parent, child)) return null;
+      if (rows.has(parent.pid)) return rows.get(parent.pid);
+      child = parent;
+    }
+    return null;
+  };
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (const row of rows.values()) {
+      const parent = verifiedParent(row);
+      if (!parent) continue;
+      row.worktree ??= parent.worktree;
+      parent.worktree ??= row.worktree;
+      row.port ??= parent.port;
+      parent.port ??= row.port;
+    }
+  }
+}
+
+/**
+ * Turns raw processes into report rows, each with a `stop` reason or null. Pure: every input
+ * (processes, listening ports, roots, lanes, clock, filesystem check) is passed in.
  */
 export function classifyProcesses(
   processes,
-  { knownRoots, paseoBases = [], lanes, now, olderThanMinutes, exists, platform = process.platform }
+  {
+    knownRoots,
+    paseoBases = [],
+    listeners = new Map(),
+    lanes = [],
+    now,
+    olderThanMinutes,
+    exists,
+    platform = process.platform,
+    worktreePorts = (worktree) => defaultWorktreePorts(worktree, platform),
+  }
 ) {
-  const byPid = new Map(processes.map((p) => [p.pid, p]));
   const rows = new Map();
   for (const proc of processes) {
-    if (!proc.isNode || !proc.commandLine) continue;
+    if (!(proc.isNode && proc.commandLine)) continue;
     const kind = classifyKind(proc.commandLine);
     if (!kind) continue;
+    const ownWorktree = worktreeFromCommandLine(proc.commandLine, knownRoots, paseoBases, platform);
     rows.set(proc.pid, {
       ...proc,
       kind,
-      worktree: worktreeFromCommandLine(proc.commandLine, knownRoots, paseoBases, platform),
+      ownWorktree,
+      worktree: ownWorktree,
       port: parsePort(proc.commandLine),
+      listening: listeners.get(proc.pid) ?? [],
     });
   }
 
-  const ancestors = (pid) => {
-    const chain = [];
-    const seen = new Set();
-    let current = byPid.get(pid)?.ppid;
-    while (current && byPid.has(current) && !seen.has(current)) {
-      seen.add(current);
-      chain.push(current);
-      current = byPid.get(current).ppid;
-    }
-    return chain;
-  };
-
-  // Commands such as `node scripts/playwright/start-playwright-web.js` carry no path: take the
-  // worktree and port from a descendant (upward) or an ancestor (downward).
-  for (let pass = 0; pass < 2; pass += 1) {
-    for (const row of rows.values()) {
-      for (const ancestorPid of ancestors(row.pid)) {
-        const ancestor = rows.get(ancestorPid);
-        if (!ancestor) continue;
-        if (row.worktree && !ancestor.worktree) ancestor.worktree = row.worktree;
-        if (!row.worktree && ancestor.worktree) row.worktree = ancestor.worktree;
-        if (row.port && !ancestor.port) ancestor.port = row.port;
-        if (!row.port && ancestor.port) row.port = ancestor.port;
-      }
-    }
-  }
+  inferDisplayWorktrees(rows, new Map(processes.map((p) => [p.pid, p])));
 
   const laneWorktrees = new Set(
-    lanes.filter((lane) => lane.worktree).map((lane) => normalizePath(lane.worktree, platform))
+    lanes.filter((l) => l.holder?.worktree).map((l) => normalizePath(l.holder.worktree, platform))
   );
+  const unknownLane = lanes.some((l) => !l.holder?.worktree);
   const runnerWorktrees = new Set(
-    [...rows.values()].filter((r) => r.kind === 'playwright-runner').map((r) => r.worktree)
+    [...rows.values()].filter((r) => r.kind === 'playwright-runner').map((r) => r.ownWorktree)
   );
 
+  const context = {
+    exists,
+    worktreePorts,
+    unknownLane,
+    laneWorktrees,
+    runnerWorktrees,
+    olderThanMinutes,
+  };
   const result = [];
   for (const row of rows.values()) {
-    if (!row.worktree) continue; // Not provably ours: never listed, never killed.
+    if (!row.worktree) continue; // Not provably ours: never listed, never stopped.
     const ageMinutes = row.startedAt ? Math.max(0, (now - row.startedAt) / 60_000) : 0;
-    const playwrightOwned =
-      PLAYWRIGHT_KINDS.has(row.kind) ||
-      ancestors(row.pid).some((pid) => PLAYWRIGHT_KINDS.has(rows.get(pid)?.kind));
-    let orphan = null;
-    if (!exists(row.worktree)) {
-      orphan = 'worktree directory is gone';
-    } else if (
-      SERVER_KINDS.has(row.kind) &&
-      playwrightOwned &&
-      !laneWorktrees.has(row.worktree) &&
-      !runnerWorktrees.has(row.worktree) &&
-      ageMinutes > olderThanMinutes
-    ) {
-      orphan = `Playwright server with no lane or runner, older than ${olderThanMinutes} min`;
-    }
-    result.push({ ...row, ancestorPids: ancestors(row.pid), ageMinutes, playwrightOwned, orphan });
+    const ownPorts = [...new Set([row.port, ...row.listening].filter(Boolean))];
+    const { stop = null, keep = null } = decide(row, ageMinutes, context);
+    result.push({ ...row, ports: ownPorts, ageMinutes, stop, keep });
   }
   return result.sort((a, b) => (a.worktree ?? '').localeCompare(b.worktree ?? '') || a.pid - b.pid);
 }
 
-/**
- * Orphans with no orphan above them (shells such as cmd.exe can sit in between): killing these
- * trees covers every orphan.
- */
-export function killRoots(rows) {
-  const orphanPids = new Set(rows.filter((r) => r.orphan).map((r) => r.pid));
-  return rows.filter((r) => r.orphan && !r.ancestorPids.some((pid) => orphanPids.has(pid)));
+/** True when a fresh lookup still shows the same process (no pid reuse since the snapshot). */
+export function sameProcess(snapshot, current) {
+  return (
+    !!current &&
+    current.commandLine === snapshot.commandLine &&
+    current.startedAt != null &&
+    current.startedAt === snapshot.startedAt
+  );
 }
 
-function listWindowsProcesses() {
-  const script =
-    'Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine, ' +
-    "WorkingSetSize, @{n='Created';e={ if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }} " +
-    '| ConvertTo-Json -Compress';
+/**
+ * Stops each `stop` row after re-checking its identity. `lookup(pid)` returns the process as it is
+ * now (or null); `kill(pid)` stops exactly that pid. Returns what happened to each row.
+ */
+export function stopTargets(rows, { lookup, kill, self = new Set() }) {
+  const outcomes = [];
+  for (const row of rows) {
+    if (!row.stop) {
+      outcomes.push({ pid: row.pid, outcome: 'left running', reason: row.keep });
+      continue;
+    }
+    if (self.has(row.pid)) {
+      outcomes.push({ pid: row.pid, outcome: 'left running', reason: 'this process' });
+      continue;
+    }
+    if (!sameProcess(row, lookup(row.pid))) {
+      outcomes.push({
+        pid: row.pid,
+        outcome: 'skipped',
+        reason: 'pid changed or exited since the snapshot',
+      });
+      continue;
+    }
+    try {
+      kill(row.pid);
+      outcomes.push({ pid: row.pid, outcome: 'stopped', reason: row.stop });
+    } catch {
+      outcomes.push({ pid: row.pid, outcome: 'skipped', reason: 'could not stop (already gone?)' });
+    }
+  }
+  return outcomes;
+}
+
+function powershellJson(script) {
   const out = execFileSync('powershell', ['-NoProfile', '-Command', script], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
-  });
+  }).trim();
+  if (!out) return [];
   const parsed = JSON.parse(out);
-  return (Array.isArray(parsed) ? parsed : [parsed]).map((p) => ({
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+const WIN_PROCESS_FIELDS =
+  "Select-Object ProcessId, ParentProcessId, Name, CommandLine, WorkingSetSize, @{n='Created';e={ if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }} | ConvertTo-Json -Compress";
+
+function fromWindows(p) {
+  return {
     pid: p.ProcessId,
     ppid: p.ParentProcessId,
     isNode: /^node(\.exe)?$/i.test(p.Name ?? ''),
     commandLine: p.CommandLine ?? '',
     memoryMb: Math.round((p.WorkingSetSize ?? 0) / 1048576),
     startedAt: p.Created ? Date.parse(p.Created) : null,
-  }));
+  };
 }
 
-function listPosixProcesses() {
-  const out = execFileSync('ps', ['-eo', 'pid=,ppid=,etimes=,rss=,comm=,args='], {
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
+function listWindowsProcesses() {
+  return powershellJson(`Get-CimInstance Win32_Process | ${WIN_PROCESS_FIELDS}`).map(fromWindows);
+}
+
+function lookupWindowsProcess(pid) {
+  const [p] = powershellJson(
+    `Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}" | ${WIN_PROCESS_FIELDS}`
+  );
+  return p ? fromWindows(p) : null;
+}
+
+/** pid -> listening TCP ports (Windows only). */
+function listWindowsListeners() {
+  const listeners = new Map();
+  const rows = powershellJson(
+    'Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object LocalPort, OwningProcess | ConvertTo-Json -Compress'
+  );
+  for (const { LocalPort, OwningProcess } of rows) {
+    listeners.set(OwningProcess, [...(listeners.get(OwningProcess) ?? []), LocalPort]);
+  }
+  return listeners;
+}
+
+function listPosixProcesses(pid) {
+  const args = pid
+    ? ['-o', 'pid=,ppid=,etimes=,rss=,comm=,args=', '-p', String(pid)]
+    : ['-eo', 'pid=,ppid=,etimes=,rss=,comm=,args='];
+  let out = '';
+  try {
+    out = execFileSync('ps', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  } catch {
+    return [];
+  }
   const now = Date.now();
   return out
     .split('\n')
     .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/))
     .filter(Boolean)
-    .map(([, pid, ppid, elapsed, rss, comm, args]) => ({
-      pid: Number(pid),
+    .map(([, p, ppid, elapsed, rss, comm, cmd]) => ({
+      pid: Number(p),
       ppid: Number(ppid),
       isNode: path.basename(comm) === 'node',
-      commandLine: args,
+      commandLine: cmd,
       memoryMb: Math.round(Number(rss) / 1024),
-      startedAt: now - Number(elapsed) * 1000,
+      // Rounded to 10 s so a second lookup of the same process compares equal.
+      startedAt: Math.round((now - Number(elapsed) * 1000) / 10_000) * 10_000,
     }));
 }
 
@@ -259,9 +375,9 @@ function knownRoots() {
   return [...roots];
 }
 
-function killTree(pid) {
+function killOne(pid) {
   if (process.platform === 'win32') {
-    execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    execFileSync('taskkill', ['/PID', String(pid), '/F'], { stdio: 'ignore' });
   } else {
     process.kill(pid, 'SIGTERM');
   }
@@ -276,10 +392,10 @@ function formatRow(row) {
     String(row.pid).padEnd(7),
     row.kind.padEnd(18),
     path.basename(row.worktree).padEnd(34),
-    String(row.port ?? '-').padEnd(6),
+    (row.ports.join(',') || '-').padEnd(11),
     age.padStart(6),
     `${row.memoryMb} MB`.padStart(8),
-    row.orphan ? `  ORPHAN: ${row.orphan}` : '',
+    row.stop ? `  ORPHAN: ${row.stop}` : '',
   ].join(' ');
 }
 
@@ -297,12 +413,14 @@ function parseArgs(argv) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const processes = process.platform === 'win32' ? listWindowsProcesses() : listPosixProcesses();
+  const windows = process.platform === 'win32';
+  const processes = windows ? listWindowsProcesses() : listPosixProcesses();
   const lanes = listLanes();
   const roots = knownRoots();
   const rows = classifyProcesses(processes, {
     knownRoots: roots,
     paseoBases: paseoBasesFor(roots, os.homedir()),
+    listeners: windows ? listWindowsListeners() : new Map(),
     lanes,
     now: Date.now(),
     olderThanMinutes: options.olderThanMinutes,
@@ -310,35 +428,36 @@ function main() {
   });
 
   console.info(`Playwright lanes in use: ${lanes.length}`);
-  for (const lane of lanes) {
-    console.info(
-      `  pid ${lane.pid}  ${path.basename(lane.worktree ?? '?')}  port ${lane.port ?? '-'}  since ${lane.startedAt}`
-    );
+  for (const { lane, port, holder } of lanes) {
+    const who = holder
+      ? `pid ${holder.pid}  ${path.basename(holder.worktree ?? '?')}  server port ${holder.serverPort ?? '-'}  since ${holder.startedAt}`
+      : 'holder unknown';
+    console.info(`  lane ${lane} (port ${port}): ${who}`);
   }
   console.info('');
   console.info(
-    `${'PID'.padEnd(7)} ${'KIND'.padEnd(18)} ${'WORKTREE'.padEnd(34)} ${'PORT'.padEnd(6)} ${'AGE'.padStart(6)} ${'MEMORY'.padStart(8)}`
+    `${'PID'.padEnd(7)} ${'KIND'.padEnd(18)} ${'WORKTREE'.padEnd(34)} ${'PORTS'.padEnd(11)} ${'AGE'.padStart(6)} ${'MEMORY'.padStart(8)}`
   );
   for (const row of rows) console.info(formatRow(row));
   const totalMb = rows.reduce((sum, row) => sum + row.memoryMb, 0);
-  const orphans = rows.filter((row) => row.orphan);
+  const orphans = rows.filter((row) => row.stop);
   console.info(`\n${rows.length} process(es), ${totalMb} MB; ${orphans.length} orphan(s).`);
 
   if (!options.killOrphans) {
     if (orphans.length) console.info('Run `pnpm dev:cleanup --kill-orphans` to stop the orphans.');
     return;
   }
-  const self = new Set([process.pid, process.ppid]);
-  for (const root of killRoots(rows)) {
-    if (self.has(root.pid)) continue;
-    try {
-      killTree(root.pid);
-      console.info(
-        `Stopped ${root.pid} (${root.kind}, ${path.basename(root.worktree)}) and its children.`
-      );
-    } catch {
-      console.info(`Could not stop ${root.pid}; it may have exited already.`);
-    }
+  const lookup = windows
+    ? lookupWindowsProcess
+    : (pid) => listPosixProcesses(pid).find((p) => p.pid === pid) ?? null;
+  const outcomes = stopTargets(rows, {
+    lookup,
+    kill: killOne,
+    self: new Set([process.pid, process.ppid]),
+  });
+  for (const { pid, outcome, reason } of outcomes) {
+    const label = outcome === 'left running' ? 'not owned, left running' : outcome;
+    console.info(`  ${pid}: ${label} (${reason})`);
   }
 }
 

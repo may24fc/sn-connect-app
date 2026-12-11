@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyKind,
   classifyProcesses,
-  killRoots,
   parsePort,
   paseoBasesFor,
+  sameProcess,
+  stopTargets,
   worktreeFromCommandLine,
 } from '../../../scripts/dev/cleanup.mjs';
 
@@ -75,10 +76,17 @@ function playwrightTree(root: string, { withRunner = false, age = 90, pidBase = 
   return list;
 }
 
+/** The derived Playwright ports of the fixture worktrees (the real ones come from a hash). */
+const PLAYWRIGHT_PORTS = [3872, 3873, 3874];
+/** next-server (pid base + 5) listens on the port its parent was given. */
+const LISTENERS = new Map([[105, [3872]]]);
+
 function classify(processes: Array<Proc>, overrides: Record<string, unknown> = {}) {
   return classifyProcesses(processes, {
     knownRoots: [MAIN, LIVE],
     paseoBases: paseoBasesFor([MAIN, LIVE], HOME),
+    listeners: LISTENERS,
+    worktreePorts: () => PLAYWRIGHT_PORTS,
     lanes: [],
     now: NOW,
     olderThanMinutes: 60,
@@ -122,56 +130,90 @@ describe('dev:cleanup parsing', () => {
   });
 });
 
+const stopped = (rows: Array<{ stop: string | null }>) => rows.filter((row) => row.stop);
+
 describe('dev:cleanup orphan rules', () => {
-  it('flags a Playwright server whose runner is gone, and kills it from the top of its tree', () => {
+  it('stops only the servers whose own command line and port prove they are a Playwright run', () => {
     const rows = classify(playwrightTree(LIVE));
-    const orphans = rows.filter((row) => row.orphan);
-    expect(orphans.map((row) => row.kind).sort()).toEqual(
-      ['next-dev', 'next-server', 'playwright-web', 'pnpm-wrapper'].sort()
-    );
-    // The start script carries no path; it inherits the worktree and port from its children.
-    expect(rows.find((row) => row.kind === 'playwright-web')).toMatchObject({
-      worktree: LIVE.toLowerCase(),
-      port: 3872,
-    });
-    expect(killRoots(rows).map((row) => row.pid)).toEqual([101]);
+    expect(
+      stopped(rows)
+        .map((row) => row.kind)
+        .sort()
+    ).toEqual(['next-dev', 'next-server']);
+    // Wrappers carry no path of their own: listed under the inferred worktree, never stopped.
+    const web = rows.find((row) => row.kind === 'playwright-web');
+    expect(web).toMatchObject({ worktree: LIVE.toLowerCase(), port: 3872, stop: null });
+    expect(web?.keep).toMatch(/^not owned/);
   });
 
   it('leaves a server alone while its Playwright runner is still running', () => {
-    expect(classify(playwrightTree(LIVE, { withRunner: true })).some((row) => row.orphan)).toBe(
-      false
-    );
+    expect(stopped(classify(playwrightTree(LIVE, { withRunner: true })))).toEqual([]);
   });
 
-  it('leaves a server alone while its worktree holds a live lane', () => {
-    const rows = classify(playwrightTree(LIVE), { lanes: [{ pid: 9, worktree: LIVE }] });
-    expect(rows.some((row) => row.orphan)).toBe(false);
+  it('leaves servers alone while a lane names the worktree or a lane holder is unknown', () => {
+    const named = [{ lane: 0, port: 47321, holder: { pid: 9, worktree: LIVE } }];
+    expect(stopped(classify(playwrightTree(LIVE), { lanes: named }))).toEqual([]);
+    const unknown = [{ lane: 0, port: 47321, holder: null }];
+    expect(stopped(classify(playwrightTree(LIVE), { lanes: unknown }))).toEqual([]);
   });
 
   it('leaves a recent server alone', () => {
-    expect(classify(playwrightTree(LIVE, { age: 30 })).some((row) => row.orphan)).toBe(false);
+    expect(stopped(classify(playwrightTree(LIVE, { age: 30 })))).toEqual([]);
   });
 
-  it('never flags a human-started `pnpm dev:web` server in a live worktree', () => {
-    const devWeb = proc(
-      300,
+  it('leaves a server on a port that is not one of its worktree Playwright ports', () => {
+    const other = proc(
+      310,
       1,
-      `node "${LIVE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3001"`,
+      `node "${LIVE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3057"`,
       600
     );
-    const rows = classify([devWeb]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].orphan).toBeNull();
+    expect(classify([other])[0]).toMatchObject({ stop: null, keep: /not a Playwright port/ });
   });
 
-  it('flags any server whose worktree directory is gone, whatever its age', () => {
-    const devWeb = proc(
+  it('never targets a `pnpm dev:web` server on :3001, even when its worktree is gone', () => {
+    const devWeb = (root: string, pid: number) =>
+      proc(
+        pid,
+        1,
+        `node "${root}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3001"`,
+        600
+      );
+    const child = proc(
+      302,
+      300,
+      `"C:/Program Files/nodejs/node.exe" "${LIVE}/node_modules/next/dist/server/lib/start-server.js"`,
+      600
+    );
+    const rows = classify([devWeb(LIVE, 300), child, devWeb(GONE, 301)], {
+      listeners: new Map([[302, [3001]]]),
+    });
+    expect(rows).toHaveLength(3);
+    expect(stopped(rows)).toEqual([]);
+    expect(rows.every((row) => row.keep === 'dev server port (3000/3001)')).toBe(true);
+  });
+
+  it('stops a Playwright server whose worktree directory is gone, whatever its age', () => {
+    const server = proc(
       400,
       1,
-      `node "${GONE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3001"`,
+      `node "${GONE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3872"`,
       1
     );
-    expect(classify([devWeb])[0].orphan).toBe('worktree directory is gone');
+    expect(classify([server])[0].stop).toBe('worktree directory is gone');
+  });
+
+  it('ignores a recycled parent pid: a newer process cannot lend its worktree to an older child', () => {
+    // The start script's real parent died; its pid now belongs to a newer next dev in LIVE.
+    const script = proc(200, 201, 'node scripts/playwright/start-playwright-web.js', 120);
+    const newer = proc(
+      201,
+      1,
+      `node "${LIVE}/apps/web/node_modules/.bin/../next/dist/bin/next" "dev" "--port" "3872"`,
+      5
+    );
+    const rows = classify([script, newer]);
+    expect(rows.map((row) => row.pid)).toEqual([201]);
   });
 
   it('never lists processes outside the repo and its worktrees', () => {
@@ -183,5 +225,43 @@ describe('dev:cleanup orphan rules', () => {
     );
     const unrelated = proc(501, 1, `node "${LIVE}/node_modules/typescript/bin/tsc" --noEmit`, 900);
     expect(classify([foreign, unrelated])).toEqual([]);
+  });
+});
+
+describe('dev:cleanup kill step', () => {
+  const target = { ...proc(104, 103, 'node next dev --port 3872'), stop: 'orphan', keep: null };
+
+  it('kills a target only when a fresh lookup shows the same command line and creation time', () => {
+    const killed: Array<number> = [];
+    const outcomes = stopTargets([target], {
+      lookup: () => ({ ...target }),
+      kill: (pid: number) => killed.push(pid),
+    });
+    expect(killed).toEqual([104]);
+    expect(outcomes[0].outcome).toBe('stopped');
+  });
+
+  it('skips a pid that was reused between the snapshot and the kill', () => {
+    const killed: Array<number> = [];
+    const reused = { ...target, startedAt: (target.startedAt ?? 0) + 1_000 };
+    const changed = { ...target, commandLine: 'node "C:/elsewhere/server.js"' };
+    for (const current of [reused, changed, null]) {
+      const [outcome] = stopTargets([target], {
+        lookup: () => current,
+        kill: (pid: number) => killed.push(pid),
+      });
+      expect(outcome.outcome).toBe('skipped');
+    }
+    expect(killed).toEqual([]);
+    expect(sameProcess(target, { ...target, startedAt: null })).toBe(false);
+  });
+
+  it('reports rows without a stop reason as left running', () => {
+    const kept = { ...target, stop: null, keep: 'dev server port (3000/3001)' };
+    const [outcome] = stopTargets([kept], { lookup: () => kept, kill: () => undefined });
+    expect(outcome).toMatchObject({
+      outcome: 'left running',
+      reason: 'dev server port (3000/3001)',
+    });
   });
 });
