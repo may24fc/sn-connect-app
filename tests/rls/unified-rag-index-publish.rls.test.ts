@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chunkBsbNote } from '../../apps/web/src/lib/ai/rag/bsb-chunks';
 import { type EmbedBatchFn, indexBsbSource } from '../../apps/web/src/lib/ai/rag/bsb-index';
 import { findStaleNotes } from '../../apps/web/src/lib/ai/rag/bsb-reconcile';
 import { parseOkfV02 } from '../../apps/web/src/lib/bsb/okf';
@@ -94,18 +93,6 @@ async function snapshot(id: string) {
     version: row.source_modified_at,
     text: row.okf.sourceText,
   };
-}
-
-function chunkPayload(sourceText: string, count?: number) {
-  const chunks = chunkBsbNote(sourceText).slice(0, count);
-  return chunks.map((chunk, i) => ({
-    chunk_index: chunk.chunkIndex,
-    start_offset: chunk.startOffset,
-    end_offset: chunk.endOffset,
-    content_sha256: chunk.sha256,
-    chunk_text: chunk.text,
-    embedding: unitVector(i),
-  }));
 }
 
 async function state(id: string) {
