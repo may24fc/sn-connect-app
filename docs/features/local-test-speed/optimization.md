@@ -246,3 +246,6 @@ flowchart LR
   uses its own `.next-playwright-bench-<pid>` and deletes it; lane tests use a readiness barrier,
   both death directions and OS-assigned ports; a real-collector test pins `-z`. Measurements stay
   valid: a synchronous bind costs less than the earlier child-process spawn.
+- 2026-12-11 (narrow re-check): the harness stops its own server and memory sampler only while they
+  are provably alive (no `exit` seen); a self-exited server is logged and left alone.
+

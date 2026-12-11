@@ -27,6 +27,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 
 const SPEC = 'e2e/marketing-report-platform-presets.spec.ts';
 const SPEC_ROUTE = '/reports/new';
@@ -71,6 +72,33 @@ function machineLoad() {
   return { freeMb: Math.round(os.freemem() / 1048576), nodeCount };
 }
 
+/**
+ * Records a spawned child's exit. Until `exit` is seen, libuv keeps the process handle open, so the
+ * OS can't hand the pid to another process; after it, the pid may be reused at any time.
+ */
+export function trackExit(child) {
+  const state = { exited: false };
+  child.once('exit', () => {
+    state.exited = true;
+  });
+  return state;
+}
+
+/**
+ * Stops a server this harness spawned, but only while it is provably still alive. A server that
+ * exited by itself (for example during the readiness wait) is left alone: its pid may now belong to
+ * an unrelated process. Returns true when it stopped the server.
+ */
+export function stopOwnChild(child, state, { kill = killTree, log = console.info } = {}) {
+  const alive = !state.exited && child.exitCode === null && child.signalCode === null;
+  if (!alive) {
+    log(`[measure-test-speed] Server pid ${child.pid} exited by itself; nothing to stop.`);
+    return false;
+  }
+  kill(child.pid);
+  return true;
+}
+
 function killTree(pid) {
   try {
     if (isWindows) execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
@@ -96,6 +124,7 @@ while ($true) {
   const sampler = spawn('powershell', ['-NoProfile', '-Command', script], {
     stdio: ['ignore', 'pipe', 'ignore'],
   });
+  const samplerState = trackExit(sampler);
   let peakMb = 0;
   sampler.stdout.on('data', (chunk) => {
     for (const line of String(chunk).split(/\r?\n/)) {
@@ -103,7 +132,10 @@ while ($true) {
       if (Number.isFinite(value) && value > peakMb) peakMb = value;
     }
   });
-  return { peak: () => peakMb, stop: () => killTree(sampler.pid) };
+  return {
+    peak: () => peakMb,
+    stop: () => stopOwnChild(sampler, samplerState, { log: () => {} }),
+  };
 }
 
 /** Waits for a 2xx-4xx answer. A 5xx (for example a failed compile) is not "ready". */
@@ -143,6 +175,7 @@ async function measureServer(options, cold) {
     stdio: 'ignore',
     detached: !isWindows,
   });
+  const serverState = trackExit(server);
   const sampler = startMemorySampler(server.pid);
   try {
     const base = `http://localhost:${options.port}`;
@@ -156,8 +189,8 @@ async function measureServer(options, cold) {
     return { firstResponseMs, routeCompileMs, peakMb: sampler.peak() };
   } finally {
     sampler.stop();
-    killTree(server.pid);
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    if (stopOwnChild(server, serverState))
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
     lane?.release();
   }
 }
@@ -255,9 +288,11 @@ async function main() {
   console.info(`MEDIAN ${options.label} ${options.metric} ${JSON.stringify(summary)}`);
 }
 
-main()
-  .catch((error) => {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
-  })
-  .finally(() => fs.rmSync(distDir(), { recursive: true, force: true }));
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main()
+    .catch((error) => {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    })
+    .finally(() => fs.rmSync(distDir(), { recursive: true, force: true }));
+}
