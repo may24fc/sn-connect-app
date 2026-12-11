@@ -3,40 +3,40 @@
 > Each pattern has a general description and how it shows up in this feature. A catalog of
 > patterns across case studies is in [`../patterns/`](../patterns/).
 
-## 1. Lock files as a cross-process semaphore
+## 1. Let the operating system own the lock
 
 #### In general
 
-When processes that don't know each other need to share a scarce resource, an exclusive file create
-(`O_CREAT | O_EXCL`, Node's `'wx'` flag) is the most portable mutual-exclusion primitive available.
-It needs no daemon and no native module, and it works the same on Windows and POSIX. A semaphore
-with N slots is N lock files. The hard part is never the lock. It's what happens when the holder
-dies without releasing it.
+When processes that don't know each other share a scarce resource, the safest lock is one the
+operating system releases for you when the holder dies: a listening socket on a fixed port, an
+`flock`ed file descriptor, a named mutex. Lock *files* look simpler but leave the hard part to you:
+deciding when an abandoned file is stale, and deleting it without racing another process doing the
+same. Every "read the file, decide, delete it" sequence is a window for two processes to both win.
+A file can still say who holds the lock, as advisory information, as long as nothing trusts it for
+ownership.
 
 #### In this feature
 
-`lane-<n>.json` files in `os.tmpdir()`, created under a short `guard.lock`. Each file records who
-holds it (pid, worktree, port, config, start time), which lets a waiting run print a useful message
-instead of hanging silently.
+The first version used `lane-<n>.json` files under a short guard file, with liveness and age checks
+to recover lanes from crashed runs. Review round 1 showed the recovery steps raced (`adr.md`). Each
+lane is now a loopback socket held by a small child process that exits when the runner's pipe
+closes. A crashed run frees its lane the instant it dies, and the JSON file only tells a waiting run
+whom it is waiting for.
 
-## 2. Stale-lock recovery needs two signals
+## 2. A lock you can't take synchronously belongs in a child process
 
 #### In general
 
-"Is the owner still alive?" is the obvious staleness test, and it's not enough on its own: operating
-systems reuse process ids, so a dead owner's pid can come back as an unrelated process. Combine
-liveness with a maximum age, and make recovery visible (log it), so crashed holders don't go
-unnoticed.
+Some code paths must block: a config file a tool loads synchronously, a module initializer. If the
+lock primitive is asynchronous (Node's `server.listen()` completes on a later event-loop turn), take
+it in a child process and wait for the child's answer with a real blocking sleep. Tie the child's
+life to the parent's with a pipe, so the lock can't outlive the process it protects.
 
 #### In this feature
 
-`isStale` checks `process.kill(pid, 0)` (where `EPERM` still means alive) and a 3-hour maximum age.
-Recovery happens inside the guard, and the caller logs each recovered lane.
-
-Known limit: the guard's own staleness check (older than 10 s) has a narrow race. Two processes
-could both judge an abandoned guard stale at the same instant. That needs a process to have died
-inside a millisecond-long critical section and two waiters to be woken in the same 25 ms window.
-That's accepted for a developer tool, and recorded here instead of hidden.
+`acquireLane` spawns `lane-holder.js` with a `stdin` pipe and polls a status file the holder appends
+to, using `Atomics.wait` to sleep without spinning. On Windows the status file has to be
+append-only: renaming over a file the parent has open fails with `EPERM`.
 
 ## 3. Derive, don't allocate
 
@@ -70,16 +70,20 @@ is a blocking call at config load, with environment inheritance so workers don't
 
 #### In general
 
-A cleanup tool that kills processes should need positive proof before it acts: the process is
-provably ours, and provably abandoned. Anything it can't classify is left alone. A default of "list
-only" lets people see what it would do before it does it.
+A cleanup tool that kills processes should need positive proof, from the process itself, before it
+acts: its own command line or working directory shows it is ours, and its own state shows it is
+abandoned. A process tree is not proof. Parent pids are reused, and a snapshot is stale by the time
+you act on it, so check identity again (pid, command line, creation time) immediately before each
+kill and kill only that one pid. Anything the tool can't classify is reported and left alone. A
+default of "list only" lets people see what it would do before it does it.
 
 #### In this feature
 
-`pnpm dev:cleanup` lists by default. It only considers processes whose command line, or a relative's,
-is inside a known checkout, and it never treats a human's `pnpm dev:web` in a live worktree as an
-orphan. The test suite includes a home directory with spaces, the exact input that would have made a
-looser regex misread a live worktree as deleted.
+`pnpm dev:cleanup` lists by default. It stops a process only when its own command line names the
+worktree and either the worktree is gone or its own port is one of that worktree's Playwright ports,
+with no lane or runner there. Ports 3000 and 3001 are never targets. Ancestry only labels rows, and
+only through parents created before their children. The tests include a recycled parent pid, a pid
+reused between snapshot and kill, a `pnpm dev:web` server on 3001, and a home directory with spaces.
 
 ## 6. Measure under contention, or don't claim
 

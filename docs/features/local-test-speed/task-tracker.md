@@ -7,7 +7,7 @@ Optimization record: [optimization.md](./optimization.md). Case study:
 
 Implemented, measured and committed on `feat/local-test-speed` (rebased on `c52e9efd`). Not pushed.
 Turbopack was tried and reverted. The lean Supabase switch is left to the owner, because the stack is
-shared.
+shared. Review round 1 fixes are committed; the real lane-queue re-check waits for `GO`.
 
 ## Tasks
 
@@ -27,8 +27,16 @@ shared.
 - 2026-12-11 — Supabase service audit (read-only) and `pnpm supabase:start:lean`.
 - 2026-12-11 — Measurements (`optimization.md` "Measurements").
 - 2026-12-11 — `pnpm typecheck` (all packages), `pnpm precheck`, scoped Biome: pass.
+- 2026-12-11 — Review round 1: B1 socket lanes (`lane-holder.js`), B2 own-evidence `dev:cleanup`,
+  B3 no local server reuse, S5 file-reading tests in `test:affected`, S6 bench dist dir, S7
+  real-process and identity tests. Validation: 44 unit tests in `tests/scripts/local-test-speed`
+  (lane tests 5 consecutive passes); case-study check; Biome; precheck.
 
 ### In Progress
+
+- **Lane-queue re-check after round 1** (two real mocked runs started 8 s apart on port 3950).
+  Reason: the capacity scheduler holds Playwright, dev-server and benchmark runs while another
+  worktree runs `pnpm test:rls`. Resume: on `GO`.
 
 ### Deferred
 
@@ -59,3 +67,7 @@ shared.
   ready. Turbopack was reverted on evidence. Measured results are in `optimization.md`. Risks: with five
   worktrees there is about a 4% chance that two share derived ports (the lane cap stops colliding runs
   from running together).
+- 2026-12-11 (review round 1) — Fixed three blockers and three should-fix items as new commits. The
+  lock-file lane raced on recovery, so lanes became loopback sockets held by a child process; a
+  Windows `EPERM` on renaming the holder's status file made it append-only. `dev:cleanup` no longer
+  trusts the process tree. Runtime re-check held for `GO`.

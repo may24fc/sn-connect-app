@@ -1,20 +1,21 @@
 # 03 — Code walkthrough
 
-> Branch `feat/local-test-speed`. Unpinned excerpts are from the final code. Excerpts marked
-> `@ f2e7ec22` show `main` before the change.
+> Branch `feat/local-test-speed`. Unpinned excerpts are from the final code (after review round 1).
+> Excerpts marked `@ <sha>` show an earlier version.
 
 ## Reading order
 
-1. `scripts/playwright/local-lanes.js`: port derivation (§1), the guard (§2), the lane claim and
-   stale recovery (§3), and who skips the lock (§4).
-2. `playwright.config.ts`: where the lane is taken (§5).
-3. `scripts/dev/cleanup.mjs`: the orphan rule and kill roots (§6).
-4. `scripts/test/affected-unit.mjs`: the run plan (§7).
-5. The tests, in `05-testing.md`.
+1. `scripts/playwright/local-lanes.js`: port derivation (§1), taking a lane (§3), who skips it (§4),
+   and the port check (§5).
+2. `scripts/playwright/lane-holder.js`: the process that holds a lane (§2).
+3. `playwright.config.ts`: where the lane is taken (§5).
+4. `scripts/dev/cleanup.mjs`: what may be stopped, and the kill step (§6).
+5. `scripts/test/affected-unit.mjs`: the run plan (§7).
+6. The tests, in `05-testing.md`.
 
 A local run after the change: config loads → derive this worktree's ports → **wait for a lane** →
-`webServer` starts `next dev` on the worktree's port → `globalSetup` → workers (which skip the lock) →
-exit releases the lane.
+check the server port is free → `webServer` starts `next dev` on the worktree's port →
+`globalSetup` → workers (which skip the lane) → exit closes the holder's pipe and frees the lane.
 
 ---
 
@@ -32,7 +33,7 @@ const webPort = process.env.PLAYWRIGHT_WEB_PORT ?? '3002';
 
 Now the default comes from a hash of the checkout's path:
 
-Source: scripts/playwright/local-lanes.js:39-50
+Source: scripts/playwright/local-lanes.js:47-58
 ```js
 /** First of the worktree's three ports: 3200 + (sha256(path) mod 266) * 3. */
 function worktreePortBase(rootDir, platform = process.platform) {
@@ -57,78 +58,76 @@ function playwrightPorts({ rootDir = REPO_ROOT, env = process.env, platform } = 
   port.
 - `CI` short-circuits to the old ports, so GitHub Actions sees no change.
 
-## 2. The guard: one process at a time scans the lanes
+## 2. A lane is a socket the operating system releases
 
-Source: scripts/playwright/local-lanes.js:74-87
+The first version used lock files: a guard file made with `open(path, 'wx')` and one JSON file per
+lane, with "is the owner alive, is the file too old" checks to recover lanes left by crashed runs.
+Review round 1 found the flaw: every recovery step was read-then-delete, so two waiters could both
+decide a lane was stale, and one could delete the other's fresh claim (`adr.md`, round 1). The
+replacement holds each lane as a listening TCP socket on a fixed loopback port:
+
+Source: scripts/playwright/lane-holder.js:48-61
 ```js
-    try {
-      fd = fs.openSync(guardPath, 'wx');
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+async function hold(statusFile, ports) {
+  // The runner holds the other end of stdin; EOF means it is gone, so the lane must be freed.
+  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('error', () => process.exit(0));
+  process.stdin.resume();
+  writeStatus(statusFile, 'waiting');
+  for (;;) {
+    for (const port of ports) {
       try {
-        if (now() - fs.statSync(guardPath).mtimeMs > GUARD_STALE_MS)
-          fs.rmSync(guardPath, { force: true });
-      } catch {
-        // Removed by its owner between the open and the stat.
-      }
-      if (now() > deadline) throw new Error(`[playwright-lane] guard ${guardPath} stayed locked`);
-      sleepSync(25);
-      continue;
-    }
-```
-
-- `fs.openSync(path, 'wx')` fails with `EEXIST` if the file exists. Create-if-absent is a single
-  atomic filesystem operation on both NTFS and POSIX filesystems, and it's the only primitive this
-  design relies on.
-- The guard is held for milliseconds (one directory scan). A guard older than 10 s can only belong
-  to a process that died mid-scan, so it is removed.
-- `sleepSync` is `Atomics.wait` on a throwaway `SharedArrayBuffer`. It is a real sleep that blocks
-  without spinning the CPU, which matters because the config module has to block (§5).
-
-## 3. Claiming a lane, and recovering stale ones
-
-Source: scripts/playwright/local-lanes.js:107-113
-```js
-function isStale(lane, { isAlive, now, maxAgeMs }) {
-  if (!lane) return true;
-  if (!isAlive(lane.pid)) return true;
-  const started = Date.parse(lane.startedAt);
-  // Also covers Windows handing a dead run's pid to an unrelated process.
-  return !Number.isFinite(started) || now() - started > maxAgeMs;
-}
-```
-
-A lane is stale when its owner is gone or when it is too old. The age check exists because Windows
-reuses pids: a lane left by a run that was hard-killed could otherwise look alive forever if an
-unrelated process later got the same pid.
-
-Source: scripts/playwright/local-lanes.js:134-146
-```js
-        if (fs.existsSync(lanePath)) {
-          const lane = readLane(lanePath);
-          if (!isStale(lane, { isAlive, now, maxAgeMs })) {
-            holders.push({ lane: n, ...lane });
-            continue;
-          }
-          fs.rmSync(lanePath, { force: true });
-          recovered.push({ lane: n, ...(lane ?? {}) });
+        const server = await tryListen(port);
+        if (server) {
+          writeStatus(statusFile, `acquired:${port}`);
+          return; // The open server keeps this process alive until stdin closes.
         }
-        const record = { ...owner, startedAt: new Date(now()).toISOString() };
-        fs.writeFileSync(lanePath, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
-        return { acquired: true, lane: n, lanePath, recovered };
-      }
 ```
 
-- Everything in this loop runs inside `withGuard`, so "see a stale lane, delete it, write ours" can't
-  interleave with another process doing the same. Without the guard, two waiters could both delete
-  the stale file, and the second delete could remove the first waiter's fresh lane.
-- `recovered` goes back to the caller, which logs it. A silent recovery would hide crashed runs.
-- Release (`releaseLane`) only deletes the file if it still holds our pid, for the same reason: a
-  lane recovered by someone else is no longer ours to delete.
+- Only one process can listen on a port, and the kernel decides who, atomically. There is no file to
+  read, compare and delete, so there is no race to get wrong.
+- When the holder dies, for any reason, the operating system closes its socket. A crashed run frees
+  its lane at once, with no age threshold and no pid check (Windows reuses pids).
+- The holder is a child process because Playwright loads its config synchronously, and
+  `server.listen()` only completes on a later event-loop turn. The config blocks; the child listens.
+- `stdin` is the lifeline. The runner holds the other end of the pipe. When the runner exits or is
+  killed, the pipe closes, the holder sees EOF and exits, and the port is free.
 
-## 4. Who skips the lock
+## 3. The runner side: wait, then record who holds the lane
 
-Source: scripts/playwright/local-lanes.js:181-185
+Source: scripts/playwright/local-lanes.js:161-175
+```js
+      const status = latestStatus(statusFile);
+      if (status.startsWith('acquired:')) {
+        const port = Number(status.slice('acquired:'.length));
+        const lane = port - portBase + 1;
+        // Let this process exit normally; the holder dies with it when the pipe closes.
+        holder.unref();
+        holder.stdin.unref();
+        const info = { ...owner, pid: process.pid, startedAt: new Date().toISOString() };
+        fs.writeFileSync(advisoryPath(lockDir, port), `${JSON.stringify(info, null, 2)}\n`);
+        const release = () => {
+          if (readAdvisory(lockDir, port)?.pid === process.pid) {
+            fs.rmSync(advisoryPath(lockDir, port), { force: true });
+          }
+          holder.kill();
+        };
+```
+
+- The holder appends status lines (`waiting`, `acquired:<port>`) to a file that the runner polls with
+  a real blocking sleep (`Atomics.wait`). Appending, not replacing, matters on Windows: renaming over
+  a file another process has open fails with `EPERM`, which crashed the holder in an early test run.
+- `unref()` lets the runner exit normally while the holder is still alive; the closing pipe then
+  ends the holder.
+- The JSON file written next to the lane is **advisory only**: it says who holds the lane so a waiting
+  run can print it. Nothing reads it to decide ownership. `release` deletes it only if it still names
+  this process.
+- Because the runner's event loop is blocked while it polls, `holder.exitCode` never updates. A
+  holder that never writes a status line is caught by a 15-second startup deadline instead.
+
+## 4. Who skips the lane
+
+Source: scripts/playwright/local-lanes.js:221-225
 ```js
 function shouldSkipLane(env, argv) {
   if (env.CI || env.PLAYWRIGHT_LANE_HELD || env.TEST_WORKER_INDEX !== undefined) return true;
@@ -143,9 +142,9 @@ function shouldSkipLane(env, argv) {
   workers) is a second check.
 - `--list` (used by IDE test explorers) and non-`test` commands load the config but start nothing.
 
-## 5. Where the lane is taken
+## 5. Where the lane is taken, and why a busy port is an error
 
-Source: playwright.config.ts:21-26
+Source: playwright.config.ts:26-34
 ```ts
 const mockAuth = process.env.PLAYWRIGHT_MOCK_AUTH !== 'false';
 const ports = playwrightPorts();
@@ -153,100 +152,152 @@ const webPort = Number(process.env.PLAYWRIGHT_WEB_PORT ?? (mockAuth ? ports.mock
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
 acquirePlaywrightLane({ config: 'playwright.config.ts', port: webPort });
+// A PLAYWRIGHT_BASE_URL server is someone else's by design; otherwise never reuse a stranger's server.
+const externalServer = !!process.env.PLAYWRIGHT_BASE_URL;
+if (!externalServer) assertServerPortFree({ port: webPort, envVar: 'PLAYWRIGHT_WEB_PORT' });
 ```
 
-The call sits at module top level and blocks. That is unusual for a config file, and it's
+The lane call sits at module top level and blocks. That is unusual for a config file, and it's
 deliberate. Playwright 1.60 sets up plugins, and `webServer` is a plugin, before it runs
 `globalSetup`. The natural hook would only take the lane after `next dev` had already started
-compiling, which is the memory spike the lane exists to prevent. The same call is in the
-integration, tickets and tour configs.
+compiling, which is the memory spike the lane exists to prevent.
 
-## 6. `pnpm dev:cleanup`: what counts as an orphan
+The port check came from review round 1. Per-worktree ports make a collision unlikely, not
+impossible: 266 slots, many worktrees. With `reuseExistingServer: true`, a collision meant this run
+silently tested another checkout's code. Now a local run refuses a port that is already in use:
 
-Source: scripts/dev/cleanup.mjs:167-173
+Source: scripts/playwright/local-lanes.js:295-304
 ```js
-  const result = [];
-  for (const row of rows.values()) {
-    if (!row.worktree) continue; // Not provably ours: never listed, never killed.
-    const ageMinutes = row.startedAt ? Math.max(0, (now - row.startedAt) / 60_000) : 0;
-    const playwrightOwned =
-      PLAYWRIGHT_KINDS.has(row.kind) ||
-      ancestors(row.pid).some((pid) => PLAYWRIGHT_KINDS.has(rows.get(pid)?.kind));
-```
-
-Source: scripts/dev/cleanup.mjs:174-186
-```js
-    let orphan = null;
-    if (!exists(row.worktree)) {
-      orphan = 'worktree directory is gone';
-    } else if (
-      SERVER_KINDS.has(row.kind) &&
-      playwrightOwned &&
-      !laneWorktrees.has(row.worktree) &&
-      !runnerWorktrees.has(row.worktree) &&
-      ageMinutes > olderThanMinutes
-    ) {
-      orphan = `Playwright server with no lane or runner, older than ${olderThanMinutes} min`;
-    }
-    result.push({ ...row, ancestorPids: ancestors(row.pid), ageMinutes, playwrightOwned, orphan });
-```
-
-- `if (!row.worktree) continue` is the safety boundary. A process that can't be traced to the main
-  checkout or a worktree is never listed, so it can never be killed.
-- A gone worktree makes anything an orphan: nobody can be using a server whose code was deleted.
-- In a live worktree, only **Playwright-owned servers** can be orphans, and only when the worktree
-  has no lane, no running Playwright runner, and the server is past the age threshold. A human's
-  `pnpm dev:web` matches none of these, so it's never killed.
-
-The start script's own command line, `node scripts/playwright/start-playwright-web.js`, contains no
-path. Its worktree comes from its `next dev` grandchild, which is propagated up the process tree
-earlier in the same function. Kill roots then pick the top orphan of each tree:
-
-Source: scripts/dev/cleanup.mjs:191-198
-```js
-/**
- * Orphans with no orphan above them (shells such as cmd.exe can sit in between): killing these
- * trees covers every orphan.
- */
-export function killRoots(rows) {
-  const orphanPids = new Set(rows.filter((r) => r.orphan).map((r) => r.pid));
-  return rows.filter((r) => r.orphan && !r.ancestorPids.some((pid) => orphanPids.has(pid)));
+  if (!argv.includes('test') || argv.includes('--list')) return;
+  if (env.PLAYWRIGHT_REUSE_SERVER === '1') return;
+  if (isListening(port)) {
+    throw new Error(
+      `[playwright-port] Port ${port} is already in use, and local runs don't reuse a server they didn't start (it may belong to another checkout or auth mode). Stop it (\`pnpm dev:cleanup\` shows who owns it), set ${envVar} to a free port, or set PLAYWRIGHT_REUSE_SERVER=1 to reuse a server you started from this checkout.`
+    );
+  }
+  env.PLAYWRIGHT_PORT_CHECKED = String(port);
 }
+
 ```
 
-The first version compared only the direct parent. That missed the `pnpm` wrapper, whose parent is
-a `cmd.exe` shell (Node's `shell: true` on Windows). The unit test caught it (see `adr.md`).
+`PLAYWRIGHT_REUSE_SERVER=1` opts back in for a server you started yourself. CI never reaches this
+code and keeps `reuseExistingServer: false`.
+
+## 6. `pnpm dev:cleanup`: what may be stopped
+
+The first version decided kills from the process tree: a server under a Playwright start script
+was "Playwright-owned", and the top orphan of each tree was killed with `taskkill /T`. Review round
+1 showed why that is unsafe on Windows: a dead parent's pid can be reused by an unrelated process,
+and a process tree is a snapshot that can be stale by the time of the kill. The rule now uses only
+the process's own evidence:
+
+Source: scripts/dev/cleanup.mjs:120-134
+```js
+function decide(row, ageMinutes, context) {
+  if (!row.ownWorktree) return { keep: 'not owned: worktree inferred from a parent or child' };
+  const ports = [...new Set([parsePort(row.commandLine), ...row.listening].filter(Boolean))];
+  if (ports.some((port) => PROTECTED_PORTS.has(port)))
+    return { keep: 'dev server port (3000/3001)' };
+  if (!context.exists(row.ownWorktree)) return { stop: 'worktree directory is gone' };
+  if (!SERVER_KINDS.has(row.kind)) return { keep: 'not a server' };
+  const derived = new Set(context.worktreePorts(row.ownWorktree));
+  const playwrightPort = ports.find((port) => derived.has(port));
+  if (!playwrightPort) return { keep: 'not a Playwright port of its worktree' };
+  if (context.unknownLane) return { keep: 'a lane is held by an unknown run' };
+  if (context.laneWorktrees.has(row.ownWorktree)) return { keep: 'its worktree holds a lane' };
+  if (context.runnerWorktrees.has(row.ownWorktree)) {
+    return { keep: 'a Playwright runner is running there' };
+  }
+```
+
+- **Own command line:** `ownWorktree` comes from the process's own command line. A wrapper whose
+  worktree was only inferred from a relative is shown but never stopped.
+- **Own port:** the `--port` it was started with, or the port it is listening on (Windows
+  `Get-NetTCPConnection`). It must be one of that worktree's derived Playwright ports, so a
+  `pnpm dev:web` server on 3001 can't match; 3000 and 3001 are also refused outright, even in a
+  deleted worktree.
+- An unknown lane holder blocks every kill in a live worktree: when in doubt, leave it running.
+
+Ancestry is still used, but only to label rows in the listing, and every link must go to a parent
+that was created no later than its child:
+
+Source: scripts/dev/cleanup.mjs:154-163
+```js
+  const verifiedParent = (row) => {
+    let child = byPid.get(row.pid) ?? row;
+    for (let depth = 0; depth < 5; depth += 1) {
+      const parent = byPid.get(child.ppid);
+      if (!parent || parent.pid === child.pid || !startedNoLater(parent, child)) return null;
+      if (rows.has(parent.pid)) return rows.get(parent.pid);
+      child = parent;
+    }
+    return null;
+  };
+```
+
+The kill step looks each target up again and compares its command line and creation time with the
+snapshot. A pid that changed hands in between is skipped, and only that one pid is killed:
+
+Source: scripts/dev/cleanup.mjs:240-248
+```js
+export function sameProcess(snapshot, current) {
+  return (
+    !!current &&
+    current.commandLine === snapshot.commandLine &&
+    current.startedAt != null &&
+    current.startedAt === snapshot.startedAt
+  );
+}
+
+```
 
 ## 7. `pnpm test:affected`: the plan
 
-Source: scripts/test/affected-unit.mjs:37-49
+`vitest related` follows imports. Review round 1 found tests it can't see: a test that reads every
+migration from disk, and tests that run a script as a subprocess. A migration-only change ran
+nothing. The plan now adds those tests explicitly:
+
+Source: scripts/test/affected-unit.mjs:42-53
 ```js
-export function planAffectedRun(changedFiles, exists = (file) => fs.existsSync(file)) {
-  const files = [...new Set(changedFiles.map((f) => f.trim().replace(/\\/g, '/')).filter(Boolean))];
-  const trigger = files.find((file) => FULL_RUN_TRIGGERS.some((pattern) => pattern.test(file)));
-  if (trigger) return { mode: 'full', files: [], reason: `${trigger} changed` };
-  const related = files.filter(
-    (file) =>
-      SOURCE_FILE.test(file) && !OUTSIDE_SUITE.some((pattern) => pattern.test(file)) && exists(file)
-  );
-  if (related.length === 0) {
-    return { mode: 'none', files: [], reason: 'no unit-test-relevant files changed' };
+export const FILE_READING_TESTS = [
+  { reads: /^supabase\/migrations\//, test: 'tests/migrations/privileged-policy-parity.test.ts' },
+  { reads: /^scripts\/ui\//, test: 'tests/scripts/ui-guard.test.ts' },
+  { reads: /^apps\/web\/src\/.*\.tsx$/, test: 'tests/components/uhp-modern-selects.test.ts' },
+  { reads: /^apps\/web\/src\//, test: 'tests/lib/optimistic-mutation-contract.test.ts' },
+  {
+    reads:
+      /^(apps\/(?!www\/)|packages\/|scripts\/|supabase\/functions\/|n8n\/|\.github\/workflows\/)/,
+    test: 'tests/lib/ai-model-ids.test.ts',
+  },
+  { reads: /^scripts\/playwright\//, test: 'tests/scripts/local-test-speed/local-lanes.test.ts' },
+];
+```
+
+Source: scripts/test/affected-unit.mjs:64-72
+```js
+export function fileReadingTests(files, testSources = new Map()) {
+  const tests = new Set();
+  for (const file of files) {
+    for (const { reads, test } of FILE_READING_TESTS) if (reads.test(file)) tests.add(test);
+    if (isSuiteTest(file)) continue;
+    for (const [test, source] of testSources) if (source.includes(file)) tests.add(test);
   }
-  return { mode: 'related', files: related, reason: `${related.length} changed source file(s)` };
+  return [...tests];
 }
 ```
 
-- Full-run triggers come first. A change to Vitest config, setup, a `package.json`, the lockfile or a
-  `tsconfig` can affect every test without being imported by any of them, so `vitest related` would
-  miss it.
-- Deleted files are filtered out because `vitest related` needs paths that exist.
-- The script runs Vitest through `node vitest.mjs` instead of `pnpm exec`, so no shell sits in
-  between. On Windows, `spawn(..., { shell: true })` joins arguments with spaces and no quoting.
+- The map covers what tests read today; the text scan catches a test that names a changed file's
+  repo path (for example a fixture or a script run with `spawnSync`). `vitest related` runs a test
+  file passed to it directly, so the extra tests go into the same command.
+- Full-run triggers still come first: Vitest config, setup, a `package.json`, the lockfile or a
+  `tsconfig` can affect every test without being imported by any of them.
+- Git output is read with `-z` (NUL-separated), so a path with spaces or quotes stays one path.
+- Vitest runs through `node vitest.mjs`, not `pnpm exec`, so no shell sits in between. On Windows,
+  `spawn(..., { shell: true })` joins arguments with spaces and no quoting.
 
 ## What stayed on purpose
 
-- **CI behavior.** Every new behavior checks `process.env.CI`: fixed ports, webpack, no lane.
+- **CI behavior.** Every new behavior checks `process.env.CI`: fixed ports, webpack, no lane, no
+  port check, `reuseExistingServer: false`.
 - **`workers: 1` and `fullyParallel: false`.** The lane cap works between runs, not inside one.
-- **`reuseExistingServer: !isCI`.** With per-worktree ports, reuse is safe again: the server on your
-  port is your own.
 - **`pnpm supabase:start`.** Unchanged; `supabase:start:lean` is a new script next to it.

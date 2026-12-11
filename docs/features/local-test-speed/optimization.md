@@ -54,7 +54,7 @@ records each sample's free memory and `node` process count next to its timing, a
 | ID | Finding | Status |
 | --- | --- | --- |
 | O1 | No limit on concurrent Playwright runs across worktrees; memory pressure turns slow compiles into timeouts that look like failures | Implemented (lane cap); no measurable per-run cost; queueing verified with two real runs |
-| O2 | Shared default ports (3002/3003/3004) let a run silently reuse another worktree's server | Implemented (per-worktree ports) |
+| O2 | Shared default ports (3002/3003/3004) let a run silently reuse another worktree's server | Implemented (per-worktree ports; local runs refuse an occupied port since review round 1) |
 | O3 | Killed runs leave `next dev` servers behind (one 1.7 GB server with no runner was seen on 2026-12-11) | Implemented (`pnpm dev:cleanup`) |
 | O4 | The local Supabase stack runs services no test uses | Implemented (`pnpm supabase:start:lean`); restart and verification deferred to the owner |
 | O5 | `next dev` compiles with webpack | Audited and reverted: Turbopack fails to compile the app |
@@ -65,10 +65,15 @@ records each sample's free memory and `node` process count next to its timing, a
 - **Status:** Implemented. Per-run cost: none measurable (see Measurements). Queueing verified.
 - **Evidence:** 2026-12-11, three concurrent Playwright runs from three worktrees, 0.2–0.4 GB free,
   `next dev` servers of about 1,030, 730 and 320 MB.
-- **Solution:** lock files in `<os tmpdir>/sn-connect-playwright-lanes/`, taken when the config loads,
-  at most `PLAYWRIGHT_MAX_LANES` (default 1). Stale lanes (dead pid, or older than 3 h) are recovered.
-- **Validation:** 16 unit tests (contention, N lanes, dead-pid and max-age recovery, unreadable lane
-  file, abandoned guard, release ownership, skip rules, waiting message and timeout).
+- **Solution:** taken when the config loads, at most `PLAYWRIGHT_MAX_LANES` (default 1). Since review
+  round 1, each lane is a loopback listening socket (ports from 47321, `PLAYWRIGHT_LANE_PORT_BASE`)
+  held by a child process (`lane-holder.js`) that exits when the runner's pipe closes, so the OS frees
+  a crashed run's lane at once. `<os tmpdir>/sn-connect-playwright-lanes/lane-<port>.json` only says
+  who holds a lane. The first version used lock files with dead-pid and 3 h age recovery; its
+  read-then-delete steps could let two runs into one lane.
+- **Validation:** 15 unit tests, including real-process tests: four processes contending at the same
+  instant (exactly one wins), a holder killed with `SIGKILL` (the lane is free within 5 s), release by
+  a live process, N lanes and the waiting message. 5 consecutive passes.
 
 ### O2 — Per-worktree ports
 
@@ -77,17 +82,26 @@ records each sample's free memory and `node` process count next to its timing, a
   later two different worktrees both used 3012.
 - **Solution:** `3200 + (sha256(worktree path) mod 266) × 3`, three ports per worktree. Env vars
   still override; CI keeps 3002/3003/3004.
+- **Round 1:** a hash collision used to mean silent reuse of another checkout's server. Local runs
+  now fail on an occupied port with a message naming the port and its env var;
+  `PLAYWRIGHT_REUSE_SERVER=1` opts in. CI keeps `reuseExistingServer: false`.
 - **Validation:** port derivation unit tests (deterministic, in range, distinct paths differ,
-  Windows path normalisation, CI ports).
+  Windows path normalisation, CI ports); port-check tests (refuses, passes, skip cases, a real
+  listener).
 
 ### O3 — `pnpm dev:cleanup`
 
 - **Status:** Implemented.
 - **Evidence:** the first list-mode run found a 1.7 GB Next server in another worktree whose Playwright
   runner had exited 37 minutes earlier.
-- **Validation:** 10 unit tests on synthetic process trees (orphan rules, kill roots through `cmd.exe`,
-  home directory with spaces, never listing foreign or unrelated processes); list mode run against the
-  real process table.
+- **Round 1:** a process is stopped only on its own evidence (its own command line names the
+  worktree; the worktree is gone, or its own `--port` or listening port is one of that worktree's
+  Playwright ports); never ports 3000/3001; ancestry is display-only and time-checked; each pid is
+  looked up again (command line and creation time) right before a single-pid kill.
+- **Validation:** 15 unit tests on synthetic process lists (own-evidence rules, recycled parent pid,
+  pid reused between snapshot and kill, `pnpm dev:web` on 3001 in a live and a deleted worktree, home
+  directory with spaces, never listing foreign processes); list mode run against the real process
+  table. `--kill-orphans` has not been run against real processes.
 
 ### O4 — Lean local Supabase
 
@@ -129,9 +143,13 @@ records each sample's free memory and `node` process count next to its timing, a
 ### O6 — `pnpm test:affected`
 
 - **Status:** Implemented.
-- **Validation:** 10 unit tests on the plan (related files, full-run triggers, skipped and deleted
-  files, Windows separators); `--dry-run` on this branch picks a full run because `package.json`
-  changed.
+- **Round 1:** `vitest related` follows imports only, so a migration-only change ran nothing.
+  Tests that read files from disk or run scripts as subprocesses are now added from a map
+  (`FILE_READING_TESTS`) and from a scan for tests that name the changed path. Git output is read
+  NUL-separated (`-z`).
+- **Validation:** 14 unit tests on the plan (related files, full-run triggers, skipped and deleted
+  files, Windows separators, a migration-only change, a subprocess script, a test naming a changed
+  file); `--dry-run` on this branch picks a full run because `package.json` changed.
 
 ## Measurements
 
@@ -197,7 +215,8 @@ flowchart LR
 
 ## Relevant Code Map
 
-- [scripts/playwright/local-lanes.js](../../../scripts/playwright/local-lanes.js): lane lock and port derivation
+- [scripts/playwright/local-lanes.js](../../../scripts/playwright/local-lanes.js): lane lock, port derivation and the port check
+- [scripts/playwright/lane-holder.js](../../../scripts/playwright/lane-holder.js): the process that holds a lane socket
 - [scripts/playwright/start-playwright-web.js](../../../scripts/playwright/start-playwright-web.js): default port
 - [playwright.config.ts](../../../playwright.config.ts), [playwright.integration.config.ts](../../../playwright.integration.config.ts), [playwright.tickets.local.config.ts](../../../playwright.tickets.local.config.ts), [playwright.tour.config.ts](../../../playwright.tour.config.ts): lane taken at config load
 - [scripts/dev/cleanup.mjs](../../../scripts/dev/cleanup.mjs): `pnpm dev:cleanup`
@@ -214,3 +233,9 @@ flowchart LR
   compile the app, so it was reverted. Lane cost: none measurable; queueing verified with two real runs.
   `test:affected` is about 13× faster than the full suite for a one-file change. The lean Supabase
   switch is still left to the owner.
+- 2026-12-11 (review round 1): lanes moved from lock files to OS-released loopback sockets;
+  `dev:cleanup` stops only processes with their own evidence and re-checks identity before each
+  kill; local runs refuse an occupied port; `test:affected` adds tests that read changed files; the
+  harness uses `.next-playwright-bench` and takes a lane before deleting it. Earlier measurements
+  stay valid: the lane's per-run cost is a child-process spawn, and cold and warm mean the same with
+  the bench dir. The lane-queue check is re-run after `GO` (see the task tracker).
