@@ -31,6 +31,12 @@ export function LinkProvider({ component, children }: LinkProviderProps): React.
 
 export interface AppLinkProps extends AnchorProps {
   href: string;
+  /**
+   * Passed only to the injected router link (Next.js `Link` prefetches in production by
+   * default). Set `false` for links built from untrusted content, so displaying them
+   * never fires a request.
+   */
+  prefetch?: boolean;
 }
 
 function isInternalHref(href: string): boolean {
@@ -42,11 +48,19 @@ function isInternalHref(href: string): boolean {
  * `<a>` for external URLs or when no `LinkProvider` is mounted.
  */
 export const AppLink = React.forwardRef<HTMLAnchorElement, AppLinkProps>(
-  ({ href, target, ...props }, ref) => {
+  ({ href, target, prefetch, ...props }, ref) => {
     const LinkComponent = React.useContext(LinkComponentContext);
 
     if (LinkComponent && isInternalHref(href) && (!target || target === '_self')) {
-      return <LinkComponent ref={ref} href={href} target={target} {...props} />;
+      return (
+        <LinkComponent
+          ref={ref}
+          href={href}
+          target={target}
+          {...(prefetch === undefined ? {} : { prefetch })}
+          {...props}
+        />
+      );
     }
 
     return <a ref={ref} href={href} target={target} {...props} />;

@@ -20,6 +20,7 @@ import {
   SelectValue,
   Skeleton,
   Textarea,
+  useFollowLatest,
 } from '@hr-portal/ui';
 import {
   BookOpen,
@@ -139,7 +140,7 @@ export function UnifiedAIChat() {
   const [editingTitle, setEditingTitle] = useState('');
   const [busyHistoryId, setBusyHistoryId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const { endRef, onScroll: onMessagesScroll, scrollToLatest } = useFollowLatest();
 
   const loadHistory = useCallback(async () => {
     try {
@@ -157,9 +158,16 @@ export function UnifiedAIChat() {
   useEffect(() => {
     if (canUseChat) void loadHistory();
   }, [canUseChat, loadHistory]);
+  // A new turn or another thread always jumps to the end. Streamed text only follows while
+  // the reader is at the bottom; the answer's own re-renders follow through `onRender`.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: message count and thread id are re-run triggers
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages]);
+    scrollToLatest({ force: true });
+  }, [messages.length, active?.id, scrollToLatest]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each message update is a re-run trigger
+  useEffect(() => {
+    scrollToLatest();
+  }, [messages, scrollToLatest]);
   useEffect(() => {
     if (user && !isAdmin && (context === 'bsb' || context === 'performance')) setContext('auto');
   }, [user, isAdmin, context]);
@@ -638,6 +646,7 @@ export function UnifiedAIChat() {
           ) : null}
           <div
             className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-8"
+            onScroll={onMessagesScroll}
             aria-live="polite"
             aria-busy={isStreaming}
           >
@@ -657,7 +666,7 @@ export function UnifiedAIChat() {
                 </p>
               </div>
             ) : null}
-            {messages.map((item) => (
+            {messages.map((item, index) => (
               <div
                 key={item.id}
                 className={`mx-auto max-w-3xl ${item.role === 'user' ? 'flex justify-end' : ''}`}
@@ -672,7 +681,11 @@ export function UnifiedAIChat() {
                       <Badge variant="outline">{contextNames[item.context]}</Badge>
                     ) : null}
                     {item.content ? (
-                      <MarkdownContent content={item.content} className="space-y-3" />
+                      <MarkdownContent
+                        content={item.content}
+                        streaming={isStreaming && index === messages.length - 1}
+                        onRender={index === messages.length - 1 ? scrollToLatest : undefined}
+                      />
                     ) : isStreaming ? (
                       <p className="flex items-center gap-2 text-muted-foreground">
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Thinking…

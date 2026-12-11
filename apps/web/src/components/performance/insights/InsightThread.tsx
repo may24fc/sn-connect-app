@@ -1,9 +1,9 @@
 'use client';
 
 import type { InsightMessage, PendingInsightTurn } from '@/hooks/usePerformanceInsights';
-import { Badge, Button, MarkdownContent, Skeleton } from '@hr-portal/ui';
+import { Badge, Button, MarkdownContent, Skeleton, useFollowLatest } from '@hr-portal/ui';
 import { AlertTriangle, Loader2, Sparkles } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { REFLECTION_STARTER_QUESTIONS } from './starterQuestions';
 
 type InsightThreadProps = {
@@ -31,14 +31,24 @@ function UserBubble({ content }: { content: string }) {
 function AssistantBubble({
   content,
   status,
+  streaming = false,
+  onRender,
 }: {
   content: string;
   status: InsightMessage['status'] | 'streaming';
+  /** Text is still arriving; the markdown is re-parsed on a throttle until it ends. */
+  streaming?: boolean;
+  onRender?: (() => void) | undefined;
 }) {
   return (
     <div className="max-w-full space-y-2" data-testid="insight-answer">
       {content ? (
-        <MarkdownContent content={content} className="space-y-3 text-sm text-foreground/90" />
+        <MarkdownContent
+          content={content}
+          streaming={streaming}
+          onRender={onRender}
+          className="text-foreground/90"
+        />
       ) : status === 'streaming' ? (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -64,13 +74,20 @@ export function InsightThread({
   windowLabel,
   onAskStarter,
 }: InsightThreadProps) {
-  const endRef = useRef<HTMLDivElement>(null);
+  const { endRef, onScroll, scrollToLatest } = useFollowLatest();
   const pendingLength = pending ? pending.question.length + pending.answer.length : 0;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: message count and streamed length are re-run triggers for keeping the latest answer in view
+  // A new question or a newly saved turn always jumps to the end.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: message count and the pending question are re-run triggers
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length, pendingLength]);
+    scrollToLatest({ force: true });
+  }, [messages.length, pending?.question, scrollToLatest]);
+  // Streamed text follows only while the reader is at the bottom; the answer's own
+  // throttled re-renders follow through `onRender`.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: streamed length is a re-run trigger
+  useEffect(() => {
+    scrollToLatest();
+  }, [pendingLength, scrollToLatest]);
 
   if (isLoading) {
     return (
@@ -94,6 +111,45 @@ export function InsightThread({
   }
 
   const showStaleNotice = isStale || pending?.context?.dataChangedSinceLastAnswer === true;
+
+  // Saved and pending turns share one keyed list. Once the stream's `done` frame names the
+  // saved message, the pending answer is keyed by that id, so when the saved turn arrives
+  // React keeps the same element and the answer is not parsed again. While both exist, the
+  // saved turn wins and the pending one is hidden.
+  const pendingIsSaved =
+    pending?.messageId != null && messages.some((message) => message.id === pending.messageId);
+  const lastIndex = messages.length - 1;
+  const turns = messages.map((message, index) =>
+    message.role === 'user' ? (
+      <UserBubble key={message.id} content={message.content} />
+    ) : (
+      <AssistantBubble
+        key={message.id}
+        content={message.content}
+        status={message.status}
+        onRender={index === lastIndex ? scrollToLatest : undefined}
+      />
+    )
+  );
+  if (pending && !pendingIsSaved) {
+    turns.push(
+      <UserBubble key="pending-question" content={pending.question} />,
+      <AssistantBubble
+        key={pending.messageId ?? 'pending-answer'}
+        content={pending.answer}
+        status="streaming"
+        streaming={!pending.finished}
+        onRender={scrollToLatest}
+      />
+    );
+    if (pending.context?.truncated) {
+      turns.push(
+        <p key="pending-truncated" className="text-xs text-muted-foreground">
+          Some long answers were shortened so the whole month fits.
+        </p>
+      );
+    }
+  }
 
   if (messages.length === 0 && !pending) {
     return (
@@ -131,6 +187,7 @@ export function InsightThread({
   return (
     <div
       className="flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+      onScroll={onScroll}
       aria-live="polite"
       aria-busy={isStreaming}
     >
@@ -144,24 +201,7 @@ export function InsightThread({
             </span>
           </div>
         ) : null}
-        {messages.map((message) =>
-          message.role === 'user' ? (
-            <UserBubble key={message.id} content={message.content} />
-          ) : (
-            <AssistantBubble key={message.id} content={message.content} status={message.status} />
-          )
-        )}
-        {pending ? (
-          <>
-            <UserBubble content={pending.question} />
-            <AssistantBubble content={pending.answer} status="streaming" />
-            {pending.context?.truncated ? (
-              <p className="text-xs text-muted-foreground">
-                Some long answers were shortened so the whole month fits.
-              </p>
-            ) : null}
-          </>
-        ) : null}
+        {turns}
         <div ref={endRef} />
       </div>
     </div>
