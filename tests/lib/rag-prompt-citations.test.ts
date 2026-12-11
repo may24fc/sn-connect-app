@@ -38,6 +38,45 @@ function source(n: number, overrides: Partial<ContextSource> = {}): ContextSourc
   };
 }
 
+describe('validateCitations: the renderer parse (#8, round 2)', () => {
+  const removedFrom = (answer: string) => validateCitations(answer, [1]).removed;
+
+  it.each([
+    ['fenced code in a blockquote', '> Quote [1].\n>\n> ```\n> config [9]\n> ```\n'],
+    ['fenced code in a list item', '- Item [1].\n\n  ```\n  config [9]\n  ```\n'],
+    ['indented code', 'Text [1].\n\n    code [9]\n'],
+    ['inline code in a list', '- Use `flag [9]` here [1].\n'],
+    ['a link title', 'See [the guide](https://example.test/guide "part [9]") [1].'],
+    ['a link destination', 'See [the guide](https://example.test/[9]) [1].'],
+  ])('ignores a marker in %s', (_label, answer) => {
+    const result = validateCitations(answer, [1]);
+    expect(result.removed).toEqual([]);
+    expect(result.valid).toEqual([1]);
+    expect(result.text).toBe(answer);
+  });
+
+  it.each([
+    ['link text', 'See [the guide [9]](https://example.test/guide).'],
+    ['image alt text (rendered as text)', 'See ![chart [9]](https://example.test/c.png).'],
+    ['an escaped marker', 'A claim \\[9\\].'],
+    ['character references', 'A claim &#91;9&#93;.'],
+    ['a table cell', '| Item | Note |\n| --- | --- |\n| Fees | Due [9] |\n'],
+    ['a numeric reference with a definition', 'A claim [9].\n\n[9]: https://example.test/x\n'],
+  ])('counts and removes a marker in %s', (_label, answer) => {
+    expect(removedFrom(answer)).toEqual([9]);
+    expect(validateCitations(answer, [1]).text).not.toMatch(/9\]|9&#93;|9\\\]/);
+  });
+
+  it('keeps a valid marker in a table cell and in link text', () => {
+    const result = validateCitations(
+      '| A | B |\n| --- | --- |\n| x [1] | y |\n\nSee [docs [2]](https://example.test).',
+      [1, 2]
+    );
+    expect(result.valid).toEqual([1, 2]);
+    expect(result.removed).toEqual([]);
+  });
+});
+
 describe('validateCitations', () => {
   it('keeps markers for sources sent and removes the rest', () => {
     const result = validateCitations(

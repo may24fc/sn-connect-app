@@ -1,10 +1,19 @@
+import type { Nodes, Root } from 'mdast';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import type { CitationRecord, ContextSource } from './types';
 
 /**
  * D13: the server streams deltas raw, then validates `[n]` markers once at the end. A marker is
  * kept only when n is a source that was actually sent this turn; every other marker is removed.
- * Markers inside code (backtick or tilde fences, inline code spans) and bracketed link text
- * (`[1](...)`) are not citations and are left alone. The eval scores with this same function.
+ *
+ * #8 (round 2): markers are found with the renderer's own parse (mdast through remark-parse and
+ * remark-gfm, the stack react-markdown and the shared `MarkdownContent` use), so validation sees
+ * exactly what a reader sees. Only rendered text counts: text nodes, and numeric reference links
+ * and definitions, which the renderer turns back into literal text. Code (fenced, indented, inline,
+ * including code inside blockquotes and lists), link destinations and link titles are not prose. Link text and image alt text (the renderer shows images as their alt) are prose,
+ * so `[see [9]](url)` and `![see [9]](x.png)` count. The eval scores with this function.
  */
 
 export interface CitationValidation {
@@ -21,73 +30,97 @@ export interface CitationValidation {
 }
 
 /**
- * A prose marker as the shared renderer shows it: `[1]`, `[ 1 ]`, `[1, 2]`, any number of digits
- * (the renderer keeps numeric references and `[n]: url` definitions literal). Not `[1](url)`,
- * which renders as link text rather than a citation.
+ * A marker as written in the source of a rendered text span: `[1]`, `[ 1 ]`, `[1, 2]`, with the
+ * brackets possibly escaped (`\[1\]`) or written as character references (`&#91;`, `&lbrack;`),
+ * all of which render as a bracket.
  */
-const MARKER = /\[[ \t]*(\d+(?:[ \t]*,[ \t]*\d+)*)[ \t]*\](?!\()/g;
+const OPEN = String.raw`(?:\\?\[|&#0*91;|&#[xX]0*5[bB];|&lbrack;|&lsqb;)`;
+const CLOSE = String.raw`(?:\\?\]|&#0*93;|&#[xX]0*5[dD];|&rbrack;|&rsqb;)`;
+const SOURCE_MARKER = new RegExp(
+  `${OPEN}[ \\t]*(\\d+(?:[ \\t]*,[ \\t]*\\d+)*)[ \\t]*${CLOSE}`,
+  'g'
+);
+const NUMERIC_LABEL = /^\d+$/;
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const INLINE_CODE = /(?<!`)(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?)(?<!`)\1(?!`)/g;
+const parser = unified().use(remarkParse).use(remarkGfm);
 
-type Range = [number, number];
+type Span = [number, number];
 
-/** An opening fence, or null. A backtick fence's info string can't contain a backtick. */
-function openingFence(line: string): { char: string; length: number } | null {
-  const fence = FENCE_OPEN.exec(line);
-  const run = fence?.[1];
-  if (!run || (run[0] === '`' && (fence[2] ?? '').includes('`'))) return null;
-  return { char: run[0] ?? '`', length: run.length };
+function spanOf(node: Nodes): Span | null {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  return typeof start === 'number' && typeof end === 'number' ? [start, end] : null;
 }
 
-function closesFence(line: string, open: { char: string; length: number }): boolean {
-  const run = FENCE_CLOSE.exec(line)?.[1];
-  return Boolean(run && run[0] === open.char && run.length >= open.length);
-}
-
-/** Fenced code blocks (backtick or tilde, closed by a same-char fence at least as long). */
-function fencedRanges(answer: string): { code: Array<Range>; prose: Array<Range> } {
-  const code: Array<Range> = [];
-  const prose: Array<Range> = [];
-  let offset = 0;
-  let proseStart = 0;
-  let open: { char: string; length: number; start: number } | null = null;
-  for (const line of answer.split('\n')) {
-    const end = Math.min(offset + line.length + 1, answer.length);
-    if (open && closesFence(line, open)) {
-      code.push([open.start, end]);
-      open = null;
-      proseStart = end;
-    } else if (!open) {
-      const fence = openingFence(line);
-      if (fence) {
-        prose.push([proseStart, offset]);
-        open = { ...fence, start: offset };
-      }
-    }
-    offset = end;
-  }
-  // An unclosed fence runs to the end, as in the renderer.
-  if (open) code.push([open.start, answer.length]);
-  else prose.push([proseStart, answer.length]);
-  return { code, prose };
+function isNumericReference(node: Nodes): boolean {
+  return (
+    (node.type === 'linkReference' || node.type === 'definition') &&
+    NUMERIC_LABEL.test((node.identifier ?? '').trim())
+  );
 }
 
 /**
- * Code ranges as CommonMark sees them: fenced blocks, then inline code spans (a backtick run
- * closed by a run of the same length, not crossing a blank line) in the prose between them.
- * Anything not recognised as code stays prose, so an odd construct only makes validation stricter.
+ * An image's alt text, as a source span: the bracketed label after `![`. The shared renderer
+ * shows images as their alt text, so alt text is prose.
  */
-function codeRanges(answer: string): Array<Range> {
-  const { code, prose } = fencedRanges(answer);
-  for (const [start, end] of prose) {
-    for (const match of answer.slice(start, end).matchAll(INLINE_CODE)) {
-      const index = start + (match.index ?? 0);
-      code.push([index, index + match[0].length]);
+function altSpan(answer: string, node: Nodes): Span | null {
+  const span = spanOf(node);
+  if (!span || answer.slice(span[0], span[0] + 2) !== '![') return null;
+  let depth = 0;
+  for (let i = span[0] + 2; i < span[1]; i += 1) {
+    const char = answer[i];
+    if (char === '\\') i += 1;
+    else if (char === '[') depth += 1;
+    else if (char === ']') {
+      if (depth === 0) return [span[0] + 2, i];
+      depth -= 1;
     }
   }
-  return code.sort((x, y) => x[0] - y[0]);
+  return null;
+}
+
+/** Source spans whose rendered output is literal text (where a marker is visible). */
+function proseSpans(answer: string, node: Nodes, out: Array<Span>): void {
+  if (node.type === 'image' || node.type === 'imageReference') {
+    const alt = altSpan(answer, node);
+    if (alt) out.push(alt);
+    return;
+  }
+  if (node.type === 'text' || isNumericReference(node)) {
+    // Numeric references and definitions render as their source text (remarkLiteralCitations).
+    const span = spanOf(node);
+    if (span) out.push(span);
+    return;
+  }
+  // code, inlineCode, html, image and the like carry no prose children.
+  if ('children' in node) {
+    for (const child of node.children) proseSpans(answer, child as Nodes, out);
+  }
+}
+
+/** Marker matches in rendered prose, as source offsets, in order. */
+function findMarkers(
+  answer: string
+): Array<{ start: number; end: number; numbers: Array<number> }> {
+  const tree = parser.parse(answer) as Root;
+  const spans: Array<Span> = [];
+  proseSpans(answer, tree, spans);
+  spans.sort((a, b) => a[0] - b[0]);
+  const found: Array<{ start: number; end: number; numbers: Array<number> }> = [];
+  let covered = 0;
+  for (const [start, end] of spans) {
+    if (start < covered) continue; // nested spans are already covered by their parent
+    covered = end;
+    for (const match of answer.slice(start, end).matchAll(SOURCE_MARKER)) {
+      const at = start + (match.index ?? 0);
+      found.push({
+        start: at,
+        end: at + match[0].length,
+        numbers: (match[1] ?? '').split(',').map((part) => Number(part.trim())),
+      });
+    }
+  }
+  return found;
 }
 
 export function validateCitations(
@@ -110,22 +143,16 @@ export function validateCitations(
     if (!removed.includes(n)) removed.push(n);
     return false;
   };
-  const cleanProse = (prose: string): string =>
-    prose.replace(MARKER, (_match, group: string) => {
-      const kept = group
-        .split(',')
-        .map((part) => Number(part.trim()))
-        .filter(keep);
-      return kept.length > 0 ? `[${kept.join(', ')}]` : '\u0000';
-    });
 
   let text = '';
   let last = 0;
-  for (const [start, end] of codeRanges(answer)) {
-    text += cleanProse(answer.slice(last, start)) + answer.slice(start, end);
-    last = end;
+  for (const marker of findMarkers(answer)) {
+    const kept = marker.numbers.filter(keep);
+    text += answer.slice(last, marker.start);
+    text += kept.length > 0 ? `[${kept.join(', ')}]` : '\u0000';
+    last = marker.end;
   }
-  text += cleanProse(answer.slice(last));
+  text += answer.slice(last);
 
   // A fully removed marker leaves a placeholder: drop it with one space before it, so
   // "a claim [9]." becomes "a claim." rather than "a claim ."
