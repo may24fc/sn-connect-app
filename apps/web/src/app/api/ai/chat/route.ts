@@ -3,12 +3,13 @@ import { context as otelContext, trace as otelTrace } from '@opentelemetry/api';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import {
   isTraceContentEnabled,
-  sanitizeErrorForTrace,
   traceNumber,
   traceUuid,
   unwrapTraceError,
 } from '@/lib/observability/trace-content';
 import { chatMessageSchema } from '@/lib/schemas/ai.schema';
+import { PII_REFUSAL, detectsPIIRequest } from '@/lib/ai/rag/pii';
+import { recordTraceException, withTracedSpan as withSpan } from '@/lib/observability/traced-span';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import type { LangWatchSpan, LangWatchSpanRAGContext } from 'langwatch/observability';
 import { getLangWatchTracer } from 'langwatch/observability';
@@ -27,6 +28,15 @@ const STRONG_MODEL = AI_MODELS.strong; // Expensive: high-complexity analysis
 const FAST_MAX_COMPLETION_TOKENS = 1024;
 const STRONG_MAX_COMPLETION_TOKENS = 4096;
 const langWatchTracer = getLangWatchTracer('sn-connect-ai-rag');
+
+/** Binds the shared span helper to this route's tracer. */
+function withTracedSpan<T>(
+  name: string,
+  captureContent: boolean,
+  run: (span: LangWatchSpan) => Promise<T>
+): Promise<T> {
+  return withSpan(langWatchTracer, name, captureContent, run);
+}
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
 const GUARDRAIL_SYSTEM_PROMPT = `You are Control Hub, an internal AI HR assistant for the company. You must follow these rules STRICTLY:
@@ -75,21 +85,6 @@ interface UsageMetrics {
   completionTokens?: number | undefined;
   totalTokens?: number | undefined;
 }
-
-// ─── PII Detection ──────────────────────────────────────────────────────────
-const PII_PATTERNS = [
-  /(?:tell me|show me|what is|give me|find|look up|get).{0,30}(?:salary|compensation|pay|wage)/i,
-  /(?:tell me|show me|what is|give me|find|look up|get).{0,30}(?:performance|review|rating)\s+(?:of|for|about)\s+/i,
-  /(?:tell me|show me|what is|give me|find|look up|get).{0,30}(?:about|for|of)\s+(?:[A-Z][a-z]+\s+[A-Z][a-z]+)/,
-  /(?:ssn|social security|government id|tax id)\s*(?:of|for|about)/i,
-  /(?:address|phone|email|contact)\s+(?:of|for|about)\s+(?:[A-Z][a-z]+)/,
-];
-
-function detectsPIIRequest(query: string): boolean {
-  return PII_PATTERNS.some((pattern) => pattern.test(query));
-}
-
-const PII_REFUSAL = 'For privacy and security reasons, I am only authorized to discuss company-wide policies or your own personal HR data. I cannot provide information about other employees. Please contact HR directly if you need assistance.';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -189,32 +184,6 @@ function buildLangWatchRagContexts(matches: EmbeddingMatch[]): LangWatchSpanRAGC
     chunk_id: `${match.metadata.source_id}:${match.metadata.chunk_index}`,
     content: match.content,
   }));
-}
-
-/**
- * `withActiveSpan` copies a thrown error's message into the span status and records the exception
- * (message and stack) on its own. Provider and database errors often echo the prompt or the rows,
- * so with content capture off the error is replaced inside the callback by one with a fixed
- * message. The route's catch blocks unwrap it, so logs and client responses are unchanged.
- */
-function withTracedSpan<T>(
-  name: string,
-  captureContent: boolean,
-  run: (span: LangWatchSpan) => Promise<T>
-): Promise<T> {
-  return langWatchTracer.withActiveSpan(name, async (span) => {
-    try {
-      return await run(span);
-    } catch (error) {
-      throw sanitizeErrorForTrace(error, captureContent);
-    }
-  });
-}
-
-/** Records a caught error on a span. With content capture off only a fixed message is recorded. */
-function recordTraceException(span: LangWatchSpan, error: unknown, captureContent: boolean): void {
-  const safe = sanitizeErrorForTrace(error, captureContent);
-  span.recordException(safe instanceof Error ? safe : new Error(String(safe)));
 }
 
 interface Citation {

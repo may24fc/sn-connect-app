@@ -1,5 +1,9 @@
 import OpenAI from 'openai';
-import { createChatCompletion, modelRequestParams } from './completions';
+import {
+  createChatCompletion,
+  modelRequestParams,
+  type ReasoningEffortSetting,
+} from './completions';
 import { AI_MODELS } from './models';
 
 /**
@@ -475,6 +479,97 @@ export async function completeText(
 
   return {
     text: response.choices[0]?.message?.content ?? '',
+    usage: {
+      inputTokens: response.usage?.prompt_tokens ?? 0,
+      outputTokens: response.usage?.completion_tokens ?? 0,
+    },
+  };
+}
+
+/**
+ * Options for a structured completion. The model must answer with JSON matching `jsonSchema`
+ * (OpenAI strict json_schema mode), and the caller's `parse` validates it again before use.
+ */
+export interface CompleteJsonOptions<T> {
+  systemPrompt: string;
+  messages: ChatMessage[];
+  /** Schema name sent to the API: letters, digits, `_` or `-`, at most 64 characters. */
+  schemaName: string;
+  /** A strict JSON Schema: every property required, `additionalProperties: false`. */
+  jsonSchema: Record<string, unknown>;
+  /** Validates the parsed JSON, e.g. `schema.parse`. Throwing rejects the call. */
+  parse: (value: unknown) => T;
+  /** Model to use. Defaults to `AI_MODELS.fast`. */
+  model?: string;
+  /** Maximum completion tokens, reasoning tokens included. Defaults to 512. */
+  maxTokens?: number;
+  /** Overrides the per-model default reasoning effort (`none` for the fast model). */
+  reasoningEffort?: ReasoningEffortSetting;
+  signal?: AbortSignal;
+  apiKey?: string;
+}
+
+/** Thrown when the model's reply is missing, truncated, refused or fails validation. */
+export class CompleteJsonError extends Error {
+  readonly reason: 'empty' | 'refused' | 'truncated' | 'invalid_json' | 'invalid_shape';
+
+  constructor(reason: CompleteJsonError['reason']) {
+    super(`Structured completion failed: ${reason}`);
+    this.name = 'CompleteJsonError';
+    this.reason = reason;
+  }
+}
+
+/**
+ * Non-streaming structured completion. Sends a strict `json_schema` response format, parses the
+ * reply and runs `parse` on it. Network and API errors propagate; reply problems throw
+ * `CompleteJsonError` with a fixed message that never echoes model output.
+ */
+export async function completeJson<T>(
+  options: CompleteJsonOptions<T>
+): Promise<{ value: T; usage: { inputTokens: number; outputTokens: number } }> {
+  const client = createClient(options.apiKey);
+  const model = options.model ?? AI_MODELS.fast;
+  const response = await createChatCompletion(
+    client,
+    {
+      model,
+      max_completion_tokens: options.maxTokens ?? 512,
+      ...modelRequestParams(model, { reasoningEffort: options.reasoningEffort }),
+      response_format: {
+        type: 'json_schema',
+        json_schema: { name: options.schemaName, strict: true, schema: options.jsonSchema },
+      },
+      messages: [
+        { role: 'system', content: options.systemPrompt },
+        ...options.messages.map((m) => ({ role: m.role, content: m.content })),
+      ],
+    },
+    options.signal ? { signal: options.signal } : undefined
+  );
+
+  const choice = response.choices[0];
+  if (choice?.message?.refusal) throw new CompleteJsonError('refused');
+  if (choice?.finish_reason === 'length') throw new CompleteJsonError('truncated');
+  const content = choice?.message?.content;
+  if (!content) throw new CompleteJsonError('empty');
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content);
+  } catch {
+    throw new CompleteJsonError('invalid_json');
+  }
+
+  let value: T;
+  try {
+    value = options.parse(raw);
+  } catch {
+    throw new CompleteJsonError('invalid_shape');
+  }
+
+  return {
+    value,
     usage: {
       inputTokens: response.usage?.prompt_tokens ?? 0,
       outputTokens: response.usage?.completion_tokens ?? 0,

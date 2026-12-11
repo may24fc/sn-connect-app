@@ -101,9 +101,11 @@ export async function readExactDoc(fileId: string, folderPath?: string[]) {
 }
 
 // Chat-time freshness check: metadata only, no export. Throws if the Doc is missing, trashed or not a Doc.
-export async function readDocVersion(fileId: string): Promise<string> {
+// `timeoutMs` (default 10 s) lets chat-time callers fail closed sooner.
+export async function readDocVersion(fileId: string, options: { timeoutMs?: number } = {}): Promise<string> {
   const { data } = await driveClient().files.get({ fileId,
-    fields: 'id,mimeType,modifiedTime,trashed', supportsAllDrives: true }, { timeout: 10_000 });
+    fields: 'id,mimeType,modifiedTime,trashed', supportsAllDrives: true },
+  { timeout: options.timeoutMs ?? 10_000 });
   if (data.id !== fileId || data.trashed || data.mimeType !== 'application/vnd.google-apps.document'
     || !data.modifiedTime) throw new Error('The configured source is unavailable');
   return data.modifiedTime;

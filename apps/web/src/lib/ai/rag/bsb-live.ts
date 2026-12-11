@@ -1,0 +1,169 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { readDocVersion } from '@/lib/bsb/drive';
+import { isOkfV02, isPublishable, isSameInstant, type OkfV02 } from '@/lib/bsb/okf';
+
+/**
+ * Use-time gate for meeting notes. Retrieval already filters on `bsb_source_is_eligible()`, but
+ * the TypeScript gate stays the authority for any text read (PR3 row): a note's text reaches a
+ * prompt only after
+ *   1. the row is re-read (tenant, approved, not revoked),
+ *   2. `isPublishable` passes (owner, classification, processor, ACL check, retention, expiry and
+ *      OKF validity, which SQL doesn't check),
+ *   3. the DB rule agrees (`bsb_source_is_eligible`, judged at the wall clock), and
+ *   4. the live Google Doc still has the version the note was approved at.
+ * Checks run in parallel with a 2.5 s Drive timeout, at most 6 notes per turn. Every failure,
+ * timeout or error drops that note (fail closed).
+ */
+
+export const BSB_LIVE_TIMEOUT_MS = 2_500;
+export const BSB_LIVE_MAX_NOTES = 6;
+export const BSB_TENANT_KEY = 'sn-group';
+
+/** The checks the retrieval query applies, plus `isPublishable`. Used by the parity test. */
+export function isBsbRowUsable(row: Record<string, unknown>, now: Date = new Date()): boolean {
+  return (
+    row.tenant_key === BSB_TENANT_KEY &&
+    row.decision === 'approved' &&
+    (row.revoked_at === null || row.revoked_at === undefined) &&
+    isPublishable(row, now)
+  );
+}
+
+export interface LiveNote {
+  sourceId: string;
+  title: string;
+  /** `source_modified_at`, the approved version. */
+  version: string;
+  revision: number;
+  okf: OkfV02;
+}
+
+/** What a chunk claims about its note; a chunk from an older version is stale. */
+export interface NoteExpectation {
+  sourceId: string;
+  version?: string;
+  revision?: number | null;
+}
+
+export type ReadDocVersion = (fileId: string, options: { timeoutMs: number }) => Promise<string>;
+
+export interface BsbLiveDeps {
+  admin: SupabaseClient;
+  readVersion?: ReadDocVersion;
+  timeoutMs?: number;
+  now?: () => Date;
+}
+
+export type GateFailure =
+  | 'missing'
+  | 'not_publishable'
+  | 'db_ineligible'
+  | 'stale_chunk'
+  | 'drive_changed'
+  | 'drive_unavailable'
+  | 'over_limit';
+
+export interface GateResult {
+  live: Map<string, LiveNote>;
+  /** Reasons by source id: enum labels only, safe for spans. */
+  dropped: Map<string, GateFailure>;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function checkOne(
+  deps: Required<Pick<BsbLiveDeps, 'admin' | 'readVersion' | 'timeoutMs' | 'now'>>,
+  expected: NoteExpectation
+): Promise<LiveNote | GateFailure> {
+  const { data: row, error } = await deps.admin
+    .from('bsb_okf_sources')
+    .select('*')
+    .eq('id', expected.sourceId)
+    .eq('tenant_key', BSB_TENANT_KEY)
+    .eq('decision', 'approved')
+    .is('revoked_at', null)
+    .maybeSingle();
+  if (error || !row) return 'missing';
+  const record = row as Record<string, unknown>;
+  if (!isBsbRowUsable(record, deps.now()) || !isOkfV02(record.okf)) return 'not_publishable';
+
+  const revision = record.content_revision;
+  if (typeof revision !== 'number' && typeof revision !== 'string') return 'not_publishable';
+  const revisionNumber = Number(revision);
+  if (
+    (expected.version !== undefined &&
+      !isSameInstant(expected.version, record.source_modified_at)) ||
+    (expected.revision !== undefined &&
+      expected.revision !== null &&
+      expected.revision !== revisionNumber)
+  ) {
+    return 'stale_chunk';
+  }
+
+  const { data: eligible, error: rpcError } = await deps.admin.rpc('bsb_source_is_eligible', {
+    p_source_id: expected.sourceId,
+  });
+  if (rpcError || eligible !== true) return 'db_ineligible';
+
+  const fileId = record.drive_file_id;
+  if (typeof fileId !== 'string') return 'drive_unavailable';
+  let liveVersion: string;
+  try {
+    liveVersion = await withTimeout(
+      deps.readVersion(fileId, { timeoutMs: deps.timeoutMs }),
+      deps.timeoutMs + 100
+    );
+  } catch {
+    return 'drive_unavailable';
+  }
+  if (!isSameInstant(liveVersion, record.source_modified_at)) return 'drive_changed';
+
+  return {
+    sourceId: expected.sourceId,
+    title: typeof record.title === 'string' ? record.title : 'Meeting note',
+    version: String(record.source_modified_at),
+    revision: revisionNumber,
+    okf: record.okf,
+  };
+}
+
+/**
+ * Gates up to `BSB_LIVE_MAX_NOTES` notes in the given order (best first); the rest are dropped
+ * as `over_limit`. Duplicate source ids are checked once (the first expectation wins).
+ */
+export async function gateBsbNotes(
+  deps: BsbLiveDeps,
+  notes: ReadonlyArray<NoteExpectation>
+): Promise<GateResult> {
+  const resolved = {
+    admin: deps.admin,
+    readVersion: deps.readVersion ?? readDocVersion,
+    timeoutMs: deps.timeoutMs ?? BSB_LIVE_TIMEOUT_MS,
+    now: deps.now ?? (() => new Date()),
+  };
+  const unique = new Map<string, NoteExpectation>();
+  for (const note of notes) if (!unique.has(note.sourceId)) unique.set(note.sourceId, note);
+
+  const live = new Map<string, LiveNote>();
+  const dropped = new Map<string, GateFailure>();
+  const ordered = [...unique.values()];
+  const checked = ordered.slice(0, BSB_LIVE_MAX_NOTES);
+  for (const note of ordered.slice(BSB_LIVE_MAX_NOTES)) dropped.set(note.sourceId, 'over_limit');
+
+  const results = await Promise.all(
+    checked.map((note) => checkOne(resolved, note).catch((): GateFailure => 'missing'))
+  );
+  results.forEach((result, index) => {
+    const id = checked[index]?.sourceId;
+    if (!id) return;
+    if (typeof result === 'string') dropped.set(id, result);
+    else live.set(id, result);
+  });
+  return { live, dropped };
+}
