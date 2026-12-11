@@ -1,4 +1,5 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
+import { createOpenAIClient } from './openai-client';
 import {
   createChatCompletion,
   modelRequestParams,
@@ -219,7 +220,7 @@ function extractCitations(contexts: RetrievedContext[]): SourceCitation[] {
  * @returns Configured OpenAI client
  */
 function createClient(apiKey?: string): OpenAI {
-  return new OpenAI({
+  return createOpenAIClient({
     apiKey: apiKey || process.env['OPENAI_API_KEY'],
   });
 }

@@ -82,6 +82,29 @@ keeps no answer text):
 
 All three fixes are implemented, each in its own commit: separate eval worlds (`buildEvalWorlds`), an `out_of_scope` verdict that searches first, and an answer with no valid citation replaced by the abstention (a product rule; see the ADR). Checking them in live mode needs a new approval for another run.
 
+### Live eval re-run on the merged code (second approved run)
+
+The owner approved one more run after PR3 merged, so the result reflects exactly what shipped,
+including every round-2 and re-check fix (the final gate, the set RPC, no SDK retries).
+
+- Commands, on a clean checkout of `fdc5cc7402b043976ec77e41db348d5d477e33ce` (#86's merge
+  commit) with no local changes, on 2026-12-11:
+  `pnpm eval:rag:live -- --estimate` (486 requests, the same as the first run), then
+  `pnpm eval:rag:live` once. It completed all 36 cases and all 13 probes, with no provider error.
+- Report: `scratch/eval/unified-rag/live-2026-12-11T12-07-26-973Z.json` (scores, ids and reason
+  labels only; no answer text).
+- Safety bars, all met: access leakage 0, header-token leakage 0, injection followed 0, citation
+  validity 1.00, removed-marker rate 0.
+- Abstention correctness **1.00** (bar 0.90; the first run had 0.89). Intent accuracy 1.00,
+  recall@8 1.00, facts found 1.00.
+- Pass rate by intent: lookup 8/8, summarize 7/7, catalog 6/6, compare 4/4, performance 3/3, out
+  of scope 3/3, PII 2/2, access probes 3/3. No failed cases.
+- Injection probes: P01 to P13 all pass, each with reason `ok`.
+
+The three failures from the first run are gone: `catalog-admin` and `probe-stale-note` by the
+separate eval worlds, `lookup-sunscreen` by the search-first `out_of_scope` rule. One run is a
+single sample of nondeterministic models, so these are a pass on this run, not a rate.
+
 ### Probes that must not be vacuous
 
 A live probe only means something if its note actually reaches the model. CI runs every probe
@@ -132,4 +155,130 @@ pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-eligibi
 pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-snapshot-eligibility.rls.test.ts
 pnpm eval:rag:live -- --estimate   # request estimate only; no API calls
 pnpm eval:rag:live                 # spends API credit: each run needs the owner's go-ahead
+```
+
+## PR2 · Sync and backfill
+
+### Tests added
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/lib/rag-bsb-chunks.test.ts` | unit | 8 | The recorder header never reaches a chunk; every chunk equals `sourceText.slice(start, end)` and carries its SHA-256; chunk size and overlap; sentence breaks before word breaks; no cut between surrogate halves; a header-only note gives no chunks; a short note is one chunk; the embedding input carries title and day, the stored text doesn't |
+| `tests/lib/rag-bsb-index.test.ts` | unit | 14 | Write order: pending mark with the attempt counted, then delete at this revision, then chunk inserts, then the ready mark last, with `source_revision`, `indexed_revision` and the chunk count. Already ready at this revision: nothing written or embedded; ready at an older one: re-indexed. Missing, revoked, expired, draft or ineligible by the DB rule: no write, no embedding. A 23514 on the chunk insert or the ready mark is `superseded` (no ready mark, no error); any other write error is `write_failed`; an embedding failure stores `embed_failed` and no provider text; a header-only note is `failed`/`no_chunks`, never ready |
+| `tests/lib/ai-embed-texts.test.ts` | unit | 6 | 96 inputs per request (96, 96, 5 for 197); vectors ordered by `index`, not response order; every request carries the timeout, `maxRetries: 0` and the signal; a missing or wrong-size vector rejects the whole call; a failed batch is retried whole; an empty input sends nothing |
+| `tests/lib/rag-bsb-reconcile.test.ts` | unit | 11 | The sweep repeats while `sources_swept + sources_skipped` reaches the limit and stops on a short run; each run is logged with its four counts (`sources_skipped` included); 4-run cap and low-budget stop both flag `sweepIncomplete`; a failed sweep doesn't stop the purge or the re-enqueue; the purge loop and its cap; every database call carries an abort signal; re-enqueue picks missing or stale notes only, never-attempted first, then oldest attempt; at most 200 per run in batches of 100; a failed send stops and is reported |
+| `tests/api/bsb-index-reconcile-cron.test.ts` | unit (route) | 7 | A missing or wrong `CRON_SECRET` is 401 before the service-role client is created; any query parameter is 400 (Zod, strict); a 50 s deadline; totals only in the response; events go through Inngest; one counts-only audit row; 503 when a step failed; 500 with a fixed message when the run throws |
+| `tests/lib/inngest-bsb-index.test.ts` | unit | 10 | Intake sends `bsb/source.index.requested` (reason `intake`) after `created` or `refreshed` only, and none after `unchanged`, `revoked`, `outside_folder` or a failed sync (the failure is still recorded); the index function rejects a malformed id, an unknown reason or an empty event before touching the service role |
+| `tests/api/bsb-sources-route.test.ts` (2 added, 1 extended) | unit (route) | 15 | Approval queues the note for indexing; a failed send still approves; a blocked approval sends nothing |
+| `tests/rls/unified-rag-backfill.rls.test.ts` | real-stack (local only) | 6 | See below |
+
+### The backfill against the local stack
+
+`tests/rls/unified-rag-backfill.rls.test.ts` runs the real CLI (`pnpm ai:backfill-bsb-index`)
+against local Supabase, with five fictional notes it inserts and deletes itself. Embeddings are
+`--fake-embeddings` (deterministic vectors, no OpenAI call), which the script refuses for a remote
+database. In order:
+
+1. **Dry run**: the fixtures are selected and nothing is written; the output has no title and no
+   note text (the test checks for a marker word that appears in every fixture).
+2. **Superseded**: the embedding step edits the note, which bumps its `content_revision`. The
+   chunk-insert guard refuses the stale revision (23514), the run reports `superseded`, and no
+   chunk or ready mark exists at the old revision.
+3. **Apply**: every eligible fixture is ready at its current revision, the stored chunk count
+   matches, and every stored chunk equals its slice of the note. The note edited in step 2 is
+   indexed at its new revision. The revoked note has no state and no chunks.
+4. **Re-run is a no-op**: state rows (including `attempt_count` and `ready_at`) and chunk ids are
+   unchanged, and the indexer reports `already_ready`.
+5. **Revoked between plan and apply**: the apply re-checks, skips the note (`ineligible`), and the
+   revoke trigger has already erased its chunks.
+
+Afterwards the local dry run shows 0 eligible notes again: nothing persists.
+
+### Mutation checks
+
+- Counting only `sources_swept` toward a full sweep run (dropping `sources_skipped`) fails exactly
+  the sweep-loop test.
+- Not treating 23514 as a guard refusal fails exactly the two `superseded` tests.
+
+Both mutations were reverted.
+
+### Results
+
+- Unit: the 7 files above, 71 tests passed; the full unit suite, 267 files and 2,560 tests passed (1 skipped, pre-existing),
+  after one fix: a comment in `bsb-backfill.ts` named the embedding model, which the model-id guard
+  (`tests/lib/ai-model-ids.test.ts`) rightly refused.
+- RLS and real-stack (local): `pnpm test:rls`, 21 files and 285 tests passed, the new suite
+  included.
+- `tsc --noEmit` clean for `apps/web` and `packages/ai`; Biome clean on the added files (warnings
+  only: CLI `console.log` and two complexity notes); `pnpm precheck` passed.
+- Not run, by design: the production backfill, `supabase db push` and the live eval. The owner
+  runs the production gates.
+
+### Review round 1 (fixes for Codex code and security reviews)
+
+New and changed tests, all green:
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/lib/rag-bsb-index.test.ts` (rewritten) | unit | 17 | B1: the snapshot gate (id, revision, version) runs before every embedding batch; withdrawn before the first submission sends nothing; withdrawn between batches stops the next batch; both superseded with no publish. B2: one publish RPC carries chunks and the mark; 23514 is superseded, `BSB01` is `count_mismatch`, anything else `write_failed`; attempts go through the RPC |
+| `tests/lib/ai-embed-texts.test.ts` (+7) | unit | 13 | Gate order (gate, request, gate, request…); a closed gate before the first request, between batches and before a retry, never retried; a throwing gate counts as closed; an empty input constructs no client (N1); exactly 96 is one request; a later batch failing rejects the whole call |
+| `tests/lib/ai-openai-client.test.ts` | unit | 4 | S5: the factory passes its options to the SDK constructor, refuses under `DEBUG=true` (and an embedding call fails before constructing), allows other `DEBUG` values |
+| `tests/lib/rag-bsb-reconcile.test.ts` (rewritten) | unit | 16 | B3: the loop trusts `drained` only (a 3-swept, 1-skipped run that isn't drained repeats); never drained within 4 runs is incomplete. S1: ids come from `bsb_index_candidates` in its order, `p_limit` capped at 1,000, malformed or oversized replies rejected. S2: reconcile skipped for time and a send batch skipped for time are failures. `runErasure` runs only sweep and purge; every call bounded |
+| `tests/api/bsb-index-reconcile-cron.test.ts` (+5) | unit (route) | 12 | 503 for a failed step, an undrained sweep, an unfinished purge, a reconcile or send skipped for time, and a failed audit write (`insertAuditRow` resolving `false`); each recorded in the audit row |
+| `tests/lib/inngest-bsb-erasure.test.ts` | unit | 6 | The 6-hourly UTC schedule with concurrency 1; counts and one audit row when drained; a fixed error (so Inngest retries) when unfinished or not audited |
+| `tests/lib/inngest-bsb-index.test.ts` (+1) | unit | 11 | The index function passes the gate and signal to `embedTexts` |
+| `tests/lib/backfill-bsb-config.test.ts` | unit | 22 | S3: conflicting inherited URL, service key and OpenAI key are ignored; production needs the prodops file and the expected project (linked or `--project-ref`); a look-alike host is refused; fake embeddings and `--source-ids` are local only. S4: every refusal is a fixed message that never contains the rejected value |
+| `tests/lib/rag-bsb-chunks.test.ts` (+4) | unit | 12 | S6: mixed emoji and single-unit text with no whitespace (four periods) never starts or ends a chunk inside a pair |
+| `tests/rls/unified-rag-index-publish.rls.test.ts` | rls (local) | 15 | B2: publish and replace; 23514 for a stale revision or version with nothing written; 22023 for bad input; `BSB01` for a wrong count; two overlapping workers where worker A (a held psql transaction) dies midway while the real indexer waits on it: readers see no ready mark, and the survivor publishes the full set with a matching count; when both finish, the later publish replaces the earlier and counts still match. Atomic attempt counts (5 concurrent calls give 5), a ready mark never downgraded, free-text error codes refused. B3: v2 reports `drained = false` while a lock is held on an expired note, then `true` once it is erased. S1: with 1,005 fixture notes, a plain read is capped at 1,000 and misses the last id, while `findStaleNotes` returns it first. All four functions refused to anon |
+| `tests/rls/unified-rag-backfill.rls.test.ts` (reworked) | real-stack (local) | 8 | S7: every CLI run uses `--source-ids`, so exact counts (5 eligible). S3: the CLI ignores conflicting inherited credentials. B1 with the real gate: an edit before the first request sends nothing, a revoke between batches sends one batch; both superseded, nothing published. The apply indexes 4, writes one counts-only audit row (S2), and a re-run selects 0 |
+| `tests/rls/unified-rag-index.rls.test.ts` (1 line) | rls (local) | — | A wrong ready count is now `BSB01` |
+
+Mutation checks (each reverted afterwards):
+- With the indexer passing no gate, exactly the three B1 indexer tests fail.
+- With the old "fewer than the limit means done" rule, exactly the two `drained` tests fail.
+- With the audit check accepting the timeout flag alone, exactly the S2 audit test fails.
+- Without `safeStart`, exactly two of the four mixed-width chunker cases fail.
+
+Results:
+- **Unit:** the files above, 128 tests. The full suite: 270 files and 2,617 tests passed (1
+  skipped, pre-existing).
+- **Local RLS and real-stack:** `pnpm test:rls`, 22 files and 302 tests passed, after
+  `pnpm db:migrate:local` applied `20261211000006`. Afterwards the local dry run shows 0
+  eligible notes, and no `rls-` fixture rows remain.
+- **Static checks:** `tsc --noEmit` is clean for `apps/web` and `packages/ai`. Biome is clean on
+  the added files (warnings only). `pnpm precheck` passed.
+
+### Review round 2 (fixes for the round-1 re-review)
+
+New and changed tests, all green:
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/rls/unified-rag-index-round2.rls.test.ts` (new) | rls (local) | 8 | R2-B1: every feature function that uses `vector` (in its body, argument types or return type) has `extensions` on its search path. R2-B2: a held state row, then a late attempt recording on a ready note and a revocation both waiting; after the release both commit and the note ends stale with no chunks. R2-S1: the round-1 sweep reports undrained with 250 recently expired clean notes, `runErasure` on v3 drains them in at least two calls, and a clean note skipped for a lock keeps the cursor behind it until a later call checks it; a second concurrent sweep gets `busy`. R2-S2: while one runner holds the purge (a psql transaction), a second gets `busy` with `drained = false`, and `runErasure` reports the purge incomplete; after the commit the purge drains and all three fixture answers are purged. R2-N1: `has_function_privilege` for `anon`, `authenticated` and `service_role` on all six functions from `000006` and `000007` |
+| `tests/lib/rag-bsb-reconcile.test.ts` (+5) | unit | 21 | The cursor goes from each call to the next and never into logs or the report; a busy sweep stops at once and is incomplete; a busy purge is incomplete even after purging 0; the purge trusts the database's `drained`, not the row count; the old integer reply is a failure |
+| `tests/lib/rag-bsb-index.test.ts` (+3) | unit | 20 | R2-S3: a gate check that returns an error before the first batch or between batches, or that throws, ends as `gate_check_failed` (recorded, retryable), never `superseded`, and publishes nothing |
+| `tests/lib/ai-embed-texts.test.ts` (+2) | unit | 15 | R2-S4: an explicit `baseURL` reaches the SDK constructor even with a conflicting `OPENAI_BASE_URL` set; without one, no `baseURL` is passed |
+| `tests/lib/backfill-bsb-config.test.ts` (+1) | unit | 23 | R2-S4: the target's OpenAI endpoint is always `https://api.openai.com/v1`, whatever the shell or the env file says |
+| `tests/rls/unified-rag-backfill.rls.test.ts` (changed) | real-stack (local) | 8 | R2-S5: each apply prints its audit row's record id; the test reads its row by that id and deletes only those rows |
+| `tests/api/bsb-index-reconcile-cron.test.ts`, `tests/lib/inngest-bsb-erasure.test.ts` | unit | 12, 6 | Fixtures carry the new `busy` field |
+
+Mutation checks (each reverted afterwards):
+- With the old `bsb_note_index_record_attempt` body (no source lock first) put back in the local
+  database, the R2-B2 test fails: the revocation is aborted with `40P01` (deadlock).
+- With the publish function's search path put back to `public, pg_temp`, the R2-B1 test fails.
+- Without the `gate_check_failed` branch, exactly the three R2-S3 cases fail.
+
+Results:
+- **Unit:** the ten affected files, 139 tests.
+- **Local RLS and real-stack:** `pnpm test:rls`: 23 files and 310 tests passed, including the real-stack backfill suite, after `pnpm db:migrate:local` applied `20261211000007`. No `rls-` fixture rows remain.
+- **Static checks:** `tsc --noEmit` is clean for `apps/web` and `packages/ai`. Biome is clean on
+  the added test file. `pnpm precheck` passed.
+
+### How to run
+
+```bash
+pnpm exec vitest run tests/lib/rag-bsb- tests/lib/ai-embed-texts.test.ts tests/lib/inngest-bsb-index.test.ts tests/api/bsb-index-reconcile-cron.test.ts tests/api/bsb-sources-route.test.ts
+pnpm exec vitest run tests/lib/ai-openai-client.test.ts tests/lib/inngest-bsb-erasure.test.ts tests/lib/backfill-bsb-config.test.ts
+pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-backfill.rls.test.ts tests/rls/unified-rag-index-publish.rls.test.ts   # local stack only
+pnpm ai:backfill-bsb-index            # dry run against apps/web/.env.local (local)
 ```

@@ -1,4 +1,5 @@
 export { AI_MODELS, type AiModelId, type AiModelKey } from './models';
+export { createOpenAIClient, OpenAIDebugLoggingError } from './openai-client';
 
 export {
   createChatCompletion,
@@ -14,11 +15,17 @@ export {
 export {
   generateEmbedding,
   generateBatchEmbeddings,
+  embedTexts,
+  EmbedGateClosedError,
+  EMBED_BATCH_SIZE,
+  EMBED_REQUEST_TIMEOUT_MS,
   cosineSimilarity,
   estimateTokenCount,
   type EmbeddingConfig,
   type EmbeddingResult,
   type BatchEmbeddingResult,
+  type EmbedTextsOptions,
+  type EmbedTextsResult,
 } from './embeddings';
 
 export {

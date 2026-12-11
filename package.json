@@ -69,6 +69,8 @@
     "notifications:backfill-names:both:apply": "node scripts/backfill/run-notification-backfill-targets.mjs --apply --confirm-prod",
     "employees:backfill-department-names": "node scripts/backfill/backfill-employee-department-names.mjs",
     "employees:backfill-department-names:apply": "node scripts/backfill/backfill-employee-department-names.mjs --apply",
+    "ai:backfill-bsb-index": "cd apps/web && tsx --tsconfig tsconfig.json --import ../../scripts/ai/server-only-stub.mjs ../../scripts/ai/backfill-bsb-note-index.ts",
+    "ai:backfill-bsb-index:apply": "cd apps/web && tsx --tsconfig tsconfig.json --import ../../scripts/ai/server-only-stub.mjs ../../scripts/ai/backfill-bsb-note-index.ts --apply",
     "db:migrate": "pnpm --filter @hr-portal/database migrate",
     "db:migrate:local": "pnpm --filter @hr-portal/database migrate:local",
     "db:seed": "pnpm --filter @hr-portal/database seed",

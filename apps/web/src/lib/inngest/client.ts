@@ -1,6 +1,14 @@
 import { EventSchemas, Inngest } from 'inngest';
 
 type Events = {
+  'bsb/source.index.requested': {
+    data: {
+      /** bsb_okf_sources.id. The job reads everything else itself, so the event carries no content. */
+      sourceId: string;
+      /** Why it was queued, for counts only. */
+      reason: 'intake' | 'approve' | 'reconcile';
+    };
+  };
   'bsb/document.discovered': {
     data: {
       fileId: string;

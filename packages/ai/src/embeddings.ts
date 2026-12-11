@@ -1,4 +1,5 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
+import { createOpenAIClient } from './openai-client';
 import { AI_MODELS } from './models';
 
 /**
@@ -145,6 +146,8 @@ async function withRetry<T>(
       return await fn();
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
+      // A closed gate is final: the text may no longer be sent at all.
+      if (error instanceof EmbedGateClosedError) throw error;
       // A cancelled call is not retried.
       if (signal?.aborted) throw new Error('aborted');
 
@@ -162,11 +165,13 @@ async function withRetry<T>(
  * Creates an OpenAI client instance with the provided or environment API key.
  *
  * @param apiKey - Optional API key override
+ * @param baseURL - Optional endpoint; without it the SDK reads OPENAI_BASE_URL from the env
  * @returns Configured OpenAI client
  */
-function createClient(apiKey?: string): OpenAI {
-  return new OpenAI({
+function createClient(apiKey?: string, baseURL?: string): OpenAI {
+  return createOpenAIClient({
     apiKey: apiKey || process.env['OPENAI_API_KEY'],
+    ...(baseURL ? { baseURL } : {}),
   });
 }
 
@@ -284,6 +289,114 @@ export async function generateBatchEmbeddings(
     failureCount,
     errors,
   };
+}
+
+/** Inputs per embeddings request in `embedTexts` (OpenAI accepts up to 2048 per request). */
+export const EMBED_BATCH_SIZE = 96;
+/** Per-request timeout for `embedTexts`, in ms. */
+export const EMBED_REQUEST_TIMEOUT_MS = 30_000;
+
+export interface EmbedTextsOptions {
+  apiKey?: string;
+  /**
+   * Endpoint to send to. Without it the SDK falls back to OPENAI_BASE_URL from the process env.
+   * The backfill pins it so an inherited shell variable cannot redirect note text.
+   */
+  baseURL?: string;
+  model?: string;
+  dimensions?: number;
+  /** Inputs per request. Defaults to EMBED_BATCH_SIZE. */
+  batchSize?: number;
+  /** Per-request timeout in ms. Defaults to EMBED_REQUEST_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** Retries per batch on failure (backoff as in `generateEmbedding`). Defaults to 2. */
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  /** Cancels the current request and any retry wait; an aborted call rejects. */
+  signal?: AbortSignal;
+  /**
+   * Checked immediately before every request, retries included; the request starts in the same
+   * step the gate resolves true (no await in between). False rejects the whole call with
+   * `EmbedGateClosedError`, which is never retried. The indexer uses it to re-check that a note
+   * is still eligible at the exact revision whose text is about to be sent.
+   */
+  gate?: () => Promise<boolean>;
+}
+
+/** The `gate` said no: nothing more was sent. */
+export class EmbedGateClosedError extends Error {
+  constructor() {
+    super('embedding gate closed');
+    this.name = 'EmbedGateClosedError';
+  }
+}
+
+export interface EmbedTextsResult {
+  /** One vector per input, in input order. */
+  embeddings: number[][];
+  /** Tokens billed, as reported by the API. */
+  totalTokens: number;
+  /** Requests sent, retries included. */
+  requests: number;
+}
+
+/**
+ * Embeds many texts with array input: one request per `batchSize` inputs, each bounded by
+ * `timeoutMs` and retried as a whole on failure. All or nothing: any batch that still fails
+ * rejects the call, so a caller never stores a partial set. Vectors are matched to inputs by the
+ * API's `index`, not by response order. `generateEmbedding` stays the one-text helper.
+ * An empty input returns at once, before a client is constructed.
+ */
+export async function embedTexts(
+  texts: ReadonlyArray<string>,
+  options: EmbedTextsOptions = {}
+): Promise<EmbedTextsResult> {
+  if (texts.length === 0) return { embeddings: [], totalTokens: 0, requests: 0 };
+  const batchSize = Math.max(1, Math.min(options.batchSize ?? EMBED_BATCH_SIZE, 2048));
+  const timeoutMs = options.timeoutMs ?? EMBED_REQUEST_TIMEOUT_MS;
+  const model = options.model ?? DEFAULT_CONFIG.model;
+  const dimensions = options.dimensions ?? DEFAULT_CONFIG.dimensions;
+  const client = createClient(options.apiKey, options.baseURL);
+  const embeddings: number[][] = [];
+  let totalTokens = 0;
+  let requests = 0;
+
+  for (let offset = 0; offset < texts.length; offset += batchSize) {
+    const batch = texts.slice(offset, offset + batchSize);
+    const vectors = await withRetry(
+      async () => {
+        if (options.gate && !(await options.gate().catch(() => false))) {
+          throw new EmbedGateClosedError();
+        }
+        // No await between the gate's verdict and the request.
+        requests += 1;
+        const response = await client.embeddings.create(
+          { model, input: [...batch], dimensions },
+          {
+            timeout: timeoutMs,
+            // Retries are counted here, not inside the SDK.
+            maxRetries: 0,
+            ...(options.signal ? { signal: options.signal } : {}),
+          }
+        );
+        const ordered: number[][] = new Array(batch.length);
+        for (const item of response.data) ordered[item.index] = item.embedding;
+        for (let i = 0; i < batch.length; i++) {
+          if (!ordered[i] || ordered[i]?.length !== dimensions) {
+            throw new Error('Embeddings response is missing a vector');
+          }
+        }
+        totalTokens += response.usage?.prompt_tokens ?? 0;
+        return ordered;
+      },
+      options.maxRetries ?? 2,
+      options.retryBaseDelayMs ?? DEFAULT_CONFIG.retryBaseDelayMs,
+      options.signal
+    );
+    embeddings.push(...vectors);
+  }
+
+  return { embeddings, totalTokens, requests };
 }
 
 /**

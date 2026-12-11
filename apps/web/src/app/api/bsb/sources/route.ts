@@ -1,4 +1,5 @@
 import { insertAuditRow } from '@/lib/audit';
+import { inngest } from '@/lib/inngest/client';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
 import { hasCurrentDirectAccess, listDirectUserEmails, readDocVersion, readExactDoc } from '@/lib/bsb/drive';
 import { isOkfV02, isPublishable, isSameInstant, normalizePrincipal, parseGoogleDocId, parseOkfV02 } from '@/lib/bsb/okf';
@@ -168,5 +169,9 @@ export async function PATCH(request: NextRequest) {
     .select('id').maybeSingle();
   if (updateError) return NextResponse.json({ error: 'Approval failed' }, { status: 500 });
   if (!approved) return conflict('The draft changed during approval. Review the current draft and try again.');
+  // D3: queue the note for the retrieval index. A lost event is picked up by the daily reconcile,
+  // so a send failure never fails the approval.
+  await inngest.send({ name: 'bsb/source.index.requested', data: { sourceId: input.id, reason: 'approve' } })
+    .catch(() => undefined);
   return NextResponse.json({ data: { decision: 'approved' } });
 }

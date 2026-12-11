@@ -1,4 +1,5 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
+import { createOpenAIClient } from './openai-client';
 import { createChatCompletion, modelRequestParams } from './completions';
 import { AI_MODELS } from './models';
 
@@ -80,7 +81,7 @@ function getClient(apiKey?: string): OpenAI {
   if (!key) {
     throw new Error('OPENAI_API_KEY is not configured');
   }
-  return new OpenAI({ apiKey: key });
+  return createOpenAIClient({ apiKey: key });
 }
 
 /**
