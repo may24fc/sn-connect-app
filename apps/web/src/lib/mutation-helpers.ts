@@ -11,7 +11,7 @@ export {
   rollbackOrRefetch,
   useKeysIdle,
 } from './mutation-coordinator';
-export type { MutationMeta } from './mutation-coordinator';
+export type { InvalidateRequestOptions, MutationMeta } from './mutation-coordinator';
 
 // ──────────────────────────────────────────────────────────────
 // Optimistic Mutation Helpers

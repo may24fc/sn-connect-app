@@ -42,8 +42,23 @@ export interface MutationMeta extends Record<string, unknown> {
   affects?: ReadonlyArray<QueryKey>;
 }
 
+/** Options a caller can pass through to `invalidateQueries`. */
+export interface InvalidateRequestOptions {
+  /**
+   * Whether the refetch cancels one already in flight (TanStack's default,
+   * `true`). Realtime handlers pass `false` so a burst of events does not keep
+   * restarting the same fetch.
+   */
+  cancelRefetch?: boolean;
+}
+
+interface InvalidateRequest {
+  key: QueryKey;
+  cancelRefetch: boolean;
+}
+
 interface CoordinatorState {
-  deferred: Map<string, QueryKey>;
+  deferred: Map<string, InvalidateRequest>;
 }
 
 const coordinators = new WeakMap<QueryClient, CoordinatorState>();
@@ -79,19 +94,42 @@ function coordinatorFor(queryClient: QueryClient): CoordinatorState {
   return created;
 }
 
+/**
+ * Invalidates each key once: duplicates collapse, and a key that a broader key
+ * in the same batch already covers is skipped (a second invalidation would
+ * cancel and restart the first refetch). Merged requests cancel an in-flight
+ * refetch unless every caller asked not to.
+ */
+function invalidateOnce(queryClient: QueryClient, requests: ReadonlyArray<InvalidateRequest>): void {
+  const unique = new Map<string, InvalidateRequest>();
+  for (const request of requests) {
+    const hash = hashKey(request.key);
+    const existing = unique.get(hash);
+    unique.set(hash, {
+      key: request.key,
+      cancelRefetch: (existing?.cancelRefetch ?? false) || request.cancelRefetch,
+    });
+  }
+  for (const [hash, request] of unique) {
+    const covered = [...unique].some(
+      ([otherHash, other]) => otherHash !== hash && partialMatchKey(request.key, other.key)
+    );
+    if (covered) continue;
+    void queryClient.invalidateQueries(
+      { queryKey: request.key },
+      { cancelRefetch: request.cancelRefetch }
+    );
+  }
+}
+
 function drain(queryClient: QueryClient, state: CoordinatorState): void {
-  const ready: Array<QueryKey> = [];
-  for (const [hash, key] of state.deferred) {
-    if (pendingOverlapping(queryClient, key) > 0) continue;
+  const ready: Array<InvalidateRequest> = [];
+  for (const [hash, request] of state.deferred) {
+    if (pendingOverlapping(queryClient, request.key) > 0) continue;
     state.deferred.delete(hash);
-    ready.push(key);
+    ready.push(request);
   }
-  // Invalidate each key once, skipping keys a broader ready key already covers
-  // (a second invalidation would cancel and restart the first refetch).
-  for (const key of ready) {
-    const covered = ready.some((other) => other !== key && partialMatchKey(key, other));
-    if (!covered) void queryClient.invalidateQueries({ queryKey: key });
-  }
+  invalidateOnce(queryClient, ready);
 }
 
 /** Installs the coordinator's listener; `createQueryClient` calls it once. */
@@ -104,20 +142,32 @@ export function attachMutationCoordinator(queryClient: QueryClient): void {
  * paths and realtime handlers). Each key is invalidated now when no pending
  * mutation overlaps it, and otherwise once the last overlapping one settles.
  */
-export function requestInvalidate(queryClient: QueryClient, keys: ReadonlyArray<QueryKey>): void {
+export function requestInvalidate(
+  queryClient: QueryClient,
+  keys: ReadonlyArray<QueryKey>,
+  options: InvalidateRequestOptions = {}
+): void {
   const state = coordinatorFor(queryClient);
+  const cancelRefetch = options.cancelRefetch ?? true;
+  const now: Array<InvalidateRequest> = [];
   for (const key of keys) {
     if (pendingOverlapping(queryClient, key) > 0) {
-      state.deferred.set(hashKey(key), key);
+      const hash = hashKey(key);
+      const existing = state.deferred.get(hash);
+      state.deferred.set(hash, {
+        key,
+        cancelRefetch: (existing?.cancelRefetch ?? false) || cancelRefetch,
+      });
     } else {
-      void queryClient.invalidateQueries({ queryKey: key });
+      now.push({ key, cancelRefetch });
     }
   }
+  invalidateOnce(queryClient, now);
 }
 
 function hasDeferredOverlap(queryClient: QueryClient, key: QueryKey): boolean {
   for (const deferred of coordinatorFor(queryClient).deferred.values()) {
-    if (keysOverlap(deferred, key)) return true;
+    if (keysOverlap(deferred.key, key)) return true;
   }
   return false;
 }

@@ -13,7 +13,7 @@ import {
   type QueryKey,
   onlineManager,
 } from '@tanstack/react-query';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // A fake server and a real QueryClient (from createQueryClient, so the
 // coordinator listener is attached). Each test drives concurrent mutations with
@@ -255,6 +255,37 @@ describe('coordinator: concurrent optimistic deletes', () => {
     requestInvalidate(h.queryClient, [ROOT]);
     await flush();
     expect(h.fetches()).toBe(before + 1);
+  });
+
+  it('invalidates a batch once, skipping duplicates and keys a broader key covers (N1)', async () => {
+    const h = await loaded();
+    const invalidate = vi.spyOn(h.queryClient, 'invalidateQueries');
+    const before = h.fetches();
+    requestInvalidate(h.queryClient, [LIST_KEY, ROOT, LIST_KEY]);
+    await flush();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ROOT }, { cancelRefetch: true });
+    expect(h.fetches()).toBe(before + 1);
+  });
+
+  it('passes cancelRefetch: false through, also when the request was deferred (N2)', async () => {
+    const h = await loaded();
+    const invalidate = vi.spyOn(h.queryClient, 'invalidateQueries');
+    requestInvalidate(h.queryClient, [LIST_KEY], { cancelRefetch: false });
+    expect(invalidate).toHaveBeenLastCalledWith({ queryKey: LIST_KEY }, { cancelRefetch: false });
+
+    const deleteA = h.deleteItem('a', [ROOT]);
+    await flush();
+    invalidate.mockClear();
+    requestInvalidate(h.queryClient, [ROOT], { cancelRefetch: false });
+    expect(invalidate).not.toHaveBeenCalled();
+    h.resolve('a');
+    await deleteA;
+    await flush();
+    // The delete's own settle asked for the list with the default (cancel), and
+    // the deferred realtime request for the root without; the root covers both.
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ROOT }, { cancelRefetch: false });
   });
 });
 
