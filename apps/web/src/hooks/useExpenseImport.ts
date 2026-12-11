@@ -1,6 +1,7 @@
 import { expenseKeys } from '@/hooks/useExpenses';
 import { toApiError } from '@/lib/api-error';
 import { downloadFromApi } from '@/lib/download';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
@@ -49,7 +50,7 @@ export function useImportExpenses() {
       return body.data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }

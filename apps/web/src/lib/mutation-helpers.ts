@@ -5,13 +5,18 @@ import { requestInvalidate, rollbackOrRefetch } from './mutation-coordinator';
 export {
   attachMutationCoordinator,
   installOrRefetch,
+  invalidateAndWait,
   isQueryKeyBusy,
   keysOverlap,
   requestInvalidate,
   rollbackOrRefetch,
   useKeysIdle,
 } from './mutation-coordinator';
-export type { InvalidateRequestOptions, MutationMeta } from './mutation-coordinator';
+export type {
+  InvalidateOutcome,
+  InvalidateRequestOptions,
+  MutationMeta,
+} from './mutation-coordinator';
 
 // ──────────────────────────────────────────────────────────────
 // Optimistic Mutation Helpers

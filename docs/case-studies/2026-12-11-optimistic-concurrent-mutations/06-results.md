@@ -119,3 +119,22 @@ Same shape as the old Volume Points page (rule 8 in `optimistic-ui.md`). Move it
 - `useInsightChat` list refresh should go through `requestInvalidate`.
 - Revenue Forecast keys need year-level prefixes so `affects` can be a stable family.
 - `useExpenses` formatting cleanup.
+
+## Follow-ups (shipped after `6efd72d4`)
+
+The follow-up PR closed every item in "Tech debt" above:
+
+- **S1.** Every direct `invalidateQueries` in `apps/web/src` now goes through `requestInvalidate`, or
+  `invalidateAndWait` where the caller awaits the refetch (`apps/web/src/lib/mutation-coordinator.ts`).
+  The contract test fails on any direct `invalidateQueries` or `refetchQueries` outside a three-entry
+  allowlist with exact counts.
+- **Wrong or empty families.** The contract compares every key a mutation writes against its
+  `meta.affects`; removing `workTracker.all` from `TASK_AFFECTS` now fails the test.
+- **N3.** A failed light creation removes its own strand and restores decorations only through
+  `rollbackOrRefetch` (`apps/web/src/hooks/useChristmasTree.ts`), covered by
+  `tests/hooks/useSaveChristmasStrand.test.tsx`.
+- **N4.** The Outreach Tracker list is a query under `queryKeys.uhp.clientsAll()`; create, delete
+  and row edits are coordinated mutations (`apps/web/src/components/uhp/UhpClientTrackerPage.tsx`).
+- **Smaller items.** `useInsightChat` refreshes through `invalidateAndWait`, keeping its handoff;
+  Revenue Forecast has `entriesAll()` and `goalsAll()` prefixes. The 6 stale mocked Work Tracker
+  and project specs were updated to the current UI.

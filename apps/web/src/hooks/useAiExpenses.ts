@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   AiExpenseCreateInput,
@@ -100,7 +101,7 @@ export function useCreateAiExpense() {
       return response.json();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.all });
+      requestInvalidate(queryClient, [aiExpenseKeys.all]);
     },
   });
 }
@@ -126,7 +127,7 @@ export function useUpdateAiExpense() {
       return response.json();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.all });
+      requestInvalidate(queryClient, [aiExpenseKeys.all]);
     },
   });
 }
@@ -148,7 +149,7 @@ export function useDeleteAiExpense() {
       return response.json();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.all });
+      requestInvalidate(queryClient, [aiExpenseKeys.all]);
     },
   });
 }
@@ -174,7 +175,7 @@ export function useCreateAiExpenseProvider() {
       return response.json();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.providers() });
+      requestInvalidate(queryClient, [aiExpenseKeys.providers()]);
     },
   });
 }
@@ -200,7 +201,7 @@ export function useUpdateAiExpenseProvider() {
       return response.json();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.providers() });
+      requestInvalidate(queryClient, [aiExpenseKeys.providers()]);
     },
   });
 }
@@ -226,8 +227,8 @@ export function useDeleteAiExpenseProvider() {
       return response.json();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.providers() });
-      void queryClient.invalidateQueries({ queryKey: aiExpenseKeys.list() });
+      requestInvalidate(queryClient, [aiExpenseKeys.providers()]);
+      requestInvalidate(queryClient, [aiExpenseKeys.list()]);
     },
   });
 }

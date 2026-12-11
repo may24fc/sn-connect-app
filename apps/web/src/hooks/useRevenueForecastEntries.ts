@@ -2,7 +2,7 @@
 
 import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type Query, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 /** Cache keys touched (`meta.affects`) by Revenue Forecast entry and goal mutations. */
 const REVENUE_FORECAST_AFFECTS = [queryKeys.revenueForecast.all];
@@ -63,6 +63,14 @@ function mapEntries(payload: RevenueForecastEntriesResponse): Array<RevenueForec
   }));
 }
 
+/** Matches the entries queries whose list can contain `year`: that year's and the unfiltered one. */
+function listsYear(year: number): (query: Query) => boolean {
+  return (query) => {
+    const filter = query.queryKey[queryKeys.revenueForecast.entriesAll().length];
+    return filter === year || filter === 'all';
+  };
+}
+
 export function useRevenueForecastEntries(year?: number, enabled = true) {
   return useQuery({
     queryKey: queryKeys.revenueForecast.entries(year),
@@ -98,13 +106,13 @@ export function useUpsertRevenueForecastEntry() {
       return mapEntries(data);
     },
     onMutate: async (payload) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entries() });
+      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entriesAll() });
       const previousEntries = queryClient.getQueriesData<Array<RevenueForecastEntry>>({
-        queryKey: queryKeys.revenueForecast.entries(),
+        queryKey: queryKeys.revenueForecast.entriesAll(),
       });
       const optimisticId = `optimistic-entry-${payload.year}-${payload.month}`;
       queryClient.setQueriesData<Array<RevenueForecastEntry>>(
-        { queryKey: queryKeys.revenueForecast.entries() },
+        { queryKey: queryKeys.revenueForecast.entriesAll(), predicate: listsYear(payload.year) },
         (old) => {
           if (!old) return old;
           const optimisticEntry: RevenueForecastEntry = {
@@ -134,11 +142,8 @@ export function useUpsertRevenueForecastEntry() {
         }
       });
     },
-    onSettled: (_data, _error, payload) => {
-      requestInvalidate(queryClient, [
-        queryKeys.revenueForecast.entries(payload.year),
-        queryKeys.revenueForecast.entries(),
-      ]);
+    onSettled: () => {
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.entriesAll()]);
     },
   });
 }
@@ -163,12 +168,12 @@ export function useUpdateRevenueForecastEntry() {
       await readJson<{ success: boolean }>(response, 'Failed to update Revenue Forecast entry');
     },
     onMutate: async (payload) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entries() });
+      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entriesAll() });
       const previousEntries = queryClient.getQueriesData<Array<RevenueForecastEntry>>({
-        queryKey: queryKeys.revenueForecast.entries(),
+        queryKey: queryKeys.revenueForecast.entriesAll(),
       });
       queryClient.setQueriesData<Array<RevenueForecastEntry>>(
-        { queryKey: queryKeys.revenueForecast.entries() },
+        { queryKey: queryKeys.revenueForecast.entriesAll() },
         (old) =>
           old
             ? old.map((entry) =>
@@ -196,7 +201,7 @@ export function useUpdateRevenueForecastEntry() {
       });
     },
     onSettled: () => {
-      requestInvalidate(queryClient, [queryKeys.revenueForecast.entries()]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.entriesAll()]);
     },
   });
 }
@@ -214,12 +219,12 @@ export function useDeleteRevenueForecastEntry() {
       await readJson<{ success: boolean }>(response, 'Failed to delete Revenue Forecast entry');
     },
     onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entries() });
+      await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entriesAll() });
       const previousEntries = queryClient.getQueriesData<Array<RevenueForecastEntry>>({
-        queryKey: queryKeys.revenueForecast.entries(),
+        queryKey: queryKeys.revenueForecast.entriesAll(),
       });
       queryClient.setQueriesData<Array<RevenueForecastEntry>>(
-        { queryKey: queryKeys.revenueForecast.entries() },
+        { queryKey: queryKeys.revenueForecast.entriesAll() },
         (old) => old?.filter((entry) => entry.id !== id)
       );
       return { previousEntries };
@@ -233,7 +238,7 @@ export function useDeleteRevenueForecastEntry() {
       });
     },
     onSettled: () => {
-      requestInvalidate(queryClient, [queryKeys.revenueForecast.entries()]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.entriesAll()]);
     },
   });
 }

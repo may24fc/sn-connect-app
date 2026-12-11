@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { queryKeys } from '@/lib/query-keys';
 import type { OnboardingReviewState } from '@/lib/onboarding-review-state';
@@ -155,8 +156,8 @@ export function useRealtimeOnboardingApprovals(role?: 'employee' | 'associate') 
           filter: 'is_completed=eq.true',
         },
         () => {
-          queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.pendingApprovals(role) });
-          queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.profiles.all() });
+          requestInvalidate(queryClient, [queryKeys.onboarding.pendingApprovals(role)]);
+          requestInvalidate(queryClient, [queryKeys.onboarding.profiles.all()]);
         }
       )
       .on(
@@ -174,8 +175,8 @@ export function useRealtimeOnboardingApprovals(role?: 'employee' | 'associate') 
                 (current ?? []).filter((approval) => approval.user_id !== payload.new['id'])
             );
           }
-          queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.pendingApprovals(role) });
-          queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.profiles.all() });
+          requestInvalidate(queryClient, [queryKeys.onboarding.pendingApprovals(role)]);
+          requestInvalidate(queryClient, [queryKeys.onboarding.profiles.all()]);
         }
       )
       .subscribe((status: string) => {

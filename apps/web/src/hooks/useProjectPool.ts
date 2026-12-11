@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
@@ -35,7 +36,7 @@ interface ProjectPoolQueryOptions {
 }
 
 function invalidateProjectPoolQueries(queryClient: ReturnType<typeof useQueryClient>) {
-  queryClient.invalidateQueries({ queryKey: queryKeys.projects.pools() });
+  requestInvalidate(queryClient, [queryKeys.projects.pools()]);
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -90,7 +91,7 @@ export function useClaimProject() {
       }),
     onSuccess: () => {
       invalidateProjectPoolQueries(queryClient);
-      queryClient.invalidateQueries({ queryKey: queryKeys.projects.lists() });
+      requestInvalidate(queryClient, [queryKeys.projects.lists()]);
     },
   });
 }

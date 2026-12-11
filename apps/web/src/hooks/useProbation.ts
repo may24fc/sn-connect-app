@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -80,7 +81,7 @@ export function useExtendProbation() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.probation.all });
+      requestInvalidate(queryClient, [queryKeys.probation.all]);
     },
   });
 }
@@ -108,7 +109,7 @@ export function useCompleteProbation() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.probation.all });
+      requestInvalidate(queryClient, [queryKeys.probation.all]);
     },
   });
 }
@@ -135,7 +136,7 @@ export function useSetProbationStatus() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.probation.all });
+      requestInvalidate(queryClient, [queryKeys.probation.all]);
     },
   });
 }

@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -32,7 +33,7 @@ export function useUploadAvatar() {
     },
     onSuccess: () => {
       // Invalidate employee queries so avatar update propagates
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
     },
   });
 }
@@ -57,7 +58,7 @@ export function useDeleteAvatar() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
     },
   });
 }

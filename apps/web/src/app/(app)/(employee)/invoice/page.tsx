@@ -14,6 +14,7 @@ import {
 } from '@/hooks/useInvoices';
 import { useTableSort } from '@/hooks/useTableSort';
 import { formatFinanceDate, formatFinanceDateRange } from '@/lib/format';
+import { invalidateAndWait } from '@/lib/mutation-helpers';
 import {
   buildPayoutScheduleTag,
   formatPayoutScheduleLabel,
@@ -688,7 +689,7 @@ export default function InvoicePage() {
     }
 
     const payload = (await response.json()) as { data: InvoiceRecord };
-    await queryClient.invalidateQueries({ queryKey: queryKeys.payroll.all });
+    await invalidateAndWait(queryClient, [queryKeys.payroll.all]);
     return payload.data;
   };
 

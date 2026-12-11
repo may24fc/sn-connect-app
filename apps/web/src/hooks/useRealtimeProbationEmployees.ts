@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -125,8 +126,8 @@ export function useRealtimeProbationEmployees() {
             );
           }
           // Invalidate queries to ensure consistency
-          queryClient.invalidateQueries({ queryKey: ['probation'] });
-          queryClient.invalidateQueries({ queryKey: ['employees'] });
+          requestInvalidate(queryClient, [['probation']]);
+          requestInvalidate(queryClient, [['employees']]);
         }
       )
       .on(
@@ -175,8 +176,8 @@ export function useRealtimeProbationEmployees() {
             return prev.filter((e) => e.id !== updatedEmployee.id);
           });
 
-          queryClient.invalidateQueries({ queryKey: ['probation'] });
-          queryClient.invalidateQueries({ queryKey: ['employees'] });
+          requestInvalidate(queryClient, [['probation']]);
+          requestInvalidate(queryClient, [['employees']]);
         }
       )
       .on(
@@ -190,7 +191,7 @@ export function useRealtimeProbationEmployees() {
           const deletedId = (payload.old as any).id;
           console.log('[Realtime Probation] DELETE event:', deletedId);
           setEmployees((prev) => prev.filter((e) => e.id !== deletedId));
-          queryClient.invalidateQueries({ queryKey: ['probation'] });
+          requestInvalidate(queryClient, [['probation']]);
         }
       )
       .subscribe((status: string, err?: Error) => {

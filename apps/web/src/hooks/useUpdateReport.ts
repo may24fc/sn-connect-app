@@ -1,4 +1,5 @@
 import { toApiError } from '@/lib/api-error';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { ReportCreateInput } from '@/lib/schemas/report.schema';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -27,8 +28,8 @@ export function useUpdateReport() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.detail(variables.id) });
+      requestInvalidate(queryClient, [queryKeys.reports.all]);
+      requestInvalidate(queryClient, [queryKeys.reports.detail(variables.id)]);
     },
   });
 }

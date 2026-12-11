@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type DepartmentFilters, queryKeys } from '@/lib/query-keys';
 import type { Department, DepartmentInsert } from '@hr-portal/database';
@@ -61,7 +62,7 @@ export function useCreateDepartment() {
     },
     onSuccess: () => {
       // Invalidate all department queries to refetch data
-      queryClient.invalidateQueries({ queryKey: queryKeys.departments.all });
+      requestInvalidate(queryClient, [queryKeys.departments.all]);
     },
   });
 }

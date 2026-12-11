@@ -8,6 +8,7 @@ import { useAnnouncements } from '@/hooks/useAnnouncements';
 import { useArchiveAnnouncement, useToggleAnnouncementPin } from '@/hooks/usePublishAnnouncement';
 import { useTableSort } from '@/hooks/useTableSort';
 import { formatDate } from '@/lib/format';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -129,7 +130,7 @@ export default function AdminAnnouncementsPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   const invalidateAnnouncements = (): void => {
-    queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+    requestInvalidate(queryClient, [queryKeys.announcements.all]);
   };
 
   const announcements = data?.data || [];

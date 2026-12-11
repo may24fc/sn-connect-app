@@ -8,6 +8,7 @@ import {
   useUpsertRevenueForecastEntry,
 } from '@/hooks/useRevenueForecastEntries';
 import {
+  isOptimisticGoalId,
   useCreateRevenueForecastGoal,
   useDeleteRevenueForecastGoal,
   useRevenueForecastGoals,
@@ -725,6 +726,8 @@ export function RevenueForecastPageContent({
                         <Button
                           variant="outline"
                           size="sm"
+                          // A goal still being created has no server id to delete yet.
+                          disabled={isOptimisticGoalId(goal.id)}
                           onClick={() => void handleDeleteGoal(goal.id)}
                         >
                           <Trash2 className="mr-1.5 h-4 w-4" />

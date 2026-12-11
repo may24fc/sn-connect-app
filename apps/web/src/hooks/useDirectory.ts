@@ -1,4 +1,5 @@
 import { toApiError } from '@/lib/api-error';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -279,8 +280,8 @@ export function useCreateProfileChangeRequest() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.profileChangeRequests.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.directory.all });
+      requestInvalidate(queryClient, [queryKeys.profileChangeRequests.all]);
+      requestInvalidate(queryClient, [queryKeys.directory.all]);
     },
   });
 }
@@ -306,9 +307,9 @@ export function useReviewProfileChangeRequest() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.profileChangeRequests.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.directory.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
+      requestInvalidate(queryClient, [queryKeys.profileChangeRequests.all]);
+      requestInvalidate(queryClient, [queryKeys.directory.all]);
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
     },
   });
 }

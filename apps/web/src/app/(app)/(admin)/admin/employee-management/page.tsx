@@ -9,6 +9,7 @@ import { OnboardingChecklistDialog } from '@/components/admin/OnboardingChecklis
 import { RejectedOnboardingDeleteButton } from '@/components/admin/RejectedOnboardingDeleteButton';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOnboardingProfiles } from '@/hooks/useOnboardingProfiles';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import {
   getOnboardingReviewStateBadgeVariant,
   getOnboardingReviewStateLabel,
@@ -1698,11 +1699,11 @@ export default function EmployeeManagementPage(): ReactNode {
         onSuccess={(result) => {
           const completedName = assignmentData?.fullName;
 
-          queryClient.invalidateQueries({ queryKey: ['onboarding_profiles'] });
-          queryClient.invalidateQueries({ queryKey: ['probation'] });
-          queryClient.invalidateQueries({ queryKey: ['employees'] });
-          queryClient.invalidateQueries({ queryKey: ['directory'] });
-          queryClient.invalidateQueries({ queryKey: ['users'] });
+          requestInvalidate(queryClient, [['onboarding_profiles']]);
+          requestInvalidate(queryClient, [['probation']]);
+          requestInvalidate(queryClient, [['employees']]);
+          requestInvalidate(queryClient, [['directory']]);
+          requestInvalidate(queryClient, [['users']]);
           setAssignmentData(null);
           setAssignmentModalOpen(false);
           setAssignmentModalMode('employee-assignment');

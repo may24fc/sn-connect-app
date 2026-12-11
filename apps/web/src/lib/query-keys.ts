@@ -686,9 +686,12 @@ export const queryKeys = {
     all: ['revenue-forecast'] as const,
     access: () => [...queryKeys.revenueForecast.all, 'access'] as const,
     accessGrants: () => [...queryKeys.revenueForecast.all, 'access-grants'] as const,
-    entries: (year?: number) =>
-      [...queryKeys.revenueForecast.all, 'entries', year ?? 'all'] as const,
-    goals: (year?: number) => [...queryKeys.revenueForecast.all, 'goals', year ?? 'all'] as const,
+    /** Entries family: prefix of every per-year and unfiltered entries query. */
+    entriesAll: () => [...queryKeys.revenueForecast.all, 'entries'] as const,
+    entries: (year?: number) => [...queryKeys.revenueForecast.entriesAll(), year ?? 'all'] as const,
+    /** Goals family: prefix of every per-year and unfiltered goals query. */
+    goalsAll: () => [...queryKeys.revenueForecast.all, 'goals'] as const,
+    goals: (year?: number) => [...queryKeys.revenueForecast.goalsAll(), year ?? 'all'] as const,
   },
 
   uhp: {
@@ -697,8 +700,10 @@ export const queryKeys = {
     accessGrantsAll: () => [...queryKeys.uhp.all, 'access-grants'] as const,
     accessGrants: (module?: 'client_tracker' | 'portal_reminders' | 'volume_points') =>
       [...queryKeys.uhp.accessGrantsAll(), module ?? 'all'] as const,
+    /** Outreach Tracker client lists for every filter combination. */
+    clientsAll: () => [...queryKeys.uhp.all, 'clients'] as const,
     clients: (filters?: Record<string, string>) =>
-      [...queryKeys.uhp.all, 'clients', filters ?? {}] as const,
+      [...queryKeys.uhp.clientsAll(), filters ?? {}] as const,
     clientDetails: () => [...queryKeys.uhp.all, 'client'] as const,
     client: (id: string) => [...queryKeys.uhp.clientDetails(), id] as const,
     clientMetricsAll: () => [...queryKeys.uhp.all, 'client-metrics'] as const,

@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { PaTaskAccessLevel } from '@/types/pa-task.types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -152,10 +153,10 @@ export function useGrantPaTaskAccess() {
       return readJson<PaTaskAccessGrantsEnvelope>(response, 'Failed to grant PA task access');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.access() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.assignableUsers() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.bootstrap() });
+      requestInvalidate(queryClient, [queryKeys.paTasks.access()]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.assignableUsers()]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.bootstrap()]);
     },
   });
 }
@@ -172,10 +173,10 @@ export function useRevokePaTaskAccess() {
       return readJson<PaTaskAccessGrantsEnvelope>(response, 'Failed to revoke PA task access');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.access() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.assignableUsers() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.bootstrap() });
+      requestInvalidate(queryClient, [queryKeys.paTasks.access()]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.assignableUsers()]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.bootstrap()]);
     },
   });
 }

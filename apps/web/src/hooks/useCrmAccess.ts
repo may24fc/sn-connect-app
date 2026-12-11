@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -58,8 +59,8 @@ export function useGrantCrmAccess(tracker: CrmTrackerKey) {
       return readJson<CrmAccessGrantsResponse>(response, 'Failed to grant CRM access');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.crm.accessGrants(tracker) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.crm.access() });
+      requestInvalidate(queryClient, [queryKeys.crm.accessGrants(tracker)]);
+      requestInvalidate(queryClient, [queryKeys.crm.access()]);
     },
   });
 }
@@ -78,8 +79,8 @@ export function useRevokeCrmAccess(tracker: CrmTrackerKey) {
       return readJson<CrmAccessGrantsResponse>(response, 'Failed to revoke CRM access');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.crm.accessGrants(tracker) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.crm.access() });
+      requestInvalidate(queryClient, [queryKeys.crm.accessGrants(tracker)]);
+      requestInvalidate(queryClient, [queryKeys.crm.access()]);
     },
   });
 }

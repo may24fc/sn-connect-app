@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -51,9 +52,7 @@ export function useUpdateMarketingDeliverablesReminderRecipient() {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.reports.marketingDeliverablesReminderRecipients(),
-      });
+      requestInvalidate(queryClient, [queryKeys.reports.marketingDeliverablesReminderRecipients()]);
     },
   });
 }

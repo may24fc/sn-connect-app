@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateAndWait } from '@/lib/mutation-helpers';
+import { queryKeys } from '@/lib/query-keys';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { ServerPagination } from '@/components/data-display/ServerPagination';
 import { StatCard, StatCardGrid } from '@/components/data-display/StatCard';
@@ -218,7 +220,8 @@ export default function TicketsPage(): ReactNode {
       });
       const failedFiles = await uploadTicketAttachments(response.data.id, selectedFiles);
 
-      await queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      // Only the lists show a new ticket; a pending comment (commentsAll) must not defer it.
+      await invalidateAndWait(queryClient, [queryKeys.tickets.lists()]);
 
       if (failedFiles.length > 0) {
         addToast({

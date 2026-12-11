@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -77,8 +78,8 @@ export function useGrantAtsAccess() {
       return readJson<AtsAccessGrantsResponse>(response, 'Failed to grant ATS access');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.ats.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.ats.access() });
+      requestInvalidate(queryClient, [queryKeys.ats.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.ats.access()]);
     },
   });
 }
@@ -97,8 +98,8 @@ export function useRevokeAtsAccess() {
       return readJson<AtsAccessGrantsResponse>(response, 'Failed to revoke ATS access');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.ats.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.ats.access() });
+      requestInvalidate(queryClient, [queryKeys.ats.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.ats.access()]);
     },
   });
 }

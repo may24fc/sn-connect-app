@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { TaskCreateInput } from '@/lib/schemas/task.schema';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -22,8 +23,8 @@ export function useCreateTask() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
+      requestInvalidate(queryClient, [queryKeys.tasks.all]);
+      requestInvalidate(queryClient, [queryKeys.workTracker.all]);
     },
   });
 }

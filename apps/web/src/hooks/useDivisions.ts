@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type DivisionFilters, queryKeys } from '@/lib/query-keys';
 import type { Division, DivisionInsert } from '@hr-portal/database';
@@ -54,7 +55,7 @@ export function useCreateDivision() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.divisions.all });
+      requestInvalidate(queryClient, [queryKeys.divisions.all]);
     },
   });
 }

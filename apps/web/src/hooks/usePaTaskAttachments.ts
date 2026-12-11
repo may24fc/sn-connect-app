@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { queryKeys } from '@/lib/query-keys';
 import type { PaTaskAttachment } from '@/types/pa-task.types';
@@ -58,9 +59,9 @@ export function useCreatePaTaskAttachment(taskId: string) {
       return readJson<{ data: PaTaskAttachment }>(response, 'Failed to create task attachment');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.attachments(taskId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.detail(taskId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.lists() });
+      requestInvalidate(queryClient, [queryKeys.paTasks.attachments(taskId)]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.detail(taskId)]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.lists()]);
     },
   });
 }
@@ -75,9 +76,9 @@ export function useDeletePaTaskAttachment(taskId: string) {
       await readJson<{ data: { id: string } }>(response, 'Failed to delete task attachment');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.attachments(taskId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.detail(taskId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.lists() });
+      requestInvalidate(queryClient, [queryKeys.paTasks.attachments(taskId)]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.detail(taskId)]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.lists()]);
     },
   });
 }

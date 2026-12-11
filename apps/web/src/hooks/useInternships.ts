@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { type InternshipFilters, queryKeys } from '@/lib/query-keys';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import type { DailyLogAttachment, ProjectFocusEntry } from '@hr-portal/ui';
@@ -436,13 +437,9 @@ export function useCreateInternDailyLog() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.logs(variables.internshipId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.detail(variables.internshipId),
-      });
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
+      requestInvalidate(queryClient, [queryKeys.internships.logs(variables.internshipId)]);
+      requestInvalidate(queryClient, [queryKeys.internships.detail(variables.internshipId)]);
     },
   });
 }
@@ -494,13 +491,9 @@ export function useUpdateInternDraftLog() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.logs(variables.internshipId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.detail(variables.internshipId),
-      });
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
+      requestInvalidate(queryClient, [queryKeys.internships.logs(variables.internshipId)]);
+      requestInvalidate(queryClient, [queryKeys.internships.detail(variables.internshipId)]);
     },
   });
 }
@@ -533,13 +526,9 @@ export function useUpdateInternDailyLog() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.logs(variables.internshipId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.detail(variables.internshipId),
-      });
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
+      requestInvalidate(queryClient, [queryKeys.internships.logs(variables.internshipId)]);
+      requestInvalidate(queryClient, [queryKeys.internships.detail(variables.internshipId)]);
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
     },
   });
 }
@@ -566,14 +555,12 @@ export function useUpdateInternship() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.detail(variables.internshipId),
-      });
-      queryClient.invalidateQueries({ queryKey: queryKeys.employees.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.probation.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.directory.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.milestones.all });
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
+      requestInvalidate(queryClient, [queryKeys.internships.detail(variables.internshipId)]);
+      requestInvalidate(queryClient, [queryKeys.employees.all]);
+      requestInvalidate(queryClient, [queryKeys.probation.all]);
+      requestInvalidate(queryClient, [queryKeys.directory.all]);
+      requestInvalidate(queryClient, [queryKeys.milestones.all]);
     },
   });
 }
@@ -599,10 +586,8 @@ export function useEndInternship() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.detail(variables.internshipId),
-      });
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
+      requestInvalidate(queryClient, [queryKeys.internships.detail(variables.internshipId)]);
     },
   });
 }
@@ -628,10 +613,8 @@ export function useHireInternAsEmployee() {
       return response.json();
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.internships.detail(variables.internshipId),
-      });
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
+      requestInvalidate(queryClient, [queryKeys.internships.detail(variables.internshipId)]);
     },
   });
 }
@@ -665,7 +648,7 @@ export function useInitializeInternship() {
     },
     onSuccess: () => {
       // Invalidate all internship queries so the dashboard picks up the new record
-      queryClient.invalidateQueries({ queryKey: queryKeys.internships.all });
+      requestInvalidate(queryClient, [queryKeys.internships.all]);
     },
   });
 }

@@ -7,6 +7,7 @@ import { SortableTableHead } from '@/components/data-display/SortableTableHead';
 import { StatCard, StatCardGrid } from '@/components/data-display/StatCard';
 import { InviteUserModal } from '@/components/admin/InviteUserModal';
 import { useOnboardingProfiles } from '@/hooks/useOnboardingProfiles';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import {
   getOnboardingReviewStateBadgeVariant,
   getOnboardingReviewStateLabel,
@@ -1359,9 +1360,9 @@ export default function ProbationPage(): ReactNode {
         assignmentData={assignmentData}
         onSuccess={() => {
           // Invalidate queries to refresh the UI
-          queryClient.invalidateQueries({ queryKey: ['probation'] });
-          queryClient.invalidateQueries({ queryKey: ['onboarding_profiles'] });
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
+          requestInvalidate(queryClient, [['probation']]);
+          requestInvalidate(queryClient, [['onboarding_profiles']]);
+          requestInvalidate(queryClient, [['internships']]);
           setAssignmentData(null);
           setAssignmentModalOpen(false);
         }}

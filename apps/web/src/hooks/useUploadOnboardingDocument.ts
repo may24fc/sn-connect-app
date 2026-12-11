@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -31,8 +32,8 @@ export function useUploadOnboardingDocument() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.documents.all() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.onboarding.profile() });
+      requestInvalidate(queryClient, [queryKeys.onboarding.documents.all()]);
+      requestInvalidate(queryClient, [queryKeys.onboarding.profile()]);
     },
   });
 }

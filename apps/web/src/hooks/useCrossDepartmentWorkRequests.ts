@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type {
   CrossDepartmentWorkRequestCreateInput,
@@ -81,7 +82,7 @@ export function useCreateCrossDepartmentWorkRequest() {
         body: JSON.stringify(input),
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
+      requestInvalidate(queryClient, [queryKeys.workTracker.all]);
     },
   });
 }
@@ -96,9 +97,9 @@ export function useRespondCrossDepartmentWorkRequest() {
         body: JSON.stringify(input),
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.all });
+      requestInvalidate(queryClient, [queryKeys.workTracker.all]);
+      requestInvalidate(queryClient, [queryKeys.tasks.all]);
+      requestInvalidate(queryClient, [queryKeys.projects.all]);
     },
   });
 }
@@ -113,7 +114,7 @@ export function useReviseCrossDepartmentWorkRequest() {
         body: JSON.stringify(input),
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
+      requestInvalidate(queryClient, [queryKeys.workTracker.all]);
     },
   });
 }

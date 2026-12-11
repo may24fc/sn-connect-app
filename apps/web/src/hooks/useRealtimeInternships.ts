@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -126,7 +127,7 @@ export function useRealtimeInternships() {
           const parseResult = internshipPayloadSchema.safeParse(payload.new);
           if (!parseResult.success) {
             console.error('[Realtime Internships] Invalid INSERT payload:', parseResult.error);
-            queryClient.invalidateQueries({ queryKey: ['internships'] });
+            requestInvalidate(queryClient, [['internships']]);
             return;
           }
           console.log('[Realtime Internships] INSERT event:', parseResult.data.id);
@@ -172,7 +173,7 @@ export function useRealtimeInternships() {
             console.log('[Realtime Internships] Added new internship to state');
           }
 
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
+          requestInvalidate(queryClient, [['internships']]);
         }
       )
       .on(
@@ -186,7 +187,7 @@ export function useRealtimeInternships() {
           const parseResult = internshipPayloadSchema.safeParse(payload.new);
           if (!parseResult.success) {
             console.error('[Realtime Internships] Invalid UPDATE payload:', parseResult.error);
-            queryClient.invalidateQueries({ queryKey: ['internships'] });
+            requestInvalidate(queryClient, [['internships']]);
             return;
           }
           const updatedId = parseResult.data.id;
@@ -242,7 +243,7 @@ export function useRealtimeInternships() {
             console.log('[Realtime Internships] Updated internship in state');
           }
 
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
+          requestInvalidate(queryClient, [['internships']]);
         }
       )
       .on(
@@ -256,7 +257,7 @@ export function useRealtimeInternships() {
           const deletedId = (payload.old as any).id;
           console.log('[Realtime Internships] DELETE event:', deletedId);
           setInternships((prev) => prev.filter((i) => i.id !== deletedId));
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
+          requestInvalidate(queryClient, [['internships']]);
         }
       )
       .subscribe((status: string, err?: Error) => {

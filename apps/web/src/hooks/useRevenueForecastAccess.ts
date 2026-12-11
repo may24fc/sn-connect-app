@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -88,8 +89,8 @@ export function useGrantRevenueForecastAccess() {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.revenueForecast.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.revenueForecast.access() });
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.access()]);
     },
   });
 }
@@ -111,8 +112,8 @@ export function useRevokeRevenueForecastAccess() {
       );
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.revenueForecast.accessGrants() });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.revenueForecast.access() });
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.accessGrants()]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.access()]);
     },
   });
 }

@@ -4,6 +4,7 @@ import { BulkRecordActionDialog } from '@/components/admin/BulkRecordActionDialo
 import { ServerPagination } from '@/components/data-display/ServerPagination';
 import { BulkUploadResourcesDialog } from '@/components/resources/BulkUploadResourcesDialog';
 import { useArchiveResource, useResources, useToggleResourceFeatured } from '@/hooks/useResources';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { usePendingResources } from '@/hooks/useResources';
@@ -389,7 +390,7 @@ export default function AdminResourcesPage() {
           }
         }}
         onCompleted={() => {
-          queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+          requestInvalidate(queryClient, [queryKeys.resources.all]);
         }}
       />
     </div>

@@ -158,7 +158,7 @@ test('manage contributors is prominent and the dialog stays contained', async ({
   await expect(dialog.getByText('Current contributors')).toBeVisible();
   await expect(dialog.getByText('Ceferino Jumao-as V')).toBeVisible();
   await expect(dialog.getByRole('button', { name: /Remove Ceferino/ })).toHaveCount(0);
-  await expect(dialog.getByText('Lead', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Primary project lead', { exact: true })).toBeVisible();
   await expect(dialog.getByLabel('Search people')).toBeVisible();
 
   const desktopBounds = await dialog.evaluate((element) => ({

@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -190,10 +191,8 @@ export function useUpdateFeaturedMasteryPreference(userId: string | null | undef
     },
     onSuccess: () => {
       if (!userId) return;
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.gamification.featuredMastery(userId),
-      });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.leaderboard.all });
+      requestInvalidate(queryClient, [queryKeys.gamification.featuredMastery(userId)]);
+      requestInvalidate(queryClient, [queryKeys.leaderboard.all]);
     },
   });
 }

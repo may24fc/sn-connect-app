@@ -17,6 +17,7 @@ import { useRealtimeInternships } from '@/hooks/useRealtimeInternships';
 import { useRealtimeOnboardingApprovals } from '@/hooks/useRealtimeOnboardingApprovals';
 import { useTableSort } from '@/hooks/useTableSort';
 import { exportToCsv, formatDateForCsv, formatPercentageForCsv } from '@/lib/csv';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import {
   getOnboardingReviewStateBadgeVariant,
   getOnboardingReviewStateLabel,
@@ -297,9 +298,9 @@ export default function AdminInternsPage(): ReactNode {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['internships'] });
-      queryClient.invalidateQueries({ queryKey: ['directory'] });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      requestInvalidate(queryClient, [['internships']]);
+      requestInvalidate(queryClient, [['directory']]);
+      requestInvalidate(queryClient, [['employees']]);
       setDeleteDialogOpen(false);
       setInternToDelete(null);
       addToast({ title: 'Associate deleted', variant: 'success' });
@@ -782,7 +783,7 @@ export default function AdminInternsPage(): ReactNode {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['associate-evaluations'] });
+      requestInvalidate(queryClient, [['associate-evaluations']]);
     },
   });
 
@@ -1843,12 +1844,12 @@ export default function AdminInternsPage(): ReactNode {
         mode={assignmentModalMode}
         onSuccess={() => {
           // Invalidate queries to refresh the UI
-          queryClient.invalidateQueries({ queryKey: ['internships'] });
-          queryClient.invalidateQueries({ queryKey: ['onboarding'] });
-          queryClient.invalidateQueries({ queryKey: ['probation'] });
-          queryClient.invalidateQueries({ queryKey: ['employees'] });
-          queryClient.invalidateQueries({ queryKey: ['directory'] });
-          queryClient.invalidateQueries({ queryKey: ['users'] });
+          requestInvalidate(queryClient, [['internships']]);
+          requestInvalidate(queryClient, [['onboarding']]);
+          requestInvalidate(queryClient, [['probation']]);
+          requestInvalidate(queryClient, [['employees']]);
+          requestInvalidate(queryClient, [['directory']]);
+          requestInvalidate(queryClient, [['users']]);
           setAssignmentData(null);
           setAssignmentModalOpen(false);
           setAssignmentModalMode('associate-assignment');

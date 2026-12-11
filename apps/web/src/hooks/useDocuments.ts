@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { type DocumentFilters, queryKeys } from '@/lib/query-keys';
 import type { Document } from '@hr-portal/database';
@@ -89,7 +90,7 @@ export function useUploadDocument() {
     },
     onSuccess: () => {
       // Invalidate all document queries to refetch data
-      queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
+      requestInvalidate(queryClient, [queryKeys.documents.all]);
     },
   });
 }
@@ -156,7 +157,7 @@ export function useDeleteDocument() {
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.documents.all });
+      requestInvalidate(queryClient, [queryKeys.documents.all]);
     },
   });
 }

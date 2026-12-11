@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
 export type MilestoneItem = {
@@ -166,8 +167,8 @@ export function useCreateCommitment() {
       return res.json();
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['weekly-commitment'] });
-      qc.invalidateQueries({ queryKey: ['weekly-commitments'] });
+      requestInvalidate(qc, [['weekly-commitment']]);
+      requestInvalidate(qc, [['weekly-commitments']]);
     },
   });
 }
@@ -185,8 +186,8 @@ export function useLockCommitment() {
       return res.json();
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['weekly-commitment'] });
-      qc.invalidateQueries({ queryKey: ['weekly-commitments'] });
+      requestInvalidate(qc, [['weekly-commitment']]);
+      requestInvalidate(qc, [['weekly-commitments']]);
     },
   });
 }

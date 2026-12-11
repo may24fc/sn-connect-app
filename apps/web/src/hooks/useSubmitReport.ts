@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ReportRecord } from './useReports';
@@ -19,8 +20,8 @@ export function useSubmitReport() {
       return response.json();
     },
     onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.detail(id) });
+      requestInvalidate(queryClient, [queryKeys.reports.all]);
+      requestInvalidate(queryClient, [queryKeys.reports.detail(id)]);
     },
   });
 }

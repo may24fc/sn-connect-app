@@ -7,6 +7,7 @@ import {
   useOnboardingProgressSummary,
 } from '@/hooks/useOnboardingProgressSummary';
 import type { OffboardingResponse } from '@/hooks/useOffboarding';
+import { invalidateAndWait } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import {
   Badge,
@@ -179,7 +180,7 @@ export default function OnboardingPage(): ReactNode {
         body: JSON.stringify({ taskId: task.id, isCompleted: !task.is_completed }),
       });
       if (!response.ok) throw new Error('Failed to update task');
-      await queryClient.invalidateQueries({ queryKey });
+      await invalidateAndWait(queryClient, [queryKey]);
       await refetchChecklist();
       addToast({
         title: task.is_completed ? 'Task marked as incomplete' : 'Task completed',
@@ -235,7 +236,7 @@ export default function OnboardingPage(): ReactNode {
         throw new Error('Failed to update offboarding task');
       }
 
-      await queryClient.invalidateQueries({ queryKey });
+      await invalidateAndWait(queryClient, [queryKey]);
       await refetchOffboarding();
       addToast({
         title: task.is_completed ? 'Offboarding task marked as incomplete' : 'Offboarding task completed',

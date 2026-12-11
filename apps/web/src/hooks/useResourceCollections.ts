@@ -1,4 +1,5 @@
 import { ensureOk } from '@/lib/api-error';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { type CollectionFilters, queryKeys } from '@/lib/query-keys';
 import type { CreateCollectionInput, UpdateCollectionInput } from '@/lib/schemas/resource.schema';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -96,7 +97,7 @@ export function useCreateCollection() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.all });
+      requestInvalidate(queryClient, [queryKeys.collections.all]);
     },
   });
 }
@@ -120,8 +121,8 @@ export function useUpdateCollection(id: string) {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.detail(id) });
+      requestInvalidate(queryClient, [queryKeys.collections.all]);
+      requestInvalidate(queryClient, [queryKeys.collections.detail(id)]);
     },
   });
 }
@@ -139,7 +140,7 @@ export function useDeleteCollection() {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.all });
+      requestInvalidate(queryClient, [queryKeys.collections.all]);
     },
   });
 }
@@ -166,8 +167,8 @@ export function useAddResourceToCollection(collectionId: string) {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.resources(collectionId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.detail(collectionId) });
+      requestInvalidate(queryClient, [queryKeys.collections.resources(collectionId)]);
+      requestInvalidate(queryClient, [queryKeys.collections.detail(collectionId)]);
     },
   });
 }
@@ -192,8 +193,8 @@ export function useRemoveResourceFromCollection(collectionId: string) {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.resources(collectionId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.collections.detail(collectionId) });
+      requestInvalidate(queryClient, [queryKeys.collections.resources(collectionId)]);
+      requestInvalidate(queryClient, [queryKeys.collections.detail(collectionId)]);
     },
   });
 }

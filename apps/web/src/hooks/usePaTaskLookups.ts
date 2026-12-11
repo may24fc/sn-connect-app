@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { PaTaskCategory, PaTaskPriority, PaTaskStatus } from '@/types/pa-task.types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -49,8 +50,8 @@ function useLookupCreateMutation<T>(
       return readJson<{ data: T }>(response, mutationAction);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.bootstrap() });
+      requestInvalidate(queryClient, [queryKey]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.bootstrap()]);
     },
   });
 }
@@ -78,8 +79,8 @@ function useLookupUpdateMutation<T>(
       return readJson<{ data: T }>(response, mutationAction);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.bootstrap() });
+      requestInvalidate(queryClient, [queryKey]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.bootstrap()]);
     },
   });
 }
@@ -96,8 +97,8 @@ function useLookupDeleteMutation(lookup: LookupName, queryKey: readonly unknown[
       await readJson<{ data: { id: string } }>(response, mutationAction);
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.bootstrap() });
+      requestInvalidate(queryClient, [queryKey]);
+      requestInvalidate(queryClient, [queryKeys.paTasks.bootstrap()]);
     },
   });
 }

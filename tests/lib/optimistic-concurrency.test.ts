@@ -1,6 +1,7 @@
 import {
   createOptimisticMutation,
   installOrRefetch,
+  invalidateAndWait,
   isQueryKeyBusy,
   requestInvalidate,
   rollbackOrRefetch,
@@ -265,6 +266,32 @@ describe('coordinator: concurrent optimistic deletes', () => {
     await flush();
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ROOT });
+    expect(h.fetches()).toBe(before + 1);
+  });
+
+  it('invalidateAndWait reports requested when idle, and deferred at once when busy', async () => {
+    const h = await loaded();
+    let before = h.fetches();
+    await expect(invalidateAndWait(h.queryClient, [LIST_KEY])).resolves.toEqual({
+      requested: true,
+      deferred: false,
+    });
+    // Awaiting it means the refetch already ran.
+    expect(h.fetches()).toBe(before + 1);
+
+    const deleteA = h.deleteItem('a', [ROOT]);
+    await flush();
+    before = h.fetches();
+    // Deferred behind the pending delete: nothing fetched yet, the promise did not wait,
+    // and the outcome says so instead of claiming a refresh.
+    await expect(invalidateAndWait(h.queryClient, [ROOT])).resolves.toEqual({
+      requested: false,
+      deferred: true,
+    });
+    expect(h.fetches()).toBe(before);
+    h.resolve('a');
+    await deleteA;
+    await flush();
     expect(h.fetches()).toBe(before + 1);
   });
 

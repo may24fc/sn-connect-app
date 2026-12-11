@@ -16,6 +16,7 @@ import {
   calendarPeriodBounds,
   previousCalendarPeriodBounds,
 } from '@/lib/metrics-period';
+import { queryKeys } from '@/lib/query-keys';
 import {
   UHP_CLIENT_SOURCE_DEFAULTS,
   UHP_CLIENT_STATUS_VALUES,
@@ -51,6 +52,7 @@ import {
   tableHeaderClassName,
   useToast,
 } from '@hr-portal/ui';
+import { hashKey, keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
   AlertTriangle,
@@ -69,6 +71,7 @@ import {
   type MutableRefObject,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -76,6 +79,19 @@ import { UhpAccessManagerButton } from './UhpAccessManagerDialog';
 import { UhpClientDetailDialog } from './UhpClientDetailDialog';
 import { UhpSourceSelect } from './UhpSourceSelect';
 import { UhpWorkspaceHeader } from './UhpWorkspaceHeader';
+import {
+  type Client,
+  type ClientRowChanges,
+  type CreateClientPayload,
+  emptyOutreachResultCounts,
+  fetchClients,
+  isOptimisticClientId,
+  newOptimisticClientId,
+  refreshClientList,
+  useCreateUhpClient,
+  useDeleteUhpClient,
+  useUpdateUhpClientRow,
+} from './uhpClientListCache';
 
 const loadImportDialog = () => import('./UhpContactImportDialog');
 // Loaded on demand so the import UI does not grow the tracker's first-load bundle.
@@ -138,37 +154,22 @@ function UhpImportContactsButton({
   );
 }
 
-type Client = {
-  id: string;
-  name: string;
-  client_type: string | null;
-  status: string;
-  interest_state: string;
-  replied: boolean;
-  called: boolean;
-  we_form: boolean;
-  we_call: boolean;
-  lead_owner: string | null;
-  source_name: string | null;
-  source_url: string | null;
-  email: string | null;
-  phone: string | null;
-  migration_review_required: boolean;
-  updated_at: string;
-};
+const DEFAULT_SOURCE_OPTIONS: ReadonlyArray<string> = [...UHP_CLIENT_SOURCE_DEFAULTS];
 
-type ClientRowChanges = Partial<
-  Pick<Client, 'replied' | 'called' | 'we_form' | 'we_call' | 'interest_state'>
->;
-
-function getClientRowRollback(client: Client, changes: ClientRowChanges): Partial<Client> {
-  const rollback: Partial<Client> = {};
-  if (changes.replied !== undefined) rollback.replied = client.replied;
-  if (changes.called !== undefined) rollback.called = client.called;
-  if (changes.we_form !== undefined) rollback.we_form = client.we_form;
-  if (changes.we_call !== undefined) rollback.we_call = client.we_call;
-  if (changes.interest_state !== undefined) rollback.interest_state = client.interest_state;
-  return rollback;
+function clientFilterParams(
+  search: string,
+  outreachResultFilter: string,
+  range: DateRangeValue
+): Record<string, string> {
+  const params: Record<string, string> = {};
+  if (search.trim()) params.search = search.trim();
+  if (outreachResultFilter !== FILTER_ALL_VALUE) params.outreachResult = outreachResultFilter;
+  if (range.from && range.to) {
+    const bounds = calendarDateRangeBounds(range.from, range.to, 'viewer');
+    params.from = bounds.from;
+    params.to = new Date(Date.parse(bounds.until) - 1).toISOString();
+  }
+  return params;
 }
 
 type Metrics = {
@@ -214,7 +215,6 @@ const PERIOD_OPTIONS = [
 
 const CLIENTS_PER_PAGE = 10;
 const TABLE_COLUMNS = 14;
-const emptyOutreachResultCounts = { replied: 0, declined: 0, weForm: 0 };
 
 function defaultCustomMetricsRange(now = new Date()): CustomMetricsRange {
   return {
@@ -273,20 +273,6 @@ async function fetchMetrics(
   return payload.data;
 }
 
-type CreateClientPayload = {
-  name: string;
-  clientType: string;
-  status: 'Prospect';
-  leadOwner?: string | undefined;
-  sourceName?: string | undefined;
-  sourceUrl?: string | undefined;
-  email?: string | undefined;
-  phone?: string | undefined;
-  logInitialOutreach: boolean;
-  outreachChannel?: string | undefined;
-  allowDuplicate?: boolean;
-};
-
 export function UhpClientTrackerPage({
   isAdmin = false,
   canWrite = true,
@@ -296,11 +282,8 @@ export function UhpClientTrackerPage({
   canWrite?: boolean;
 }) {
   const { addToast } = useToast();
+  const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement>(null);
-  const [clients, setClients] = useState<Array<Client>>([]);
-  const [sourceOptions, setSourceOptions] = useState<Array<string>>([
-    ...UHP_CLIENT_SOURCE_DEFAULTS,
-  ]);
   const [newClientSource, setNewClientSource] = useState('');
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics);
   const [period, setPeriod] = useState<MetricsPeriod>('month');
@@ -315,13 +298,11 @@ export function UhpClientTrackerPage({
     usePeriodRequestGuard(metricsSelectionKey);
   const [search, setSearch] = useState('');
   const [outreachResultFilter, setOutreachResultFilter] = useState(FILTER_ALL_VALUE);
-  const [outreachResultCounts, setOutreachResultCounts] = useState(emptyOutreachResultCounts);
   const [clientFilterRange, setClientFilterRange] = useState<CustomMetricsRange>({
     from: '',
     to: '',
   });
   const [currentPage, setCurrentPage] = useState(1);
-  const [loading, setLoading] = useState(true);
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -372,56 +353,55 @@ export function UhpClientTrackerPage({
     }
   }
 
-  // Only the latest list request may apply: an older response that ends later is dropped.
-  const clientsRequestRef = useRef<LatestRequest>({ id: 0, outcome: Promise.resolve(false) });
-  const fetchClients = useCallback(
-    async (isLatest: () => boolean): Promise<boolean> => {
-      setLoading(true);
-      try {
-        const params = new URLSearchParams();
-        if (search.trim()) params.set('search', search.trim());
-        if (outreachResultFilter !== FILTER_ALL_VALUE) {
-          params.set('outreachResult', outreachResultFilter);
-        }
-        if (clientFilterRange.from && clientFilterRange.to) {
-          const bounds = calendarDateRangeBounds(
-            clientFilterRange.from,
-            clientFilterRange.to,
-            'viewer'
-          );
-          params.set('from', bounds.from);
-          params.set('to', new Date(Date.parse(bounds.until) - 1).toISOString());
-        }
-        const clientsResponse = await fetch(`/api/uhp/clients?${params.toString()}`, {
-          cache: 'no-store',
-        });
-        const clientsPayload = await clientsResponse.json();
-        if (!clientsResponse.ok) {
-          throw new Error(clientsPayload.error ?? 'Failed to load outreach tracker');
-        }
-        if (!isLatest()) return false;
-        setClients(clientsPayload.data);
-        setOutreachResultCounts(clientsPayload.filterCounts ?? emptyOutreachResultCounts);
-        if (Array.isArray(clientsPayload.sources)) setSourceOptions(clientsPayload.sources);
-        return true;
-      } catch (error) {
-        if (!isLatest()) return false;
-        addToast({
-          variant: 'error',
-          title: 'Could not load the outreach tracker',
-          description: error instanceof Error ? error.message : 'Please try again.',
-        });
-        return false;
-      } finally {
-        if (isLatest()) setLoading(false);
-      }
-    },
-    [addToast, clientFilterRange, outreachResultFilter, search]
+  // The list is a query per filter set; filter edits apply after a 250 ms pause.
+  const clientFilters = useMemo(
+    () => clientFilterParams(search, outreachResultFilter, clientFilterRange),
+    [clientFilterRange, outreachResultFilter, search]
   );
-  /** Reloads the list; true once the latest list request (this one or a newer one) succeeded. */
+  const [appliedClientFilters, setAppliedClientFilters] = useState(clientFilters);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAppliedClientFilters(clientFilters), 250);
+    return () => window.clearTimeout(timer);
+  }, [clientFilters]);
+  const clientsKey = useMemo(
+    () => queryKeys.uhp.clients(appliedClientFilters),
+    [appliedClientFilters]
+  );
+  const clientsQuery = useQuery({
+    queryKey: clientsKey,
+    queryFn: () => fetchClients(appliedClientFilters),
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    retry: false,
+  });
+  const clients = clientsQuery.data?.clients ?? [];
+  const outreachResultCounts = clientsQuery.data?.filterCounts ?? emptyOutreachResultCounts;
+  const sourceOptions = clientsQuery.data?.sources ?? DEFAULT_SOURCE_OPTIONS;
+  const loading = clientsQuery.isPending || clientsQuery.isPlaceholderData;
+
+  const { isError: clientsFailed, errorUpdateCount, error: clientsError } = clientsQuery;
+  const clientsErrorMessage = clientsError instanceof Error ? clientsError.message : null;
+  // A failed list with nothing to show gets an error state, not the empty-filter message.
+  const clientsLoadFailed = clientsFailed && clientsQuery.data === undefined;
+  // errorUpdateCount is per query, so the last toasted count is tracked per filter key:
+  // a new filter set's first failure must toast even if another key failed more often.
+  const clientsKeyHash = hashKey(clientsKey);
+  const toastedClientErrors = useRef(new Map<string, number>());
+  useEffect(() => {
+    const toasted = toastedClientErrors.current.get(clientsKeyHash) ?? 0;
+    if (!clientsFailed || errorUpdateCount <= toasted) return;
+    toastedClientErrors.current.set(clientsKeyHash, errorUpdateCount);
+    addToast({
+      variant: 'error',
+      title: 'Could not load the outreach tracker',
+      description: clientsErrorMessage ?? 'Please try again.',
+    });
+  }, [addToast, clientsErrorMessage, clientsFailed, clientsKeyHash, errorUpdateCount]);
+
+  /** Reloads the list; true only once the list on screen has data fetched after the call. */
   const loadClients = useCallback(
-    () => startLatestRequest(clientsRequestRef, fetchClients),
-    [fetchClients]
+    (): Promise<boolean> => refreshClientList(queryClient, clientsKey),
+    [clientsKey, queryClient]
   );
 
   // Metrics refresh independently from the client list. This makes period changes immediate,
@@ -474,11 +454,6 @@ export function UhpClientTrackerPage({
       startLatestRequest(metricsRequestRef, () => fetchLatestMetrics(showLoading)),
     [fetchLatestMetrics]
   );
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => void loadClients(), 250);
-    return () => window.clearTimeout(timer);
-  }, [loadClients]);
 
   useEffect(() => {
     void refreshMetrics(true);
@@ -571,9 +546,11 @@ export function UhpClientTrackerPage({
     });
   }
 
+  const createClientMutation = useCreateUhpClient();
+
   async function submitClient(payload: CreateClientPayload) {
     const optimisticClient: Client = {
-      id: `optimistic-client-${crypto.randomUUID()}`,
+      id: newOptimisticClientId(),
       name: payload.name,
       client_type: payload.clientType,
       status: 'Prospect',
@@ -590,30 +567,25 @@ export function UhpClientTrackerPage({
       migration_review_required: false,
       updated_at: new Date().toISOString(),
     };
-    const previousClients = clients;
     setSaving(true);
     setDuplicateCheck(null);
     setCurrentPage(1);
-    setClients((current) => [optimisticClient, ...current]);
     try {
-      const response = await fetch('/api/uhp/clients', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+      const result = await createClientMutation.mutateAsync({
+        payload,
+        optimisticClient,
+        listKey: clientsKey,
       });
-      const result = await response.json();
-      if (response.status === 409 && Array.isArray(result.duplicates)) {
-        setClients(previousClients);
-        setDuplicateCheck({ payload, matches: result.duplicates });
+      if (result.kind === 'duplicate') {
+        setDuplicateCheck({ payload, matches: result.matches });
         return;
       }
-      if (!response.ok) throw new Error(result.error ?? 'Failed to create client');
       const attachedScreenshot = screenshot;
       // Read the form through a ref: React nulls event.currentTarget once the handler awaits.
       formRef.current?.reset();
       closeForm();
-      if (attachedScreenshot && result.data?.id) {
-        await uploadUhpScreenshot(result.data.id, attachedScreenshot).catch(() =>
+      if (attachedScreenshot && result.client) {
+        await uploadUhpScreenshot(result.client.id, attachedScreenshot).catch(() =>
           addToast({
             variant: 'warning',
             title: 'Client added, screenshot not saved',
@@ -624,7 +596,6 @@ export function UhpClientTrackerPage({
       await Promise.all([loadClients(), refreshMetrics()]);
       addToast({ variant: 'success', title: 'Client added to UHP' });
     } catch (error) {
-      setClients(previousClients);
       addToast({
         variant: 'error',
         title: 'Could not add client',
@@ -635,38 +606,26 @@ export function UhpClientTrackerPage({
     }
   }
 
-  // Optimistic: a single-field edit on the row being viewed. The list is not reloaded
-  // afterwards (it is ordered by updated_at, so the row would jump while being clicked);
-  // only the metric cards are refreshed.
+  // Optimistic: a single-field edit on the row being viewed. The row is patched in place
+  // while the edit is pending (the list is ordered by updated_at, so a refetch would move
+  // it while being clicked); once edits settle the list family is reconciled.
+  const updateClientRowMutation = useUpdateUhpClientRow();
+
   async function updateClientRow(
     client: Client,
     changes: ClientRowChanges,
     body: Record<string, unknown>,
     label: string
   ) {
-    const setRow = (values: Partial<Client>) =>
-      setClients((current) =>
-        current.map((row) => (row.id === client.id ? { ...row, ...values } : row))
-      );
     const nextReplied = changes.replied;
     const replyChanged = typeof nextReplied === 'boolean' && nextReplied !== client.replied;
     if (replyChanged) {
       setMetrics((current) => updateUhpReplyMetrics(current, client.id, nextReplied));
     }
-    setRow(changes);
     try {
-      const response = await fetch(`/api/uhp/clients/${client.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
-        throw new Error(result.error ?? 'Failed to update client');
-      }
+      await updateClientRowMutation.mutateAsync({ client, changes, body });
       void refreshMetrics();
     } catch (error) {
-      setRow(getClientRowRollback(client, changes));
       if (replyChanged) {
         setMetrics((current) => updateUhpReplyMetrics(current, client.id, client.replied));
       }
@@ -678,19 +637,16 @@ export function UhpClientTrackerPage({
     }
   }
 
+  const deleteClientMutation = useDeleteUhpClient();
+
   async function deleteClient() {
     if (!deleteTarget) return;
-    const previousClients = clients;
     setDeleting(true);
-    setClients((current) => current.filter((client) => client.id !== deleteTarget.id));
     try {
-      const response = await fetch(`/api/uhp/clients/${deleteTarget.id}`, { method: 'DELETE' });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? 'Failed to delete client');
+      await deleteClientMutation.mutateAsync(deleteTarget.id);
       addToast({ variant: 'success', title: 'Client deleted', description: deleteTarget.name });
       setDeleteTarget(null);
     } catch (error) {
-      setClients(previousClients);
       addToast({
         variant: 'error',
         title: 'Could not delete client',
@@ -698,7 +654,7 @@ export function UhpClientTrackerPage({
       });
     } finally {
       setDeleting(false);
-      void Promise.all([loadClients(), refreshMetrics()]);
+      void refreshMetrics();
     }
   }
 
@@ -1046,6 +1002,20 @@ export function UhpClientTrackerPage({
                       Loading clients...
                     </td>
                   </tr>
+                ) : clientsLoadFailed ? (
+                  <tr>
+                    <td colSpan={TABLE_COLUMNS} className="p-8 text-center text-muted-foreground">
+                      <AlertTriangle className="mr-2 inline h-4 w-4 text-destructive" />
+                      Could not load clients.{' '}
+                      <Button
+                        variant="link"
+                        className="h-auto p-0 align-baseline"
+                        onClick={() => void clientsQuery.refetch()}
+                      >
+                        Try again
+                      </Button>
+                    </td>
+                  </tr>
                 ) : clients.length === 0 ? (
                   <tr>
                     <td colSpan={TABLE_COLUMNS} className="p-8 text-center text-muted-foreground">
@@ -1053,186 +1023,198 @@ export function UhpClientTrackerPage({
                     </td>
                   </tr>
                 ) : (
-                  visibleClients.map((client) => (
-                    <tr
-                      key={client.id}
-                      className="cursor-pointer border-b last:border-0 hover:bg-muted/30"
-                      tabIndex={0}
-                      onClick={() => setSelectedClientId(client.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          setSelectedClientId(client.id);
+                  visibleClients.map((client) => {
+                    // A row still being created has no server id yet: it cannot be opened.
+                    const pendingCreate = isOptimisticClientId(client.id);
+                    return (
+                      <tr
+                        key={client.id}
+                        className={
+                          pendingCreate
+                            ? 'border-b last:border-0 opacity-70'
+                            : 'cursor-pointer border-b last:border-0 hover:bg-muted/30'
                         }
-                      }}
-                    >
-                      <td className="px-4 py-3 font-medium">
-                        <span
-                          className="inline-block max-w-[16rem] truncate align-bottom"
-                          title={client.name}
-                        >
-                          {client.name}
-                        </span>
-                        {client.migration_review_required && (
-                          <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
-                            Review
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">{client.client_type ?? 'Unassigned'}</td>
-                      <td className="px-4 py-3">
-                        {UHP_CLIENT_STATUS_VALUES.includes(
-                          client.status as (typeof UHP_CLIENT_STATUS_VALUES)[number]
-                        )
-                          ? client.status
-                          : 'Unknown'}
-                      </td>
-                      <td className="px-4 py-3">{client.lead_owner ?? '—'}</td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        {client.email ? (
+                        tabIndex={pendingCreate ? -1 : 0}
+                        aria-disabled={pendingCreate || undefined}
+                        onClick={() => {
+                          if (!pendingCreate) setSelectedClientId(client.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (pendingCreate) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            setSelectedClientId(client.id);
+                          }
+                        }}
+                      >
+                        <td className="px-4 py-3 font-medium">
                           <span
-                            className="inline-block max-w-[18rem] truncate align-bottom"
-                            title={client.email}
+                            className="inline-block max-w-[16rem] truncate align-bottom"
+                            title={client.name}
                           >
-                            {client.email}
+                            {client.name}
                           </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{client.phone ?? '—'}</td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`Call: ${client.name}`}
-                          checked={client.called}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { called: checked === true },
-                              { called: checked === true },
-                              'Call'
-                            )
-                          }
-                        />
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`Replied: ${client.name}`}
-                          checked={client.replied}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { replied: checked === true },
-                              { replied: checked === true },
-                              'Replied'
-                            )
-                          }
-                        />
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Select
-                          value={client.interest_state}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onValueChange={(value) =>
-                            void updateClientRow(
-                              client,
-                              { interest_state: value },
-                              { interestState: value },
-                              'Interest'
-                            )
-                          }
+                          {client.migration_review_required && (
+                            <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                              Review
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">{client.client_type ?? 'Unassigned'}</td>
+                        <td className="px-4 py-3">
+                          {UHP_CLIENT_STATUS_VALUES.includes(
+                            client.status as (typeof UHP_CLIENT_STATUS_VALUES)[number]
+                          )
+                            ? client.status
+                            : 'Unknown'}
+                        </td>
+                        <td className="px-4 py-3">{client.lead_owner ?? '—'}</td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {client.email ? (
+                            <span
+                              className="inline-block max-w-[18rem] truncate align-bottom"
+                              title={client.email}
+                            >
+                              {client.email}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">{client.phone ?? '—'}</td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
                         >
-                          <SelectTrigger
-                            aria-label={`Interest: ${client.name}`}
-                            className="h-8 w-[8.5rem]"
+                          <Checkbox
+                            aria-label={`Call: ${client.name}`}
+                            checked={client.called}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { called: checked === true },
+                                { called: checked === true },
+                                'Call'
+                              )
+                            }
+                          />
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Checkbox
+                            aria-label={`Replied: ${client.name}`}
+                            checked={client.replied}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { replied: checked === true },
+                                { replied: checked === true },
+                                'Replied'
+                              )
+                            }
+                          />
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Select
+                            value={client.interest_state}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onValueChange={(value) =>
+                              void updateClientRow(
+                                client,
+                                { interest_state: value },
+                                { interestState: value },
+                                'Interest'
+                              )
+                            }
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="unknown">Unknown</SelectItem>
-                            <SelectItem value="interested">Interested</SelectItem>
-                            <SelectItem value="declined">Declined</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`WE Form: ${client.name}`}
-                          checked={client.we_form}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { we_form: checked === true },
-                              { weForm: checked === true },
-                              'WE Form'
-                            )
-                          }
-                        />
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`WE Call: ${client.name}`}
-                          checked={client.we_call}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { we_call: checked === true },
-                              { weCall: checked === true },
-                              'WE Call'
-                            )
-                          }
-                        />
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        {new Date(client.updated_at).toLocaleDateString()}
-                      </td>
-                      <td className="px-4 py-3">{client.source_name ?? '—'}</td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        {client.source_url ? (
-                          <a
-                            href={client.source_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={client.source_url}
-                            className="inline-flex max-w-[12rem] items-center gap-1 text-primary hover:underline"
-                          >
-                            <span className="truncate">{uhpLinkLabel(client.source_url)}</span>
-                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                          </a>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                            <SelectTrigger
+                              aria-label={`Interest: ${client.name}`}
+                              className="h-8 w-[8.5rem]"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="unknown">Unknown</SelectItem>
+                              <SelectItem value="interested">Interested</SelectItem>
+                              <SelectItem value="declined">Declined</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Checkbox
+                            aria-label={`WE Form: ${client.name}`}
+                            checked={client.we_form}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { we_form: checked === true },
+                                { weForm: checked === true },
+                                'WE Form'
+                              )
+                            }
+                          />
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Checkbox
+                            aria-label={`WE Call: ${client.name}`}
+                            checked={client.we_call}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { we_call: checked === true },
+                                { weCall: checked === true },
+                                'WE Call'
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {new Date(client.updated_at).toLocaleDateString()}
+                        </td>
+                        <td className="px-4 py-3">{client.source_name ?? '—'}</td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          {client.source_url ? (
+                            <a
+                              href={client.source_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={client.source_url}
+                              className="inline-flex max-w-[12rem] items-center gap-1 text-primary hover:underline"
+                            >
+                              <span className="truncate">{uhpLinkLabel(client.source_url)}</span>
+                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

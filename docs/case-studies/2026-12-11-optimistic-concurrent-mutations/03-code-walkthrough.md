@@ -36,7 +36,7 @@ exists to move the decision out of the callback and onto the status change.
 
 ## 1. Declaring what a mutation touches
 
-Source: apps/web/src/lib/mutation-coordinator.ts:34-43
+Source: apps/web/src/lib/mutation-coordinator.ts:34-43 @ 6efd72d4
 ```ts
 declare module '@tanstack/react-query' {
   interface Register {
@@ -56,7 +56,7 @@ anywhere in the coordinator.
 
 ## 2. When two keys overlap
 
-Source: apps/web/src/lib/mutation-coordinator.ts:66-80
+Source: apps/web/src/lib/mutation-coordinator.ts:66-80 @ 6efd72d4
 ```ts
 /** True when one key is a prefix of the other. */
 export function keysOverlap(a: QueryKey, b: QueryKey): boolean {
@@ -86,7 +86,7 @@ coordinator reads from TanStack.
 
 ## 3. One listener per client, triggered by the status change
 
-Source: apps/web/src/lib/mutation-coordinator.ts:82-95
+Source: apps/web/src/lib/mutation-coordinator.ts:82-95 @ 6efd72d4
 ```ts
 function coordinatorFor(queryClient: QueryClient): CoordinatorState {
   const state = coordinators.get(queryClient);
@@ -116,7 +116,7 @@ between them.
 
 ## 4. The single entry point
 
-Source: apps/web/src/lib/mutation-coordinator.ts:154-168
+Source: apps/web/src/lib/mutation-coordinator.ts:154-168 @ 6efd72d4
 ```ts
   const cancelRefetch = options.cancelRefetch ?? true;
   const now: Array<InvalidateRequest> = [];
@@ -143,7 +143,7 @@ default (cancel and restart), and false only if every caller opted out.
 
 The drain releases each deferred key whose overlap count has reached zero:
 
-Source: apps/web/src/lib/mutation-coordinator.ts:128-136
+Source: apps/web/src/lib/mutation-coordinator.ts:128-136 @ 6efd72d4
 ```ts
 function drain(queryClient: QueryClient, state: CoordinatorState): void {
   const ready: Array<InvalidateRequest> = [];
@@ -158,7 +158,7 @@ function drain(queryClient: QueryClient, state: CoordinatorState): void {
 
 ## 5. Invalidate each key once (N1)
 
-Source: apps/web/src/lib/mutation-coordinator.ts:116-125
+Source: apps/web/src/lib/mutation-coordinator.ts:116-125 @ 6efd72d4
 ```ts
   for (const [hash, request] of unique) {
     const covered = [...unique].some(
@@ -180,7 +180,7 @@ existing tests spy on (`4579df9f`).
 
 ## 6. Rollbacks and full responses: write wholesale only when alone
 
-Source: apps/web/src/lib/mutation-coordinator.ts:195-206
+Source: apps/web/src/lib/mutation-coordinator.ts:195-206 @ 6efd72d4
 ```ts
 export function rollbackOrRefetch(
   queryClient: QueryClient,
@@ -207,7 +207,7 @@ pending, the picture predates it.
 
 ## 7. Background refetches: mount and reconnect
 
-Source: apps/web/src/lib/query-client.ts:28-42
+Source: apps/web/src/lib/query-client.ts:28-42 @ 6efd72d4
 ```ts
   const unlessKeyBusy = (query: Query): boolean => {
     if (!isQueryKeyBusy(client, query.queryKey)) return true;
@@ -241,7 +241,7 @@ predicate, so the component re-renders when the pending set changes and the inte
 Realtime handlers call the same entry point. The application list handler, which used to invalidate
 three keys directly:
 
-Source: apps/web/src/hooks/useRealtimeApplications.ts:40-49
+Source: apps/web/src/hooks/useRealtimeApplications.ts:40-49 @ 6efd72d4
 ```ts
     const invalidateApplicationQueries = (payload?: ApplicationChangePayload): void => {
       const affectedId = payload?.new.id ?? payload?.old.id ?? null;
@@ -257,7 +257,7 @@ Source: apps/web/src/hooks/useRealtimeApplications.ts:40-49
 
 ## 8. Volume Points: from `useState` to the cache, with an exact inverse
 
-Source: apps/web/src/components/uhp/UhpVolumePointsPage.tsx:318-331
+Source: apps/web/src/components/uhp/UhpVolumePointsPage.tsx:318-331 @ 6efd72d4
 ```tsx
     onError: (_error, { queryKey, editing, entry }, context) => {
       if (!editing) {
@@ -282,7 +282,7 @@ safe to compute here, so it goes through `rollbackOrRefetch` (`:332-335`).
 On success the temporary row is swapped for the saved record (`:306-317`). Until then the row has no
 server id, and its Edit and Delete buttons are disabled:
 
-Source: apps/web/src/components/uhp/UhpVolumePointsPage.tsx:189-196
+Source: apps/web/src/components/uhp/UhpVolumePointsPage.tsx:189-196 @ 6efd72d4
 ```tsx
 /** Every Volume Points change touches, and reconciles, all loaded periods. */
 const VOLUME_POINTS_AFFECTS = [queryKeys.uhp.volumePoints()];
@@ -300,7 +300,7 @@ mutation options (`:364-370`), so they fire once per mutation, not once per clic
 
 ## 9. Task updates: overlap by key, not by name (B3)
 
-Source: apps/web/src/hooks/useUpdateTask.ts:13-23
+Source: apps/web/src/hooks/useUpdateTask.ts:13-23 @ 6efd72d4
 ```ts
 /**
  * Cache keys every task update touches (`meta.affects`). The Work Tracker key is
@@ -321,7 +321,7 @@ checklist change was pending. Now both declare `workTracker.all`, and the overla
 
 ## 10. Christmas Tree: one snapshot, many writers (B4)
 
-Source: apps/web/src/hooks/useChristmasTree.ts:40-49
+Source: apps/web/src/hooks/useChristmasTree.ts:40-49 @ 6efd72d4
 ```ts
 /** Restores a whole-snapshot rollback, or refetches when another change overlaps it. */
 function rollbackTreeSnapshot(
@@ -349,7 +349,7 @@ changes, because `useMutation` copies new options onto it on every render. The f
 prefixes to `query-keys.ts` (`proofsAll`, `commentsAll`, `kpiEvidenceAll`, `clientMetricsAll`, …) and
 declares those:
 
-Source: apps/web/src/hooks/useTaskProofs.ts:5-9
+Source: apps/web/src/hooks/useTaskProofs.ts:5-9 @ 6efd72d4
 ```ts
 /**
  * Stable family declared in `meta.affects`. It must not depend on props: a

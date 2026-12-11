@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -23,10 +24,8 @@ export function useUploadAnnouncementAttachment(announcementId: string) {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.announcements.attachments(announcementId),
-      });
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.detail(announcementId) });
+      requestInvalidate(queryClient, [queryKeys.announcements.attachments(announcementId)]);
+      requestInvalidate(queryClient, [queryKeys.announcements.detail(announcementId)]);
     },
   });
 }

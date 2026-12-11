@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 // --- Types ---
@@ -509,7 +510,7 @@ export function useUpdateRoleMetadata(userId: string | undefined) {
     },
     onSuccess: () => {
       if (userId) {
-        queryClient.invalidateQueries({ queryKey: roleMetadataKeys.user(userId) });
+        requestInvalidate(queryClient, [roleMetadataKeys.user(userId)]);
       }
     },
   });
@@ -531,7 +532,7 @@ export function useDeleteRoleMetadata(userId: string | undefined) {
     },
     onSuccess: () => {
       if (userId) {
-        queryClient.invalidateQueries({ queryKey: roleMetadataKeys.user(userId) });
+        requestInvalidate(queryClient, [roleMetadataKeys.user(userId)]);
       }
     },
   });
@@ -585,7 +586,7 @@ export function useCreateKPIEntry(userId: string | undefined) {
     },
     onSuccess: () => {
       if (userId) {
-        queryClient.invalidateQueries({ queryKey: roleMetadataKeys.kpiAll });
+        requestInvalidate(queryClient, [roleMetadataKeys.kpiAll]);
       }
     },
   });

@@ -103,7 +103,8 @@ function coordinatorFor(queryClient: QueryClient): CoordinatorState {
 function invalidateOnce(
   queryClient: QueryClient,
   requests: ReadonlyArray<InvalidateRequest>
-): void {
+): Promise<void> {
+  const running: Array<Promise<void>> = [];
   const unique = new Map<string, InvalidateRequest>();
   for (const request of requests) {
     const hash = hashKey(request.key);
@@ -119,10 +120,13 @@ function invalidateOnce(
     );
     if (covered) continue;
     // Options only when they differ from TanStack's default, so the call shape stays plain.
-    void (request.cancelRefetch
-      ? queryClient.invalidateQueries({ queryKey: request.key })
-      : queryClient.invalidateQueries({ queryKey: request.key }, { cancelRefetch: false }));
+    running.push(
+      request.cancelRefetch
+        ? queryClient.invalidateQueries({ queryKey: request.key })
+        : queryClient.invalidateQueries({ queryKey: request.key }, { cancelRefetch: false })
+    );
   }
+  return Promise.all(running).then(() => undefined);
 }
 
 function drain(queryClient: QueryClient, state: CoordinatorState): void {
@@ -132,7 +136,7 @@ function drain(queryClient: QueryClient, state: CoordinatorState): void {
     state.deferred.delete(hash);
     ready.push(request);
   }
-  invalidateOnce(queryClient, ready);
+  void invalidateOnce(queryClient, ready);
 }
 
 /** Installs the coordinator's listener; `createQueryClient` calls it once. */
@@ -150,11 +154,44 @@ export function requestInvalidate(
   keys: ReadonlyArray<QueryKey>,
   options: InvalidateRequestOptions = {}
 ): void {
+  void invalidateAndWait(queryClient, keys, options);
+}
+
+/**
+ * What `invalidateAndWait` did. It never claims the data is fresh: a refetch it
+ * requested can still be cancelled (for example by a mutation's `cancelQueries`)
+ * or fail. Callers that must know check the query's own state, such as a
+ * successful `dataUpdatedAt` after a timestamp taken before the call.
+ */
+export interface InvalidateOutcome {
+  /** Every key was invalidated now and its refetch request has settled (run, cancelled or failed). */
+  requested: boolean;
+  /**
+   * At least one key overlaps a pending mutation, so its refresh is queued
+   * until that mutation settles; the cache may still show older data.
+   */
+  deferred: boolean;
+}
+
+/**
+ * `requestInvalidate` for callers that must wait for the refetch (for example
+ * to close a dialog only once the list shows the change). It resolves once the
+ * refetches requested now have settled. A key deferred behind a pending
+ * mutation does not hold the promise; the outcome reports it as `deferred` with
+ * `requested: false`. Settled is not succeeded: see `InvalidateOutcome`.
+ */
+export function invalidateAndWait(
+  queryClient: QueryClient,
+  keys: ReadonlyArray<QueryKey>,
+  options: InvalidateRequestOptions = {}
+): Promise<InvalidateOutcome> {
   const state = coordinatorFor(queryClient);
   const cancelRefetch = options.cancelRefetch ?? true;
   const now: Array<InvalidateRequest> = [];
+  let deferred = false;
   for (const key of keys) {
     if (pendingOverlapping(queryClient, key) > 0) {
+      deferred = true;
       const hash = hashKey(key);
       const existing = state.deferred.get(hash);
       state.deferred.set(hash, {
@@ -165,7 +202,7 @@ export function requestInvalidate(
       now.push({ key, cancelRefetch });
     }
   }
-  invalidateOnce(queryClient, now);
+  return invalidateOnce(queryClient, now).then(() => ({ requested: !deferred, deferred }));
 }
 
 function hasDeferredOverlap(queryClient: QueryClient, key: QueryKey): boolean {

@@ -1,3 +1,4 @@
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -38,7 +39,7 @@ export function useAppointDepartmentLead() {
       if (!response.ok) throw new Error(body.error || 'Failed to appoint department lead');
       return body;
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
+    onSuccess: () => requestInvalidate(queryClient, [key]),
   });
 }
 
@@ -55,6 +56,6 @@ export function useRemoveDepartmentLead() {
       if (!response.ok) throw new Error(body.error || 'Failed to remove department lead');
       return body;
     },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
+    onSuccess: () => requestInvalidate(queryClient, [key]),
   });
 }
