@@ -33,7 +33,7 @@ Control Hub is an enterprise HR Portal with an AI agent, deployed as a pnpm mono
                         │
 ┌───────────────────────▼─────────────────────────────────────┐
 │                      AI Layer                                │
-│  Anthropic Claude (claude-sonnet-4-5-20250929) — chat        │
+│  OpenAI AI_MODELS (fast / strong) — chat                     │
 │  OpenAI text-embedding-3-small — embeddings                  │
 │  pgvector — vector similarity search                         │
 │  packages/ai/ — SDK wrappers                                 │

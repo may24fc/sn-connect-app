@@ -1,3 +1,16 @@
+export { AI_MODELS, type AiModelId, type AiModelKey } from './models';
+
+export {
+  createChatCompletion,
+  defaultReasoningEffort,
+  modelRequestParams,
+  type ChatCompletionRequest,
+  type ChatCompletionStreamRequest,
+  type ModelRequestOptions,
+  type ModelRequestParams,
+  type ReasoningEffortSetting,
+} from './completions';
+
 export {
   generateEmbedding,
   generateBatchEmbeddings,

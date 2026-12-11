@@ -14,7 +14,7 @@ import { chat, chatStream, generateEmbedding, chunkDocument } from '@hr-portal/a
 
 ### Embeddings (`embeddings.ts`)
 
-Generate vector embeddings using OpenAI `text-embedding-3-small` (1536 dimensions).
+Generate vector embeddings using the OpenAI `AI_MODELS.embedding` model (1536 dimensions). Model ids come only from `src/models.ts`; see "Models" in `docs/apps/web/api/ai.md`.
 
 ```typescript
 import { generateEmbedding, generateBatchEmbeddings, cosineSimilarity } from '@hr-portal/ai';
@@ -30,7 +30,7 @@ const tokenEstimate = estimateTokenCount('Some text...');
 
 ### Chat (`chat.ts`)
 
-RAG-powered chat with Anthropic Claude (`claude-sonnet-4-5-20250929`).
+RAG-powered chat on the OpenAI `AI_MODELS.strong` model (see `src/models.ts`).
 
 ```typescript
 import { chat, chatStream, chatWithoutContext } from '@hr-portal/ai';

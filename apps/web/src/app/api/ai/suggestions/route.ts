@@ -1,4 +1,5 @@
 import { RATE_LIMITS, consumeRateLimit } from '@/lib/api/rate-limit';
+import { AI_MODELS, createChatCompletion, modelRequestParams } from '@hr-portal/ai';
 import OpenAI from 'openai';
 import { NextResponse } from 'next/server';
 import {
@@ -8,7 +9,7 @@ import {
   type KnowledgeAccessLevel,
 } from '../_lib';
 
-const FAST_MODEL = 'gpt-4o-mini';
+const FAST_MODEL = AI_MODELS.fast;
 const MAX_SOURCE_COUNT = 8;
 const MAX_SUGGESTION_COUNT = 6;
 
@@ -176,9 +177,9 @@ async function generateSuggestionsWithAI(sources: CandidateSource[]): Promise<Su
       updatedAt: source.updatedAt,
     }));
 
-    const completion = await openai.chat.completions.create({
+    const completion = await createChatCompletion(openai, {
       model: FAST_MODEL,
-      temperature: 0.3,
+      ...modelRequestParams(FAST_MODEL, { temperature: 0.3 }),
       max_completion_tokens: 350,
       response_format: { type: 'json_object' },
       messages: [

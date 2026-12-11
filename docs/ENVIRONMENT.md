@@ -41,7 +41,7 @@ Optional entries that are also declared in the schema: `ADMIN_SECRET_KEY`, `TELE
 
 ## AI
 
-The application's AI runs on **OpenAI**. `packages/ai` wraps the `openai` SDK — chat defaults to `gpt-5.4-mini`, embeddings to `text-embedding-3-small`.
+The application's AI runs on **OpenAI**. `packages/ai` wraps the `openai` SDK — chat defaults to `AI_MODELS.strong`, embeddings to `AI_MODELS.embedding` (ids live only in `packages/ai/src/models.ts`; see `docs/apps/web/api/ai.md#models`).
 
 | Variable | Description | Required | Default |
 |----------|-------------|----------|---------|

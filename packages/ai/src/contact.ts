@@ -1,3 +1,4 @@
+import { AI_MODELS } from './models';
 import { extractJsonFromImage } from './vision';
 
 export interface ContactExtractionResult {
@@ -14,7 +15,7 @@ export interface ContactExtractionConfig {
   model?: string;
 }
 
-const DEFAULT_CONTACT_MODEL = 'gpt-4o-mini';
+const DEFAULT_CONTACT_MODEL = AI_MODELS.fast;
 
 const CONTACT_RESPONSE_JSON_SCHEMA = {
   name: 'chat_contact_extraction',

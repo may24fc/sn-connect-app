@@ -12,6 +12,7 @@ import { chatMessageSchema } from '@/lib/schemas/ai.schema';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import type { LangWatchSpan, LangWatchSpanRAGContext } from 'langwatch/observability';
 import { getLangWatchTracer } from 'langwatch/observability';
+import { AI_MODELS, createChatCompletion, modelRequestParams } from '@hr-portal/ai';
 import OpenAI from 'openai';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAdminClient, getAllowedKnowledgeAccessLevels, getAuthedSupabase } from '../_lib';
@@ -20,8 +21,11 @@ import { getAdminClient, getAllowedKnowledgeAccessLevels, getAuthedSupabase } fr
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? '';
 const EMBEDDING_MATCH_THRESHOLD = 0.25;
 const EMBEDDING_MATCH_COUNT = 8;
-const FAST_MODEL = 'gpt-4o-mini'; // Cheap: routing + low-complexity generation
-const STRONG_MODEL = 'gpt-4o';     // Expensive: high-complexity analysis
+const FAST_MODEL = AI_MODELS.fast; // Cheap: routing + low-complexity generation
+const STRONG_MODEL = AI_MODELS.strong; // Expensive: high-complexity analysis
+// Completion caps include reasoning tokens. The strong tier reasons at `low`, so its cap leaves room for that.
+const FAST_MAX_COMPLETION_TOKENS = 1024;
+const STRONG_MAX_COMPLETION_TOKENS = 4096;
 const langWatchTracer = getLangWatchTracer('sn-connect-ai-rag');
 
 // ─── System Prompts ──────────────────────────────────────────────────────────
@@ -95,8 +99,9 @@ function getOpenAIClient(): OpenAI {
 
 async function generateQueryEmbedding(openai: OpenAI, text: string): Promise<number[]> {
   const response = await openai.embeddings.create({
-    model: 'text-embedding-3-small',
+    model: AI_MODELS.embedding,
     input: text,
+    dimensions: 1536,
   });
   return response.data[0]?.embedding ?? [];
 }
@@ -104,10 +109,10 @@ async function generateQueryEmbedding(openai: OpenAI, text: string): Promise<num
 // Stage 2: Complexity Router
 async function classifyComplexity(openai: OpenAI, query: string): Promise<ComplexityResult> {
   try {
-    const response = await openai.chat.completions.create({
+    const response = await createChatCompletion(openai, {
       model: FAST_MODEL,
       max_completion_tokens: 60,
-      temperature: 0,
+      ...modelRequestParams(FAST_MODEL, { temperature: 0 }),
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: ROUTER_SYSTEM_PROMPT },
@@ -464,10 +469,11 @@ export async function POST(request: NextRequest) {
                   llmSpan.setAttribute('gen_ai.conversation.id', conversationId);
                 }
 
-                const stream = await openai.chat.completions.create({
+                const stream = await createChatCompletion(openai, {
                   model: selectedModel,
-                  max_completion_tokens: complexity.complexity === 'high' ? 2048 : 1024,
-                  temperature: 0.3,
+                  max_completion_tokens:
+                    complexity.complexity === 'high' ? STRONG_MAX_COMPLETION_TOKENS : FAST_MAX_COMPLETION_TOKENS,
+                  ...modelRequestParams(selectedModel, { temperature: 0.3 }),
                   stream: true,
                   stream_options: { include_usage: true },
                   messages: conversationMessages,

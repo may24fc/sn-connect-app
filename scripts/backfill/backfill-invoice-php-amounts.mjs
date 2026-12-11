@@ -5,7 +5,11 @@ import OpenAI from 'openai';
 import { createClient } from '@supabase/supabase-js';
 import { extractText, getDocumentProxy } from 'unpdf';
 
-const DEFAULT_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+// Must equal AI_MODELS.fast and AI_MODELS.strong in packages/ai/src/models.ts (a script cannot import
+// the package; tests/lib/ai-model-ids.test.ts checks this). Request rules per model are in samplingParams.
+const FAST_MODEL = 'gpt-6-luna';
+const STRONG_MODEL = 'gpt-6.2-sol';
+const DEFAULT_MODEL = process.env.OPENAI_MODEL || FAST_MODEL;
 const APPLY = process.argv.includes('--apply');
 const CONFIRM_PROD = process.argv.includes('--confirm-prod');
 const INCLUDE_DRAFTS = process.argv.includes('--include-drafts');
@@ -107,10 +111,19 @@ function getOpenAiClient(env) {
   return new OpenAI({ apiKey });
 }
 
+// Mirrors modelRequestParams in packages/ai/src/completions.ts. The fast model takes a custom temperature
+// only with reasoning off; the strong model rejects one and runs at low reasoning. Any other
+// OPENAI_MODEL keeps the old shape.
+function samplingParams(model, temperature) {
+  if (model === FAST_MODEL) return { reasoning_effort: 'none', temperature };
+  if (model === STRONG_MODEL) return { reasoning_effort: 'low' };
+  return { temperature };
+}
+
 async function extractFromText(client, text, model) {
   const response = await client.chat.completions.create({
     model,
-    temperature: 0,
+    ...samplingParams(model, 0),
     messages: [
       {
         role: 'system',
@@ -166,7 +179,7 @@ Extraction rules:
 async function extractFromImage(client, imageBase64, mimeType, model) {
   const response = await client.chat.completions.create({
     model,
-    temperature: 0,
+    ...samplingParams(model, 0),
     messages: [
       {
         role: 'system',
