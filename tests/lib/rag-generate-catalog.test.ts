@@ -317,6 +317,8 @@ describe('turnSpanAttributes', () => {
         selected: 1,
         bsbDropped: { drive_changed: 1 },
         bsbLimitDenied: false,
+        broadened: false,
+        scopeOverridden: false,
         mapMissed: 0,
         deadlineHit: false,
       },

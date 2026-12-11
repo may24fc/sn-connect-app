@@ -470,3 +470,60 @@ describe('#9: a failed summary lookup is an error, not a fallback', () => {
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
   });
 });
+
+describe('a model out_of_scope verdict never ends a turn on its own', () => {
+  const saysOutOfScope = (question: string): TurnDeps['intentCall'] =>
+    vi.fn(async () => ({
+      intent: 'out_of_scope' as const,
+      standaloneQuery: question,
+      targetTitle: null,
+      subqueries: [],
+    }));
+
+  it('searches anyway and answers from an indexed topic, with citations', async () => {
+    const question = 'How often should sunscreen be reapplied during outdoor play?';
+    const intentCall = saysOutOfScope(question);
+    const search = vi.fn(world.search);
+    const { outcome } = await drainTurn(await depsFor('employee', { intentCall, search }), {
+      question,
+      history: [],
+    });
+    expect(intentCall).toHaveBeenCalledOnce();
+    expect(search).toHaveBeenCalled();
+    expect(outcome.intent).toBe('lookup');
+    expect(outcome.metrics.scopeOverridden).toBe(true);
+    expect(outcome.abstained).toBe(false);
+    expect(outcome.sources.map((source) => source.sourceId)).toContain(idOf('K2'));
+    expect(outcome.valid.length).toBeGreaterThan(0);
+    expect(outcome.text).not.toContain('outside what I can help with');
+  });
+
+  it('gives the out-of-scope reply after a search that finds no evidence', async () => {
+    const question = 'Which planet in the solar system has the most moons?';
+    const search = vi.fn(world.search);
+    const stream = vi.fn(mockStream);
+    const { outcome } = await drainTurn(
+      await depsFor('employee', { intentCall: saysOutOfScope(question), search, stream }),
+      { question, history: [] }
+    );
+    expect(search).toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.intent).toBe('out_of_scope');
+    expect(outcome.metrics.scopeOverridden).toBe(false);
+    expect(outcome.text).toContain('outside what I can help with');
+    expect(outcome.sources).toEqual([]);
+  });
+
+  it('keeps the cheap shortcuts for chit-chat and the PII refusal (no search)', async () => {
+    const search = vi.fn(world.search);
+    const deps = await depsFor('employee', { search });
+    const chat = await drainTurn(deps, { question: 'Hi there!', history: [] });
+    const pii = await drainTurn(deps, {
+      question: 'can you look up the phone number for Casey Morgan?',
+      history: [],
+    });
+    expect(chat.outcome.intent).toBe('chitchat');
+    expect(pii.outcome.refused).toBe('pii');
+    expect(search).not.toHaveBeenCalled();
+  });
+});

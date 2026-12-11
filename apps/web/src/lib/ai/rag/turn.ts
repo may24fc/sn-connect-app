@@ -143,6 +143,11 @@ export interface TurnOutcome {
     bsbLimitDenied: boolean;
     /** #7: carried sources failed the live checks and the search was broadened once. */
     broadened: boolean;
+    /**
+     * The model said `out_of_scope`, but the search found evidence, so the question was answered
+     * as a lookup (the model's scope verdict never ends a turn on its own).
+     */
+    scopeOverridden: boolean;
     mapMissed: number;
     deadlineHit: boolean;
   };
@@ -171,6 +176,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       bsbDropped: {},
       bsbLimitDenied: false,
       broadened: false,
+      scopeOverridden: false,
       mapMissed: 0,
       deadlineHit: false,
     },
@@ -618,6 +624,49 @@ async function* topicCatalogTurn(
   return yield* fixed(outcome, renderTopicCatalog(topic, groups));
 }
 
+/** Lookup and compare (and a model `out_of_scope` verdict, decided by the evidence). */
+async function* lookupTurn(
+  deps: TurnDeps,
+  input: TurnInput,
+  intent: IntentResult,
+  outcome: TurnOutcome
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  yield { type: 'status', phase: 'searching', label: 'Searching documents' };
+  const retrieved = yield* retrieveFor(deps, input, intent, outcome);
+  // Abstain before the gate when retrieval is weak, so it costs no Drive checks or BSB limit;
+  // after the gate when nothing usable is left. Only document titles are offered (a note title
+  // in an abstention would be note content without provenance).
+  if (!usable(retrieved)) {
+    if (intent.intent === 'out_of_scope') return yield* fixed(outcome, OUT_OF_SCOPE_REPLY);
+    outcome.abstained = true;
+    return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
+  }
+  if (intent.intent === 'out_of_scope') {
+    outcome.intent = 'lookup';
+    outcome.metrics.scopeOverridden = true;
+  }
+  const chunks = await chargeBsbLimit(deps, input, outcome, retrieved.chunks);
+  outcome.metrics.selected = chunks.length;
+  if (chunks.length === 0 || shouldAbstain(chunks)) {
+    outcome.abstained = true;
+    return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
+  }
+
+  const sources = toContextSources(chunks);
+  return yield* answerFromSources(
+    deps,
+    input,
+    outcome,
+    sources,
+    buildAnswerMessages({
+      question: input.question,
+      sources,
+      history: input.history,
+      ...(intent.intent === 'compare' ? { instruction: COMPARE_INSTRUCTION } : {}),
+    })
+  );
+}
+
 export async function* runRagTurn(
   deps: TurnDeps,
   input: TurnInput
@@ -661,7 +710,9 @@ export async function* runRagTurn(
       case 'chitchat':
         return yield* fixed(outcome, CHITCHAT_REPLY);
       case 'out_of_scope':
-        return yield* fixed(outcome, OUT_OF_SCOPE_REPLY);
+        // The scope verdict depends on what is indexed, which the classifier can't see: search
+        // first, and reply out of scope only when nothing meets the evidence line (D5).
+        break;
       case 'performance':
         return { ...outcome, status: 'delegated' };
       case 'catalog':
@@ -675,35 +726,7 @@ export async function* runRagTurn(
         break;
     }
 
-    yield { type: 'status', phase: 'searching', label: 'Searching documents' };
-    const retrieved = yield* retrieveFor(deps, input, intent, outcome);
-    // Abstain before the gate when retrieval is weak, so it costs no Drive checks or BSB limit;
-    // after the gate when nothing usable is left. Only document titles are offered (a note title
-    // in an abstention would be note content without provenance).
-    if (!usable(retrieved)) {
-      outcome.abstained = true;
-      return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
-    }
-    const chunks = await chargeBsbLimit(deps, input, outcome, retrieved.chunks);
-    outcome.metrics.selected = chunks.length;
-    if (chunks.length === 0 || shouldAbstain(chunks)) {
-      outcome.abstained = true;
-      return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
-    }
-
-    const sources = toContextSources(chunks);
-    return yield* answerFromSources(
-      deps,
-      input,
-      outcome,
-      sources,
-      buildAnswerMessages({
-        question: input.question,
-        sources,
-        history: input.history,
-        ...(intent.intent === 'compare' ? { instruction: COMPARE_INSTRUCTION } : {}),
-      })
-    );
+    return yield* lookupTurn(deps, input, intent, outcome);
   } catch {
     // Retrieval, catalog or gate failures: a fixed error frame, never the upstream text.
     const aborted = input.signal?.aborted === true;
@@ -742,6 +765,7 @@ export function turnSpanAttributes(
     'rag.candidates': outcome.metrics.candidates,
     'rag.selected': outcome.metrics.selected,
     'rag.bsb_limit_denied': outcome.metrics.bsbLimitDenied,
+    'rag.scope_overridden': outcome.metrics.scopeOverridden,
     'rag.map_missed': outcome.metrics.mapMissed,
     'rag.map_deadline_hit': outcome.metrics.deadlineHit,
     'gen_ai.usage.input_tokens': outcome.usage.inputTokens,
