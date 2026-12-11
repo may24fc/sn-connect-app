@@ -89,6 +89,15 @@ test.describe('Recognition confirmations', () => {
     await expect(dialog).toBeHidden();
     expect(publishCalls).toBe(0);
 
+    // Escape also cancels: no request, and focus returns to the control that opened the dialog.
+    await publishButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(publishButton).toBeFocused();
+    expect(publishCalls).toBe(0);
+
     await publishButton.click();
     await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
     await expect(dialog).toBeHidden();

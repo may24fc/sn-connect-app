@@ -3,19 +3,23 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const periodId = '22222222-2222-4222-8222-222222222222';
+const otherPeriodId = '33333333-3333-4333-8333-333333333333';
 const personId = '11111111-1111-4111-8111-111111111111';
 
-function workspace(status: 'draft' | 'approved') {
-  const period = {
-    id: periodId,
+function period(id: string, status: string) {
+  return {
+    id,
     period_type: 'weekly',
-    period_start: '2026-10-12',
-    period_end: '2026-10-18',
+    period_start: id === periodId ? '2026-10-12' : '2026-10-05',
+    period_end: id === periodId ? '2026-10-18' : '2026-10-11',
     status,
     public_intro: 'Here are this week’s Community Wins.',
   };
+}
+
+function workspace(status: 'draft' | 'approved', id = periodId) {
   return {
-    period,
+    period: period(id, status),
     selections: [
       {
         recipient_user_id: personId,
@@ -37,11 +41,11 @@ function workspace(status: 'draft' | 'approved') {
       },
     ],
     people: [{ userId: personId, name: 'Alex Rivera', position: 'Operations' }],
-    periods: [period],
+    periods: [period(periodId, status), period(otherPeriodId, 'draft')],
   };
 }
 
-function stubFetch(status: 'draft' | 'approved') {
+function stubFetch(status: 'draft' | 'approved', otherPeriodResponse?: Promise<void>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const json = (body: unknown) =>
@@ -51,6 +55,10 @@ function stubFetch(status: 'draft' | 'approved') {
       });
     if (url.includes('/api/admin/recognition/publish') && init?.method === 'POST') {
       return json({ data: { published: true } });
+    }
+    if (url.includes(`periodId=${otherPeriodId}`)) {
+      await otherPeriodResponse;
+      return json(workspace('draft', otherPeriodId));
     }
     return json(workspace(status));
   });
@@ -128,5 +136,64 @@ describe('RecognitionAdminPage confirmations', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
     expect(await screen.findByText('Recognition history')).toBeInTheDocument();
     expect(nativeConfirm).not.toHaveBeenCalled();
+  });
+
+  it('cancels with Escape without sending a request and restores focus to the invoker', async () => {
+    const fetchMock = stubFetch('approved');
+    render(<RecognitionAdminPage />);
+
+    const publishButton = await screen.findByRole('button', {
+      name: 'Publish to Community Highlights',
+    });
+    publishButton.focus();
+    fireEvent.click(publishButton);
+    expect(
+      await screen.findByText('Publish this approved recognition to Community Highlights now?')
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Publish this approved recognition to Community Highlights now?')
+      ).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(publishButton).toHaveFocus());
+    expect(publishCalls(fetchMock)).toHaveLength(0);
+  });
+
+  it('does not let Publish act on a period that is still loading', async () => {
+    let releaseOther: () => void = () => undefined;
+    const otherLoaded = new Promise<void>((resolve) => {
+      releaseOther = resolve;
+    });
+    const fetchMock = stubFetch('approved', otherLoaded);
+    render(<RecognitionAdminPage />);
+
+    const publishButton = await screen.findByRole('button', {
+      name: 'Publish to Community Highlights',
+    });
+    // Open another period from History; its response is delayed.
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'History' }), { button: 0 });
+    const openButtons = await screen.findAllByRole('button', { name: 'Open' });
+    fireEvent.click(openButtons[1] as HTMLElement);
+
+    // While the other period loads, period-specific actions are disabled.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Publish to Community Highlights' })).toBeDisabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Publish to Community Highlights' }));
+    expect(
+      screen.queryByText('Publish this approved recognition to Community Highlights now?')
+    ).not.toBeInTheDocument();
+
+    releaseOther();
+    // The draft period is now on screen: Publish is gone and nothing was published.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Publish to Community Highlights' })
+      ).not.toBeInTheDocument()
+    );
+    expect(publishCalls(fetchMock)).toHaveLength(0);
+    expect(publishButton).not.toBeInTheDocument();
   });
 });

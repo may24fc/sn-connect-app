@@ -71,7 +71,9 @@
     "apps/web/src/components/reports/MarketingReportEditor.tsx": 2,
     "apps/web/src/components/resources/BulkUploadResourcesDialog.tsx": 1,
     "apps/web/src/components/tasks/TaskKanbanBoard.tsx": 1,
-    "apps/web/src/components/TourModal.tsx": 1,
+    "apps/web/src/components/TourModal.tsx": 1
+  },
+  "legacyUiControls": {
     "packages/ui/src/components/ai-chat/ChatInput.tsx": 5,
     "packages/ui/src/components/ai-chat/CitationBadge.tsx": 2,
     "packages/ui/src/components/ai-knowledge/PlaygroundPanel.tsx": 1,

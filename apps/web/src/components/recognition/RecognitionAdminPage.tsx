@@ -26,7 +26,7 @@ import {
   TabsTrigger,
   Textarea,
 } from '@hr-portal/ui';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type PeriodType = 'weekly' | 'monthly';
 type WorkspaceView = PeriodType | 'history';
@@ -75,12 +75,13 @@ interface Workspace {
 }
 
 type PendingConfirm =
-  | { kind: 'discard-open-period'; periodId: string; periodType: PeriodType }
+  | { kind: 'discard-open-period'; targetPeriodId: string; periodType: PeriodType }
   | { kind: 'discard-change-view'; nextView: WorkspaceView }
-  | { kind: 'replace-recipient'; item: Evidence; categoryName: string }
-  | { kind: 'reject-draft' }
-  | { kind: 'publish' }
-  | { kind: 'reject-nomination'; id: string };
+  // Period-specific confirmations act on the period that was on screen when they opened.
+  | { kind: 'replace-recipient'; item: Evidence; categoryName: string; periodId: string }
+  | { kind: 'reject-draft'; periodId: string }
+  | { kind: 'publish'; periodId: string }
+  | { kind: 'reject-nomination'; id: string; periodId: string };
 
 type ConfirmCopy = {
   title: string;
@@ -177,7 +178,15 @@ export function RecognitionAdminPage() {
   const [evidenceFilter, setEvidenceFilter] = useState('all');
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
+  // Keep the last confirmation's copy while the dialog animates closed and restores focus.
+  const lastConfirm = useRef<PendingConfirm | null>(null);
+  if (pendingConfirm) lastConfirm.current = pendingConfirm;
+  const shownConfirm = pendingConfirm ?? lastConfirm.current;
+  const loadSeq = useRef(0);
+  const confirming = useRef(false);
+
   const load = useCallback(async (periodId?: string) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError('');
     try {
@@ -185,6 +194,8 @@ export function RecognitionAdminPage() {
       const response = await fetch(`/api/admin/recognition${query}`);
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error);
+      // A newer load superseded this one; never let a slow response replace the period on screen.
+      if (seq !== loadSeq.current) return null;
       setWorkspace(payload);
       setIntro(payload.period.public_intro ?? '');
       setSelections(
@@ -201,13 +212,21 @@ export function RecognitionAdminPage() {
       setError(caught instanceof Error ? caught.message : 'Failed to load recognition workspace');
       return null;
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     load().then((payload) => payload && setView(payload.period.period_type));
   }, [load]);
+
+  // A period-specific confirmation is void once a different period is on screen.
+  const shownPeriodId = workspace?.period.id;
+  useEffect(() => {
+    setPendingConfirm((current) =>
+      current && 'periodId' in current && current.periodId !== shownPeriodId ? null : current
+    );
+  }, [shownPeriodId]);
 
   const personMap = useMemo(
     () => new Map(workspace?.people.map((person) => [person.userId, person]) ?? []),
@@ -262,7 +281,7 @@ export function RecognitionAdminPage() {
 
   const openPeriod = async (periodId: string, periodType: PeriodType) => {
     if (dirty) {
-      setPendingConfirm({ kind: 'discard-open-period', periodId, periodType });
+      setPendingConfirm({ kind: 'discard-open-period', targetPeriodId: periodId, periodType });
       return;
     }
     await performOpenPeriod(periodId, periodType);
@@ -334,7 +353,12 @@ export function RecognitionAdminPage() {
       const existing = selections.find((selection) => selection.category === item.category);
       if (existing && existing.recipientUserId !== item.userId) {
         const categoryName = workspace.categories[item.category] ?? item.category;
-        setPendingConfirm({ kind: 'replace-recipient', item, categoryName });
+        setPendingConfirm({
+          kind: 'replace-recipient',
+          item,
+          categoryName,
+          periodId: workspace.period.id,
+        });
         return;
       }
     }
@@ -342,8 +366,8 @@ export function RecognitionAdminPage() {
   };
 
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Keeps the three auditable server-confirmed transitions in one request path.
-  const performSave = async (action: 'save' | 'approve' | 'reject') => {
-    if (!workspace) return;
+  const performSave = async (action: 'save' | 'approve' | 'reject', periodId: string) => {
+    if (!workspace || workspace.period.id !== periodId) return;
     setBusy(action);
     setError('');
     setNotice('');
@@ -352,7 +376,7 @@ export function RecognitionAdminPage() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          periodId: workspace.period.id,
+          periodId,
           action,
           publicIntro: intro,
           selections,
@@ -360,7 +384,7 @@ export function RecognitionAdminPage() {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error);
-      await load(workspace.period.id);
+      await load(periodId);
       setNotice(
         action === 'approve'
           ? 'Draft approved. It is now locked and ready for publication.'
@@ -378,15 +402,16 @@ export function RecognitionAdminPage() {
   };
 
   const save = async (action: 'save' | 'approve' | 'reject') => {
+    if (!workspace || loading) return;
     if (action === 'reject') {
-      setPendingConfirm({ kind: 'reject-draft' });
+      setPendingConfirm({ kind: 'reject-draft', periodId: workspace.period.id });
       return;
     }
-    await performSave(action);
+    await performSave(action, workspace.period.id);
   };
 
-  const performPublish = async () => {
-    if (!workspace) return;
+  const performPublish = async (periodId: string) => {
+    if (!workspace || workspace.period.id !== periodId) return;
     setBusy('publish');
     setError('');
     setNotice('');
@@ -394,11 +419,11 @@ export function RecognitionAdminPage() {
       const response = await fetch('/api/admin/recognition/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ periodId: workspace.period.id }),
+        body: JSON.stringify({ periodId }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error);
-      await load(workspace.period.id);
+      await load(periodId);
       setNotice('Recognition published to Community Highlights.');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Publication failed');
@@ -408,11 +433,16 @@ export function RecognitionAdminPage() {
   };
 
   const publish = () => {
-    if (!workspace) return;
-    setPendingConfirm({ kind: 'publish' });
+    if (!workspace || loading) return;
+    setPendingConfirm({ kind: 'publish', periodId: workspace.period.id });
   };
 
-  const performReviewNomination = async (id: string, status: 'approved' | 'rejected') => {
+  const performReviewNomination = async (
+    id: string,
+    status: 'approved' | 'rejected',
+    periodId: string | undefined
+  ) => {
+    if (periodId && workspace?.period.id !== periodId) return;
     setBusy(id);
     setError('');
     setNotice('');
@@ -427,7 +457,7 @@ export function RecognitionAdminPage() {
       );
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error);
-      await load(workspace?.period.id);
+      await load(periodId);
       setNotice(`Nomination ${status}.`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Nomination review failed');
@@ -437,20 +467,33 @@ export function RecognitionAdminPage() {
   };
 
   const reviewNomination = async (id: string, status: 'approved' | 'rejected') => {
-    if (status === 'rejected') {
-      setPendingConfirm({ kind: 'reject-nomination', id });
+    if (loading) return;
+    if (status === 'rejected' && workspace) {
+      setPendingConfirm({ kind: 'reject-nomination', id, periodId: workspace.period.id });
       return;
     }
-    await performReviewNomination(id, status);
+    await performReviewNomination(id, status, workspace?.period.id);
   };
 
   const runPendingConfirm = async () => {
     const pending = pendingConfirm;
-    if (!pending) return;
+    if (!pending || confirming.current) return;
+    if ('periodId' in pending && pending.periodId !== workspace?.period.id) {
+      setPendingConfirm(null);
+      return;
+    }
+    confirming.current = true;
+    // Instant or client-side outcomes close the dialog first so it cannot be confirmed twice or
+    // dismissed while their load runs. Server-confirmed writes keep it open (disabled) until done.
+    const serverWrite =
+      pending.kind === 'reject-draft' ||
+      pending.kind === 'publish' ||
+      pending.kind === 'reject-nomination';
+    if (!serverWrite) setPendingConfirm(null);
     try {
       switch (pending.kind) {
         case 'discard-open-period':
-          await performOpenPeriod(pending.periodId, pending.periodType);
+          await performOpenPeriod(pending.targetPeriodId, pending.periodType);
           break;
         case 'discard-change-view':
           await performChangeView(pending.nextView);
@@ -459,17 +502,19 @@ export function RecognitionAdminPage() {
           applyEvidence(pending.item);
           break;
         case 'reject-draft':
-          await performSave('reject');
+          await performSave('reject', pending.periodId);
           break;
         case 'publish':
-          await performPublish();
+          await performPublish(pending.periodId);
           break;
         case 'reject-nomination':
-          await performReviewNomination(pending.id, 'rejected');
+          await performReviewNomination(pending.id, 'rejected', pending.periodId);
           break;
       }
     } finally {
-      setPendingConfirm(null);
+      confirming.current = false;
+      // Close only the confirmation this run accepted, never a newer one.
+      setPendingConfirm((current) => (current === pending ? null : current));
     }
   };
 
@@ -609,7 +654,7 @@ export function RecognitionAdminPage() {
               sourceFilter={sourceFilter}
               categoryFilter={categoryFilter}
               evidenceFilter={evidenceFilter}
-              busy={busy}
+              busy={busy || (loading ? 'loading' : '')}
               locked={locked}
               onSearch={setSearch}
               onSourceFilter={setSourceFilter}
@@ -624,7 +669,7 @@ export function RecognitionAdminPage() {
               intro={intro}
               preview={preview}
               personMap={personMap}
-              busy={busy}
+              busy={busy || (loading ? 'loading' : '')}
               dirty={dirty}
               locked={locked}
               onIntro={(value) => {
@@ -641,13 +686,13 @@ export function RecognitionAdminPage() {
           </div>
         </>
       )}
-      {pendingConfirm ? (
+      {shownConfirm ? (
         <ConfirmActionDialog
-          open
+          open={pendingConfirm !== null}
           onOpenChange={(open) => {
             if (!open) setPendingConfirm(null);
           }}
-          {...confirmCopy(pendingConfirm)}
+          {...confirmCopy(shownConfirm)}
           isPending={busy !== ''}
           onConfirm={() => void runPendingConfirm()}
         />

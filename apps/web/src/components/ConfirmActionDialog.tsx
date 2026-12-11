@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@hr-portal/ui';
-import type { ReactNode } from 'react';
+import { type ReactNode, useLayoutEffect, useRef } from 'react';
 
 interface ConfirmActionDialogProps {
   open: boolean;
@@ -25,6 +25,13 @@ interface ConfirmActionDialogProps {
   className?: string;
 }
 
+/** Focus target when the control that opened the dialog is gone (for example a closed menu item). */
+function focusFallback(): HTMLElement | null {
+  const main = document.querySelector<HTMLElement>('main, [role="main"]');
+  if (main && !main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+  return main;
+}
+
 export function ConfirmActionDialog({
   open,
   onOpenChange,
@@ -37,6 +44,16 @@ export function ConfirmActionDialog({
   onConfirm,
   className = 'sm:max-w-[520px]',
 }: ConfirmActionDialogProps): ReactNode {
+  // Controlled dialogs have no DialogTrigger, so remember the invoking control ourselves.
+  // A layout effect runs before Radix moves focus into the dialog.
+  const invokerRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open) {
+      invokerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+  }, [open]);
+
   return (
     <Dialog
       open={open}
@@ -48,7 +65,16 @@ export function ConfirmActionDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className={className}>
+      <DialogContent
+        className={className}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const invoker = invokerRef.current;
+          const target =
+            invoker?.isConnected && invoker !== document.body ? invoker : focusFallback();
+          target?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
