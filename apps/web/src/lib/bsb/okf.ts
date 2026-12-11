@@ -66,6 +66,15 @@ export function isSameInstant(a: unknown, b: unknown): boolean {
 }
 
 export function isPublishable(row: Record<string, unknown>, now = new Date()): boolean {
+  return meetsPublishMetadataRules(row, now) && isOkfV02(row.okf);
+}
+
+/**
+ * The release rules over a note's metadata columns only (no OKF payload). The meeting-note
+ * catalog lists titles under this rule without reading note text; anything that reads text uses
+ * `isPublishable`.
+ */
+export function meetsPublishMetadataRules(row: Record<string, unknown>, now = new Date()): boolean {
   const required = ['source_owner_email', 'classification'];
   return required.every((key) => typeof row[key] === 'string' && Boolean((row[key] as string).trim()))
     && row.processor === 'openai' // This release has an OpenAI integration only.
@@ -74,6 +83,5 @@ export function isPublishable(row: Record<string, unknown>, now = new Date()): b
       (row.retention_rule === 'until' && typeof row.retention_until === 'string'
         && new Date(row.retention_until).getTime() > now.getTime()))
     && (row.expires_at == null || (typeof row.expires_at === 'string'
-      && new Date(row.expires_at).getTime() > now.getTime()))
-    && isOkfV02(row.okf);
+      && new Date(row.expires_at).getTime() > now.getTime()));
 }

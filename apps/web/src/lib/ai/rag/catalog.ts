@@ -1,7 +1,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { isSameInstant } from '@/lib/bsb/okf';
+import { meetsPublishMetadataRules } from '@/lib/bsb/okf';
 import { BSB_TENANT_KEY } from './bsb-live';
 
 export { escapeInlineMarkdown };
@@ -16,11 +16,11 @@ import type { RetrievedChunk } from './types';
  *
  * - Knowledge: `knowledge_sources` through the caller's RLS client (title, description, tags,
  *   updated_at), filtered to the scope's access levels as well.
- * - Meeting notes: `list_eligible_bsb_sources` (titles, dates, count and range; no ids), AI admins
- *   only (owner-approved exception: DB eligibility, no per-title Drive check). Each listed title
- *   is then resolved to its note (id, approved version, revision) so the answer records a ref
- *   for every note it names (B1: a title is derived from the note, so withdrawal or demotion
- *   must hide the answer). A title that can't be resolved is left out (fail closed).
+ * - Meeting notes: AI admins only (owner-approved exception: the eligibility rule over metadata,
+ *   no per-title Drive check). ONE query reads each candidate note's id, title, approved
+ *   version, revision and eligibility columns (never the text); the catalog rule is applied in
+ *   TypeScript and the count, date range and listed titles are all derived from that one
+ *   snapshot, so every listed title carries the ref of the row it came from (B1, round 2).
  */
 
 export interface BsbRef {
@@ -41,12 +41,21 @@ const knowledgeRowSchema = z.object({
 });
 
 const noteRowSchema = z.object({
+  id: z.string(),
   title: z.string(),
   source_modified_at: z.string(),
-  total_count: z.union([z.number(), z.string().regex(/^\d+$/)]),
-  oldest_modified_at: z.string().nullable(),
-  newest_modified_at: z.string().nullable(),
+  content_revision: z.union([z.number(), z.string().regex(/^\d+$/)]),
 });
+
+/** Identity plus the columns the catalog eligibility rule reads (never `okf`, the note text). */
+const NOTE_COLUMNS =
+  'id, title, source_modified_at, content_revision, tenant_key, decision, revoked_at, source_owner_email, classification, processor, acl_checked_at, retention_rule, retention_until, expires_at';
+
+/**
+ * The most rows one catalog snapshot reads (under PostgREST's 1,000-row cap). More eligible
+ * notes than this fails closed: a count over a truncated read would be wrong.
+ */
+export const CATALOG_SCAN_MAX = 999;
 
 export interface CatalogDocument {
   title: string;
@@ -85,67 +94,6 @@ export function topicBsbRefs(groups: ReadonlyArray<{ chunk: RetrievedChunk }>): 
   return [...refs.values()];
 }
 
-const noteIdentitySchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  source_modified_at: z.string(),
-  content_revision: z.union([z.number(), z.string().regex(/^\d+$/)]),
-});
-
-/**
- * Resolves listed note titles to their rows: same title and the same approved version. Only
- * identity columns are read (never the note text).
- */
-async function resolveNoteRefs(
-  admin: SupabaseClient,
-  rows: ReadonlyArray<{ title: string; source_modified_at: string }>
-): Promise<Array<{ title: string; date: string; ref: BsbRef }>> {
-  if (rows.length === 0) return [];
-  const { data, error } = await admin
-    .from('bsb_okf_sources')
-    .select('id, title, source_modified_at, content_revision')
-    .eq('tenant_key', BSB_TENANT_KEY)
-    .eq('decision', 'approved')
-    .is('revoked_at', null)
-    .in('title', [...new Set(rows.map((row) => row.title))]);
-  if (error) throw new CatalogError();
-  const identities = (Array.isArray(data) ? data : [])
-    .map((row) => noteIdentitySchema.safeParse(row))
-    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
-  return matchIdentities(rows, identities);
-}
-
-type NoteIdentity = z.infer<typeof noteIdentitySchema>;
-
-/** Pairs each listed row with an unused identity of the same title and approved version. */
-function matchIdentities(
-  rows: ReadonlyArray<{ title: string; source_modified_at: string }>,
-  identities: ReadonlyArray<NoteIdentity>
-): Array<{ title: string; date: string; ref: BsbRef }> {
-  const used = new Set<string>();
-  const resolved: Array<{ title: string; date: string; ref: BsbRef }> = [];
-  for (const row of rows) {
-    const match = identities.find(
-      (identity) =>
-        !used.has(identity.id) &&
-        identity.title === row.title &&
-        isSameInstant(identity.source_modified_at, row.source_modified_at)
-    );
-    if (!match) continue;
-    used.add(match.id);
-    resolved.push({
-      title: row.title,
-      date: row.source_modified_at,
-      ref: {
-        sourceId: match.id,
-        version: match.source_modified_at,
-        revision: Number(match.content_revision),
-      },
-    });
-  }
-  return resolved;
-}
-
 export class CatalogError extends Error {
   constructor() {
     super('Catalog unavailable');
@@ -170,16 +118,44 @@ function parseDocuments(data: unknown): Array<CatalogDocument> {
     );
 }
 
-async function summarizeNotes(admin: SupabaseClient, data: unknown): Promise<Catalog['notes']> {
-  const rows = (Array.isArray(data) ? data : [])
+/** The catalog rule (`list_eligible_bsb_sources`' WHERE, in TypeScript) over one row. */
+export function isCatalogEligible(row: Record<string, unknown>, now: Date): boolean {
+  return (
+    row.tenant_key === BSB_TENANT_KEY &&
+    row.decision === 'approved' &&
+    (row.revoked_at === null || row.revoked_at === undefined) &&
+    meetsPublishMetadataRules(row, now)
+  );
+}
+
+/** Count, range and the newest titles, all from the same rows (one snapshot). */
+export function summarizeNotes(data: unknown, now: Date): Catalog['notes'] {
+  const rows = (Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [])
+    .filter((row) => isCatalogEligible(row, now))
     .map((row) => noteRowSchema.safeParse(row))
-    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
-  const first = rows[0];
+    .flatMap((parsed) =>
+      parsed.success && Number.isFinite(Date.parse(parsed.data.source_modified_at))
+        ? [parsed.data]
+        : []
+    )
+    .sort(
+      (a, b) =>
+        Date.parse(b.source_modified_at) - Date.parse(a.source_modified_at) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    );
   return {
-    total: first ? Number(first.total_count) : 0,
-    oldest: first?.oldest_modified_at ?? null,
-    newest: first?.newest_modified_at ?? null,
-    recent: await resolveNoteRefs(admin, rows),
+    total: rows.length,
+    oldest: rows[rows.length - 1]?.source_modified_at ?? null,
+    newest: rows[0]?.source_modified_at ?? null,
+    recent: rows.slice(0, CATALOG_NOTE_LIMIT).map((row) => ({
+      title: row.title,
+      date: row.source_modified_at,
+      ref: {
+        sourceId: row.id,
+        version: row.source_modified_at,
+        revision: Number(row.content_revision),
+      },
+    })),
   };
 }
 
@@ -187,6 +163,7 @@ export async function loadCatalog(deps: {
   supabase: SupabaseClient;
   admin: SupabaseClient;
   scope: RetrievalScope;
+  now?: () => Date;
 }): Promise<Catalog> {
   const docsQuery = deps.supabase
     .from('knowledge_sources')
@@ -199,7 +176,14 @@ export async function loadCatalog(deps: {
     .limit(CATALOG_DOC_LIMIT);
 
   const notesQuery = deps.scope.includeBsb
-    ? deps.admin.rpc('list_eligible_bsb_sources', { p_query: null, p_limit: CATALOG_NOTE_LIMIT })
+    ? deps.admin
+        .from('bsb_okf_sources')
+        .select(NOTE_COLUMNS)
+        .eq('tenant_key', BSB_TENANT_KEY)
+        .eq('decision', 'approved')
+        .is('revoked_at', null)
+        .order('source_modified_at', { ascending: false })
+        .limit(CATALOG_SCAN_MAX + 1)
     : null;
 
   const [docs, notes] = await Promise.all([docsQuery, notesQuery]);
@@ -209,7 +193,8 @@ export async function loadCatalog(deps: {
   let noteSummary: Catalog['notes'] = null;
   if (notes) {
     if (notes.error) throw new CatalogError();
-    noteSummary = await summarizeNotes(deps.admin, notes.data);
+    if (Array.isArray(notes.data) && notes.data.length > CATALOG_SCAN_MAX) throw new CatalogError();
+    noteSummary = summarizeNotes(notes.data, deps.now?.() ?? new Date());
   }
 
   return { documents: { total: docs.count ?? items.length, items }, notes: noteSummary };

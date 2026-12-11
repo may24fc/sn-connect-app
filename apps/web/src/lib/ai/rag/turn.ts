@@ -587,6 +587,7 @@ async function* catalogTurn(
     supabase: deps.supabase,
     admin: deps.admin,
     scope: deps.scope,
+    ...(deps.gate?.now ? { now: deps.gate.now } : {}),
   });
   // B1: the titles it names are derived from the notes, so they carry provenance.
   outcome.bsbRefs = catalogBsbRefs(catalog);

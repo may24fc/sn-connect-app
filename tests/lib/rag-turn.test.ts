@@ -290,14 +290,28 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
     }
   });
 
-  it('leaves out a listed title it cannot resolve to a note (fail closed)', async () => {
+  it("lists the title the note has now, with that note's ref (one snapshot)", async () => {
     const row = world.noteRows.find((r) => r.id === idOf('B5'));
     if (!row) throw new Error('fixture row missing');
-    row.title = 'Renamed since listing';
+    row.title = 'Renamed Committee Notes';
     const { outcome } = await drainTurn(await depsFor('admin'), {
       question: 'What documents do you have access to?',
       history: [],
     });
+    expect(outcome.text).not.toContain('Parent Committee Meeting');
+    expect(outcome.text).toContain('Renamed Committee Notes');
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId)).toContain(idOf('B5'));
+  });
+
+  it('neither counts nor lists a note revoked before the read', async () => {
+    const row = world.noteRows.find((r) => r.id === idOf('B5'));
+    if (!row) throw new Error('fixture row missing');
+    row.revoked_at = '2026-12-10T00:00:00Z';
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: 'What documents do you have access to?',
+      history: [],
+    });
+    expect(outcome.text).toContain('Meeting notes (4');
     expect(outcome.text).not.toContain('Parent Committee Meeting');
     expect(outcome.bsbRefs.map((ref) => ref.sourceId)).not.toContain(idOf('B5'));
   });

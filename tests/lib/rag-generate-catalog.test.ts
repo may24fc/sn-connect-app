@@ -1,7 +1,14 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ChatStreamEvent } from '@hr-portal/ai';
-import { escapeInlineMarkdown, loadCatalog, renderCatalog } from '@/lib/ai/rag/catalog';
+import {
+  CATALOG_SCAN_MAX,
+  CatalogError,
+  catalogBsbRefs,
+  escapeInlineMarkdown,
+  loadCatalog,
+  renderCatalog,
+} from '@/lib/ai/rag/catalog';
 import {
   type StreamFn,
   abstentionAnswer,
@@ -301,47 +308,121 @@ describe('catalog', () => {
     expect(catalog.documents.items.map((d) => d.title)).toEqual(['Leave']);
   });
 
-  it('lists notes for an admin from the catalog RPC', async () => {
-    const noteId = '0e1a3c51-2222-4b52-9b52-0000000000aa';
+  /** A catalog-eligible note row (metadata only; the catalog never reads `okf`). */
+  const noteRowFor = (id: string, title: string, version: string, extra = {}) => ({
+    id,
+    tenant_key: 'sn-group',
+    decision: 'approved',
+    revoked_at: null,
+    title,
+    source_modified_at: version,
+    content_revision: 4,
+    source_owner_email: 'owner@example.test',
+    classification: 'internal',
+    processor: 'openai',
+    acl_checked_at: '2026-01-01T00:00:00+00:00',
+    retention_rule: 'never',
+    retention_until: null,
+    expires_at: null,
+    ...extra,
+  });
+  const NOW = () => new Date('2026-12-11T00:00:00Z');
+  const id = (n: number) => `0e1a3c51-2222-4b52-9b52-0000000000${String(n).padStart(2, '0')}`;
+
+  it('derives the count, range, titles and refs from one read of the notes (B1)', async () => {
     const service = fakeSupabase({
       tables: {
         bsb_okf_sources: [
-          {
-            id: noteId,
-            tenant_key: 'sn-group',
-            decision: 'approved',
-            revoked_at: null,
-            title: 'Ops',
-            source_modified_at: '2026-03-10T09:00:00.000Z',
-            content_revision: 4,
-          },
+          noteRowFor(id(1), 'Ops', '2026-03-10T09:00:00+00:00'),
+          noteRowFor(id(2), 'Fees', '2026-01-01T00:00:00+00:00'),
+          noteRowFor(id(3), 'Rota', '2026-02-01T00:00:00+00:00'),
+          // Fails the catalog rule: neither counted nor listed.
+          noteRowFor(id(4), 'Expired', '2026-02-02T00:00:00+00:00', {
+            expires_at: '2026-06-01T00:00:00+00:00',
+          }),
+          noteRowFor(id(5), 'No owner', '2026-02-03T00:00:00+00:00', { source_owner_email: ' ' }),
         ],
-      },
-      rpcs: {
-        list_eligible_bsb_sources: () => ({
-          data: [
-            {
-              title: 'Ops',
-              source_modified_at: '2026-03-10T09:00:00+00:00',
-              total_count: '3',
-              oldest_modified_at: '2026-01-01T00:00:00+00:00',
-              newest_modified_at: '2026-03-10T09:00:00+00:00',
-            },
-          ],
-          error: null,
-        }),
       },
     });
     const catalog = await loadCatalog({
       supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
       admin: service.client,
       scope: admin,
+      now: NOW,
     });
+    // One query, no RPC: refs and aggregates come from the same snapshot.
+    expect(service.calls).toEqual([{ kind: 'from', name: 'bsb_okf_sources' }]);
     expect(catalog.notes).toMatchObject({
       total: 3,
-      recent: [{ title: 'Ops', ref: { sourceId: noteId, revision: 4 } }],
+      oldest: '2026-01-01T00:00:00+00:00',
+      newest: '2026-03-10T09:00:00+00:00',
+      recent: [
+        { title: 'Ops', ref: { sourceId: id(1), revision: 4 } },
+        { title: 'Rota', ref: { sourceId: id(3) } },
+        { title: 'Fees', ref: { sourceId: id(2) } },
+      ],
     });
     expect(renderCatalog(catalog)).toContain('### Meeting notes (3, 2026-01-01 to 2026-03-10)');
+  });
+
+  it('a revocation after the read changes nothing already derived from it (B1)', async () => {
+    const table = [
+      noteRowFor(id(1), 'Ops', '2026-03-10T09:00:00+00:00'),
+      noteRowFor(id(2), 'Fees', '2026-01-01T00:00:00+00:00'),
+    ];
+    const service = fakeSupabase({ tables: { bsb_okf_sources: table } });
+    const pending = loadCatalog({
+      supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
+      admin: service.client,
+      scope: admin,
+      now: NOW,
+    });
+    const catalog = await pending;
+    Object.assign(table[0] ?? {}, { revoked_at: '2026-12-10T00:00:00Z' });
+    // Every counted note is listed with its own ref; there is no second read to disagree with.
+    expect(catalog.notes?.total).toBe(catalog.notes?.recent.length);
+    expect(catalogBsbRefs(catalog).map((ref) => ref.sourceId)).toEqual([id(1), id(2)]);
+    expect(service.calls.filter((call) => call.name === 'bsb_okf_sources')).toHaveLength(1);
+  });
+
+  it('gives two notes with the same title and timestamp their own refs (B1)', async () => {
+    const at = '2026-05-05T10:00:00+00:00';
+    const service = fakeSupabase({
+      tables: {
+        bsb_okf_sources: [
+          noteRowFor(id(7), 'Weekly sync', at, { content_revision: 2 }),
+          noteRowFor(id(6), 'Weekly sync', at, { content_revision: 9 }),
+        ],
+      },
+    });
+    const catalog = await loadCatalog({
+      supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
+      admin: service.client,
+      scope: admin,
+      now: NOW,
+    });
+    expect(catalog.notes?.recent.map((note) => [note.ref.sourceId, note.ref.revision])).toEqual([
+      [id(6), 9],
+      [id(7), 2],
+    ]);
+  });
+
+  it('fails closed when one snapshot would be truncated', async () => {
+    const many = Array.from({ length: CATALOG_SCAN_MAX + 1 }, (_, n) =>
+      noteRowFor(
+        `0e1a3c51-2222-4b52-9b52-${String(n).padStart(12, '0')}`,
+        `N${n}`,
+        '2026-03-10T09:00:00+00:00'
+      )
+    );
+    await expect(
+      loadCatalog({
+        supabase: fakeSupabase({ tables: { knowledge_sources: rows } }).client,
+        admin: fakeSupabase({ tables: { bsb_okf_sources: many } }).client,
+        scope: admin,
+        now: NOW,
+      })
+    ).rejects.toThrow(CatalogError);
   });
 
   it('escapes titles so they cannot add links, images, HTML or markers', () => {
