@@ -332,7 +332,7 @@ turn goes only when data from a read that started at or after the save arrives. 
 module-scoped instance because cached reads keep their generation for five minutes. A counter that
 restarts on remount lets an old cached generation cover a new turn.
 
-Source: apps/web/src/app/(app)/ai-chat/conversationMessages.ts:28-38
+Source: apps/web/src/app/(app)/ai-chat/conversationMessages.ts:28-38 @ fdc5cc74
 ```ts
 /**
  * The one counter for the whole app session. It must outlive the chat screen: cached reads keep the
@@ -351,7 +351,7 @@ A request carries whichever session the browser holds when it is sent, so the pr
 can disagree with it. The list and message routes therefore return `ownerId`, the id the server
 authenticated for that request, and the client refuses data whose owner is not the user in the key.
 
-Source: apps/web/src/app/(app)/ai-chat/sessionGuard.ts:47-59
+Source: apps/web/src/app/(app)/ai-chat/sessionGuard.ts:47-59 @ fdc5cc74
 ```ts
 export function createSessionGuard(
   expectedUserId: string,

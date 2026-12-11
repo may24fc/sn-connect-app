@@ -30,7 +30,7 @@ same code that production will.
 Retrieval already filters notes on `bsb_source_is_eligible()`. Before any note text reaches a
 prompt, the library still re-reads the row and runs the same checks the v1 path used:
 
-Source: apps/web/src/lib/ai/rag/bsb-live.ts:125-137
+Source: apps/web/src/lib/ai/rag/bsb-live.ts:125-137 @ fdc5cc74
 ```ts
   let query = deps.admin
     .from('bsb_okf_sources')
@@ -51,7 +51,7 @@ Then comes a check that the chunk isn't from an older version, the live Google D
 2.5 s timeout (cancellable with the turn), and last, once Drive has answered, one statement that
 checks the database rule for exactly the revision and version that were read:
 
-Source: apps/web/src/lib/ai/rag/bsb-live.ts:194-208
+Source: apps/web/src/lib/ai/rag/bsb-live.ts:194-208 @ fdc5cc74
 ```ts
   const row = await readUsableRow(deps, expected.sourceId);
   if (typeof row === 'string') return row;
@@ -76,7 +76,7 @@ At most 6 notes are checked per turn, in parallel; the rest are dropped as `over
 A chunk that passes is then compared with the live note text at its stored offsets. A chunk whose
 text has drifted is dropped, never repaired:
 
-Source: apps/web/src/lib/ai/rag/retrieve.ts:258-271
+Source: apps/web/src/lib/ai/rag/retrieve.ts:258-271 @ fdc5cc74
 ```ts
   return chunks.flatMap((chunk) => {
     if (chunk.kind === 'knowledge') return [chunk];
@@ -100,7 +100,7 @@ the request in the same step. That check reads every Google Doc first, then chec
 exact snapshot in one statement (`bsb_sources_snapshot_eligible`). The SDK's own retries are off
 for these requests, so a retry can't resend note text past it:
 
-Source: apps/web/src/lib/ai/rag/model-gate.ts:18-25
+Source: apps/web/src/lib/ai/rag/model-gate.ts:18-25 @ fdc5cc74
 ```ts
 export async function guardedModelCall<T>(
   gate: ModelGate | undefined,
@@ -118,7 +118,7 @@ Source text, titles, earlier questions and map-pass outputs all pass through one
 they are framed. A document can't close `</source>`, open a fake `<system>` block, or pose as a
 citation marker:
 
-Source: apps/web/src/lib/ai/rag/prompt.ts:32-43
+Source: apps/web/src/lib/ai/rag/prompt.ts:32-43 @ fdc5cc74
 ```ts
 export function neutralizeSourceText(text: string): string {
   return (
@@ -145,7 +145,7 @@ When retrieval is weak (no full-text hit and no cosine of at least 0.30), the tu
 before the Drive checks or the BSB rate limit run. It lists only document titles as suggestions,
 because note titles haven't passed the gate:
 
-Source: apps/web/src/lib/ai/rag/turn.ts:805-812
+Source: apps/web/src/lib/ai/rag/turn.ts:805-812 @ fdc5cc74
 ```ts
   // Abstain before the gate when retrieval is weak, so it costs no Drive checks or BSB limit;
   // after the gate when nothing usable is left. Only document titles are offered (a note title
