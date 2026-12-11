@@ -11,11 +11,13 @@ vi.mock('@/lib/bsb/drive', () => ({
   listDirectUserEmails: vi.fn(),
   hasCurrentDirectAccess: vi.fn(),
 }));
+vi.mock('@/lib/inngest/client', () => ({ inngest: { send: vi.fn() } }));
 
 import { GET, PATCH, POST } from '@/app/api/bsb/sources/route';
 import { getAdminClient, getAuthedSupabase } from '@/app/api/ai/_lib';
 import { hasCurrentDirectAccess, listDirectUserEmails, readDocVersion, readExactDoc } from '@/lib/bsb/drive';
 import { parseOkfV02 } from '@/lib/bsb/okf';
+import { inngest } from '@/lib/inngest/client';
 import type { NextRequest } from 'next/server';
 
 const ROW_ID = '11111111-1111-4111-8111-111111111111';
@@ -59,6 +61,7 @@ describe('/api/bsb/sources approval live checks', () => {
     vi.mocked(readDocVersion).mockResolvedValue('2026-11-24T02:01:16.986Z');
     vi.mocked(listDirectUserEmails).mockResolvedValue(new Set(['reader@example.com', 'owner@example.com', 'admin@example.com']));
     vi.mocked(hasCurrentDirectAccess).mockResolvedValue(true);
+    vi.mocked(inngest.send).mockResolvedValue({ ids: [] });
   });
 
   it('lists metadata without sending the verbatim note to an admin', async () => {
@@ -121,6 +124,21 @@ describe('/api/bsb/sources approval live checks', () => {
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved', allowed_principals: [] }));
   });
 
+  it('queues the approved note for the retrieval index (D3)', async () => {
+    const response = await approve();
+    expect(response.status).toBe(200);
+    expect(inngest.send).toHaveBeenCalledWith({
+      name: 'bsb/source.index.requested', data: { sourceId: ROW_ID, reason: 'approve' },
+    });
+  });
+
+  it('still approves when the index event cannot be sent (the daily reconcile catches up)', async () => {
+    vi.mocked(inngest.send).mockRejectedValue(new Error('inngest unavailable'));
+    const response = await approve();
+    expect(response.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ decision: 'approved' }));
+  });
+
   it('lets a super-admin approve when only the service account has direct access', async () => {
     vi.mocked(getAuthedSupabase).mockResolvedValue({
       supabase: { from: vi.fn(() => builder({ data: { status: 'active' }, error: null })) },
@@ -150,6 +168,7 @@ describe('/api/bsb/sources approval live checks', () => {
     const response = await approve();
     expect(response.status).toBe(409);
     expect(update).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
   });
 
   it('asks for a re-import when the Doc changed after import', async () => {
