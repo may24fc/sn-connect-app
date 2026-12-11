@@ -672,7 +672,7 @@ export function UnifiedAIChat() {
                       <Badge variant="outline">{contextNames[item.context]}</Badge>
                     ) : null}
                     {item.content ? (
-                      <MarkdownContent content={item.content} className="space-y-3" />
+                      <MarkdownContent content={item.content} />
                     ) : isStreaming ? (
                       <p className="flex items-center gap-2 text-muted-foreground">
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Thinking…

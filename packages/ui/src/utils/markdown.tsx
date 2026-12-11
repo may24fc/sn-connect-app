@@ -10,7 +10,9 @@ export type MarkdownBlock =
   | { type: 'code'; code: string; lang?: string };
 
 /**
- * Splits markdown text into paragraph and list blocks.
+ * Legacy line parser, used by `CitedContent` (it splices citation chips into these blocks).
+ * Supports paragraphs, `-`/`*` lists, `##`-`####` headings, blockquotes and fenced code.
+ * New AI answer rendering goes through `MarkdownContent` instead.
  * Handles blank-line separation and inline `- ` / `* ` list items.
  */
 export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
@@ -140,10 +142,7 @@ export function renderInlineRich(text: string): React.ReactNode {
         }
         if (part.startsWith('`') && part.endsWith('`')) {
           return (
-            <code
-              key={i}
-              className="rounded bg-muted/30 px-1 py-[2px] font-mono text-[0.92em]"
-            >
+            <code key={i} className="rounded bg-muted/30 px-1 py-[2px] font-mono text-[0.92em]">
               {part.slice(1, -1)}
             </code>
           );
@@ -155,90 +154,7 @@ export function renderInlineRich(text: string): React.ReactNode {
 }
 
 /**
- * Renders AI response text as clean markdown — paragraphs, bullet lists, inline bold.
- * No external dependencies.
+ * The AI answer renderer (react-markdown + GFM). The line parser above stays for
+ * `CitedContent`, which splices citation chips into its blocks.
  */
-export function MarkdownContent({
-  content,
-  className,
-}: {
-  content: string;
-  className?: string;
-}): React.ReactNode {
-  const blocks = React.useMemo(() => parseMarkdownBlocks(content), [content]);
-  return (
-    <div
-      className={['text-sm leading-relaxed space-y-2', className].filter(Boolean).join(' ')}
-    >
-      {blocks.map((block, idx) => {
-        if (block.type === 'heading') {
-          if (block.level === 2) {
-            return (
-              <h2 key={idx} className="text-base font-semibold">
-                {renderInlineRich(block.text)}
-              </h2>
-            );
-          }
-          if (block.level === 3) {
-            return (
-              <h3 key={idx} className="text-sm font-semibold">
-                {renderInlineRich(block.text)}
-              </h3>
-            );
-          }
-          return (
-            <h4 key={idx} className="text-sm font-medium text-foreground/85">
-              {renderInlineRich(block.text)}
-            </h4>
-          );
-        }
-
-        if (block.type === 'blockquote') {
-          return (
-            <blockquote key={idx} className="pl-4 border-l-2 italic text-muted-foreground">
-              {block.lines.map((line, i) => (
-                <React.Fragment key={i}>
-                  {i > 0 && <br />}
-                  {renderInlineRich(line)}
-                </React.Fragment>
-              ))}
-            </blockquote>
-          );
-        }
-
-        if (block.type === 'code') {
-          return (
-            <pre key={idx} className="rounded bg-muted/10 p-3 overflow-auto text-xs font-mono">
-              <code>{block.code}</code>
-            </pre>
-          );
-        }
-
-        if (block.type === 'list') {
-          return (
-            <ul key={idx} className="space-y-1">
-              {block.items.map((item, i) => (
-                <li key={i} className="flex gap-2">
-                  <span className="mt-[7px] h-1 w-1 flex-shrink-0 rounded-full bg-current opacity-40" />
-                  <span>{renderInlineRich(item)}</span>
-                </li>
-              ))}
-            </ul>
-          );
-        }
-
-        // paragraph
-        return (
-          <p key={idx}>
-            {(block as { type: 'paragraph'; lines: string[] }).lines.map((line, i) => (
-              <React.Fragment key={i}>
-                {i > 0 && <br />}
-                {renderInlineRich(line)}
-              </React.Fragment>
-            ))}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
+export { MarkdownContent, type MarkdownContentProps } from './markdown-content';

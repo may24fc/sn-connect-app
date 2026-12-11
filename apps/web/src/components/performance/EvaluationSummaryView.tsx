@@ -54,7 +54,7 @@ export function EvaluationSummaryView({
       </div>
 
       <div className="rounded-2xl border border-border/80 bg-background/70 p-5 shadow-sm shadow-black/5">
-        <MarkdownContent content={summaryMarkdown} className="space-y-4 text-foreground/90" />
+        <MarkdownContent content={summaryMarkdown} className="text-foreground/90" />
       </div>
     </div>
   );
