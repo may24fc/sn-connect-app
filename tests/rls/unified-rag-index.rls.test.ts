@@ -1058,18 +1058,21 @@ describe('persist_unified_turn_answer', () => {
 
 describe('time-based expiry', () => {
   it('redacts on read as soon as a note expires, and the sweep purges it', async () => {
-    const expiresAt = Date.now() + 45_000;
-    const target = await insertNote('expiresSoon', {
-      expires_at: new Date(expiresAt).toISOString(),
-    });
+    const target = await insertNote('expiresSoon');
     await indexNote('expiresSoon', `The expiring note mentions ${rareName}x.`);
     const turnId = await answerUsing([target], [target]);
     expect((await read(turnId))?.redacted).toBe(false);
 
-    // No row update happens: only time passes.
-    await new Promise((resolve) =>
-      setTimeout(resolve, Math.max(0, expiresAt - Date.now()) + 3_000)
-    );
+    // Deadline and waiting both on the database clock (no host clock). After this update the note
+    // stays eligible; then no row update happens: only time passes.
+    const clock = SqlSession.open();
+    try {
+      await clock.run(expireSoonSql(target.id, 3));
+      expect((await readNote(target.id)).revision).toBe(target.revision);
+      await clock.run(sleepPastExpirySql(target.id));
+    } finally {
+      await clock.close();
+    }
 
     const view = await read(turnId);
     expect(view).toMatchObject({
@@ -1120,6 +1123,36 @@ describe('expiry, renewal and the sweep', () => {
       });
     } finally {
       await session.close();
+    }
+  }, 180_000);
+
+  it('keeps answers through a renewal that took the lock before the deadline', async () => {
+    const target = await insertNote('onTimeRenewal');
+    await indexNote('onTimeRenewal', 'On-time renewal text.');
+    const turnId = await answerUsing([target], [target]);
+    const holder = SqlSession.open();
+    const clock = SqlSession.open();
+    try {
+      await holder.run(expireSoonSql(target.id, 3));
+      // Renewal taken before the deadline, left uncommitted.
+      await holder.run(
+        `BEGIN; UPDATE public.bsb_okf_sources SET expires_at = clock_timestamp() + interval '1 hour' WHERE id = '${target.id}';`
+      );
+      // A second session sees the committed (old) deadline; the holder would see its new one.
+      await clock.run(sleepPastExpirySql(target.id));
+
+      // Lock-free readers judge the committed row, which has lapsed: they fail closed.
+      expect(await read(turnId)).toMatchObject({ answer: null, redacted: true });
+
+      await holder.run('COMMIT;');
+      const view = await read(turnId);
+      expect(view?.redacted).toBe(false);
+      expect(view?.answer).not.toBeNull();
+      expect((await readNote(target.id)).revision).toBe(target.revision);
+      expect(await rawAnswer(holder, turnId)).toEqual({ reason: null, answerIsNull: false });
+    } finally {
+      await holder.close();
+      await clock.close();
     }
   }, 180_000);
 

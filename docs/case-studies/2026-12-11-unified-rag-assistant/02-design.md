@@ -120,8 +120,13 @@ and matching them closer together, rank higher.
 
 ## Keeping the meeting-note index honest
 
-Meeting notes are approved, revoked and edited in Google Drive independently of chat. The index must
-never serve a version that is no longer eligible. There are three layers:
+Meeting notes are approved, revoked and edited in Google Drive independently of chat. The schema keeps
+a four-point erasure contract: no function returns note-derived text when the latest committed note
+row is ineligible at read time; nothing is stored unless the note is eligible at the wall clock read
+under its row lock; any lock holder that finds the note ineligible erases everything up to that
+revision, with pure expiry erased within one sweep interval (24 hours); and erasure only happens under
+that lock. For users: when a note reaches its expiry or retention date, its answers are unreadable
+immediately and erased within 24 hours; edits and revocations erase at once. The layers:
 
 1. **A trigger invalidates.** After any update to a note, the shared eligibility rule runs on the new
    row, whatever column changed. If the note is no longer eligible, or its content changed, a trigger
@@ -222,7 +227,8 @@ stops being eligible, changes or is deleted, the trigger finds every answer that
 table and **purges** it in the same transaction: the text and citations are removed, and a purge time and
 reason are recorded. The row stays, so a reload can tell "purged" apart from "never existed" and show the
 right notice. Reads go through `read_unified_turn_answers`, which also redacts any answer whose notes
-have since expired or moved on, so the answer is hidden even before the sweep runs. Answers in a thread
+have since expired or moved on, so an expired note's answers are unreadable at once and erased by the
+daily sweep within 24 hours. Answers in a thread
 deleted more than 7 days ago are purged too. Citations are checked so that they can only hold ids,
 offsets and hashes, never quoted text. No role can read the answer tables directly.
 

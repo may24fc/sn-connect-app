@@ -10,18 +10,32 @@
 --                                  marker instead of the text if any note is no longer eligible
 --                                  at the revision the answer was generated from;
 --   * read_unified_turn_answers    returns the redaction marker for any answer whose notes are no
---                                  longer eligible or have moved to a new revision, so the timing
---                                  of cleanup can never expose text.
+--                                  longer eligible or have moved to a new revision, whether or not
+--                                  cleanup has run yet.
 -- The meeting notes an answer used (every note shown to the model, cited or not) are typed rows in
 -- unified_ai_turn_answer_bsb_sources, so purges join on real foreign keys.
+--
+-- Erasure contract (consultant 2026-12-11; owner-approved guarantee):
+--   1. No function returns note-derived text when the latest committed note row is ineligible at
+--      read time.
+--   2. Nothing note-derived is stored unless the note is eligible at the wall clock read under its
+--      row lock.
+--   3. Any lock holder that finds the note ineligible erases everything up to that revision. Pure
+--      expiry (expires_at or retention_until passing with no update) is erased within one sweep
+--      interval: 24 hours, by the daily sweep.
+--   4. Erasure only happens under that lock.
+-- Owner guarantee: when a note reaches its expiry or retention date, its answers are unreadable
+-- immediately and their stored text is erased within 24 hours. Edits and revocations erase at once,
+-- in the updating transaction, under the row lock. A renewal that takes the row lock before the
+-- deadline keeps its existing answers (owner decision 2026-12-11).
 --
 -- Purges (text and citations cleared, purged_at and purge_reason set):
 --   * a note becomes ineligible by an update (revoke, back to draft, expiry moved into the past,
 --     ...)                                                     -> bsb_source_withdrawn
 --   * a note's content changes (okf, Drive file, version)      -> bsb_source_changed
 --     (owner decision 2026-12-11: erase answers built on the old version)
---   * a note is renewed after lapsing (eligibility flips back; answers from before the lapse)
---                                                              -> bsb_source_ineligible
+--   * a renewal that takes the row lock after the deadline (eligibility flips back; answers
+--     on the older revision)                                   -> bsb_source_ineligible
 --   * a note is deleted                                        -> bsb_source_deleted
 --   * a note expires with no update (sweep_ineligible_bsb_content, run by the daily reconcile)
 --                                                              -> bsb_source_ineligible
@@ -455,7 +469,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  -- Wall clock, not the transaction start: an answer must be redacted the moment its note expires.
+  -- Wall clock, not the transaction start (contract point 1: judged at read time).
   v_now timestamptz := clock_timestamp();
 BEGIN
   IF p_turn_ids IS NULL OR cardinality(p_turn_ids) > 200 THEN
@@ -553,9 +567,12 @@ $$;
 --   * the note is no longer eligible (judged at the wall clock) -> purge every answer that used it;
 --   * otherwise, its content_revision moved -> purge every answer built on an older revision.
 --     The revision moves on a content change (owner decision: erase answers built on the old
---     version) and on an eligibility flip, which covers a renewal after an expiry that the sweep
---     has not reached yet: the note is eligible again, but answers from before the lapse must
---     not come back.
+--     version) and on an eligibility flip, so a renewal that takes the row lock after the
+--     deadline erases older-revision answers, even if the sweep has not reached the note yet.
+--     A renewal that takes the lock before the deadline is not a lapse for any lock holder:
+--     the revision stays and the answers survive. Lock-free readers judge the committed row and
+--     redact until that renewal commits, so no text is served while the committed row is
+--     ineligible.
 CREATE FUNCTION public.bsb_answers_invalidate_on_update()
 RETURNS trigger
 LANGUAGE plpgsql
