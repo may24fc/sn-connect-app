@@ -157,22 +157,36 @@ export function requestInvalidate(
   void invalidateAndWait(queryClient, keys, options);
 }
 
+/** What `invalidateAndWait` actually did. */
+export interface InvalidateOutcome {
+  /** Every requested key was invalidated now and its refetch has finished. */
+  refreshed: boolean;
+  /**
+   * At least one key overlaps a pending mutation, so its refresh is queued
+   * until that mutation settles; the cache may still show older data.
+   */
+  deferred: boolean;
+}
+
 /**
  * `requestInvalidate` for callers that must wait for the refetch (for example
- * to close a dialog only once the list shows the change). The promise settles
- * when the keys invalidated now have refetched; a key deferred behind a pending
- * mutation does not hold it, since that mutation's settle refreshes it later.
+ * to close a dialog only once the list shows the change). It resolves once the
+ * keys invalidated now have refetched. A key deferred behind a pending mutation
+ * does not hold the promise; the outcome reports it as `deferred` with
+ * `refreshed: false`, so callers must not claim the view is up to date.
  */
 export function invalidateAndWait(
   queryClient: QueryClient,
   keys: ReadonlyArray<QueryKey>,
   options: InvalidateRequestOptions = {}
-): Promise<void> {
+): Promise<InvalidateOutcome> {
   const state = coordinatorFor(queryClient);
   const cancelRefetch = options.cancelRefetch ?? true;
   const now: Array<InvalidateRequest> = [];
+  let deferred = false;
   for (const key of keys) {
     if (pendingOverlapping(queryClient, key) > 0) {
+      deferred = true;
       const hash = hashKey(key);
       const existing = state.deferred.get(hash);
       state.deferred.set(hash, {
@@ -183,7 +197,7 @@ export function invalidateAndWait(
       now.push({ key, cancelRefetch });
     }
   }
-  return invalidateOnce(queryClient, now);
+  return invalidateOnce(queryClient, now).then(() => ({ refreshed: !deferred, deferred }));
 }
 
 function hasDeferredOverlap(queryClient: QueryClient, key: QueryKey): boolean {

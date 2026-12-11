@@ -503,9 +503,14 @@ export function UhpClientTrackerPage({
     });
   }, [addToast, clientsErrorMessage, clientsFailed, errorUpdateCount]);
 
-  /** Reloads the list; true once the current list's latest request succeeded. */
+  /**
+   * Reloads the list; true once the current list's latest request succeeded. A reload
+   * deferred behind a pending client edit has not happened yet, so it reports false
+   * (the import dialog then keeps its refresh owed).
+   */
   const loadClients = useCallback(async (): Promise<boolean> => {
-    await invalidateAndWait(queryClient, CLIENT_LIST_AFFECTS);
+    const { refreshed } = await invalidateAndWait(queryClient, CLIENT_LIST_AFFECTS);
+    if (!refreshed) return false;
     const state = queryClient.getQueryState(clientsKey);
     return state?.status === 'success' && state.dataUpdatedAt >= state.errorUpdatedAt;
   }, [clientsKey, queryClient]);
