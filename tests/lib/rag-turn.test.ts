@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
-import type { TextCall } from '@/lib/ai/rag/summarize';
+import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
 import { idOf } from '../eval/unified-rag/fixtures';
 import { mockMap, mockStream } from '../eval/unified-rag/harness';
@@ -391,5 +391,67 @@ describe('#7: the evidence threshold, broadening and the BSB limit', () => {
     expect(outcome.metrics.bsbLimitDenied).toBe(true);
     expect(outcome.sources.every((source) => source.kind === 'knowledge')).toBe(true);
     expect(outcome.bsbRefs).toEqual([]);
+  });
+});
+
+describe('#6: map-reduce failures', () => {
+  const LONG = 'Summarize the Enrolment Planning Meeting';
+
+  it('abstains with a fixed reply and no reduce when every map section fails', async () => {
+    const stream = vi.fn(mockStream);
+    const mapCall: TextCall = async () => {
+      throw new Error('provider down');
+    };
+    const { events, outcome } = await drainTurn(await depsFor('admin', { mapCall, stream }), {
+      question: LONG,
+      history: [],
+    });
+    expect(stream).not.toHaveBeenCalled();
+    expect(outcome.text).toBe(MAP_FAILED_REPLY);
+    expect(outcome.abstained).toBe(true);
+    expect(outcome.metrics.mapMissed).toBeGreaterThan(1);
+    expect(events.some((event) => event.type === 'sources')).toBe(false);
+  });
+
+  it('states partial coverage in server-written text above the summary', async () => {
+    let calls = 0;
+    const mapCall: TextCall = async (messages, options) => {
+      calls += 1;
+      if (calls === 2) throw new Error('one section fails');
+      return mockMap(messages, options);
+    };
+    const { events, outcome } = await drainTurn(await depsFor('admin', { mapCall }), {
+      question: LONG,
+      history: [],
+    });
+    expect(outcome.status).toBe('complete');
+    expect(outcome.text.startsWith('_Partial summary: ')).toBe(true);
+    expect(outcome.text).toMatch(/Not covered: part \d+ of \d+/);
+    // The note streams before the model's text, so the client shows it as written.
+    const firstDelta = events.find((event) => event.type === 'delta');
+    expect(firstDelta?.type === 'delta' && firstDelta.text.startsWith('_Partial summary')).toBe(
+      true
+    );
+  });
+
+  it('writes no coverage note when every section was summarized', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin'), { question: LONG, history: [] });
+    expect(outcome.status).toBe('complete');
+    expect(outcome.text).not.toContain('Partial summary');
+  });
+
+  it('returns no answer text when the reduce fails', async () => {
+    const stream = vi.fn(async function* () {
+      yield { type: 'text_delta' as const, text: 'A partial reduce' };
+      yield { type: 'error' as const, error: 'provider failed' };
+    });
+    const { events, outcome } = await drainTurn(await depsFor('admin', { stream }), {
+      question: LONG,
+      history: [],
+    });
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(outcome.status).toBe('error');
+    expect(outcome.text).toBe('');
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
   });
 });

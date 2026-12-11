@@ -509,6 +509,21 @@ export function buildReducePassMessages(
   });
 }
 
+/**
+ * #6: the coverage note the server writes above a partial summary (the reduce prompt also asks
+ * the model to say so, but the user must not depend on the model for it). Null when every
+ * section was summarized. Built from counts and character ranges only.
+ */
+export function coverageNote(result: MapReduceResult): string | null {
+  if (result.notCovered.length === 0) return null;
+  const read = result.summaries.length;
+  return `_Partial summary: ${read} of ${result.of} sections were read. Not covered: ${result.notCovered.join('; ')}._`;
+}
+
+/** #6: no section could be summarized, so there is nothing to reduce. */
+export const MAP_FAILED_REPLY =
+  'I couldn’t read enough of that document to summarize it right now. Please try again in a moment.';
+
 /** The disambiguation answer: up to 5 titles, escaped. */
 export function renderTargetOptions(
   options: ReadonlyArray<TitleCandidate>,

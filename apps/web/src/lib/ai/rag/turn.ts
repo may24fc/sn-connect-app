@@ -19,6 +19,7 @@ import {
   abstentionAnswer,
   fixedAnswer,
   generateAnswer,
+  splitText,
 } from './generate';
 import { type IntentModelCall, type IntentResult, classifyIntent } from './intent';
 import { PII_REFUSAL, detectsPIIRequest } from './pii';
@@ -37,10 +38,13 @@ import {
 import type { RetrievalScope } from './scope';
 import { type StreamEvent, type StreamSource, streamErrorEvent } from './stream-events';
 import {
+  MAP_FAILED_REPLY,
   type SummaryText,
   type TextCall,
+  type TitleCandidate,
   buildReducePassMessages,
   buildSinglePassMessages,
+  coverageNote,
   loadBsbText,
   loadKnowledgeText,
   needsMapReduce,
@@ -261,11 +265,15 @@ async function* answerFromSources(
   input: TurnInput,
   outcome: TurnOutcome,
   sources: Array<ContextSource>,
-  messages: ChatMessages
+  messages: ChatMessages,
+  /** Server-authored text shown above the model's answer (#6: partial coverage). */
+  preface?: string | null
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   throwIfAborted(input.signal);
   yield { type: 'sources', sources: toStreamSources(sources) };
   yield { type: 'status', phase: 'writing', label: 'Writing the answer' };
+  const lead = preface ? `${preface}\n\n` : '';
+  for (const piece of splitText(lead)) yield { type: 'delta', text: piece };
   const generated = yield* generateAnswer({
     messages,
     sources,
@@ -275,7 +283,8 @@ async function* answerFromSources(
   return {
     ...outcome,
     status: generated.status,
-    text: generated.text,
+    // The preface is part of the answer only when the answer completed (S1: else no text).
+    text: generated.status === 'complete' ? lead + generated.text : '',
     sources,
     citations: generated.citations,
     valid: generated.valid,
@@ -423,6 +432,64 @@ async function snapshotStillEligible(deps: TurnDeps, source: ContextSource): Pro
   return eligible.has(source.sourceId);
 }
 
+/** Loads the target's text (BSB: through the gate, then the BSB limit). */
+async function loadSummaryText(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  target: TitleCandidate
+): Promise<SummaryText | null> {
+  throwIfAborted(input.signal);
+  if (target.kind !== 'bsb') return loadKnowledgeText(deps.supabase, target);
+  const loaded = await loadBsbText(gateDeps(deps, input), target);
+  throwIfAborted(input.signal);
+  if (loaded && !(await deps.consumeBsbLimit().catch(() => false))) {
+    outcome.metrics.bsbLimitDenied = true;
+    return null;
+  }
+  return loaded;
+}
+
+/** Long documents: map sections, then reduce (#6: never reduce nothing; state partial coverage). */
+async function* mapReduceSummary(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  source: ContextSource
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const stillEligible = () => snapshotStillEligible(deps, source);
+  throwIfAborted(input.signal);
+  yield { type: 'status', phase: 'reading', label: 'Reading a long document in sections' };
+  const mapped = await runMapPass({
+    title: source.title,
+    text: source.text,
+    mapCall: deps.mapCall,
+    ...(input.signal ? { signal: input.signal } : {}),
+    ...(source.kind === 'bsb' ? { beforeSection: stillEligible } : {}),
+  });
+  outcome.metrics.mapMissed = mapped.missed;
+  outcome.metrics.deadlineHit = mapped.deadlineHit;
+  throwIfAborted(input.signal);
+  if (mapped.withdrawn || !(await stillEligible().catch(() => false))) {
+    outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;
+    return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+  }
+  if (mapped.summaries.length === 0) {
+    // Every section failed or timed out: a fixed reply, and no reduce call.
+    outcome.abstained = true;
+    return yield* fixed(outcome, MAP_FAILED_REPLY);
+  }
+  // The reduce cites [1]; the source block itself is not resent (its sections are).
+  return yield* answerFromSources(
+    deps,
+    input,
+    outcome,
+    [source],
+    buildReducePassMessages(input.question, source.title, mapped),
+    coverageNote(mapped)
+  );
+}
+
 async function* summarizeTurn(
   deps: TurnDeps,
   input: TurnInput,
@@ -447,55 +514,17 @@ async function* summarizeTurn(
     phase: target.kind === 'bsb' ? 'checking' : 'reading',
     label: 'Reading the document',
   };
-  throwIfAborted(input.signal);
-  let loaded: SummaryText | null;
-  if (target.kind === 'bsb') {
-    loaded = await loadBsbText(gateDeps(deps, input), target);
-    throwIfAborted(input.signal);
-    if (loaded && !(await deps.consumeBsbLimit().catch(() => false))) {
-      outcome.metrics.bsbLimitDenied = true;
-      loaded = null;
-    }
-  } else {
-    loaded = await loadKnowledgeText(deps.supabase, target);
-  }
+  const loaded = await loadSummaryText(deps, input, outcome, target);
   if (!loaded) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
 
   const source = loaded.source;
-  const stillEligible = () => snapshotStillEligible(deps, source);
-  if (!needsMapReduce(source.text)) {
-    return yield* answerFromSources(
-      deps,
-      input,
-      outcome,
-      [source],
-      buildSinglePassMessages(input.question, source)
-    );
-  }
-
-  throwIfAborted(input.signal);
-  yield { type: 'status', phase: 'reading', label: 'Reading a long document in sections' };
-  const mapped = await runMapPass({
-    title: source.title,
-    text: source.text,
-    mapCall: deps.mapCall,
-    ...(input.signal ? { signal: input.signal } : {}),
-    ...(source.kind === 'bsb' ? { beforeSection: stillEligible } : {}),
-  });
-  outcome.metrics.mapMissed = mapped.missed;
-  outcome.metrics.deadlineHit = mapped.deadlineHit;
-  throwIfAborted(input.signal);
-  if (mapped.withdrawn || !(await stillEligible().catch(() => false))) {
-    outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;
-    return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
-  }
-  // The reduce cites [1]; the source block itself is not resent (its sections are).
+  if (needsMapReduce(source.text)) return yield* mapReduceSummary(deps, input, outcome, source);
   return yield* answerFromSources(
     deps,
     input,
     outcome,
     [source],
-    buildReducePassMessages(input.question, source.title, mapped)
+    buildSinglePassMessages(input.question, source)
   );
 }
 
