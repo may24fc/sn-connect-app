@@ -1,4 +1,5 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
+import { createOpenAIClient } from './openai-client';
 import { AI_MODELS } from './models';
 
 /**
@@ -145,6 +146,8 @@ async function withRetry<T>(
       return await fn();
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
+      // A closed gate is final: the text may no longer be sent at all.
+      if (error instanceof EmbedGateClosedError) throw error;
       // A cancelled call is not retried.
       if (signal?.aborted) throw new Error('aborted');
 
@@ -165,7 +168,7 @@ async function withRetry<T>(
  * @returns Configured OpenAI client
  */
 function createClient(apiKey?: string): OpenAI {
-  return new OpenAI({
+  return createOpenAIClient({
     apiKey: apiKey || process.env['OPENAI_API_KEY'],
   });
 }
@@ -304,6 +307,21 @@ export interface EmbedTextsOptions {
   retryBaseDelayMs?: number;
   /** Cancels the current request and any retry wait; an aborted call rejects. */
   signal?: AbortSignal;
+  /**
+   * Checked immediately before every request, retries included; the request starts in the same
+   * step the gate resolves true (no await in between). False rejects the whole call with
+   * `EmbedGateClosedError`, which is never retried. The indexer uses it to re-check that a note
+   * is still eligible at the exact revision whose text is about to be sent.
+   */
+  gate?: () => Promise<boolean>;
+}
+
+/** The `gate` said no: nothing more was sent. */
+export class EmbedGateClosedError extends Error {
+  constructor() {
+    super('embedding gate closed');
+    this.name = 'EmbedGateClosedError';
+  }
 }
 
 export interface EmbedTextsResult {
@@ -320,11 +338,13 @@ export interface EmbedTextsResult {
  * `timeoutMs` and retried as a whole on failure. All or nothing: any batch that still fails
  * rejects the call, so a caller never stores a partial set. Vectors are matched to inputs by the
  * API's `index`, not by response order. `generateEmbedding` stays the one-text helper.
+ * An empty input returns at once, before a client is constructed.
  */
 export async function embedTexts(
   texts: ReadonlyArray<string>,
   options: EmbedTextsOptions = {}
 ): Promise<EmbedTextsResult> {
+  if (texts.length === 0) return { embeddings: [], totalTokens: 0, requests: 0 };
   const batchSize = Math.max(1, Math.min(options.batchSize ?? EMBED_BATCH_SIZE, 2048));
   const timeoutMs = options.timeoutMs ?? EMBED_REQUEST_TIMEOUT_MS;
   const model = options.model ?? DEFAULT_CONFIG.model;
@@ -338,6 +358,10 @@ export async function embedTexts(
     const batch = texts.slice(offset, offset + batchSize);
     const vectors = await withRetry(
       async () => {
+        if (options.gate && !(await options.gate().catch(() => false))) {
+          throw new EmbedGateClosedError();
+        }
+        // No await between the gate's verdict and the request.
         requests += 1;
         const response = await client.embeddings.create(
           { model, input: [...batch], dimensions },

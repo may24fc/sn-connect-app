@@ -2,13 +2,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const create = vi.fn();
+const constructed = vi.fn();
 vi.mock('openai', () => ({
   default: class {
     embeddings = { create };
+    constructor(options: unknown) {
+      constructed(options);
+    }
   },
 }));
 
-const { embedTexts, EMBED_BATCH_SIZE, EMBED_REQUEST_TIMEOUT_MS } = await import('@hr-portal/ai');
+const { embedTexts, EmbedGateClosedError, EMBED_BATCH_SIZE, EMBED_REQUEST_TIMEOUT_MS } =
+  await import('@hr-portal/ai');
 
 /** Not a secret: the OpenAI SDK is mocked above, so no request leaves the test. */
 const FAKE_KEY = 'fake'; // credential-check-allow: placeholder for a mocked SDK
@@ -28,6 +33,7 @@ const inputs = (count: number) => Array.from({ length: count }, (_, i) => `t${i}
 
 beforeEach(() => {
   create.mockReset();
+  constructed.mockReset();
 });
 
 describe('embedTexts (PR2 batched embeddings)', () => {
@@ -82,9 +88,93 @@ describe('embedTexts (PR2 batched embeddings)', () => {
     expect(result.requests).toBe(2);
   });
 
-  it('sends nothing for an empty input', async () => {
-    const result = await embedTexts([], { apiKey: FAKE_KEY, dimensions: DIM });
+  it('returns at once for an empty input, before a client is constructed (N1)', async () => {
+    const gate = vi.fn(async () => true);
+    const result = await embedTexts([], { apiKey: FAKE_KEY, dimensions: DIM, gate });
     expect(result).toEqual({ embeddings: [], totalTokens: 0, requests: 0 });
+    expect(constructed).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(gate).not.toHaveBeenCalled();
+  });
+
+  it('sends exactly 96 inputs as one request (N1 boundary)', async () => {
+    answerAll();
+    const result = await embedTexts(inputs(96), { apiKey: FAKE_KEY, dimensions: DIM });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.embeddings).toHaveLength(96);
+  });
+
+  it('rejects the whole call when a later batch fails (all or nothing, N1)', async () => {
+    answerAll();
+    create.mockImplementationOnce(async (body: { input: Array<string> }) => ({
+      data: body.input.map((_, index) => ({ index, embedding: [1, 0, 0, 0] })),
+      usage: { prompt_tokens: 1 },
+    }));
+    create.mockImplementationOnce(async () => {
+      throw new Error('upstream failure');
+    });
+    await expect(
+      embedTexts(inputs(150), { apiKey: FAKE_KEY, dimensions: DIM, maxRetries: 0 })
+    ).rejects.toThrow('upstream failure');
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('embedTexts gate (B1: re-check before every outbound request)', () => {
+  it('runs the gate before each batch, and the request right after it', async () => {
+    const order: Array<string> = [];
+    const gate = vi.fn(async () => {
+      order.push('gate');
+      return true;
+    });
+    create.mockImplementation(async (body: { input: Array<string> }) => {
+      order.push('request');
+      return {
+        data: body.input.map((_, index) => ({ index, embedding: [1, 0, 0, 0] })),
+        usage: {},
+      };
+    });
+    await embedTexts(inputs(200), { apiKey: FAKE_KEY, dimensions: DIM, gate });
+    expect(order).toEqual(['gate', 'request', 'gate', 'request', 'gate', 'request']);
+  });
+
+  it('sends nothing when the gate is closed before the first request', async () => {
+    const gate = vi.fn(async () => false);
+    await expect(
+      embedTexts(inputs(3), { apiKey: FAKE_KEY, dimensions: DIM, gate })
+    ).rejects.toBeInstanceOf(EmbedGateClosedError);
+    expect(create).not.toHaveBeenCalled();
+    expect(gate).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops before the next batch when the gate closes between batches, and never retries it', async () => {
+    answerAll();
+    const gate = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    await expect(
+      embedTexts(inputs(150), { apiKey: FAKE_KEY, dimensions: DIM, gate, retryBaseDelayMs: 1 })
+    ).rejects.toBeInstanceOf(EmbedGateClosedError);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(gate).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-checks the gate before a retry, and a gate closed then stops the retry', async () => {
+    create.mockRejectedValueOnce(new Error('rate limited'));
+    answerAll();
+    const gate = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    await expect(
+      embedTexts(inputs(3), { apiKey: FAKE_KEY, dimensions: DIM, gate, retryBaseDelayMs: 1 })
+    ).rejects.toBeInstanceOf(EmbedGateClosedError);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(gate).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a gate that throws as closed', async () => {
+    const gate = vi.fn(async () => {
+      throw new Error('db down');
+    });
+    await expect(
+      embedTexts(inputs(1), { apiKey: FAKE_KEY, dimensions: DIM, gate })
+    ).rejects.toBeInstanceOf(EmbedGateClosedError);
     expect(create).not.toHaveBeenCalled();
   });
 });
