@@ -30,46 +30,44 @@ same code that production will.
 Retrieval already filters notes on `bsb_source_is_eligible()`. Before any note text reaches a
 prompt, the library still re-reads the row and runs the same checks the v1 path used:
 
-Source: apps/web/src/lib/ai/rag/bsb-live.ts:84-94
+Source: apps/web/src/lib/ai/rag/bsb-live.ts:125-137
 ```ts
-  const { data: row, error } = await deps.admin
+  let query = deps.admin
     .from('bsb_okf_sources')
     .select('*')
-    .eq('id', expected.sourceId)
+    .eq('id', sourceId)
     .eq('tenant_key', BSB_TENANT_KEY)
     .eq('decision', 'approved')
-    .is('revoked_at', null)
-    .maybeSingle();
+    .is('revoked_at', null);
+  if (deps.signal) query = query.abortSignal(deps.signal);
+  const { data: row, error } = await query.maybeSingle();
+  if (deps.signal?.aborted) throw new GateAborted();
   if (error || !row) return 'missing';
   const record = row as Record<string, unknown>;
-  if (!isBsbRowUsable(record, deps.now()) || !isOkfV02(record.okf)) return 'not_publishable';
+  if (!(isBsbRowUsable(record, deps.now()) && isOkfV02(record.okf))) return 'not_publishable';
 ```
 
-Next come a check that the chunk is not from an older version, the database rule at the wall
-clock, and the live Google Doc version under a 2.5 s timeout:
+Then comes a check that the chunk isn't from an older version, the live Google Doc version under a
+2.5 s timeout (cancellable with the turn), and last, once Drive has answered, one statement that
+checks the database rule for exactly the revision and version that were read:
 
-Source: apps/web/src/lib/ai/rag/bsb-live.ts:109-112
+Source: apps/web/src/lib/ai/rag/bsb-live.ts:194-208
 ```ts
-  const { data: eligible, error: rpcError } = await deps.admin.rpc('bsb_source_is_eligible', {
-    p_source_id: expected.sourceId,
-  });
-  if (rpcError || eligible !== true) return 'db_ineligible';
-```
-
-Source: apps/web/src/lib/ai/rag/bsb-live.ts:114-125
-```ts
-  const fileId = record.drive_file_id;
-  if (typeof fileId !== 'string') return 'drive_unavailable';
-  let liveVersion: string;
-  try {
-    liveVersion = await withTimeout(
-      deps.readVersion(fileId, { timeoutMs: deps.timeoutMs }),
-      deps.timeoutMs + 100
-    );
-  } catch {
-    return 'drive_unavailable';
+  const row = await readUsableRow(deps, expected.sourceId);
+  if (typeof row === 'string') return row;
+  const snapshot = toLiveNote(expected.sourceId, row);
+  if (
+    (expected.version !== undefined && !isSameInstant(expected.version, snapshot.version)) ||
+    (expected.revision !== undefined &&
+      expected.revision !== null &&
+      expected.revision !== snapshot.revision)
+  ) {
+    return 'stale_chunk';
   }
-  if (!isSameInstant(liveVersion, record.source_modified_at)) return 'drive_changed';
+  const drive = await driveIsFresh(deps, snapshot);
+  if (drive) return drive;
+  // Last, after Drive has answered: the DB rule, for exactly this snapshot, in one statement.
+  return (await snapshotIsEligible(deps, snapshot)) ? snapshot : 'db_ineligible';
 ```
 
 Every failure returns an enum label. The labels feed span attributes as counts, never as text.
@@ -78,18 +76,39 @@ At most 6 notes are checked per turn, in parallel; the rest are dropped as `over
 A chunk that passes is then compared with the live note text at its stored offsets. A chunk whose
 text has drifted is dropped, never repaired:
 
-Source: apps/web/src/lib/ai/rag/retrieve.ts:218-228
+Source: apps/web/src/lib/ai/rag/retrieve.ts:258-271
 ```ts
-export function keepLiveChunks(
-  chunks: ReadonlyArray<RetrievedChunk>,
-  live: ReadonlyMap<string, LiveNote>
-): Array<RetrievedChunk> {
-  return chunks.filter((chunk) => {
-    if (chunk.kind === 'knowledge') return true;
+  return chunks.flatMap((chunk) => {
+    if (chunk.kind === 'knowledge') return [chunk];
     const note = live.get(chunk.sourceId);
-    if (!note || chunk.startOffset === null || chunk.endOffset === null) return false;
-    return note.okf.sourceText.slice(chunk.startOffset, chunk.endOffset) === chunk.chunkText;
-  });
+    if (!note || chunk.startOffset === null || chunk.endOffset === null) return [];
+    if (
+      chunk.sourceRevision !== note.revision ||
+      !isSameInstant(chunk.sourceVersion, note.version)
+    ) {
+      return [];
+    }
+    const text = note.okf.sourceText.slice(chunk.startOffset, chunk.endOffset);
+    if (text !== chunk.chunkText) return [];
+    // B2: the final gate re-reads this Google Doc right before the model request.
+    return [{ ...chunk, driveFileId: note.driveFileId }];
+```
+
+The gate's verdict can go stale while the turn waits on the quota, a map batch or a paused
+consumer. So the function that issues each model request runs one more check itself and starts
+the request in the same step. That check reads every Google Doc first, then checks every note's
+exact snapshot in one statement (`bsb_sources_snapshot_eligible`). The SDK's own retries are off
+for these requests, so a retry can't resend note text past it:
+
+Source: apps/web/src/lib/ai/rag/model-gate.ts:18-25
+```ts
+export async function guardedModelCall<T>(
+  gate: ModelGate | undefined,
+  start: () => T
+): Promise<Guarded<T>> {
+  if (gate && !(await gate().catch(() => false))) return { ok: false };
+  // No await, no yield: the request starts in the same step the gate's verdict arrives.
+  return { ok: true, value: start() };
 }
 ```
 
@@ -126,19 +145,16 @@ When retrieval is weak (no full-text hit and no cosine of at least 0.30), the tu
 before the Drive checks or the BSB rate limit run. It lists only document titles as suggestions,
 because note titles haven't passed the gate:
 
-Source: apps/web/src/lib/ai/rag/turn.ts:434-444
+Source: apps/web/src/lib/ai/rag/turn.ts:805-812
 ```ts
-    // Abstain before the gate, so a weak match never spends Drive checks or the BSB limit. Only
-    // document titles are offered here: note titles haven't passed the gate.
-    if (selected.length === 0 || shouldAbstain(selected)) {
-      outcome.abstained = true;
-      return yield* fixed(
-        outcome,
-        abstentionAnswer(
-          selected.filter((chunk) => chunk.kind === 'knowledge').map((chunk) => chunk.sourceTitle)
-        )
-      );
-    }
+  // Abstain before the gate when retrieval is weak, so it costs no Drive checks or BSB limit;
+  // after the gate when nothing usable is left. Only document titles are offered (a note title
+  // in an abstention would be note content without provenance).
+  if (!usable(retrieved)) {
+    if (intent.intent === 'out_of_scope') return yield* fixed(outcome, OUT_OF_SCOPE_REPLY);
+    outcome.abstained = true;
+    return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
+  }
 ```
 
 ### 4. Intents that don't need the strong model
