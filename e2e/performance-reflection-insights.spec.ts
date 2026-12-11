@@ -1,3 +1,4 @@
+import { owned } from './ai-chat-owner';
 import { expect, test } from './fixtures';
 
 const MONTH = new Date().toISOString().slice(0, 7);
@@ -44,12 +45,12 @@ test.beforeEach(async ({ page }) => {
   );
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
     route.fulfill({
-      json: { data: [savedKnowledge, savedPerformance] },
+      json: owned({ data: [savedKnowledge, savedPerformance] }),
     })
   );
   await page.route('**/api/ai/unified-chat/conversations/performance/**', (route) =>
     route.fulfill({
-      json: {
+      json: owned({
         data: {
           context: 'performance',
           conversation: savedPerformance,
@@ -69,12 +70,12 @@ test.beforeEach(async ({ page }) => {
             },
           ],
         },
-      },
+      }),
     })
   );
   await page.route('**/api/ai/unified-chat/conversations/knowledge/**', (route) =>
     route.fulfill({
-      json: {
+      json: owned({
         data: {
           context: 'knowledge',
           conversation: savedKnowledge,
@@ -87,7 +88,7 @@ test.beforeEach(async ({ page }) => {
             },
           ],
         },
-      },
+      }),
     })
   );
 });
@@ -123,7 +124,7 @@ test('sends reflection follow-up to the unified route with its saved context', a
   let persisted = false;
   await page.route('**/api/ai/unified-chat/conversations/performance/**', (route) =>
     route.fulfill({
-      json: {
+      json: owned({
         data: {
           context: 'performance',
           conversation: savedPerformance,
@@ -148,7 +149,7 @@ test('sends reflection follow-up to the unified route with its saved context', a
               : []),
           ],
         },
-      },
+      }),
     })
   );
   await page.route('**/api/ai/unified-chat', async (route) => {
@@ -193,7 +194,7 @@ test('renames a reflection thread and restores it after a failed delete', async 
   let title = savedPerformance.title;
   let shouldFailDelete = true;
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
-    route.fulfill({ json: { data: [savedKnowledge, { ...savedPerformance, title }] } })
+    route.fulfill({ json: owned({ data: [savedKnowledge, { ...savedPerformance, title }] }) })
   );
   await page.route(
     `**/api/performance/insights/conversations/${savedPerformance.id}`,
@@ -234,11 +235,11 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
   // The fake server persists the follow-up when it streams the answer (see the test above).
   let persisted = false;
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
-    route.fulfill({ json: { data: [thread, savedKnowledge] } })
+    route.fulfill({ json: owned({ data: [thread, savedKnowledge] }) })
   );
   await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) =>
     route.fulfill({
-      json: {
+      json: owned({
         data: {
           context: 'unified',
           conversation: thread,
@@ -268,7 +269,7 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
               : []),
           ],
         },
-      },
+      }),
     })
   );
   await page.route('**/api/ai/unified-chat', async (route) => {
@@ -342,7 +343,7 @@ test.describe('switching conversations', () => {
 
   test.beforeEach(async ({ page }) => {
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
-      route.fulfill({ json: { data: [alpha, beta] } })
+      route.fulfill({ json: owned({ data: [alpha, beta] }) })
     );
   });
 
@@ -353,11 +354,11 @@ test.describe('switching conversations', () => {
     await page.route(`**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`, (route) => {
       alphaLoads += 1;
       return route.fulfill({
-        json: conversation(alpha, alphaLoads === 1 ? 'Alpha answer v1' : 'Alpha answer v2'),
+        json: owned(conversation(alpha, alphaLoads === 1 ? 'Alpha answer v1' : 'Alpha answer v2')),
       });
     });
     await page.route(`**/api/ai/unified-chat/conversations/performance/${beta.id}`, (route) =>
-      route.fulfill({ json: conversation(beta, 'Beta answer') })
+      route.fulfill({ json: owned(conversation(beta, 'Beta answer')) })
     );
     await page.goto('/ai-chat');
     await page.getByRole('button', { name: /^Alpha thread/ }).click();
@@ -375,7 +376,7 @@ test.describe('switching conversations', () => {
       `**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`,
       async (route) => {
         await held;
-        await route.fulfill({ json: conversation(alpha, 'Alpha answer v2') });
+        await route.fulfill({ json: owned(conversation(alpha, 'Alpha answer v2')) });
       }
     );
     const revalidation = page.waitForRequest((request) =>
@@ -403,13 +404,13 @@ test.describe('switching conversations', () => {
       release = resolve;
     });
     await page.route(`**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`, (route) =>
-      route.fulfill({ json: conversation(alpha, 'Alpha answer') })
+      route.fulfill({ json: owned(conversation(alpha, 'Alpha answer')) })
     );
     await page.route(
       `**/api/ai/unified-chat/conversations/performance/${beta.id}`,
       async (route) => {
         await held;
-        await route.fulfill({ json: conversation(beta, 'Beta answer') });
+        await route.fulfill({ json: owned(conversation(beta, 'Beta answer')) });
       }
     );
     await page.goto('/ai-chat');
@@ -447,12 +448,14 @@ test.describe('switching conversations', () => {
       async (route) => {
         await held;
         // A superseded request may already be aborted; fulfilling it then throws, which is fine.
-        await route.fulfill({ json: conversation(alpha, 'Alpha late answer') }).catch(() => {});
+        await route
+          .fulfill({ json: owned(conversation(alpha, 'Alpha late answer')) })
+          .catch(() => {});
         served();
       }
     );
     await page.route(`**/api/ai/unified-chat/conversations/performance/${beta.id}`, (route) =>
-      route.fulfill({ json: conversation(beta, 'Beta answer') })
+      route.fulfill({ json: owned(conversation(beta, 'Beta answer')) })
     );
     await page.goto('/ai-chat');
     const alphaRead = page.waitForRequest((request) =>
@@ -482,7 +485,9 @@ test.describe('switching conversations', () => {
       async (route) => {
         await held;
         // A superseded request may already be aborted; fulfilling it then throws, which is fine.
-        await route.fulfill({ json: conversation(alpha, 'Alpha late answer') }).catch(() => {});
+        await route
+          .fulfill({ json: owned(conversation(alpha, 'Alpha late answer')) })
+          .catch(() => {});
         served();
       }
     );
@@ -528,9 +533,9 @@ test.describe('switching conversations', () => {
         // A superseded read may already be aborted; fulfilling it then throws, which is fine.
         await route
           .fulfill({
-            json: {
+            json: owned({
               data: { context: 'unified', conversation: thread, messages: persisted(rows) },
-            },
+            }),
           })
           .catch(() => {});
         finished();
@@ -594,10 +599,10 @@ test.describe('switching conversations', () => {
       updatedAt: '2026-12-04T00:00:00.000Z',
     };
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
-      route.fulfill({ json: { data: [bsbThread, alpha] } })
+      route.fulfill({ json: owned({ data: [bsbThread, alpha] }) })
     );
     await page.route(`**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`, (route) =>
-      route.fulfill({ json: conversation(alpha, 'Alpha answer') })
+      route.fulfill({ json: owned(conversation(alpha, 'Alpha answer')) })
     );
     let reads = 0;
     let release = () => {};
@@ -611,7 +616,7 @@ test.describe('switching conversations', () => {
         const first = reads === 1;
         if (!first) await held;
         await route.fulfill({
-          json: {
+          json: owned({
             data: {
               context: 'unified',
               conversation: bsbThread,
@@ -626,7 +631,7 @@ test.describe('switching conversations', () => {
                 },
               ],
             },
-          },
+          }),
         });
       }
     );
@@ -663,7 +668,7 @@ test.describe('switching conversations', () => {
       updatedAt: '2026-12-04T00:00:00.000Z',
     };
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
-      route.fulfill({ json: { data: [bsbThread, alpha] } })
+      route.fulfill({ json: owned({ data: [bsbThread, alpha] }) })
     );
     let reads = 0;
     let release = () => {};
@@ -677,7 +682,7 @@ test.describe('switching conversations', () => {
         const first = reads === 1;
         if (!first) await held;
         await route.fulfill({
-          json: {
+          json: owned({
             data: {
               context: 'unified',
               conversation: bsbThread,
@@ -692,7 +697,7 @@ test.describe('switching conversations', () => {
                 },
               ],
             },
-          },
+          }),
         });
       }
     );

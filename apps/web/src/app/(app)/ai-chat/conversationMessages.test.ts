@@ -21,7 +21,7 @@ const conversation: Conversation = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-type Deferred = { resolve: (rows: unknown[]) => void };
+type Deferred = { resolve: (rows: unknown[], ownerId?: unknown) => void };
 
 /** A fetch whose every call is held until the test releases it. */
 function heldFetch() {
@@ -30,8 +30,11 @@ function heldFetch() {
     (_url: string, _init?: RequestInit) =>
       new Promise<Response>((resolve) => {
         calls.push({
-          resolve: (rows) =>
-            resolve({ ok: true, json: async () => ({ data: { messages: rows } }) } as Response),
+          resolve: (rows, ownerId = 'user-1') =>
+            resolve({
+              ok: true,
+              json: async () => ({ data: { messages: rows }, ownerId }),
+            } as Response),
         });
       })
   ) as unknown as typeof fetch;
@@ -263,40 +266,53 @@ describe('session guard on the messages read', () => {
     const queue = [...ids];
     return vi.fn(async () => queue.shift());
   };
-
-  it('refuses to return data when the session changes mid-fetch, and writes nothing', async () => {
+  const read = (guard: ReturnType<typeof createSessionGuard>, fetchImpl: typeof fetch) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { fetchImpl, calls } = heldFetch();
     const key = queryKeys.unifiedChat.messages('user-1', conversation.context, conversation.id);
-    const guard = createSessionGuard('user-1', readerFor('user-1', 'user-2'));
-    const read = queryClient
+    const result = queryClient
       .fetchQuery({
         queryKey: key,
         queryFn: messagesQueryFn(conversation, new FetchGeneration(), fetchImpl, guard),
       })
       .catch((error: unknown) => error);
+    return { queryClient, key, result };
+  };
+
+  it('rejects a response computed for another account even when the session checks agree', async () => {
+    // The browser session reads as user-1 before the request (and would again afterwards: it
+    // changed to user-2 and back mid-flight), yet the server authenticated user-2 for the request.
+    const { fetchImpl, calls } = heldFetch();
+    const { queryClient, key, result } = read(
+      createSessionGuard('user-1', readerFor('user-1', 'user-1')),
+      fetchImpl
+    );
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    calls[0]?.resolve([turn('u1', 'user')]);
-    expect(await read).toBeInstanceOf(SessionChangedError);
+    calls[0]?.resolve([turn('u1', 'user')], 'user-2');
+    expect(await result).toBeInstanceOf(SessionChangedError);
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+
+  it('rejects a response that carries no owner', async () => {
+    const noOwner = vi.fn(
+      async () => ({ ok: true, json: async () => ({ data: { messages: [] } }) }) as Response
+    ) as unknown as typeof fetch;
+    const { queryClient, key, result } = read(
+      createSessionGuard('user-1', readerFor('user-1')),
+      noOwner
+    );
+    expect(await result).toBeInstanceOf(SessionChangedError);
     expect(queryClient.getQueryData(key)).toBeUndefined();
   });
 
   it('does not even send the request when the session already changed', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { fetchImpl, calls } = heldFetch();
-    const guard = createSessionGuard('user-1', readerFor('user-2'));
-    const error = await queryClient
-      .fetchQuery({
-        queryKey: queryKeys.unifiedChat.messages('user-1', 'knowledge', 'c1'),
-        queryFn: messagesQueryFn(conversation, new FetchGeneration(), fetchImpl, guard),
-      })
-      .catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(SessionChangedError);
+    const { result } = read(createSessionGuard('user-1', readerFor('user-2')), fetchImpl);
+    expect(await result).toBeInstanceOf(SessionChangedError);
     expect(calls).toHaveLength(0);
   });
 
-  it('passes data through when the session is unchanged or cannot be checked', async () => {
-    for (const reader of [readerFor('user-1', 'user-1'), readerFor(undefined, undefined)]) {
+  it('passes data through when the owner is the user, whether or not the session can be read', async () => {
+    for (const reader of [readerFor('user-1'), readerFor(undefined)]) {
       const { fetchImpl, calls } = heldFetch();
       const run = messagesQueryFn(
         conversation,

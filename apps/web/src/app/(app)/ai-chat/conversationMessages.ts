@@ -51,11 +51,14 @@ export function messagesQueryFn(
         { signal }
       );
       if (!response.ok) throw new Error('Could not load this conversation.');
-      const payload = (await response.json()) as { data?: { messages?: unknown[] } };
+      const payload = (await response.json()) as {
+        data?: { messages?: unknown[] };
+        ownerId?: unknown;
+      };
       const messages = (payload.data?.messages ?? [])
         .map((item) => parseMessage(item, conversation.context))
         .filter((value): value is Message => value !== null);
-      return { messages, generation };
+      return { ownerId: payload.ownerId, value: { messages, generation } };
     });
   };
 }

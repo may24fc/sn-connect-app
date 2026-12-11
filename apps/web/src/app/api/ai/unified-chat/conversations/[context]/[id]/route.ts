@@ -216,6 +216,7 @@ export async function GET(_request: Request, route: RouteContext) {
       return NextResponse.json(
         {
           data: { context, conversation: { id: thread.id, title: thread.title }, messages },
+          ownerId: auth.user.id,
         },
         { headers: { 'Cache-Control': 'no-store' } }
       );
@@ -235,7 +236,7 @@ export async function GET(_request: Request, route: RouteContext) {
       createdAt: item.createdAt,
       status: item.status,
     }));
-    return NextResponse.json({ data: { context, conversation, messages } });
+    return NextResponse.json({ data: { context, conversation, messages }, ownerId: auth.user.id });
   }
 
   const { data: conversation, error } = await auth.supabase
@@ -269,7 +270,7 @@ export async function GET(_request: Request, route: RouteContext) {
       citations: item.citations,
     })
   );
-  return NextResponse.json({ data: { context, conversation, messages } });
+  return NextResponse.json({ data: { context, conversation, messages }, ownerId: auth.user.id });
 }
 
 export async function PATCH(request: Request, route: RouteContext) {

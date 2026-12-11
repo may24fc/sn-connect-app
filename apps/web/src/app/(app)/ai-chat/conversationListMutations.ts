@@ -65,8 +65,8 @@ export function conversationListQueryFn(
     guard(async () => {
       const response = await fetchImpl('/api/ai/unified-chat/conversations', { signal });
       if (!response.ok) throw new Error('Could not load conversation history.');
-      const payload = (await response.json()) as { data?: Conversation[] };
-      return payload.data ?? [];
+      const payload = (await response.json()) as { data?: Conversation[]; ownerId?: unknown };
+      return { ownerId: payload.ownerId, value: payload.data ?? [] };
     });
 }
 

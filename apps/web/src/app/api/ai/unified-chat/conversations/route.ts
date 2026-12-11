@@ -95,5 +95,7 @@ export async function GET() {
       })),
   ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  return NextResponse.json({ data });
+  // The caller's own id, so the client can verify the answer was computed for the account it keyed
+  // its cache by (a session can change while a request is in flight).
+  return NextResponse.json({ data, ownerId: auth.user.id });
 }

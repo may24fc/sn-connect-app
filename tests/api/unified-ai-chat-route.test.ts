@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   answerBsb: vi.fn(),
   answerPerformance: vi.fn(),
   rehydrate: vi.fn(),
+  getConversation: vi.fn(),
 }));
 
 vi.mock('@/app/api/ai/_lib', () => ({
@@ -22,12 +23,14 @@ vi.mock('@/app/api/performance/insights/chat/route', () => ({ POST: mocks.answer
 vi.mock('@/lib/ai/unified-bsb', () => ({ rehydrateBsbReference: mocks.rehydrate }));
 vi.mock('@/lib/audit', () => ({ logActivity: vi.fn() }));
 vi.mock('@/lib/performance/insights/conversations', () => ({
-  getConversation: vi.fn(),
+  getConversation: mocks.getConversation,
+  listConversations: vi.fn(async () => ({ conversations: [] })),
   listMessages: vi.fn(async () => []),
   softDeleteConversation: vi.fn(),
 }));
 
 import { GET as loadThread } from '@/app/api/ai/unified-chat/conversations/[context]/[id]/route';
+import { GET as listThreads } from '@/app/api/ai/unified-chat/conversations/route';
 import { POST } from '@/app/api/ai/unified-chat/route';
 import type { NextRequest } from 'next/server';
 
@@ -327,5 +330,72 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     const { body } = await load('employee');
     expect(mocks.rehydrate).not.toHaveBeenCalled();
     expect(body.data.messages[1].redacted).toBe(true);
+  });
+});
+
+describe('ownerId on the conversation reads', () => {
+  // The client compares this with the user its cache is keyed by, so the id must be the one the
+  // server authenticated for the request (never anything from the URL or body).
+  const read = (context: string, id: string) =>
+    loadThread(new Request(`http://localhost/x/${id}`), {
+      params: Promise.resolve({ context, id }),
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
+  });
+
+  it('the conversation list returns the authenticated user id', async () => {
+    session('super_admin', {
+      ai_conversations: { data: [], error: null },
+      unified_ai_threads: { data: [], error: null },
+    });
+    const response = await listThreads();
+    const body = (await response.json()) as { data: unknown[]; ownerId?: string };
+    expect(response.status).toBe(200);
+    expect(body.data).toEqual([]);
+    expect(body.ownerId).toBe('user-1');
+  });
+
+  it('a unified thread returns the authenticated user id', async () => {
+    session('super_admin', { unified_ai_turns: { data: [], error: null } });
+    const response = await read('unified', THREAD_ID);
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { ownerId?: string }).ownerId).toBe('user-1');
+  });
+
+  it('a knowledge conversation returns the authenticated user id', async () => {
+    session('super_admin', {
+      ai_conversations: {
+        data: { id: OWNED_ID, title: 'Q', created_at: 'x', updated_at: null },
+        error: null,
+      },
+      ai_messages: { data: [], error: null },
+    });
+    const response = await read('knowledge', OWNED_ID);
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { ownerId?: string }).ownerId).toBe('user-1');
+  });
+
+  it('a performance conversation returns the authenticated user id', async () => {
+    session('super_admin');
+    mocks.getConversation.mockResolvedValue({ id: OWNED_ID, title: 'Trends' });
+    const response = await read('performance', OWNED_ID);
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { ownerId?: string }).ownerId).toBe('user-1');
+  });
+
+  it('sends no owner when the request is rejected', async () => {
+    mocks.getAuthedSupabase.mockResolvedValue({
+      user: null,
+      role: null,
+      error: 'Unauthorized',
+      supabase: { from: vi.fn() },
+    });
+    for (const response of [await listThreads(), await read('unified', THREAD_ID)]) {
+      expect(response.status).toBe(401);
+      expect(await response.json()).not.toHaveProperty('ownerId');
+    }
   });
 });

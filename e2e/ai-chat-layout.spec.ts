@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { owned } from './ai-chat-owner';
 import { expect, test } from './fixtures';
 
 /** ui-mocked: page layout of /ai-chat and the back link on the AI Knowledge pages. */
@@ -38,11 +39,11 @@ async function openAs(
     [theme, role] as const
   );
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
-    route.fulfill({ json: { data: [thread] } })
+    route.fulfill({ json: owned({ data: [thread] }) })
   );
   await page.route(`**/api/ai/unified-chat/conversations/knowledge/${thread.id}`, (route) =>
     route.fulfill({
-      json: { data: { context: 'knowledge', conversation: thread, messages: longThread } },
+      json: owned({ data: { context: 'knowledge', conversation: thread, messages: longThread } }),
     })
   );
   await page.route('**/api/ai/sources**', (route) => route.fulfill({ json: { data: [] } }));

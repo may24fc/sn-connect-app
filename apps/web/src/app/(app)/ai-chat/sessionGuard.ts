@@ -2,9 +2,15 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 
 /**
  * The cache keys use the profile id React has resolved, but a request carries whichever session the
- * browser holds when it is sent. Another tab can sign in as a different account in between, so a
- * response could be written under the wrong user's key. Client-side guard: read the session's user
- * id before and after the fetch and refuse to return data when it is not the user in the key.
+ * browser holds when it is sent. Another tab can sign in as a different account (and even back
+ * again) while the request is in flight, so a response could be written under the wrong user's key.
+ *
+ * Two checks keep that from happening:
+ * - before the request, the browser session's user id must be the user in the key (this only
+ *   avoids a pointless request);
+ * - the response carries `ownerId`, the user id the server authenticated for that very request, and
+ *   it must be the user in the key. This is the check that binds the data to the right account; a
+ *   session that changed and changed back between two client-side reads cannot fool it.
  */
 export class SessionChangedError extends Error {
   constructor() {
@@ -29,24 +35,26 @@ export const readBrowserSessionUserId: SessionReader = async () => {
   return data.session?.user.id ?? null;
 };
 
-/** Runs a fetch only while, and only returns data if, the session is still `expectedUserId`'s. */
-export type SessionGuard = <T>(run: () => Promise<T>) => Promise<T>;
+/** What a guarded read returns: the data and the `ownerId` the server sent with it. */
+export type OwnedRead<T> = { ownerId: unknown; value: T };
 
-export const noSessionGuard: SessionGuard = (run) => run();
+/** Runs a read only for `expectedUserId`'s session and returns its value only if owned by them. */
+export type SessionGuard = <T>(run: () => Promise<OwnedRead<T>>) => Promise<T>;
+
+/** For tests that do not exercise the guard. */
+export const noSessionGuard: SessionGuard = async (run) => (await run()).value;
 
 export function createSessionGuard(
   expectedUserId: string,
   read: SessionReader = readBrowserSessionUserId
 ): SessionGuard {
-  const assertSameUser = async () => {
+  return async (run) => {
     const current = await read();
     if (current !== undefined && current !== expectedUserId) throw new SessionChangedError();
-  };
-  return async (run) => {
-    await assertSameUser();
-    const result = await run();
-    await assertSameUser();
-    return result;
+    const { ownerId, value } = await run();
+    // A missing or different owner means the answer was computed for another account.
+    if (ownerId !== expectedUserId) throw new SessionChangedError();
+    return value;
   };
 }
 

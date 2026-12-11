@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { owned } from './ai-chat-owner';
 import { expect, test } from './fixtures';
 
 /**
@@ -58,7 +59,7 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
   await page.route('**/api/ai/unified-chat/conversations', (route) => {
     state.listRequests += 1;
     return route.fulfill({
-      json: { data: [alpha, beta, gamma].filter((item) => !committed.has(item.id)) },
+      json: owned({ data: [alpha, beta, gamma].filter((item) => !committed.has(item.id)) }),
     });
   });
   for (const item of [alpha, beta, gamma]) {
@@ -66,7 +67,7 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
       const plan = behaviour[item.id];
       if (route.request().method() !== 'DELETE' || !plan) {
         return route.fulfill({
-          json: {
+          json: owned({
             data: {
               context: 'unified',
               conversation: item,
@@ -75,7 +76,7 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
                 { id: `${item.id}-a`, role: 'assistant', content: `Answer in ${item.title}` },
               ],
             },
-          },
+          }),
         });
       }
       startedDeletes.get(item.id)?.();

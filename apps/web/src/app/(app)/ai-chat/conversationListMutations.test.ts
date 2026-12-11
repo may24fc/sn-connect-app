@@ -246,22 +246,38 @@ describe('list order', () => {
 });
 
 describe('session guard on the list read', () => {
-  const okFetch = vi.fn(
-    async () => ({ ok: true, json: async () => ({ data: [A] }) }) as Response
-  ) as unknown as typeof fetch;
+  const listFetch = (ownerId: unknown) =>
+    vi.fn(
+      async () => ({ ok: true, json: async () => ({ data: [A], ownerId }) }) as Response
+    ) as unknown as typeof fetch;
+  const signal = new AbortController().signal;
 
-  it('returns nothing when another account signs in mid-fetch', async () => {
-    const queue: Array<string | null | undefined> = ['user-1', 'user-2'];
-    const guard = createSessionGuard('user-1', async () => queue.shift());
-    const signal = new AbortController().signal;
-    await expect(conversationListQueryFn(guard, okFetch)({ signal })).rejects.toBeInstanceOf(
-      SessionChangedError
-    );
+  it("rejects another account's list even when the session checks agree", async () => {
+    // Session reads as user-1 before the request, but the server authenticated user-2.
+    const guard = createSessionGuard('user-1', async () => 'user-1');
+    await expect(
+      conversationListQueryFn(guard, listFetch('user-2'))({ signal })
+    ).rejects.toBeInstanceOf(SessionChangedError);
   });
 
-  it('returns the rows while the session is the same user', async () => {
+  it('rejects a list that carries no owner', async () => {
     const guard = createSessionGuard('user-1', async () => 'user-1');
-    const signal = new AbortController().signal;
-    expect(await conversationListQueryFn(guard, okFetch)({ signal })).toEqual([A]);
+    await expect(
+      conversationListQueryFn(guard, listFetch(undefined))({ signal })
+    ).rejects.toBeInstanceOf(SessionChangedError);
+  });
+
+  it('does not send the request when the session already changed', async () => {
+    const fetchImpl = listFetch('user-1');
+    const guard = createSessionGuard('user-1', async () => 'user-2');
+    await expect(conversationListQueryFn(guard, fetchImpl)({ signal })).rejects.toBeInstanceOf(
+      SessionChangedError
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns the rows when the owner is the user', async () => {
+    const guard = createSessionGuard('user-1', async () => 'user-1');
+    expect(await conversationListQueryFn(guard, listFetch('user-1'))({ signal })).toEqual([A]);
   });
 });

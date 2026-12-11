@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { owned } from './ai-chat-owner';
 import { expect, test } from './fixtures';
 
 /** ui-mocked: the confirm dialog and the Sources toggle replace native confirm() and <details>. */
@@ -27,7 +28,7 @@ async function open(page: Page, theme: 'light' | 'dark' = 'light') {
   }, theme);
   const deleted = new Set<string>();
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
-    route.fulfill({ json: { data: [alpha, beta].filter((item) => !deleted.has(item.id)) } })
+    route.fulfill({ json: owned({ data: [alpha, beta].filter((item) => !deleted.has(item.id)) }) })
   );
   await page.route('**/api/ai/unified-chat/conversations/unified/*', (route) => {
     const id = route.request().url().split('/').pop() ?? '';
@@ -36,7 +37,7 @@ async function open(page: Page, theme: 'light' | 'dark' = 'light') {
       return route.fulfill({ status: 204, body: '' });
     }
     return route.fulfill({
-      json: {
+      json: owned({
         data: {
           context: 'unified',
           conversation: alpha,
@@ -52,7 +53,7 @@ async function open(page: Page, theme: 'light' | 'dark' = 'light') {
             },
           ],
         },
-      },
+      }),
     });
   });
 }
