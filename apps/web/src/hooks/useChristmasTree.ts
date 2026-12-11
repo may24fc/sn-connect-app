@@ -574,7 +574,8 @@ export function useChristmasTreeRealtime(
 
       refreshWhenVisibleRef.current = false;
       // Deferred while a tree mutation is pending: the refetch would predate that change.
-      requestInvalidate(queryClient, TREE_AFFECTS);
+      // A burst of realtime events must not keep cancelling the refetch in flight.
+      requestInvalidate(queryClient, TREE_AFFECTS, { cancelRefetch: false });
     };
     const invalidate = () => {
       if (invalidationTimerRef.current) clearTimeout(invalidationTimerRef.current);
