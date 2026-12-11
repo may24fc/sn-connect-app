@@ -100,12 +100,82 @@ export interface GenerateOutcome {
 export async function* generateAnswer(
   options: GenerateOptions
 ): AsyncGenerator<StreamEvent, GenerateOutcome> {
-  const stream = options.stream ?? streamCompletion;
   const model = AI_MODELS.strong;
-  let raw = '';
-  let usage = { inputTokens: 0, outputTokens: 0 };
-  let failed = false;
+  const { raw, usage, failed, finished } = yield* readProviderStream(options, model);
 
+  const aborted = options.signal?.aborted === true;
+  const checked = validateCitations(
+    raw,
+    options.sources.map((source) => source.n)
+  );
+  // A stream that ends without the provider's `done` was cut off: it is an error, not an answer.
+  const status: GenerateOutcome['status'] = aborted
+    ? 'aborted'
+    : failed || !finished
+      ? 'error'
+      : 'complete';
+  const removed = reportableRemoved(checked.removed);
+  if (status !== 'complete') {
+    yield streamErrorEvent(aborted ? 'aborted' : 'unavailable');
+    // A failed or aborted turn has no final answer text (TurnOutcome contract): the partial
+    // deltas the client already saw are discarded, never persisted.
+    return {
+      status,
+      text: '',
+      valid: [],
+      removed,
+      removedCount: checked.removedCount,
+      markerCount: checked.markerCount,
+      citations: [],
+      usage,
+      model,
+    };
+  }
+  yield { type: 'citations-final', valid: checked.valid, removed };
+  return {
+    status,
+    text: checked.text,
+    valid: checked.valid,
+    removed,
+    removedCount: checked.removedCount,
+    markerCount: checked.markerCount,
+    citations: buildCitationRecords(checked.valid, [...options.sources]),
+    usage,
+    model,
+  };
+}
+
+/** The most removed numbers a `citations-final` frame reports (the schema's cap). */
+export const MAX_REPORTED_REMOVED = 200;
+
+/**
+ * Removed numbers as the frame can carry them: safe integers only (a 400-digit marker parses to
+ * Infinity), at most MAX_REPORTED_REMOVED. `removedCount` keeps the true total for metrics.
+ */
+function reportableRemoved(removed: ReadonlyArray<number>): Array<number> {
+  return removed.filter(Number.isSafeInteger).slice(0, MAX_REPORTED_REMOVED);
+}
+
+interface ProviderRead {
+  raw: string;
+  usage: { inputTokens: number; outputTokens: number };
+  failed: boolean;
+  /** The provider sent `done`. */
+  finished: boolean;
+}
+
+/** Forwards the provider's text as deltas and reports how the stream ended. */
+async function* readProviderStream(
+  options: GenerateOptions,
+  model: string
+): AsyncGenerator<StreamEvent, ProviderRead> {
+  const stream = options.stream ?? streamCompletion;
+  const read: ProviderRead = {
+    raw: '',
+    usage: { inputTokens: 0, outputTokens: 0 },
+    failed: false,
+    finished: false,
+  };
   for await (const event of stream({
     ...toCompletionInput(options.messages),
     model,
@@ -113,38 +183,17 @@ export async function* generateAnswer(
     ...(options.signal ? { signal: options.signal } : {}),
   })) {
     if (event.type === 'text_delta') {
-      raw += event.text;
+      read.raw += event.text;
       for (const piece of splitText(event.text)) yield { type: 'delta', text: piece };
     } else if (event.type === 'done') {
-      usage = event.usage;
+      read.usage = event.usage;
+      read.finished = true;
     } else if (event.type === 'error') {
-      failed = true;
+      read.failed = true;
       break;
     }
   }
-
-  const aborted = options.signal?.aborted === true;
-  const checked = validateCitations(
-    raw,
-    options.sources.map((source) => source.n)
-  );
-  const status: GenerateOutcome['status'] = aborted ? 'aborted' : failed ? 'error' : 'complete';
-  if (status === 'complete') {
-    yield { type: 'citations-final', valid: checked.valid, removed: checked.removed };
-  } else {
-    yield streamErrorEvent(aborted ? 'aborted' : 'unavailable');
-  }
-  return {
-    status,
-    text: checked.text,
-    valid: checked.valid,
-    removed: checked.removed,
-    removedCount: checked.removedCount,
-    markerCount: checked.markerCount,
-    citations: buildCitationRecords(checked.valid, [...options.sources]),
-    usage,
-    model,
-  };
+  return read;
 }
 
 /** Splits server-authored text into delta-sized pieces. */

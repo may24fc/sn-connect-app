@@ -9,7 +9,11 @@ import {
   generateAnswer,
   toCompletionInput,
 } from '@/lib/ai/rag/generate';
-import { STREAM_ERROR_MESSAGES, type StreamEvent } from '@/lib/ai/rag/stream-events';
+import {
+  STREAM_ERROR_MESSAGES,
+  type StreamEvent,
+  encodeStreamEvent,
+} from '@/lib/ai/rag/stream-events';
 import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import { turnSpanAttributes } from '@/lib/ai/rag/turn';
 import type { ContextSource } from '@/lib/ai/rag/types';
@@ -103,7 +107,57 @@ describe('generateAnswer', () => {
       generateAnswer({ messages: [], sources: [SOURCE], stream, signal: controller.signal })
     );
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'aborted' });
-    expect(result).toMatchObject({ status: 'aborted', text: 'partial' });
+    // S1: a failed or aborted generation has no final answer text.
+    expect(result).toMatchObject({ status: 'aborted', text: '', valid: [], citations: [] });
+  });
+
+  it('returns empty text and no citations when the provider fails mid-answer (S1)', async () => {
+    const { result } = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        stream: streamOf([
+          { type: 'text_delta', text: 'Leave is 20 days [1].' },
+          { type: 'error', error: 'boom' },
+        ]),
+      })
+    );
+    expect(result).toMatchObject({ status: 'error', text: '', valid: [], citations: [] });
+  });
+
+  it('treats a stream that ends without done as an error (#5)', async () => {
+    const { events, result } = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        stream: streamOf([{ type: 'text_delta', text: 'Leave is 20 days [1].' }]),
+      })
+    );
+    expect(events.map((e) => encodeStreamEvent(e))).toHaveLength(2);
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
+    expect(events.some((e) => e.type === 'citations-final')).toBe(false);
+    expect(result).toMatchObject({ status: 'error', text: '' });
+  });
+
+  it('keeps citations-final encodable with hundreds of removed markers (#5)', async () => {
+    const bogus = Array.from({ length: 450 }, (_, i) => `[${i + 2}]`).join(' ');
+    const { events, result } = await drain(
+      generateAnswer({
+        messages: [],
+        sources: [SOURCE],
+        stream: streamOf([
+          { type: 'text_delta', text: `A [1]. ${bogus} [${'9'.repeat(400)}] [12345678901].` },
+          { type: 'done', usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      })
+    );
+    const frames = events.map((e) => encodeStreamEvent(e));
+    const final = events.at(-1);
+    expect(final?.type).toBe('citations-final');
+    expect(final?.type === 'citations-final' && final.removed).toHaveLength(200);
+    expect(frames.at(-1)).toContain('"valid":[1]');
+    expect(result).toMatchObject({ status: 'complete', removedCount: 452 });
+    expect(result.text.match(/\[/g)).toHaveLength(1);
   });
 
   it('sends the strong model and the abort signal', async () => {

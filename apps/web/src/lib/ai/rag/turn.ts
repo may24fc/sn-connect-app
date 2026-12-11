@@ -471,7 +471,15 @@ export async function* runRagTurn(
     // Retrieval, catalog or gate failures: a fixed error frame, never the upstream text.
     const aborted = input.signal?.aborted === true;
     yield streamErrorEvent(aborted ? 'aborted' : 'unavailable');
-    return { ...outcome, status: aborted ? 'aborted' : 'error' };
+    // No final answer text on error (S1): nothing partial is persisted or cited.
+    return {
+      ...outcome,
+      status: aborted ? 'aborted' : 'error',
+      text: '',
+      valid: [],
+      citations: [],
+      bsbRefs: [],
+    };
   }
 }
 
