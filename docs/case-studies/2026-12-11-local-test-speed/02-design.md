@@ -23,13 +23,13 @@ Illustrative (not from the repo):
 ```mermaid
 flowchart TD
     CLI["pnpm test:e2e* / npx playwright test"] --> CFG["load playwright.config.ts<br/>(main runner process)"]
-    CFG --> LANE{"lane free?<br/>(loopback socket, held by a child)"}
+    CFG --> LANE{"lane free?<br/>(bind a lane port in the runner)"}
     LANE -->|no| WAIT["wait, print holder:<br/>pid, worktree, port"]
     WAIT --> LANE
     LANE -->|yes| WS["webServer plugin setup<br/>start-playwright-web.js → next dev"]
     WS --> GS["globalSetup (warm-up, seed checks)"]
     GS --> W["workers load the config again<br/>(lane already held: skip)"]
-    W --> END["process exit or kill → pipe closes<br/>→ holder exits → OS frees the port"]
+    W --> END["runner exits or is killed<br/>→ OS frees the lane port"]
 ```
 
 The order matters. In Playwright 1.60 the runner sets up plugins, including `webServer`, before it
@@ -42,24 +42,26 @@ runner's main process.
 
 ### Chosen design
 
-> Revised in review round 1. The first version used lock files with stale recovery; the race
-> review found in it, and why sockets replaced it, are in `adr.md` and `03-code-walkthrough.md` §2.
+> Revised in review rounds 1 and 2. The first version used lock files with stale recovery; round 1
+> moved to a socket held by a child process; round 2 moved the socket into the runner. Why, in
+> `adr.md` and `03-code-walkthrough.md` §2.
 
-- **A lane is a listening socket.** Lane `n` is TCP port `PLAYWRIGHT_LANE_PORT_BASE + n - 1` on
-  127.0.0.1 (default base 47321, `n = 1..PLAYWRIGHT_MAX_LANES`, default 1). Only one process can
-  listen on a port, and the kernel arbitrates.
-- **A holder process.** Playwright loads its config synchronously, and `listen()` is asynchronous,
-  so the runner spawns `lane-holder.js` with a `stdin` pipe and blocks until the holder reports
-  `acquired:<port>` in an append-only status file.
-- **Release is automatic.** When the runner exits or is killed, the pipe closes, the holder exits,
-  and the operating system frees the port. There is no stale state to recover: no age limit and no
-  pid check.
+- **A lane is a listening socket in the runner.** Lane `n` is TCP port
+  `PLAYWRIGHT_LANE_PORT_BASE + n - 1` (default base 47321, `n = 1..PLAYWRIGHT_MAX_LANES`, default 1).
+  Only one process can listen on a port, and the kernel arbitrates. The runner binds it without a
+  host, which Node does synchronously, so the blocking config load knows at once whether it holds it.
+- **Release is automatic.** When the runner exits or is killed, the operating system frees the
+  port. Sockets are not inherited, so a server the run started can't keep the lane. There is no
+  stale state to recover: no age limit and no pid check.
+- **Range validation.** Before binding, the range must be whole ports from 1024 to 65535 and must
+  not cover the run's server port or 3000/3001. A lane port that can't be bound and has no listener
+  is skipped with a warning; only an all-unusable range fails.
 - **Advisory holder file.** `lane-<port>.json` records pid, worktree, port and config for the
   waiting message and `pnpm dev:cleanup`. Nothing reads it to decide ownership.
 - **Inheritance.** After acquiring, the runner sets `PLAYWRIGHT_LANE_HELD` in its environment.
   Workers, which load the config again, and any child process inherit it and skip the lane.
-- **Waiting.** The holder retries every second; the runner prints the holders when it starts
-  waiting and every 30 s after. It gives up after `PLAYWRIGHT_LANE_TIMEOUT_MIN` (default 30).
+- **Waiting.** The runner retries every 200 ms and prints the holders when it starts waiting and
+  every 30 s after. It gives up after `PLAYWRIGHT_LANE_TIMEOUT_MIN` (default 30).
 - **Skipped** when `CI` is set, when `PLAYWRIGHT_MAX_LANES=0`, and for commands that start no tests
   (`--list`, `show-report`, `merge-reports`).
 
@@ -81,6 +83,9 @@ runner's main process.
 
 **D. An OS named mutex or a lock server.** Strong, but needs a native module or a long-lived daemon.
 - *Not chosen:* no new heavy dependencies.
+
+**F. A socket held by a child process (round 1).** It needed a pipe to tie the child to the runner.
+- *Replaced in round 2:* if only the child died, the run carried on without a lane.
 
 **E. Lock files with stale recovery (the first version).** `'wx'` slot files under a short guard,
 recovered when the pid was gone or the file older than 3 h.
@@ -110,15 +115,17 @@ silently reusing another checkout's server. `PLAYWRIGHT_REUSE_SERVER=1` opts bac
   (pid, parent pid, command line, creation date, working set). Elsewhere, `ps`.
 - **Scope.** A process is listed only if its command line, or that of a verified parent or child,
   contains the repo root or a sibling worktree path, and it is a `next dev`, `next start`,
-  `start-playwright-web.js` or Playwright runner process. Everything else is ignored, never killed.
+  `start-playwright-web.js` or Playwright runner process. Everything else is ignored.
 - **Report.** Pid, kind, worktree, port (parsed from `--port`), age and memory, plus the current lane
   holders.
-- **`--kill-orphans`** (revised in round 1) stops a single process only on its own evidence: its own
-  command line names the worktree, and either the worktree directory is gone, or its own `--port`
-  or listening port is one of that worktree's Playwright ports with no lane and no runner there and
-  it is older than `--older-than` minutes (default 60). Ports 3000 and 3001 are never targets.
-  Ancestry only labels rows. Each target is looked up again (command line and creation time)
-  immediately before a single-pid kill; anything else is reported as "not owned, left running".
+- **List-only (round 2).** Nothing is stopped automatically. A likely orphan is decided only on the
+  process's own evidence: its own command line names the worktree, and either the worktree
+  directory is gone, or its own `--port` or listening port is one of that worktree's Playwright
+  ports with no lane and no runner there and it is older than `--older-than` minutes (default 60).
+  Ports 3000 and 3001 never count. For each likely orphan the tool prints `taskkill /PID <pid> /F`
+  (or `kill <pid>`) for a person to run after checking the pid. Ancestry only labels rows.
+  (Round 1 killed with an identity re-check; round 2 removed killing, because the check and the
+  kill are two steps a reused pid can fall between.)
 
 ## Part 4: lean local Supabase
 
@@ -190,11 +197,12 @@ Scores run 1–5; higher is better.
 
 | Risk | Mitigation |
 |---|---|
-| A crashed run blocks every worktree | The OS frees the lane socket when the holder process dies; the waiting message names the holder |
+| A crashed run blocks every worktree | The OS frees the lane socket when the runner dies; the waiting message names the holder |
 | Two runs both claim one lane | Only one process can listen on a port; tested with four processes released at the same instant |
 | A lane is held while a human leaves Playwright UI mode open | Documented; `PLAYWRIGHT_MAX_LANES=0` opts out for one command |
 | The derived port changes what docs and memory notes say | Docs updated; the start script prints the port it uses |
-| `--kill-orphans` kills a human's server or a reused pid | Own command line and own Playwright port required; 3000/3001 never; identity re-checked just before a single-pid kill |
+| Cleanup kills a human's server or a reused pid | Nothing is killed automatically; the tool prints a command for a person to run after checking the pid |
+| The run continues after losing its lane | The runner holds the socket itself; there is no separate process to lose |
 | A colliding port makes a run test another checkout | Local runs refuse an occupied port unless `PLAYWRIGHT_REUSE_SERVER=1` |
 | Turbopack renders something differently from webpack | Opt-out env var; CI keeps webpack; the mocked smoke set must pass. (It failed to compile instead, and was reverted.) |
 | Measurements are swamped by other worktrees' load | Medians of 3+, load recorded per sample, conclusions stated with their noise |

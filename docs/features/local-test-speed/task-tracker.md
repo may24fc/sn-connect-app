@@ -7,7 +7,7 @@ Optimization record: [optimization.md](./optimization.md). Case study:
 
 Implemented, measured and committed on `feat/local-test-speed` (rebased on `c52e9efd`). Not pushed.
 Turbopack was tried and reverted. The lean Supabase switch is left to the owner, because the stack is
-shared. Review round 1 fixes are committed; the real lane-queue re-check waits for `GO`.
+shared. Review rounds 1 and 2 are fixed and committed; the round-1 queue check ran on the real machine.
 
 ## Tasks
 
@@ -31,12 +31,17 @@ shared. Review round 1 fixes are committed; the real lane-queue re-check waits f
   B3 no local server reuse, S5 file-reading tests in `test:affected`, S6 bench dist dir, S7
   real-process and identity tests. Validation: 44 unit tests in `tests/scripts/local-test-speed`
   (lane tests 5 consecutive passes); case-study check; Biome; precheck.
+- 2026-12-11 — Lane-queue check after round 1 (two real runs 8 s apart, port 3872, machine loaded
+  by another worktree's `pnpm test:rls`, about 0.8 GB free): the second run waited 934 s printing
+  the holder, then passed; the first hit the 180 s web-server timeout under load. `pnpm dev:cleanup`
+  during the first run listed its processes as owned, 0 orphans.
+- 2026-12-11 — Review round 2: B1 runner-owned lane socket (`lane-holder.js` removed), B2/B3
+  list-only `dev:cleanup`, S4 lane range validation, S5 per-invocation bench dist dir, S6 lane test
+  barrier, death directions, OS-assigned ports, and a `-z` test. Validation: 49 unit tests (lane
+  tests 5 consecutive passes); case-study check; precheck.
 
 ### In Progress
 
-- **Lane-queue re-check after round 1** (two real mocked runs started 8 s apart on port 3950).
-  Reason: the capacity scheduler holds Playwright, dev-server and benchmark runs while another
-  worktree runs `pnpm test:rls`. Resume: on `GO`.
 
 ### Deferred
 
@@ -71,3 +76,7 @@ shared. Review round 1 fixes are committed; the real lane-queue re-check waits f
   lock-file lane raced on recovery, so lanes became loopback sockets held by a child process; a
   Windows `EPERM` on renaming the holder's status file made it append-only. `dev:cleanup` no longer
   trusts the process tree. Runtime re-check held for `GO`.
+- 2026-12-11 (review round 2) — The holder process went away once a synchronous bind (no host)
+  turned out to work, so the runner holds its own lane. Automatic termination was removed from
+  `dev:cleanup` by owner decision. A Windows job-object detail (children die with their parent)
+  briefly broke the run-killed test until its grandchild was spawned detached.

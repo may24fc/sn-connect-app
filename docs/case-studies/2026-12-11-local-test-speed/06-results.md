@@ -25,14 +25,27 @@ commits:
 The first version's tests passed with the race in place, because they simulated contention with
 pre-written files and fake clocks. The lesson is in `07-study-guide.md`.
 
+## Review round 2
+
+The last full review round found two blockers in the round-1 design and four should-fix items:
+
+| Finding | Fix |
+| --- | --- |
+| B1: if the holder process died, the run kept going without a lane | The runner binds the lane port itself (synchronous bind without a host); `lane-holder.js` is gone |
+| B2 + B3: cleanup ownership proof and the pid-reuse window between check and kill | Decision: no automatic termination. `dev:cleanup` lists, and prints `taskkill /PID <pid> /F` or `kill <pid>` per likely orphan; `--kill-orphans` is removed |
+| S4: no validation of the lane port range | Base, upper bound and overlap with server ports checked before binding; unusable ports skipped, all-unusable fails clearly |
+| S5: one shared benchmark dist dir | Per invocation (`.next-playwright-bench-<pid>`), deleted at the end |
+| S6: lane tests used a fixed delay, mixed startup errors with contention, covered one death direction, and used fixed port ranges | Readiness barrier; `busy` only on timeout; killed run and killed child; OS-assigned free ports |
+| S6: nothing pinned `-z` | A real-collector test with a space and non-ASCII characters; it fails with `-z` removed |
+
 ## Shipped vs acceptance criteria
 
 | # | Criterion (`01-problem.md`) | Status |
 | --- | --- | --- |
-| 1 | At most N runs at once; waiters say who holds the lane; crashes don't block forever | Done: real-process tests (contention, crash, release); two real runs verified the first version, and the re-run after round 1 is listed below |
+| 1 | At most N runs at once; waiters say who holds the lane; crashes don't block forever | Done: real-process tests (contention, both death directions, release); real two-run queue checks after the first version and after round 1 (`05-testing.md`) |
 | 2 | Every Playwright entry point respects the cap, on Windows | Done: all four configs; the mock config was exercised in real runs, the others by `--list` and a type check |
 | 3 | Per-worktree default ports; env vars still win | Done |
-| 4 | `pnpm dev:cleanup` lists, and kills only orphans on request | Done; list mode run on the real process table. `--kill-orphans` and its identity re-check are unit-tested only |
+| 4 | `pnpm dev:cleanup` lists, and kills only orphans on request | Changed in round 2: list-only, with a printed stop command per likely orphan. List mode run on the real process table, including during a real run (its processes listed as owned, 0 orphans) |
 | 5 | Lean Supabase start exists; the full start is unchanged | Done; switching the shared stack is left to the owner |
 | 6 | `pnpm test:affected` with a safe fallback | Done |
 | 7 | Every kept change backed by numbers; anything that doesn't help is reverted | Done: Turbopack reverted; numbers below |
@@ -88,8 +101,9 @@ What these numbers support, and what they don't:
   directory with spaces nearly made live worktrees look deleted. Review then showed the tree itself
   is not evidence: pids are reused, so kills now rely only on a process's own properties.
 - **Synchronous config, asynchronous lock.** Playwright doesn't await a config that returns a
-  Promise, and `listen()` completes later, so the socket lock needed a holder process. On Windows
-  its status file had to be append-only (renaming over an open file fails with `EPERM`).
+  Promise, and `listen()` with a host completes later, so round 1 used a holder process (and
+  learned that on Windows its status file had to be append-only). Round 2 found that `listen()`
+  without a host binds synchronously, and the holder could go.
 
 ## What we would change next time
 
@@ -97,8 +111,10 @@ What these numbers support, and what they don't:
   non-zero exit instead of recording it.
 - Try the cheap empirical check (one spec with the new bundler) before writing the opt-out plumbing.
 - Grep the test runner's `exclude` list before naming a test folder.
-- Start from a lock the operating system releases, and write a real multi-process contention test
-  before the implementation, not after.
+- Start from a lock the operating system releases, held by the process that needs it, and write a
+  real multi-process contention test before the implementation, not after.
+- Ask early whether a destructive feature is needed at all. Two rounds went into making
+  `--kill-orphans` safe before it was removed.
 
 ## Tech debt
 
@@ -121,12 +137,12 @@ waiter first (see `07-study-guide.md`, exercise 4).
 
 Local runs now refuse an occupied port instead of reusing it.
 
-### F5 — `--kill-orphans` on a real process tree (low)
+### F5 — `--kill-orphans` on a real process tree (closed in round 2)
 
-Covered by unit tests only. Exercise 3 in `07-study-guide.md` describes a safe runtime test.
+Killing was removed; `dev:cleanup` only lists.
 
 ### F6 — Listening-port evidence outside Windows (low)
 
 `ps` gives no listening ports, so on macOS and Linux only a server's own `--port` argument proves it
-is a Playwright server; Next's server child is then left running. `lsof -iTCP -sTCP:LISTEN` would
+is a Playwright server; Next's server child is then not flagged. `lsof -iTCP -sTCP:LISTEN` would
 close the gap.

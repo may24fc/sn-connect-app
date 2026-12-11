@@ -61,7 +61,7 @@ pnpm e2e:affected      # specs and layers for the current change set
 pnpm supabase:start
 pnpm supabase:start:lean  # local stack without services no test uses (default for tests)
 pnpm supabase:status
-pnpm dev:cleanup       # list this repo's dev/test servers; --kill-orphans stops leftovers
+pnpm dev:cleanup       # list this repo's dev/test servers; prints a stop command per likely orphan
 pnpm db:migrate:local  # local stack only
 pnpm db:generate       # types from the local stack
 pnpm db:migrate        # PRODUCTION push via linked project; release step only, after gates pass

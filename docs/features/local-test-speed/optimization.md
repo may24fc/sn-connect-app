@@ -66,14 +66,16 @@ records each sample's free memory and `node` process count next to its timing, a
 - **Evidence:** 2026-12-11, three concurrent Playwright runs from three worktrees, 0.2–0.4 GB free,
   `next dev` servers of about 1,030, 730 and 320 MB.
 - **Solution:** taken when the config loads, at most `PLAYWRIGHT_MAX_LANES` (default 1). Since review
-  round 1, each lane is a loopback listening socket (ports from 47321, `PLAYWRIGHT_LANE_PORT_BASE`)
-  held by a child process (`lane-holder.js`) that exits when the runner's pipe closes, so the OS frees
-  a crashed run's lane at once. `<os tmpdir>/sn-connect-playwright-lanes/lane-<port>.json` only says
+  round 2, each lane is a TCP port (from 47321, `PLAYWRIGHT_LANE_PORT_BASE`, range validated) that
+  the Playwright runner itself listens on, so the OS frees a crashed run's lane at once. Round 1 used
+  a child holder process, which could die and leave the run going without a lane. `<os tmpdir>/sn-connect-playwright-lanes/lane-<port>.json` only says
   who holds a lane. The first version used lock files with dead-pid and 3 h age recovery; its
   read-then-delete steps could let two runs into one lane.
-- **Validation:** 15 unit tests, including real-process tests: four processes contending at the same
-  instant (exactly one wins), a holder killed with `SIGKILL` (the lane is free within 5 s), release by
-  a live process, N lanes and the waiting message. 5 consecutive passes.
+- **Validation:** 20 unit tests, including real-process tests: four processes released together by a
+  readiness barrier (exactly one wins, no startup errors), a run killed with `SIGKILL` (the lane is
+  free within 5 s while its detached child lives on), a run's child killed (the run keeps the lane),
+  release by a live process, N lanes, range validation, unusable ports. 5 consecutive passes. Real
+  queue check after round 1: the second run waited 934 s with the holder printed, then passed.
 
 ### O2 — Per-worktree ports
 
@@ -94,14 +96,15 @@ records each sample's free memory and `node` process count next to its timing, a
 - **Status:** Implemented.
 - **Evidence:** the first list-mode run found a 1.7 GB Next server in another worktree whose Playwright
   runner had exited 37 minutes earlier.
-- **Round 1:** a process is stopped only on its own evidence (its own command line names the
+- **Round 1:** a process is flagged only on its own evidence (its own command line names the
   worktree; the worktree is gone, or its own `--port` or listening port is one of that worktree's
-  Playwright ports); never ports 3000/3001; ancestry is display-only and time-checked; each pid is
-  looked up again (command line and creation time) right before a single-pid kill.
-- **Validation:** 15 unit tests on synthetic process lists (own-evidence rules, recycled parent pid,
-  pid reused between snapshot and kill, `pnpm dev:web` on 3001 in a live and a deleted worktree, home
-  directory with spaces, never listing foreign processes); list mode run against the real process
-  table. `--kill-orphans` has not been run against real processes.
+  Playwright ports); never ports 3000/3001; ancestry is display-only and time-checked.
+- **Round 2:** list-only. Automatic termination is removed (`--kill-orphans` fails with an
+  explanation); each likely orphan gets a printed `taskkill /PID <pid> /F` or `kill <pid>`.
+- **Validation:** 14 unit tests on synthetic process lists (own-evidence rules, recycled parent pid,
+  `pnpm dev:web` on 3001 in a live and a deleted worktree, home directory with spaces, never listing
+  foreign processes, the printed command, no kill code path); list mode run against the real process
+  table, including during a real run (its 10 processes listed as owned, 0 orphans).
 
 ### O4 — Lean local Supabase
 
@@ -216,7 +219,6 @@ flowchart LR
 ## Relevant Code Map
 
 - [scripts/playwright/local-lanes.js](../../../scripts/playwright/local-lanes.js): lane lock, port derivation and the port check
-- [scripts/playwright/lane-holder.js](../../../scripts/playwright/lane-holder.js): the process that holds a lane socket
 - [scripts/playwright/start-playwright-web.js](../../../scripts/playwright/start-playwright-web.js): default port
 - [playwright.config.ts](../../../playwright.config.ts), [playwright.integration.config.ts](../../../playwright.integration.config.ts), [playwright.tickets.local.config.ts](../../../playwright.tickets.local.config.ts), [playwright.tour.config.ts](../../../playwright.tour.config.ts): lane taken at config load
 - [scripts/dev/cleanup.mjs](../../../scripts/dev/cleanup.mjs): `pnpm dev:cleanup`
@@ -239,3 +241,8 @@ flowchart LR
   harness uses `.next-playwright-bench` and takes a lane before deleting it. Earlier measurements
   stay valid: the lane's per-run cost is a child-process spawn, and cold and warm mean the same with
   the bench dir. The lane-queue check is re-run after `GO` (see the task tracker).
+- 2026-12-11 (review round 2): the runner binds its lane port itself (no holder process); the lane
+  range is validated; `dev:cleanup` is list-only and prints stop commands; each harness invocation
+  uses its own `.next-playwright-bench-<pid>` and deletes it; lane tests use a readiness barrier,
+  both death directions and OS-assigned ports; a real-collector test pins `-z`. Measurements stay
+  valid: a synchronous bind costs less than the earlier child-process spawn.

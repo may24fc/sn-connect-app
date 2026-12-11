@@ -62,7 +62,7 @@ Several worktrees share one laptop, so local test runs follow these rules (detai
 
 - **One Playwright lane by default.** Every local Playwright run waits for a machine-wide lane (`PLAYWRIGHT_MAX_LANES`, default 1) and prints who holds it. Queued is not failed: run Playwright in the background and let it wait. Only the user or the capacity scheduler raises the cap or bypasses it.
 - **Per-worktree ports.** Each worktree has its own Playwright ports, derived from its path. Don't set `PLAYWRIGHT_WEB_PORT` by hand unless you need to.
-- **Leave no servers behind.** Stop the servers you started. `pnpm dev:cleanup` lists every dev and test server by worktree, port, age and memory, and `--kill-orphans` stops leftovers; it never touches processes outside the repo and its worktrees.
+- **Leave no servers behind.** Stop the servers you started. `pnpm dev:cleanup` lists every dev and test server by worktree, port, age and memory, and prints a stop command for each likely orphan; it never stops anything itself.
 - **Unit tests for a change set:** `pnpm test:affected`, not the full suite.
 - **The local Supabase stack is shared.** Never restart it while another worktree may be using it.
 

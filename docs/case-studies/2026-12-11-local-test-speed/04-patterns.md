@@ -19,24 +19,23 @@ ownership.
 
 The first version used `lane-<n>.json` files under a short guard file, with liveness and age checks
 to recover lanes from crashed runs. Review round 1 showed the recovery steps raced (`adr.md`). Each
-lane is now a loopback socket held by a small child process that exits when the runner's pipe
-closes. A crashed run frees its lane the instant it dies, and the JSON file only tells a waiting run
-whom it is waiting for.
+lane is now a socket the Playwright runner listens on itself. A crashed run frees its lane the
+instant it dies, and the JSON file only tells a waiting run whom it is waiting for.
 
-## 2. A lock you can't take synchronously belongs in a child process
+## 2. The lock must live in the process it protects
 
 #### In general
 
-Some code paths must block: a config file a tool loads synchronously, a module initializer. If the
-lock primitive is asynchronous (Node's `server.listen()` completes on a later event-loop turn), take
-it in a child process and wait for the child's answer with a real blocking sleep. Tie the child's
-life to the parent's with a pipe, so the lock can't outlive the process it protects.
+A lock held by a helper process protects the helper, not the process that needs it. If the helper
+dies, the real worker keeps going without the lock, and supervising the helper adds a second
+failure mode. Before reaching for a helper because an API looks asynchronous, check whether a
+synchronous path exists.
 
 #### In this feature
 
-`acquireLane` spawns `lane-holder.js` with a `stdin` pipe and polls a status file the holder appends
-to, using `Atomics.wait` to sleep without spinning. On Windows the status file has to be
-append-only: renaming over a file the parent has open fails with `EPERM`.
+Round 1 held the lane socket in a child process because `listen()` with a host is asynchronous.
+Round 2 found the gap (a dead child left the run going without a lane) and the synchronous path:
+without a host, Node binds before `listen()` returns. The runner now holds its own lane.
 
 ## 3. Derive, don't allocate
 
@@ -70,20 +69,18 @@ is a blocking call at config load, with environment inheritance so workers don't
 
 #### In general
 
-A cleanup tool that kills processes should need positive proof, from the process itself, before it
-acts: its own command line or working directory shows it is ours, and its own state shows it is
-abandoned. A process tree is not proof. Parent pids are reused, and a snapshot is stale by the time
-you act on it, so check identity again (pid, command line, creation time) immediately before each
-kill and kill only that one pid. Anything the tool can't classify is reported and left alone. A
-default of "list only" lets people see what it would do before it does it.
+A tool that kills processes by pid has a window it can't close: between "this pid is the process I
+mean" and the kill, the pid can change hands. Positive proof from the process itself (its own command
+line and port, not its place in a process tree) narrows the window; a re-check right before the kill
+narrows it further; neither removes it. When a wrong kill would hurt someone else's work, the safe
+end state is to classify and print the command, and let a person decide.
 
 #### In this feature
 
-`pnpm dev:cleanup` lists by default. It stops a process only when its own command line names the
-worktree and either the worktree is gone or its own port is one of that worktree's Playwright ports,
-with no lane or runner there. Ports 3000 and 3001 are never targets. Ancestry only labels rows, and
-only through parents created before their children. The tests include a recycled parent pid, a pid
-reused between snapshot and kill, a `pnpm dev:web` server on 3001, and a home directory with spaces.
+`pnpm dev:cleanup` went from killing trees (first version) to killing single pids after a re-check
+(round 1) to listing only (round 2). It still flags a likely orphan only from the process's own
+evidence, never on 3000/3001, and prints `taskkill /PID <pid> /F` for each. A test fails if a kill
+call ever comes back.
 
 ## 6. Measure under contention, or don't claim
 

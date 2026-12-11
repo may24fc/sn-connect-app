@@ -10,15 +10,15 @@
 3. **Pick a lock the operating system releases.** Exclusive create (`'wx'`) gives mutual exclusion
    in one line, but recovering a dead holder's file takes read-judge-delete steps that race. Review
    round 1 found exactly that. A listening socket is released by the kernel when its holder dies, so
-   there is nothing to recover.
+   there is nothing to recover, as long as the holder is the process that needs the lock (round 2).
 4. **A test that simulates concurrency can't find a race.** The first lock tests used pre-written
    files and fake clocks and passed with the race in place. Real processes released at the same
    instant are the test that matters.
 5. **Derive per-agent values instead of allocating them.** A hash of the worktree path gives each
    worktree stable ports with no shared state to clean up.
-6. **Destructive tools need positive proof from the target itself.** A process tree is not proof:
-   pids are reused. `dev:cleanup` acts only on a process whose own command line and own port show it
-   is a Playwright server of this repo, and re-checks its identity just before killing that one pid.
+6. **Some destructive steps can't be made safe, only removed.** A process tree is not proof (pids
+   are reused), and even a re-check right before a kill leaves a window. `dev:cleanup` now
+   classifies from each process's own evidence and prints a command for a person to run.
 7. **Measure under similar load, or not at all.** A number taken while seven other lanes run measures
    the other lanes.
 8. **"Compatible on paper" is a hypothesis.** The config review found no Turbopack blocker; one real
@@ -32,14 +32,14 @@
 | --- | --- |
 | Worktree | A second working directory of the same git repository on its own branch; each agent works in one |
 | Lane | Permission for one Playwright run to execute; `PLAYWRIGHT_MAX_LANES` lanes exist machine-wide |
-| Lane holder | The child process that listens on a lane's loopback port; it exits when the runner's pipe closes |
+| Lane holder | The Playwright runner process that listens on a lane port (round 1 used a separate child process) |
 | Advisory file | A file that says who holds a lock, for messages only; never used to decide ownership |
 | Stale lock | A lock whose owner is gone; the first version recovered these, the socket design has none |
 | Pid reuse | The OS giving a dead process's id to a new, unrelated process |
 | `reuseExistingServer` | Playwright option: use whatever already answers on the port instead of starting a server |
 | Dist dir | The folder `next dev` compiles into; each Playwright mode has its own, so caches persist |
 | Turbopack | Next.js's Rust-based bundler for `next dev`; tried here and reverted because it failed to resolve a pnpm transitive dependency |
-| Orphan | A process whose own command line names a deleted worktree, or a server on its worktree's own Playwright port with no lane and no runner past the age threshold |
+| Likely orphan | A process whose own command line names a deleted worktree, or a server on its worktree's own Playwright port with no lane and no runner past the age threshold; listed with a stop command, never stopped automatically |
 | `vitest related` | Runs only the test files that import (directly or indirectly) the given source files |
 
 ## Practice exercises
@@ -57,11 +57,12 @@ Write a script that hashes every directory under your worktrees folder with `wor
 and reports any two that share a base. Then work out the probability of a collision for 10 and
 for 20 worktrees. At what count would you widen the range or add a collision check?
 
-### 3. Prove `--kill-orphans` safely
+### 3. Find the window
 
-Design a test that runs `pnpm dev:cleanup --kill-orphans` against a real process tree without risk
-to other agents: start a fake `next dev`-shaped process in a temporary fake worktree, delete the
-directory, and assert that only that tree is stopped.
+Write down every step between "`dev:cleanup` decides pid 4242 is an orphan" and "the process is
+gone" for the round-1 design (snapshot, re-query, compare, `taskkill`). Where can pid 4242 change
+hands? Why can no amount of re-checking close that window, and what would need to change in the
+operating system API for a kill to be safe (hint: Linux `pidfd`)?
 
 ### 4. A fairer queue
 
@@ -76,19 +77,20 @@ order without bringing stale files back?
    <details><summary>Answer</summary>Playwright starts the <code>webServer</code> plugin before
    <code>globalSetup</code>, so a lane taken there would gate the run only after the memory-heavy
    <code>next dev</code> server had already started.</details>
-2. Why did the lane move from lock files to a listening socket?
+2. Why did the lane move from lock files to a listening socket, and then into the runner itself?
    <details><summary>Answer</summary>Recovering a dead holder's file needs several steps (read, judge
    stale, delete, claim) that two waiters can interleave, so both could get the lane. The kernel
    lets only one process listen on a port and frees it when that process dies, so there is no stale
-   state to recover.</details>
+   state to recover. A helper process holding the socket protected only itself: if it died, the run
+   went on without a lane. Binding without a host is synchronous, so the runner can hold it.</details>
 3. How do Playwright workers avoid waiting for a lane their own run already holds?
    <details><summary>Answer</summary>The runner sets <code>PLAYWRIGHT_LANE_HELD</code> in its
    environment after acquiring. Workers inherit it, and <code>shouldSkipLane</code> returns true.
    Workers also have <code>TEST_WORKER_INDEX</code> set.</details>
-4. Why does `pnpm dev:cleanup` never kill a `pnpm dev:web` server?
-   <details><summary>Answer</summary>A server is stopped in a live worktree only if its own port is
-   one of that worktree's derived Playwright ports (3200–3997), and ports 3000 and 3001 are refused
-   outright, even in a deleted worktree.</details>
+4. Why does `pnpm dev:cleanup` print commands instead of stopping orphans?
+   <details><summary>Answer</summary>Checking a pid and killing it are two steps, and on Windows a
+   pid can be reused in between, so an automatic kill could hit someone else's process. A person can
+   look at the listing and decide. The tool still never flags a 3000/3001 server.</details>
 5. Why does `pnpm test:affected` run the whole suite when `tsconfig.json` changes?
    <details><summary>Answer</summary>No test imports a tsconfig, so <code>vitest related</code>
    would select nothing, yet a compiler or path-alias change can affect every test.</details>
