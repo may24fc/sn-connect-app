@@ -12,10 +12,11 @@ import { BSB_TENANT_KEY, isBsbRowUsable } from './bsb-live';
  * ready mark equals its current `content_revision`. Each run is an attempt bound to a token
  * (PR2 follow-up, review round 1):
  * `bsb_note_index_declare` records the token and the manifest (the ordered content hashes) for
- * the exact snapshot. It answers `already_ready` when the stored ready set is exactly that
- * manifest, or `repair` when a ready set differs (it stops serving it first). Chunks are then
- * staged STAGE_BATCH at a time with the token (`bsb_note_index_stage` re-hashes each chunk's
- * text in SQL against the manifest), and `bsb_note_index_finalize` checks the stored set is
+ * the exact snapshot. On a ready revision the server alone decides (review round 2): a set that
+ * passes `bsb_index_set_is_valid` is `already_ready` whatever this manifest says, and only an
+ * invalid one is unserved and rebuilt (`repair`). Chunks are then staged STAGE_BATCH at a time
+ * with the token (`bsb_note_index_stage` re-hashes each chunk's text in SQL against the manifest
+ * and checks it is the note's own text at its UTF-16 offsets), and `bsb_note_index_finalize` checks the stored set is
  * exactly the manifest, all from this attempt, and sets the mark in ONE transaction. A newer
  * declaration supersedes an older attempt (`attempt_superseded`); its rows are never served.
  *
@@ -44,7 +45,7 @@ export type IndexOutcome =
   | 'superseded'
   /** A newer attempt for the same note took over (BSB06): that attempt finishes the work. */
   | 'attempt_superseded'
-  /** The revision was ready with a different chunk set; it was replaced (review R1-B). */
+  /** The revision was ready with a set the server found invalid; it was rebuilt (R1-B, R2). */
   | 'repaired'
   /** Nothing is left after the recorder header: marked failed, never served. */
   | 'no_content';
@@ -107,7 +108,11 @@ export type WriteFailureClass =
   | 'count_mismatch'
   /** BSB02: the stored rows are not the declared manifest (an interrupted or overlapping run). */
   | 'incomplete_set'
-  /** BSB07 or a failed CHECK (23514) on a staged row: the chunk is not what was declared. */
+  /**
+   * BSB07 (not the declared chunk), BSB08 (not the note's text at its offsets) or a failed CHECK
+   * (23514) on the chunk row itself. The write guards raise BSB04 since 20261211000010, so a
+   * 23514 is never an eligibility or expiry refusal.
+   */
   | 'invalid_chunk'
   /** Anything else. */
   | 'write_failed';
@@ -146,8 +151,8 @@ export function classifyWriteError(error: WriteError, status?: number): WriteFai
   if (code === '55P03') return 'lock_timeout';
   if (code === 'BSB01') return 'count_mismatch';
   if (code === 'BSB02') return 'incomplete_set';
-  // Supersession is BSB04 in the attempt functions, so a 23514 here is a failed CHECK.
-  if (code === 'BSB07' || code === '23514') return 'invalid_chunk';
+  // Supersession is BSB04 (attempt functions and write guards), so a 23514 is a failed CHECK.
+  if (code === 'BSB07' || code === 'BSB08' || code === '23514') return 'invalid_chunk';
   if (code === 'PGRST003' || status === 504 || status === 544) return 'gateway_timeout';
   if (!status) return 'network';
   return 'write_failed';

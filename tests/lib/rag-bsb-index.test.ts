@@ -347,6 +347,7 @@ describe('indexBsbSource', () => {
     ['finalize', 'incomplete set', { error: { code: 'BSB02' }, status: 400 }, 'incomplete_set'],
     ['stage', 'manifest mismatch', { error: { code: 'BSB07' }, status: 400 }, 'invalid_chunk'],
     ['stage', 'failed CHECK', { error: { code: '23514' }, status: 400 }, 'invalid_chunk'],
+    ['stage', 'not the source text', { error: { code: 'BSB08' }, status: 400 }, 'invalid_chunk'],
     ['finalize', 'count mismatch', { error: { code: 'BSB01' }, status: 400 }, 'count_mismatch'],
     [
       'finalize',

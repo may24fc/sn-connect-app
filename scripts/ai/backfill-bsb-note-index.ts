@@ -13,6 +13,13 @@
  * there also needs `--confirm-prod`. `--fake-embeddings` (deterministic vectors, no OpenAI call)
  * and `--source-ids=<uuid,...>` (restrict the run to those notes) are for a local database only.
  *
+ * `--verify` (review round 2) checks every ready note with the server's own rule
+ * (`bsb_index_set_is_valid`) instead of selecting stale notes. A dry run prints how many sets are
+ * invalid; with `--apply` each invalid note is re-indexed, which rebuilds its set.
+ *
+ *   pnpm ai:backfill-bsb-index -- --verify
+ *   pnpm ai:backfill-bsb-index:apply -- --verify
+ *
  * Known limit: a loopback URL counts as local. Never run this through a tunnel or port-forward
  * on 127.0.0.1/localhost that reaches a remote database: the production gates would not apply.
  *
@@ -21,7 +28,13 @@
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { applyBackfill, auditBackfill, planBackfill } from '@/lib/ai/rag/bsb-backfill';
+import {
+  applyBackfill,
+  auditBackfill,
+  auditVerify,
+  planBackfill,
+  planVerify,
+} from '@/lib/ai/rag/bsb-backfill';
 import type { EmbedBatchFn } from '@/lib/ai/rag/bsb-index';
 import { EmbedGateClosedError, embedTexts } from '@hr-portal/ai';
 import { createClient } from '@supabase/supabase-js';
@@ -96,6 +109,10 @@ async function main(): Promise<void> {
   const admin = createClient(target.url, target.serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
+  if (args.verify) {
+    await verify(args, target, admin);
+    return;
+  }
   const plan = await planBackfill(admin, {
     limit: args.limit,
     sourceIds: args.sourceIds ?? undefined,
@@ -152,6 +169,58 @@ async function main(): Promise<void> {
       ...(Object.keys(report.errors).length > 0 ? [report.errors] : []),
     ],
     'BSB note index backfill (applied)'
+  );
+  if (!audited) console.error('backfill: the audit row could not be written');
+  if (Object.keys(report.errors).length > 0 || !audited) process.exitCode = 1;
+}
+
+async function verify(
+  args: ReturnType<typeof parseArgs>,
+  target: ReturnType<typeof resolveTarget>,
+  admin: ReturnType<typeof createClient>
+): Promise<void> {
+  const plan = await planVerify(admin, {
+    limit: args.limit,
+    sourceIds: args.sourceIds ?? undefined,
+  });
+  const scope = {
+    target: target.local ? 'local' : 'production',
+    host: target.host,
+    mode: args.apply ? 'verify-apply' : 'verify-dry-run',
+    selection: args.sourceIds
+      ? 'the given local notes, if eligible and ready'
+      : 'eligible meeting notes marked ready',
+    limit: args.limit,
+  };
+  const planCounts = {
+    checked: plan.checked,
+    valid: plan.checked - plan.invalidTotal,
+    invalid: plan.invalidTotal,
+    selected: plan.invalid.length,
+  };
+  if (!args.apply) {
+    print(
+      args.json,
+      { scope, plan: planCounts },
+      [{ ...scope, ...planCounts }],
+      'BSB note index verify (dry run; nothing written)'
+    );
+    return;
+  }
+  const embed = args.fakeEmbeddings
+    ? fakeEmbed()
+    : openAiEmbed(target.openAiKey ?? '', target.openAiBaseUrl);
+  const report = await applyBackfill({ admin, embed }, plan.invalid);
+  const { audited, recordId } = await auditVerify(admin, plan, report);
+  print(
+    args.json,
+    { scope, plan: planCounts, report, audited, auditRecordId: recordId },
+    [
+      { ...scope, ...planCounts },
+      { ...report.outcomes, chunks: report.chunks, embeddingTokens: report.embeddingTokens },
+      ...(Object.keys(report.errors).length > 0 ? [report.errors] : []),
+    ],
+    'BSB note index verify (applied)'
   );
   if (!audited) console.error('backfill: the audit row could not be written');
   if (Object.keys(report.errors).length > 0 || !audited) process.exitCode = 1;

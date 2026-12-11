@@ -2,6 +2,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { isOkfV02 } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import { chunkBsbNote, embeddingInput } from './bsb-chunks';
 import { type EmbedBatchFn, IndexError, type IndexOutcome, indexBsbSource } from './bsb-index';
 import { auditIndexRun } from './bsb-index-audit';
@@ -76,6 +77,55 @@ export async function planBackfill(
   };
 }
 
+/** Ready notes checked per verify call (the RPC caps a page at 100). */
+export const VERIFY_PAGE = 25;
+
+const verifyPageSchema = z.object({
+  checked: z.number().int().nonnegative(),
+  invalid: z.array(z.string().uuid()),
+  next: z.string().uuid().nullable(),
+});
+
+export interface VerifyPlan {
+  /** Ready notes at their current revision that were checked. */
+  checked: number;
+  /** Ready notes whose set failed `bsb_index_set_is_valid`, up to `limit`; never printed. */
+  invalid: Array<string>;
+  /** All invalid sets found, including any past `limit`. */
+  invalidTotal: number;
+}
+
+/**
+ * Review round 2: the server's own check over every ready note (`bsb_note_index_verify_ready`
+ * runs `bsb_index_set_is_valid`: numbering, recorded count, hashes and the source slice at each
+ * chunk's offsets). The ids stay in memory for the repair; output is counts only.
+ */
+export async function planVerify(
+  admin: SupabaseClient,
+  options: { limit: number; sourceIds?: ReadonlyArray<string> | undefined }
+): Promise<VerifyPlan> {
+  const limit = Math.max(1, Math.min(options.limit, BACKFILL_MAX_LIMIT));
+  const plan: VerifyPlan = { checked: 0, invalid: [], invalidTotal: 0 };
+  let after: string | null = null;
+  do {
+    const { data, error } = await admin
+      .rpc('bsb_note_index_verify_ready', {
+        p_after: after,
+        p_limit: VERIFY_PAGE,
+        p_source_ids: options.sourceIds ? [...options.sourceIds] : null,
+      })
+      .abortSignal(AbortSignal.timeout(15_000));
+    if (error) throw new Error('verify read failed');
+    const page = verifyPageSchema.safeParse(data);
+    if (!page.success) throw new Error('verify read failed');
+    plan.checked += page.data.checked;
+    plan.invalidTotal += page.data.invalid.length;
+    for (const id of page.data.invalid) if (plan.invalid.length < limit) plan.invalid.push(id);
+    after = page.data.next;
+  } while (after !== null);
+  return plan;
+}
+
 export interface BackfillReport {
   outcomes: Partial<Record<IndexOutcome, number>>;
   /** Retryable failures by fixed code; the next run picks these notes up again. */
@@ -124,6 +174,31 @@ export async function auditBackfill(
       eligible: plan.eligible,
       missingOrStale: plan.missingOrStale,
       selected: plan.selected.length,
+      outcomes: report.outcomes,
+      errors: report.errors,
+      chunks: report.chunks,
+      embeddingTokens: report.embeddingTokens,
+    },
+    recordId
+  );
+  return { audited, recordId };
+}
+
+/** The counts-only audit row of a `--verify --apply` run. */
+export async function auditVerify(
+  admin: SupabaseClient,
+  plan: VerifyPlan,
+  report: BackfillReport
+): Promise<{ audited: boolean; recordId: string }> {
+  const recordId = randomUUID();
+  const audited = await auditIndexRun(
+    admin,
+    'bsb_index_backfill',
+    {
+      mode: 'verify',
+      checked: plan.checked,
+      invalid: plan.invalidTotal,
+      selected: plan.invalid.length,
       outcomes: report.outcomes,
       errors: report.errors,
       chunks: report.chunks,
