@@ -110,9 +110,15 @@
     {
       "paths": [
         "apps/web/src/app/(app)/ai-chat/**",
+        "apps/web/src/app/(app)/(admin)/admin/ai-knowledge/**",
+        "apps/web/src/app/(app)/(admin)/super-admin/ai-knowledge/**",
         "apps/web/src/contexts/AIChatAccessContext.tsx"
       ],
-      "specs": ["e2e/performance-reflection-insights.spec.ts", "e2e/bsb-okf.spec.ts"],
+      "specs": [
+        "e2e/ai-chat-layout.spec.ts",
+        "e2e/performance-reflection-insights.spec.ts",
+        "e2e/bsb-okf.spec.ts"
+      ],
       "layers": []
     },
     {

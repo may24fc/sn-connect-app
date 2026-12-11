@@ -13,7 +13,6 @@ import {
   DropdownMenuTrigger,
   Input,
   MarkdownContent,
-  PageTitle,
   Select,
   SelectContent,
   SelectItem,
@@ -520,37 +519,19 @@ export function UnifiedAIChat() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4" data-testid="unified-ai-chat">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <PageTitle>AI assistant</PageTitle>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Ask one assistant across your available sources.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {isAdmin ? (
-            <Button asChild variant="outline">
-              <Link
-                href={
-                  user?.role === 'super_admin' ? '/super-admin/ai-knowledge' : '/admin/ai-knowledge'
-                }
-              >
-                <BookOpen aria-hidden="true" /> AI Knowledge
-              </Link>
-            </Button>
-          ) : null}
-          <Button variant="outline" onClick={() => startNew()} disabled={isStreaming}>
-            <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> New conversation
-          </Button>
-        </div>
-      </div>
-      <div className="flex min-h-[28rem] flex-1 overflow-hidden rounded-xl border bg-card lg:min-h-0">
+    <div className="flex h-full min-h-0 flex-col" data-testid="unified-ai-chat">
+      <h1 className="sr-only">AI assistant</h1>
+      <div className="flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-card">
         <aside
           className={`${historyOpen ? 'flex' : 'hidden'} w-full shrink-0 flex-col border-r bg-background sm:w-64 lg:flex`}
           aria-label="Conversation history"
         >
-          <div className="flex items-center justify-between border-b px-4 py-3 text-sm font-semibold">
+          <div className="border-b p-3">
+            <Button className="w-full" onClick={() => startNew()} disabled={isStreaming}>
+              <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> New conversation
+            </Button>
+          </div>
+          <div className="flex items-center justify-between px-4 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Conversations{' '}
             <Button
               variant="ghost"
@@ -643,6 +624,21 @@ export function UnifiedAIChat() {
               </div>
             ))}
           </div>
+          {isAdmin ? (
+            <div className="border-t p-3">
+              <Button asChild variant="ghost" className="w-full justify-start">
+                <Link
+                  href={
+                    user?.role === 'super_admin'
+                      ? '/super-admin/ai-knowledge'
+                      : '/admin/ai-knowledge'
+                  }
+                >
+                  <BookOpen aria-hidden="true" /> AI Knowledge
+                </Link>
+              </Button>
+            </div>
+          ) : null}
         </aside>
         <section
           className={`${historyOpen ? 'hidden lg:flex' : 'flex'} min-w-0 flex-1 flex-col`}
@@ -658,6 +654,16 @@ export function UnifiedAIChat() {
               aria-label="Show conversation history"
             >
               <History className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              className="lg:hidden"
+              onClick={() => startNew()}
+              disabled={isStreaming}
+              aria-label="New conversation"
+            >
+              <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
             </Button>
             <Badge variant="outline">{contextNames[visibleContext]}</Badge>
             {isAdmin && (!active || active.context === 'unified') ? (

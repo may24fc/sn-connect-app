@@ -7,9 +7,11 @@ import {
   useUpdateSource,
   useUploadSource,
 } from '@/hooks/useAISources';
-import { AIKnowledgeManager, PageTitle } from '@hr-portal/ui';
+import { AIKnowledgeManager, Button, PageTitle } from '@hr-portal/ui';
 import type { AccessLevel, FileStatus } from '@hr-portal/ui';
 import { useToast } from '@hr-portal/ui';
+import { ArrowLeft } from 'lucide-react';
+import Link from 'next/link';
 import * as React from 'react';
 
 interface UploadingFile {
@@ -77,6 +79,17 @@ export default function SuperAdminAIKnowledgePage(): React.ReactNode {
   return (
     <div className="h-full flex flex-col overflow-auto p-6">
       <div className="mb-4 flex-shrink-0">
+        <Button
+          asChild
+          variant="ghost"
+          size="sm"
+          className="-ml-2 mb-2 text-muted-foreground hover:text-foreground"
+        >
+          <Link href="/ai-chat">
+            <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
+            Back to AI assistant
+          </Link>
+        </Button>
         <PageTitle>AI Knowledge Base</PageTitle>
         <p className="mt-1 text-sm text-muted-foreground">
           Manage policy documents used by the AI assistant
