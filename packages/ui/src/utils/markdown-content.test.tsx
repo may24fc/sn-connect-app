@@ -3,7 +3,7 @@ import type * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppLink, LinkProvider } from '../primitives/app-link';
 import { MarkdownContent, parseMarkdownBlocks } from './markdown';
-import { STREAMING_PARSE_MS, isSafeInternalPathname, toSafeHref } from './markdown-content';
+import { STREAMING_PARSE_MS, toSafeHref } from './markdown-content';
 
 function renderMd(content: string): HTMLElement {
   return render(<MarkdownContent content={content} />).container;
@@ -158,25 +158,52 @@ describe('MarkdownContent', () => {
     expect(el.querySelector('a')).toBeNull();
   });
 
-  it('treats a same-origin absolute URL as an internal, non-prefetching link', () => {
-    const origin = window.location.origin;
-    const el = renderInternal(`See [leave](${origin}/leave/requests?tab=mine#top).`);
+  it('renders an absolute link to this app as an external anchor, without prefetch', () => {
+    const href = `${window.location.origin}/leave/requests?tab=mine#top`;
+    const el = renderInternal(`See [leave](${href}).`);
     const link = screen.getByRole('link', { name: 'leave' });
-    expect(link.getAttribute('href')).toBe('/leave/requests?tab=mine#top');
-    expect(link.hasAttribute('data-router-link')).toBe(true);
-    expect(link.getAttribute('data-prefetch')).toBe('false');
-    expect(link.hasAttribute('target')).toBe(false);
+    expect(link.getAttribute('href')).toBe(href);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.hasAttribute('data-router-link')).toBe(false);
     expect(el.querySelectorAll('a')).toHaveLength(1);
   });
 
   it.each([
-    ['api', '/api/auth/google/start'],
-    ['auth', '/Auth/Sign-Out'],
-    ['encoded delimiter', '/people%2Fapi'],
-    ['dot segments into api', '/people/../api/x'],
-    ['a whole %2E segment', '/people/%2E'],
-  ])('renders a same-origin absolute URL to %s as text', (_label, path) => {
-    const el = renderInternal(`Open [it](${window.location.origin}${path}).`);
+    ['api on this app', () => `${window.location.origin}/api/auth/google/start`],
+    ['auth on this app', () => `${window.location.origin}/Auth/Sign-Out`],
+    ['api on another host', () => 'https://other.example/api/reference'],
+    ['auth on another host', () => 'http://other.example/AUTH'],
+    ['a % in the path', () => 'https://example.com/people%2Fapi'],
+    ['a dot segment', () => 'https://example.com/people/../api/x'],
+    ['a backslash after the host', () => 'https://example.com\\people'],
+  ])('renders an absolute URL with %s as text', (_label, href) => {
+    const el = renderInternal(`Open [it](${href()}).`);
+    expect(el.querySelector('a')).toBeNull();
+  });
+
+  // Gap class 1: a scheme without exactly `//` resolves against the page, not to a host.
+  it.each([
+    ['https:/api/x'],
+    ['http:/auth/x'],
+    ['https:/leave'],
+    ['https:api/x'],
+    ['https:leave'],
+    ['HTTPS:/api'],
+    ['https:///api'],
+  ])('renders the single-slash or slashless scheme URL %s as text', (href) => {
+    const el = renderInternal(`Open [it](${href}).`);
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toBe('Open it.');
+  });
+
+  // Gap class 3: protocol-relative URLs, whatever host they name.
+  it.each([
+    ['//placeholder.invalid/leave'],
+    ['//placeholder.invalid/api/x'],
+    ['//example.com/leave'],
+  ])('renders the protocol-relative URL %s as text', (href) => {
+    const el = renderInternal(`Open [it](${href}).`);
     expect(el.querySelector('a')).toBeNull();
   });
 
@@ -187,11 +214,13 @@ describe('MarkdownContent', () => {
     );
   });
 
-  it('keeps an absolute URL on another origin external, even with an /api path', () => {
-    renderMd('[docs](https://other.example/api/reference)');
-    const link = screen.getByRole('link', { name: 'docs' });
-    expect(link.getAttribute('target')).toBe('_blank');
-  });
+  it.each([['/people/caf%C3%A9'], ['/%41uthors'], ['/leave%20requests']])(
+    'renders the internal path %s as text because it contains %%',
+    (href) => {
+      const el = renderInternal(`Open [it](${href}).`);
+      expect(el.querySelector('a')).toBeNull();
+    }
+  );
 
   it.each([
     ['/apis/catalog'],
@@ -200,14 +229,23 @@ describe('MarkdownContent', () => {
     ['/authorization-guide'],
     ['/people/auth-settings'],
     ['/leave/api'],
-    ['/%41uthors'],
-    ['/people/caf%C3%A9'],
+    ['/leave/'],
   ])('still links the look-alike page path %s', (href) => {
     renderInternal(`Open [it](${href}).`);
     const link = screen.getByRole('link', { name: 'it' });
     expect(link.getAttribute('href')).toBe(href);
     expect(link.getAttribute('data-prefetch')).toBe('false');
   });
+
+  it.each([['https://example.com/authors'], ['HTTPS://Example.com/apis'], ['http://example.com']])(
+    'still links the absolute look-alike %s externally',
+    (href) => {
+      renderInternal(`Open [it](${href}).`);
+      const link = screen.getByRole('link', { name: 'it' });
+      expect(link.getAttribute('href')).toBe(href);
+      expect(link.getAttribute('target')).toBe('_blank');
+    }
+  );
 
   it('allows a mailto link with a subject', () => {
     renderMd('[Email HR](mailto:hr@example.com?subject=Leave%20request)');
@@ -476,9 +514,49 @@ describe('toSafeHref', () => {
       '/AUTH',
       'mailto:a@b.example?bcc=c@d.example',
       'x',
+      // Gap 1: no exact `//` after the scheme.
+      'https:/api/x',
+      'https:x',
+      'https:\\\\x',
+      'https:\\x',
+      // Gap 3: protocol-relative, including the parse base's host.
+      '//placeholder.invalid/x',
+      '/\\placeholder.invalid/x',
+      // Rule (c) on the written path; the query may hold anything.
+      '/a/./b',
+      '/a/../b',
+      '/a%2Fb',
+      '/a\\b',
+      '/a//b',
+      'https://example.com/a/../b',
+      // Rule (d), whatever the host.
+      'https://placeholder.invalid/api',
+      'https://example.com/auth/x',
+      // Whitespace and control characters.
+      '/a b',
+      '/a\tb',
     ]) {
       expect(toSafeHref(href)).toBeNull();
     }
+  });
+
+  // Gap class 2: no window during server rendering. The rules never read it.
+  it('classifies the same way without a window', () => {
+    const origin = window.location.origin;
+    vi.stubGlobal('window', undefined);
+    try {
+      expect(toSafeHref(`${origin}/api/x`)).toBeNull();
+      expect(toSafeHref(`${origin}/auth`)).toBeNull();
+      expect(toSafeHref(`${origin}/leave`)).toEqual({ kind: 'external', href: `${origin}/leave` });
+      expect(toSafeHref('/leave')).toEqual({ kind: 'internal', href: '/leave' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the query and fragment free-form', () => {
+    expect(toSafeHref('/leave?next=/api/x&q=%2F..#/auth')?.kind).toBe('internal');
+    expect(toSafeHref('https://example.com/x?a=../b#%5C')?.kind).toBe('external');
   });
 });
 
@@ -487,32 +565,5 @@ describe('parseMarkdownBlocks (legacy, used by CitedContent)', () => {
     expect(
       parseMarkdownBlocks('## Head\n\n- a\n- b\n\n> q\n\n```js\nx\n```').map((b) => b.type)
     ).toEqual(['heading', 'list', 'blockquote', 'code']);
-  });
-});
-
-describe('isSafeInternalPathname', () => {
-  it('accepts ordinary page paths', () => {
-    for (const pathname of ['/', '/leave', '/people/123', '/apis', '/authors', '/caf%C3%A9']) {
-      expect(isSafeInternalPathname(pathname)).toBe(true);
-    }
-  });
-
-  it('refuses api and auth, encoded delimiters, empty segments and double encoding', () => {
-    for (const pathname of [
-      '/api',
-      '/API/x',
-      '/auth/callback',
-      '/%61pi/x',
-      '/x%2Fy',
-      '/x%5Cy',
-      '/x%2Ey',
-      '/x%3Fy',
-      '/x%23y',
-      '/x//y',
-      '/%252Fapi',
-      '/%E0%A4%A',
-    ]) {
-      expect(isSafeInternalPathname(pathname)).toBe(false);
-    }
   });
 });

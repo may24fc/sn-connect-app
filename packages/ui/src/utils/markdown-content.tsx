@@ -12,12 +12,9 @@ import { remarkLiteralCitations, remarkSoftBreaks } from './markdown-plugins';
  * AI answers can echo documents and meeting notes, so the markdown is untrusted:
  * - raw HTML is never rendered (react-markdown's default; no `rehype-raw`);
  * - images render as their alt text, so no remote request fires;
- * - links keep only `http:`, `https:`, single-address `mailto:` and internal page paths
- *   (never `/api` or `/auth`, including same-origin absolute URLs), and internal links
- *   never prefetch; anything else is text.
+ * - links follow a strict allow-list that never looks at the host (see `toSafeHref`);
+ *   anything else is text.
  */
-
-const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
 type SafeHref = { kind: 'internal' | 'external' | 'mailto'; href: string };
 
@@ -54,101 +51,78 @@ function isSafeMailto(value: string): boolean {
   );
 }
 
-// Fixed origin for resolving relative hrefs exactly as the router will (WHATWG URL rules).
-const PLACEHOLDER_ORIGIN = 'https://placeholder.invalid';
+// Strict link allow-list. It never compares hosts or origins: every rule reads the href as
+// written, plus one WHATWG parse for the /api and /auth block.
 
-// Encoded `/`, `\`, `.`, `?` or `#` can make a server or router read a different path than
-// the one checked; answers never need them, so such links stay text.
-const ENCODED_DELIMITER = /%(?:2f|5c|2e|3f|23)/i;
+/** `http://` or `https://` (any case) followed by a host character. */
+const ABSOLUTE_HTTP = /^https?:\/\/[^/\\?#]/i;
+/** `/` followed by a character that is neither `/` nor `\` (rules out `//host`, `/\host`). */
+const ROOT_RELATIVE = /^\/[^/\\]/;
+const MAILTO = /^mailto:/i;
 
-/** First path segments an answer may never link to (API routes, auth flows). */
+/** First path segments no answer may link to, on any host (API routes, auth flows). */
 const BLOCKED_FIRST_SEGMENTS = new Set(['api', 'auth']);
 
-// After one decode, a remaining `%XX` means the href was double-encoded.
-const STILL_ENCODED = /%[0-9a-f]{2}/i;
+/** Fixed base for the one WHATWG parse; only its `pathname` is read, never its host. */
+const PARSE_BASE = 'https://placeholder.invalid';
 
-/**
- * True when a WHATWG-resolved pathname is safe to navigate to: no encoded delimiters, no
- * empty segments, every segment decodes exactly once (no double encoding), and the first
- * segment is not `api`/`auth`.
- */
-export function isSafeInternalPathname(pathname: string): boolean {
-  if (ENCODED_DELIMITER.test(pathname) || pathname.includes('//')) return false;
-  const segments: Array<string> = [];
-  for (const segment of pathname.split('/').slice(1)) {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      return false;
-    }
-    if (STILL_ENCODED.test(decoded)) return false;
-    segments.push(decoded.toLowerCase());
+/** The path as written: after `scheme://host` for absolute links, before `?` or `#`. */
+function writtenPath(value: string, isAbsolute: boolean): string {
+  let path = value;
+  if (isAbsolute) {
+    const afterScheme = value.slice(value.indexOf('//') + 2);
+    // `\` ends the host too (WHATWG reads it as `/`), so it starts the checked path.
+    const pathStart = afterScheme.search(/[/\\?#]/);
+    path = pathStart === -1 ? '' : afterScheme.slice(pathStart);
   }
-  return !BLOCKED_FIRST_SEGMENTS.has(segments[0] ?? '');
+  return path.split(/[?#]/, 1)[0] ?? '';
 }
 
-function currentAppOrigin(): string | null {
-  return typeof window === 'undefined' ? null : window.location.origin;
+/** Rule (c): no `%`, no `\`, no `.`/`..` segment and no empty segment in the written path. */
+function isPlainPath(path: string): boolean {
+  if (path.includes('%') || path.includes('\\')) return false;
+  return path
+    .split('/')
+    .slice(1)
+    .every((segment, index, segments) => {
+      if (segment === '.' || segment === '..') return false;
+      // An empty segment is only allowed as a trailing slash.
+      return segment !== '' || index === segments.length - 1;
+    });
 }
 
-/** The path as written, without query or fragment (`start` = where the path begins). */
-function writtenPathFrom(value: string, start: number): string {
-  return value.slice(start).split(/[?#]/, 1)[0] ?? '';
-}
-
-/**
- * A root-relative href (`/...`), checked against both the path as written (WHATWG drops a
- * whole `%2E` segment while resolving) and the pathname the router will resolve.
- */
-function internalHref(value: string): SafeHref | null {
-  if (ENCODED_DELIMITER.test(writtenPathFrom(value, 0))) return null;
-  let resolved: URL;
+/** Rule (d): the parsed path must not start with `/api` or `/auth`, whatever the host. */
+function isBlockedPath(value: string): boolean {
+  let pathname: string;
   try {
-    resolved = new URL(value, PLACEHOLDER_ORIGIN);
+    pathname = new URL(value, PARSE_BASE).pathname;
   } catch {
-    return null;
+    return true;
   }
-  // `//host` and `/\host` resolve to another host: protocol-relative, not internal.
-  if (resolved.origin !== PLACEHOLDER_ORIGIN) return null;
-  return isSafeInternalPathname(resolved.pathname) ? { kind: 'internal', href: value } : null;
-}
-
-/** A same-origin absolute URL navigates inside the app, so it gets the internal rules. */
-function sameOriginHref(value: string, url: URL): SafeHref | null {
-  // The written path starts at the first `/`, `\`, `?` or `#` after `scheme://host[:port]`.
-  const authorityStart = value.indexOf('//') + 2;
-  const pathOffset = value.slice(authorityStart).search(/[/\\?#]/);
-  const writtenPath = pathOffset === -1 ? '' : writtenPathFrom(value, authorityStart + pathOffset);
-  if (ENCODED_DELIMITER.test(writtenPath) || !isSafeInternalPathname(url.pathname)) return null;
-  return { kind: 'internal', href: `${url.pathname}${url.search}${url.hash}` };
+  const firstSegment = pathname.split('/')[1] ?? '';
+  return BLOCKED_FIRST_SEGMENTS.has(firstSegment.toLowerCase());
 }
 
 /**
  * Classifies a link target, or returns null when it must render as plain text.
- * `appOrigin` defaults to the current page origin; same-origin absolute URLs are
- * treated as internal links and go through the same path check.
+ * - Absolute: only `http://host…` or `https://host…`; rendered as an external anchor
+ *   whatever the host (a link to this app's own origin is external too).
+ * - Root-relative: only `/` + a character other than `/` or `\`; rendered through the
+ *   router link with prefetch off.
+ * - `mailto:`: one address and at most a subject.
+ * Both link kinds also need a plain written path (rule c) and a parsed path that does not
+ * start with `/api` or `/auth` (rule d). Everything else, including `https:/x`, `https:x`
+ * and `//host`, is text.
  */
-export function toSafeHref(
-  href: string | undefined,
-  appOrigin: string | null = currentAppOrigin()
-): SafeHref | null {
+export function toSafeHref(href: string | undefined): SafeHref | null {
   const value = href?.trim();
-  if (!value) return null;
-  if (value.startsWith('/')) return internalHref(value);
+  if (!value || hasControlCharacter(value) || /\s/.test(value)) return null;
+  if (MAILTO.test(value)) return isSafeMailto(value) ? { kind: 'mailto', href: value } : null;
 
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (!ALLOWED_PROTOCOLS.has(url.protocol)) return null;
-  if (url.protocol === 'mailto:') {
-    return isSafeMailto(value) ? { kind: 'mailto', href: value } : null;
-  }
-  if (appOrigin && url.origin === appOrigin) return sameOriginHref(value, url);
-  return { kind: 'external', href: value };
+  const isAbsolute = ABSOLUTE_HTTP.test(value);
+  if (!(isAbsolute || ROOT_RELATIVE.test(value))) return null;
+  if (!isPlainPath(writtenPath(value, isAbsolute)) || isBlockedPath(value)) return null;
+  return { kind: isAbsolute ? 'external' : 'internal', href: value };
 }
 
 const linkClassName =
