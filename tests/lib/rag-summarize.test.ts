@@ -161,6 +161,50 @@ describe('runMapPass', () => {
   });
 });
 
+describe('runMapPass: eligibility checks under the deadline (B3)', () => {
+  it('cuts off a pending check at the deadline: no model call, and not a withdrawal', async () => {
+    const seen: Array<AbortSignal> = [];
+    const beforeSection = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<boolean>(() => {
+          seen.push(signal);
+        })
+    );
+    const mapCall = vi.fn(async () => 'ok');
+    const started = Date.now();
+    const result = await runMapPass({
+      title: 'Plan',
+      text: paragraphs(70_000),
+      mapCall,
+      beforeSection,
+      deadlineMs: 30,
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(mapCall).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ deadlineHit: true, withdrawn: false, summaries: [] });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it('cuts off a pending check when the turn is aborted', async () => {
+    const controller = new AbortController();
+    const beforeSection = vi.fn(() => {
+      setTimeout(() => controller.abort(), 5);
+      return new Promise<boolean>(() => {});
+    });
+    const mapCall = vi.fn(async () => 'ok');
+    const result = await runMapPass({
+      title: 'Plan',
+      text: paragraphs(70_000),
+      mapCall,
+      beforeSection,
+      signal: controller.signal,
+    });
+    expect(mapCall).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ deadlineHit: false, withdrawn: false });
+  });
+});
+
 describe('stitchChunks (uploads)', () => {
   it('removes the overlap between neighbouring chunks using offsets', () => {
     const original = 'Alpha beta gamma delta epsilon';

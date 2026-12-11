@@ -468,6 +468,35 @@ async function* retrieveFor(
   return yield* selectAndGate(deps, input, outcome, await search());
 }
 
+/** The most a pre-reduce recheck may take: one Drive read (2.5 s) and one DB statement. */
+const RECHECK_BOUND_MS = 5_000;
+
+/**
+ * Runs `task` with a signal that fires on the parent's abort or after `ms`; if the task ignores
+ * it, the result is `false` once the signal fires (fail closed).
+ */
+async function withBound(
+  parent: AbortSignal | undefined,
+  ms: number,
+  task: (signal: AbortSignal) => Promise<boolean>
+): Promise<boolean> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (parent?.aborted) controller.abort();
+  else parent?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), ms);
+  const cutOff = new Promise<false>((resolve) => {
+    if (controller.signal.aborted) resolve(false);
+    controller.signal.addEventListener('abort', () => resolve(false), { once: true });
+  });
+  try {
+    return await Promise.race([task(controller.signal), cutOff]);
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', onAbort);
+  }
+}
+
 const NOT_AVAILABLE_REPLY =
   'That document or note is not available to you right now, so I can’t summarize it. Ask what documents are available to see the current list.';
 
@@ -480,11 +509,13 @@ async function snapshotStillEligible(
   deps: TurnDeps,
   input: TurnInput,
   source: ContextSource,
-  driveFileId: string | undefined
+  driveFileId: string | undefined,
+  signal: AbortSignal | undefined
 ): Promise<boolean> {
   if (source.kind !== 'bsb' || source.revision === null) return true;
   if (!driveFileId) return false;
-  const { eligible } = await recheckBsbSnapshot(gateDeps(deps, input), [
+  // B3: the phase signal (turn abort, map deadline or the reduce bound) reaches Drive and the DB.
+  const { eligible } = await recheckBsbSnapshot({ ...gateDeps(deps, input), signal }, [
     { sourceId: source.sourceId, version: source.version, revision: source.revision, driveFileId },
   ]);
   return eligible.has(source.sourceId);
@@ -555,8 +586,8 @@ async function* mapReduceSummary(
   // Sections that start together (one batch) share one in-flight check: one bounded Drive read
   // and one DB statement per note per handoff, not per section.
   let inflight: Promise<boolean> | null = null;
-  const stillEligible = () => {
-    inflight ??= snapshotStillEligible(deps, input, source, driveFileId).finally(() => {
+  const stillEligible = (signal: AbortSignal | undefined) => {
+    inflight ??= snapshotStillEligible(deps, input, source, driveFileId, signal).finally(() => {
       inflight = null;
     });
     return inflight;
@@ -573,7 +604,12 @@ async function* mapReduceSummary(
   outcome.metrics.mapMissed = mapped.missed;
   outcome.metrics.deadlineHit = mapped.deadlineHit;
   throwIfAborted(input.signal);
-  const stillOk = mapped.withdrawn ? false : await stillEligible().catch(() => false);
+  // The pre-reduce check is bounded too: the turn's abort or RECHECK_BOUND_MS, whichever first.
+  const stillOk = mapped.withdrawn
+    ? false
+    : await withBound(input.signal, RECHECK_BOUND_MS, (signal) =>
+        stillEligible(signal).catch(() => false)
+      );
   throwIfAborted(input.signal);
   if (!stillOk) {
     outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;

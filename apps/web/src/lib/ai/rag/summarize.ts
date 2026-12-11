@@ -463,8 +463,10 @@ export interface MapReduceOptions {
   /**
    * B2: runs before each section's model call. Returning false (or throwing) stops the pass and
    * marks the result `withdrawn`: the source is no longer eligible, so no more of it is sent.
+   * B3: it gets the pass signal (the turn's abort or the 35 s deadline) and is raced against it,
+   * so a slow check can't outlive the pass; a check cut off that way is not a withdrawal.
    */
-  beforeSection?: () => Promise<boolean>;
+  beforeSection?: (signal: AbortSignal) => Promise<boolean>;
 }
 
 export interface MapReduceResult {
@@ -502,9 +504,20 @@ export async function runMapPass(options: MapReduceOptions): Promise<MapReduceRe
   const queue = [...plan.sections];
   let withdrawn = false;
 
+  const passEnded = new Promise<false>((resolve) => {
+    if (deadline.signal.aborted) resolve(false);
+    deadline.signal.addEventListener('abort', () => resolve(false), { once: true });
+  });
+
   async function stillEligible(): Promise<boolean> {
     if (!options.beforeSection) return true;
-    const ok = await options.beforeSection().catch(() => false);
+    if (deadline.signal.aborted) return false;
+    const ok = await Promise.race([
+      options.beforeSection(deadline.signal).catch(() => false),
+      passEnded,
+    ]);
+    // Cut off by the deadline or the turn's abort: stop, but it isn't a withdrawal.
+    if (deadline.signal.aborted) return false;
     if (!ok) {
       withdrawn = true;
       deadline.abort();

@@ -629,3 +629,48 @@ describe('B2 (round 2): rechecks after the quota await and Drive at delayed hand
     expect(outcome.text).toContain('not available to you right now');
   });
 });
+
+describe('B3 (round 2): a cancel during a handoff check stops everything after it', () => {
+  it('starts no further RPC or model call once cancelled while the check is pending', async () => {
+    const controller = new AbortController();
+    let mapCalls = 0;
+    let pendingCheck = false;
+    let reads = 0;
+    const readVersion = vi.fn(
+      (fileId: string, options?: { signal?: AbortSignal }) =>
+        new Promise<string>((resolve, reject) => {
+          // The gate's own Drive read answers; the first handoff recheck hangs until cancelled.
+          reads += 1;
+          if (reads === 1) {
+            resolve(world.readVersion(fileId));
+            return;
+          }
+          pendingCheck = true;
+          options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+          setTimeout(() => controller.abort(), 5);
+        })
+    );
+    const mapCall: TextCall = async (messages, options) => {
+      mapCalls += 1;
+      return mockMap(messages, options);
+    };
+    const stream = vi.fn(mockStream);
+    const deps = await depsFor('admin', { mapCall, stream, gate: { readVersion } });
+    const { outcome } = await drainTurn(deps, {
+      question: 'Summarize the Enrolment Planning Meeting',
+      history: [],
+      signal: controller.signal,
+    });
+    expect(pendingCheck).toBe(true);
+    expect(outcome.status).toBe('aborted');
+    expect(mapCalls).toBe(0);
+    expect(stream).not.toHaveBeenCalled();
+    // The snapshot statement follows Drive in a recheck; the cancelled recheck never reached it.
+    const snapshotCalls = world.admin.calls.filter(
+      (call) => call.name === 'bsb_source_snapshot_is_eligible'
+    );
+    expect(snapshotCalls).toHaveLength(2); // the gate's, and the post-quota recheck
+  });
+});
