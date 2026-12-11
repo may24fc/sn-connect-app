@@ -22,6 +22,7 @@ The Codex profile runs in a mode that *can* edit files and run commands. You mus
 - **Do not** run installs, builds, dev servers, migrations, Supabase commands, network calls to production, or tests that write files.
 - Allowed: reading files, `git diff`, `git log`, `git show`, `git status`, `git rev-parse`, `git grep`, and searches (`rg`, `grep`).
 - Do not run `graphify` commands: they rewrite cache files. Read `graphify-out/GRAPH_REPORT.md` directly if you need the graph.
+- Follow `.github/agents/README.md` "Provider content filters": frame security questions defensively, write no exploit or bypass strings, and do not open terminals or send requests to probe behavior.
 
 ## What to do
 

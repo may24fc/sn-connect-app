@@ -47,6 +47,15 @@ Paseo caps a single agent message (a 36 KB plan was cut mid-sentence on 2026-12-
    - **Read-only Codex roles** (researcher, reviewers) split the deliverable into parts of 20 KB or less. Each part ends with `END OF PART k/N`, and the role waits for the parent's `continue`. Reviewers order findings Blocker, then Should-fix, then Nit, so any loss hits the least important items.
 4. **Parent check.** Before saving, quoting, or acting on a deliverable, the parent confirms that the end marker is present, both in the message and in any copied file. If it's missing, the deliverable is incomplete: ask the agent for the remainder from its last complete heading. Never fill the gap from memory.
 
+## Provider content filters (Codex)
+
+OpenAI screens Codex sessions for cybersecurity risk. A flagged turn ends with `[System Error] This content was flagged for possible cybersecurity risk` and returns nothing usable. It happened twice on 2026-12-11. One was a markdown security review whose brief listed bypass techniques; the other was a run that opened a terminal to probe behavior. Every Codex role (researcher, code-reviewer, security-reviewer-2) and every brief sent to one follows these rules:
+
+1. **Defensive framing.** Describe a defect by the rule it breaks: who could reach what data or action, through which entry point (`file:line`), which check is missing, and the fix. Do not write exploit inputs, payload or bypass strings, encoding tricks, numbered attack walkthroughs, or proof-of-concept scripts. The regression test the implementer writes may hold concrete inputs; the review never does.
+2. **Briefs.** The parent states requirements as properties to verify ("only `https:`, `mailto:` and same-origin paths reach an `href`"), not as a list of attack techniques to try. Point at the code and the invariant, and let the reviewer find the cases.
+3. **No probing.** Read-only Codex roles do not open terminals, send keystrokes, start servers or send requests to confirm a finding. Anything that needs runtime confirmation is reported as unconfirmed.
+4. **On a flag, switch; don't rephrase-loop.** The parent reruns the same round, with the same base and candidate SHA and a defensively worded brief, on the Claude fallback: Opus `security-reviewer` for security review, Opus Plan for code review, Sonnet Plan for research. One flagged turn uses the fallback; the parent does not retry on Codex. The retro counts flags next to usage-limit fallbacks.
+
 ## Team size by change type
 
 | Change | Team |
@@ -99,7 +108,7 @@ When unsure: Opus for Feature-size work, Sonnet for Small. One lane can switch: 
 - **Claude** (Team Premium seat) does all planning, implementation, testing, and release work.
 - **Codex** (Standard seat, much lower limits) is for code review only. Never assign it implementation or maintenance. A parent running on Codex starts a Claude `implementer` instead of implementing, even for small changes.
 - Before launching agents, call `list_profiles` and read `usage`. If the Claude 5-hour window is above about 85%, use Sonnet profiles for non-critical lanes (including `implementer-2` where the selection rule allows it) and tell the user.
-- **Security review runs on Codex first** (`security-reviewer-2`, user decision 2026-12-09). When Codex reports a usage limit, rerun the same round, with the same base and SHA, on the Claude Opus `security-reviewer` profile.
+- **Security review runs on Codex first** (`security-reviewer-2`, user decision 2026-12-09). When Codex reports a usage limit or a turn is flagged by its content filter ("Provider content filters" above), rerun the same round, with the same base and SHA, on the Claude Opus `security-reviewer` profile.
 - If Codex is unavailable or over quota, run `code-reviewer.md` on Claude Opus (Plan mode, medium thinking). Check the Codex `usage` before each review round too: above about 95% of its 5-hour window, start the round on the Opus fallbacks directly.
 - **Thinking is capped at medium** in every profile to protect quota, except `implementer-2`, which runs Sonnet at high thinking (user decision 2026-12-09). For an unusually risky PR, the parent may raise thinking for that one run; the profiles stay as set.
 
