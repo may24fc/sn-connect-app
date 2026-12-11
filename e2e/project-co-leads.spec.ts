@@ -310,6 +310,19 @@ async function mockProjectApis(
   return state;
 }
 
+/**
+ * The leadership picker on /projects/new. The page also has a contributor picker listing many of
+ * the same people, so lead checkboxes are scoped to the card holding the lead search.
+ */
+function leadPicker(page: Page) {
+  return page
+    .locator('div')
+    .filter({ has: page.getByLabel('Search project leads') })
+    .filter({ has: page.getByRole('checkbox') })
+    .filter({ hasNot: page.getByLabel('Search project contributors') })
+    .last();
+}
+
 test('a department lead selects multiple project leads with keyboard and mouse', async ({ page }, testInfo) => {
   const state = await mockProjectApis(page, people[0]);
   const errors: Array<string> = [];
@@ -321,18 +334,21 @@ test('a department lead selects multiple project leads with keyboard and mouse',
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto('/projects/new', { waitUntil: 'domcontentloaded' });
   await expect(page.getByText('Alex Creator (Primary)')).toBeVisible();
-  await expect(page.getByText(/Contributors can participate without lead management access/)).toBeVisible();
+  await expect(
+    page.getByText(/Contributors can do project work without receiving project management access/)
+  ).toBeVisible();
+  const leads = leadPicker(page);
   const search = page.getByLabel('Search project leads');
   await search.fill('Jordan');
-  const jordan = page.getByRole('checkbox', { name: 'Jordan Lead', exact: true });
+  const jordan = leads.getByRole('checkbox', { name: 'Jordan Lead', exact: true });
   await expect(jordan).toBeVisible();
   await jordan.focus();
   await page.keyboard.press('Space');
   await expect(jordan).toBeChecked();
   await search.fill('Casey');
-  await page.getByText('Casey Contributor', { exact: true }).click();
-  await expect(page.getByRole('checkbox', { name: 'Casey Contributor' })).toBeChecked();
-  await page.getByRole('button', { name: 'Remove Alex Creator' }).click();
+  await leads.getByText('Casey Contributor', { exact: true }).click();
+  await expect(leads.getByRole('checkbox', { name: 'Casey Contributor' })).toBeChecked();
+  await leads.getByRole('button', { name: 'Remove Alex Creator' }).click();
   await expect(page.getByText('Jordan Lead (Primary)')).toBeVisible();
   await expect(page.getByText(/you remain primary until they accept/)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('new-project-desktop.png'), fullPage: true });
@@ -359,17 +375,18 @@ test('admin can recover an unavailable lead search and cannot submit without a l
     .toBeVisible();
   state.failCandidates = false;
   await page.getByRole('button', { name: 'Retry' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Taylor Lead' })).toBeVisible();
+  const leads = leadPicker(page);
+  await expect(leads.getByRole('checkbox', { name: 'Taylor Lead' })).toBeVisible();
   await page.getByLabel('Search project leads').fill('No one');
   await expect(page.getByText('No project leads found')).toBeVisible();
   await page.getByLabel('Search project leads').clear();
-  await page.getByRole('button', { name: 'Clear all' }).click();
+  await leads.getByRole('button', { name: 'Clear all' }).click();
   await page.getByLabel('Project name').fill('No lead project');
   await page.getByLabel('Target end date').fill('2099-12-15');
   await page.getByRole('button', { name: 'Create Project' }).click();
   await expect(page.getByText('Select a project lead')).toBeVisible();
   expect(state.created).toHaveLength(0);
-  await page.getByRole('checkbox', { name: 'Taylor Lead' }).check();
+  await leads.getByRole('checkbox', { name: 'Taylor Lead' }).check();
   await expect(page.getByText('Taylor Lead (Primary)')).toBeVisible();
   await expect(page.getByText('Invitation required').first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -398,7 +415,7 @@ test('a co-lead can promote and demote contributors without changing the primary
   await expect(page.getByText('Not eligible to be a project lead')).toBeVisible();
   await expect(promote).toBeVisible();
   await promote.click();
-  const demote = dialog.getByRole('button', { name: 'Remove lead access from Casey Contributor' });
+  const demote = dialog.getByRole('button', { name: 'Remove project lead access from Casey Contributor' });
   await expect(demote).toBeVisible();
   await demote.click();
   await expect(promote).toBeVisible();
@@ -408,7 +425,7 @@ test('a co-lead can promote and demote contributors without changing the primary
   await dialog.getByLabel('Search people').fill('Taylor');
   await dialog.getByRole('button', { name: 'Invite', exact: true }).click();
   await expect(dialog.getByText('Awaiting response')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Remove lead access from Taylor Lead' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Remove project lead access from Taylor Lead' })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('manage-leads-desktop.png') });
 
   await page.setViewportSize({ width: 390, height: 844 });

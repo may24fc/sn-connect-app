@@ -63,6 +63,8 @@ test.beforeEach(async ({ page }) => {
         scope: url.searchParams.get('scope') ?? 'team',
         days: Number(url.searchParams.get('days') ?? 30),
         usageAvailable: true,
+        // A team-scope viewer who may assign tasks can change their status (route.ts canAssignTasks).
+        canAssignTasks: true,
         projects,
         unassignedTaskCount: 0,
         people: [
@@ -165,7 +167,7 @@ test('board identifies its bounded page and excludes cancelled work', async ({ p
   await expect(page.getByText(/Showing 1–10 of 12 active tasks/)).toBeVisible();
   expect(boardRequestedActiveOnly).toBe(true);
   await expect(page.getByTestId('kanban-task-task-1')).toBeVisible();
-  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next page' }).click();
   await expect(page.getByText(/Showing 11–12 of 12 active tasks/)).toBeVisible();
   await page.screenshot({ path: 'test-results/work-tracker-execution-mobile.png', fullPage: true });
 });
