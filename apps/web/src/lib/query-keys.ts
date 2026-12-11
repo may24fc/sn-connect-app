@@ -398,8 +398,6 @@ export const queryKeys = {
     user: (userId: string) => [...queryKeys.unifiedChat.all, userId] as const,
     conversations: (userId: string) =>
       [...queryKeys.unifiedChat.user(userId), 'conversations'] as const,
-    conversationMutations: (userId: string) =>
-      [...queryKeys.unifiedChat.user(userId), 'conversation-mutations'] as const,
     messagesFamily: (userId: string) => [...queryKeys.unifiedChat.user(userId), 'messages'] as const,
     messages: (userId: string, context: string, id: string) =>
       [...queryKeys.unifiedChat.messagesFamily(userId), context, id] as const,
