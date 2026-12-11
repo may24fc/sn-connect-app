@@ -49,8 +49,12 @@ function getSupabaseAdmin() {
 }
 
 // ---------------------------------------------------------------------------
-// Whisper transcription via OpenAI API
+// Speech-to-text via OpenAI API
 // ---------------------------------------------------------------------------
+
+// Must equal AI_MODELS.transcription in packages/ai/src/models.ts (Edge Functions run on Deno and cannot
+// import the package; tests/lib/ai-model-ids.test.ts checks this).
+const TRANSCRIPTION_MODEL = 'gpt-transcribe';
 
 async function transcribeAudio(audioBytes: Uint8Array, filename: string): Promise<string> {
   const apiKey = Deno.env.get('OPENAI_API_KEY');
@@ -63,8 +67,7 @@ async function transcribeAudio(audioBytes: Uint8Array, filename: string): Promis
   try {
     const formData = new FormData();
     formData.append('file', new Blob([audioBytes], { type: 'audio/mpeg' }), filename);
-    formData.append('model', 'whisper-1');
-    formData.append('response_format', 'text');
+    formData.append('model', TRANSCRIPTION_MODEL);
 
     const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
       method: 'POST',
@@ -77,11 +80,15 @@ async function transcribeAudio(audioBytes: Uint8Array, filename: string): Promis
 
     if (!response.ok) {
       const errorBody = await response.text();
-      throw new Error(`Whisper API error (${response.status}): ${errorBody}`);
+      throw new Error(`Transcription API error (${response.status}): ${errorBody}`);
     }
 
-    // Whisper returns plain text when response_format is 'text'
-    return await response.text();
+    // The default JSON response carries the transcript in `text`.
+    const result = (await response.json()) as { text?: unknown };
+    if (typeof result.text !== 'string') {
+      throw new Error('Transcription API returned no text');
+    }
+    return result.text;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     console.error(`Transcription failed: ${message}`);
@@ -172,7 +179,7 @@ async function processRecording(recordingId: string): Promise<{ status: string }
 
     console.log(`Processing recording ${recordingId}: ${filename} (${audioBytes.length} bytes)`);
 
-    // 4. Transcribe audio via OpenAI Whisper
+    // 4. Transcribe audio via OpenAI
     let transcript = await transcribeAudio(audioBytes, filename);
 
     // Truncate if too long

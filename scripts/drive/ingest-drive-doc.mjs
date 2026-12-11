@@ -69,6 +69,10 @@ function chunkText(text, chunkSize = 1000, overlap = 200) {
   return chunks;
 }
 
+// Must equal AI_MODELS.embedding in packages/ai/src/models.ts (a script cannot import the package;
+// tests/lib/ai-model-ids.test.ts checks this).
+const EMBEDDING_MODEL = 'text-embedding-3-small';
+
 async function generateEmbedding(apiKey, text) {
   const response = await fetch('https://api.openai.com/v1/embeddings', {
     method: 'POST',
@@ -77,7 +81,7 @@ async function generateEmbedding(apiKey, text) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'text-embedding-3-small',
+      model: EMBEDDING_MODEL,
       input: text,
       dimensions: 1536,
     }),

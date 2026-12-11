@@ -1,6 +1,9 @@
 /** Limits for the performance insights ("Ask AI") assistant. */
 
-export const INSIGHT_MODEL = 'gpt-5.4-mini';
+// The models subpath has no dependencies, so client components can import this file without the OpenAI SDK.
+import { AI_MODELS } from '@hr-portal/ai/models';
+
+export const INSIGHT_MODEL = AI_MODELS.strong;
 
 export const INSIGHT_DEFAULT_MONTHS_BACK = 3;
 export const INSIGHT_MAX_MONTHS_BACK = 6;
@@ -16,7 +19,8 @@ export const INSIGHT_HISTORY_ASSISTANT_CHARS = 1500;
 export const INSIGHT_RATE_LIMIT_PER_HOUR = 30;
 export const INSIGHT_RATE_LIMIT_PER_DAY = 150;
 
-export const INSIGHT_MAX_OUTPUT_TOKENS = 1500;
+/** Completion cap, reasoning tokens included: the strong model reasons at `low`, so this leaves room above the previous 1500-token cap. */
+export const INSIGHT_MAX_OUTPUT_TOKENS = 3500;
 /** Upper bound for persisted assistant content (matches the DB check). */
 export const INSIGHT_MAX_STORED_CHARS = 20000;
 

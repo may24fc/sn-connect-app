@@ -1,4 +1,6 @@
 import OpenAI from 'openai';
+import { createChatCompletion, modelRequestParams } from './completions';
+import { AI_MODELS } from './models';
 import { extractJsonFromImage } from './vision';
 
 export interface ReceiptExtractionFieldConfidence {
@@ -30,7 +32,7 @@ export interface ReceiptExtractionConfig {
   model?: string;
 }
 
-const DEFAULT_RECEIPT_MODEL = 'gpt-4o-mini';
+const DEFAULT_RECEIPT_MODEL = AI_MODELS.fast;
 const SUPPORTED_CURRENCY_CODES = ['PHP', 'USD', 'EUR', 'AUD', 'GBP', 'SGD', 'JPY'] as const;
 
 const CURRENCY_SYMBOL_TO_CODE: Record<string, (typeof SUPPORTED_CURRENCY_CODES)[number]> = {
@@ -190,9 +192,9 @@ export async function extractReceiptFromText(
   const client = getClient(config.apiKey);
   const model = config.model ?? DEFAULT_RECEIPT_MODEL;
 
-  const response = await client.chat.completions.create({
+  const response = await createChatCompletion(client, {
     model,
-    temperature: 0,
+    ...modelRequestParams(model, { temperature: 0 }),
     messages: [
       { role: 'system', content: RECEIPT_SYSTEM_PROMPT },
       {

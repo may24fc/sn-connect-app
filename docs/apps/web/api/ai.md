@@ -10,6 +10,33 @@ AI-powered HR assistant using Retrieval-Augmented Generation (RAG). Combines a v
 
 ---
 
+## Models
+
+Every OpenAI model id is defined once, in `AI_MODELS` (`packages/ai/src/models.ts`, exported from `@hr-portal/ai`). OpenAI retires models on a schedule, so ids are chosen to be far from any announced deprecation date. The file's header records when they were last checked against <https://platform.openai.com/docs/deprecations>.
+
+| Key | Model | Use | Request shape |
+| --- | --- | --- | --- |
+| `fast` | `gpt-6-luna` | Classification, extraction, suggestions, short answers | `reasoning_effort: "none"`; custom `temperature` allowed |
+| `strong` | `gpt-6.2-sol` | Long answers, summaries, synthesis | `reasoning_effort: "low"`; no `temperature` (the API rejects it) |
+| `embedding` | `text-embedding-3-small` | Embeddings | `dimensions: 1536` |
+| `transcription` | `gpt-transcribe` | Speech-to-text | default JSON response, transcript in `text` |
+
+**Rules**
+
+- Ids come only from `AI_MODELS`. Never write an id as a string literal in app, package, script, Edge Function or workflow code.
+- Chat Completions requests go through `createChatCompletion`, and `modelRequestParams(model, { temperature })` builds `reasoning_effort` and `temperature` so a model never gets a combination it rejects. `createChatCompletion` widens the SDK's `reasoning_effort` type (which lacks `"none"`) in one place.
+- `max_completion_tokens` counts reasoning tokens. `fast` runs with reasoning off, so its short caps (router 60, BSB selector 80, suggestions 350) hold. Caps for `strong` leave headroom above the expected answer: 4096 for chat and resume evaluation, 3500 for Ask AI insights, 3600 for evaluation summaries.
+- Scripts (`.mjs`), Supabase Edge Functions (Deno) and n8n workflow JSON cannot import the package. Each keeps one local constant (or, in n8n, the `model` field) that equals `AI_MODELS` and points back to `models.ts`. n8n changes reach the live instance only when the workflow is re-imported.
+
+**Rotating a model when OpenAI announces a deprecation**
+
+1. Change the id in `packages/ai/src/models.ts` and update the "last checked" date in its header.
+2. Add the retired id to `DEPRECATED_IDS` in `tests/lib/ai-model-ids.test.ts` and update every local constant listed in `ALLOWED_CONSTANTS` there (scripts, Edge Functions, n8n workflows).
+3. Check the new model's supported parameters (`temperature`, `reasoning_effort`, token caps) and adjust `modelRequestParams` if they differ.
+4. Run `pnpm exec vitest run tests/lib/ai-model-ids.test.ts`. It fails on a deprecated id anywhere in tracked source, on a model id written outside `models.ts` and the allow-listed constants, and on a constant that differs from `AI_MODELS`.
+
+---
+
 ## Endpoints
 
 | Method | Path | Auth | Description |
@@ -47,13 +74,13 @@ Send a message to the AI assistant. Uses RAG to retrieve relevant HR policy cont
 ```
 User message
   ↓
-OpenAI text-embedding-3-small → 1536-dim vector
+OpenAI AI_MODELS.embedding → 1536-dim vector
   ↓
 Supabase RPC: match_knowledge_embeddings(query_embedding, match_threshold: 0.5, match_count: 5)
   ↓
 Top-5 relevant chunks assembled as context
   ↓
-Claude claude-sonnet-4-5-20250929 with system prompt + context → streaming response
+AI_MODELS.fast (low complexity) or AI_MODELS.strong (high complexity) with system prompt + context → streaming response
 ```
 
 ### System Prompt

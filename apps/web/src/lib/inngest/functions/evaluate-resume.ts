@@ -1,4 +1,5 @@
 import { insertAuditRow } from '@/lib/audit';
+import { AI_MODELS, createChatCompletion, modelRequestParams } from '@hr-portal/ai';
 import OpenAI from 'openai';
 import { z } from 'zod';
 import { getLangWatchTracer } from 'langwatch/observability';
@@ -10,7 +11,7 @@ import {
 } from '@/lib/ats/evaluation';
 import { inngest } from '../client';
 
-const EVALUATION_MODEL = 'gpt-5.4-mini';
+const EVALUATION_MODEL = AI_MODELS.strong;
 
 /**
  * JSON Schema passed to OpenAI structured outputs. Mirrors the Zod
@@ -104,7 +105,7 @@ interface EvaluationContext {
  * Inngest function: Evaluate a parsed resume against job requirements.
  *
  * Triggered by `ats/resume.parsed`.
- * Fetches the parsed markdown and job posting, sends to gpt-4o-mini
+ * Fetches the parsed markdown and job posting, sends to the strong model
  * with structured output, and saves the evaluation result.
  */
 export const evaluateResume = inngest.createFunction(
@@ -266,10 +267,11 @@ export const evaluateResume = inngest.createFunction(
             .filter(Boolean)
             .join('\n');
 
-          const response = await openai.chat.completions.create({
+          const response = await createChatCompletion(openai, {
             model: EVALUATION_MODEL,
-            temperature: 0.2,
-            max_completion_tokens: 2048,
+            ...modelRequestParams(EVALUATION_MODEL, { temperature: 0.2 }),
+            // Counts reasoning tokens too (`low`), so it is doubled from the old 2048 to leave room for them.
+            max_completion_tokens: 4096,
             messages: [
               { role: 'system', content: buildSystemPrompt() },
               { role: 'user', content: userMessage },

@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { AI_MODELS } from './models';
 
 /**
  * Configuration for the embedding generation service.
@@ -6,7 +7,7 @@ import OpenAI from 'openai';
 export interface EmbeddingConfig {
   /** OpenAI API key. Falls back to OPENAI_API_KEY env var. */
   apiKey?: string;
-  /** Model to use for generating embeddings. Defaults to "text-embedding-3-small". */
+  /** Model to use for generating embeddings. Defaults to `AI_MODELS.embedding`. */
   model?: string;
   /** Embedding vector dimension. Defaults to 1536. */
   dimensions?: number;
@@ -46,7 +47,7 @@ export interface BatchEmbeddingResult {
 
 const DEFAULT_CONFIG: Required<EmbeddingConfig> = {
   apiKey: '',
-  model: 'text-embedding-3-small',
+  model: AI_MODELS.embedding,
   dimensions: 1536,
   maxRetries: 3,
   retryBaseDelayMs: 1000,

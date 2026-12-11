@@ -1,4 +1,6 @@
 import OpenAI from 'openai';
+import { createChatCompletion, modelRequestParams } from './completions';
+import { AI_MODELS } from './models';
 
 /**
  * Structured payload returned by the LLM extraction step. Mirrors the
@@ -19,18 +21,18 @@ export interface IntakeExtractionResult {
 
 export interface IntakeExtractionConfig {
   apiKey?: string;
-  /** Defaults to gpt-4o-mini. */
+  /** Defaults to `AI_MODELS.fast`. */
   model?: string;
 }
 
 export interface VoiceTranscriptionConfig {
   apiKey?: string;
-  /** Defaults to whisper-1. */
+  /** Defaults to `AI_MODELS.transcription`. */
   model?: string;
 }
 
-const DEFAULT_EXTRACTION_MODEL = 'gpt-4o-mini';
-const DEFAULT_TRANSCRIPTION_MODEL = 'whisper-1';
+const DEFAULT_EXTRACTION_MODEL = AI_MODELS.fast;
+const DEFAULT_TRANSCRIPTION_MODEL = AI_MODELS.transcription;
 
 const SYSTEM_PROMPT = `You are a project intake assistant for an HR portal.
 The CEO speaks/writes informally; convert their message into a structured project brief.
@@ -92,9 +94,9 @@ export async function extractProjectIntake(
   const client = getClient(config.apiKey);
   const model = config.model ?? DEFAULT_EXTRACTION_MODEL;
 
-  const response = await client.chat.completions.create({
+  const response = await createChatCompletion(client, {
     model,
-    temperature: 0.2,
+    ...modelRequestParams(model, { temperature: 0.2 }),
     messages: [
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: message },
@@ -125,7 +127,7 @@ export async function extractProjectIntake(
 
 /**
  * Transcribes a voice message (typically downloaded from Telegram) into text
- * using Whisper. Accepts a File or Blob compatible with the OpenAI SDK.
+ * using the configured speech-to-text model. Accepts a File or Blob compatible with the OpenAI SDK.
  */
 export async function transcribeVoice(
   file: File | Blob,

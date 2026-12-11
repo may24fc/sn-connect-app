@@ -253,6 +253,10 @@ function extractTextFromPdfBytes(bytes: Uint8Array): string {
 // Embedding generation via Anthropic Voyage (via Supabase AI)
 // ---------------------------------------------------------------------------
 
+// Must equal AI_MODELS.embedding in packages/ai/src/models.ts (Edge Functions run on Deno and cannot
+// import the package; tests/lib/ai-model-ids.test.ts checks this).
+const DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small';
+
 async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   // Use Supabase's built-in embedding generation via pg_net or
   // call an external embedding API. We use a simple approach:
@@ -264,7 +268,7 @@ async function generateEmbeddings(texts: string[]): Promise<number[][]> {
 
   const embeddingApiUrl = Deno.env.get('EMBEDDING_API_URL');
   const embeddingApiKey = Deno.env.get('EMBEDDING_API_KEY') ?? Deno.env.get('OPENAI_API_KEY');
-  const embeddingModel = Deno.env.get('EMBEDDING_MODEL') ?? 'text-embedding-3-small';
+  const embeddingModel = Deno.env.get('EMBEDDING_MODEL') ?? DEFAULT_EMBEDDING_MODEL;
 
   if (!embeddingApiUrl && !embeddingApiKey) {
     // Fallback: generate simple hash-based vectors for development.
@@ -311,7 +315,7 @@ async function generateEmbeddings(texts: string[]): Promise<number[][]> {
 
 function generatePlaceholderEmbedding(text: string): number[] {
   // Simple deterministic hash-based vector for dev/testing only.
-  // Produces a 1536-dimension vector (matching text-embedding-3-small).
+  // Produces a 1536-dimension vector (matching the default embedding model).
   const dimensions = 1536;
   const vector: number[] = new Array(dimensions);
   let hash = 0;
