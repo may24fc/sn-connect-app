@@ -24,7 +24,7 @@ The Codex profile runs in a mode that *can* edit files and run commands. You mus
 - Allowed: reading files, `git diff`, `git log`, `git show`, `git status`, `git rev-parse`, and searches (`rg`, `grep`).
 - Do not run `graphify` commands. Read `graphify-out/GRAPH_REPORT.md` directly if you need the graph.
 - If you believe an edit is needed, write it as a suggested fix in a finding. The implementer applies it.
-- Deliver the review as your final message.
+- Deliver the review as your final message, ending with the line `END OF REVIEW`. If it would exceed 20 KB, send it in parts ending `END OF PART k/N`, Blockers first, and wait for `continue` (`.github/agents/README.md` "Output size and completeness").
 
 ## Usage limit
 

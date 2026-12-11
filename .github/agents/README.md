@@ -25,7 +25,7 @@ The older `*.agent.md` files in this folder (`ai-orchestrator`, `security-audit`
 planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if risky) → fixes → releaser
 ```
 
-- The planner never writes files; the parent saves its plan to `docs/features/<slug>/plan.md`.
+- The planner never writes repo files; the parent saves its plan to `docs/features/<slug>/plan.md`, copying it from the planner's plan file when the plan is long (see [Output size and completeness](#output-size-and-completeness)).
 - The verifier writes specs from the plan's acceptance criteria while the implementer builds.
 - There is always exactly one implementer at a time, either `implementer` (Opus) or `implementer-2` (Sonnet); see [Choosing the implementer](#choosing-the-implementer). Parallelism comes from the verifier, planner, and reviewer lanes, not from extra implementers.
 - **Review snapshot:** before every review handoff, the parent integrates and commits **all** lane deliverables (implementer code, verifier specs and tests, tracker entries); each lane commits its own files first, or hands them to the parent. That integrated commit is the candidate SHA. For each round, the parent gives the reviewers the exact base ref (the PR base; not always `origin/main` for stacked branches) and the candidate SHA, plus the round-1 base and SHA in round 2. Reviewers stop if `git status --porcelain` is not empty.
@@ -33,6 +33,18 @@ planner → implementer ∥ verifier → code-reviewer (+ security-reviewer if r
 - **Retrospective:** after every release, the lead runs the retrospective in the feature-kickoff skill, section 7, and logs it in `docs/agents/retros.md`.
 - **Merging into `main` is a production deployment** (the Vercel GitHub integration deploys `main`; see `.github/workflows/README.md`). All five production gates in [`releaser.md`](releaser.md) need recorded evidence before the merge. Migrations must be backward compatible with the live code and are pushed to production before the dependent code merges. The releaser merges without asking only when checks pass, review leaves no Blocker or security risk, and the gates have evidence (conditions in [`releaser.md`](releaser.md)), then sends the user a "what to check" overview.
 - `security-reviewer` is required when the diff touches auth or middleware, RLS policies, migrations, new or changed API routes, file uploads, or PII/payroll/bank/medical data.
+
+## Output size and completeness
+
+Paseo caps a single agent message (a 36 KB plan was cut mid-sentence on 2026-12-11). The only sign is a small "This message was capped" note, which the parent may not see. Every role follows these rules so that a long deliverable is never silently truncated:
+
+1. **Budget.** A final message stays under **20 KB**.
+2. **End marker.** Every deliverable ends with its own last line: `END OF PLAN`, `END OF REPORT`, `END OF REVIEW`, or `END OF PART k/N`. Saved files end with the same marker as an HTML comment, for example `<!-- END OF PLAN -->`.
+3. **Longer deliverables:**
+   - **Roles that write files** (implementers, verifier, releaser) put the artifact in its repo path and return the path plus a summary.
+   - **The planner** (Plan mode) writes the full plan to its Plan-mode plan file, ending with `<!-- END OF PLAN -->`, and returns the file path, the 5-line summary and `END OF PLAN`.
+   - **Read-only Codex roles** (researcher, reviewers) split the deliverable into parts of 20 KB or less. Each part ends with `END OF PART k/N`, and the role waits for the parent's `continue`. Reviewers order findings Blocker, then Should-fix, then Nit, so any loss hits the least important items.
+4. **Parent check.** Before saving, quoting, or acting on a deliverable, the parent confirms that the end marker is present, both in the message and in any copied file. If it's missing, the deliverable is incomplete: ask the agent for the remainder from its last complete heading. Never fill the gap from memory.
 
 ## Team size by change type
 

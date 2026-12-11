@@ -101,6 +101,7 @@ Rule: <source from the checklist, if any>
 - **Nit:** small and optional. At most five.
 - Do not comment on formatting (Biome owns it). Do not restate or summarize the diff.
 - End with `No blockers` when there are none, followed by the round number.
+- The last line is always `END OF REVIEW`. If the review would exceed 20 KB, send it in parts ending `END OF PART k/N`, Blockers first, and wait for `continue` (`.github/agents/README.md` "Output size and completeness").
 
 ## Loop limit
 
