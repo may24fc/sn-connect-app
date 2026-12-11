@@ -53,7 +53,7 @@ import {
   tableHeaderClassName,
   useToast,
 } from '@hr-portal/ui';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
   AlertTriangle,
@@ -382,16 +382,22 @@ export function UhpClientTrackerPage({
 
   const { isError: clientsFailed, errorUpdateCount, error: clientsError } = clientsQuery;
   const clientsErrorMessage = clientsError instanceof Error ? clientsError.message : null;
-  const toastedClientErrors = useRef(0);
+  // A failed list with nothing to show gets an error state, not the empty-filter message.
+  const clientsLoadFailed = clientsFailed && clientsQuery.data === undefined;
+  // errorUpdateCount is per query, so the last toasted count is tracked per filter key:
+  // a new filter set's first failure must toast even if another key failed more often.
+  const clientsKeyHash = hashKey(clientsKey);
+  const toastedClientErrors = useRef(new Map<string, number>());
   useEffect(() => {
-    if (!clientsFailed || errorUpdateCount <= toastedClientErrors.current) return;
-    toastedClientErrors.current = errorUpdateCount;
+    const toasted = toastedClientErrors.current.get(clientsKeyHash) ?? 0;
+    if (!clientsFailed || errorUpdateCount <= toasted) return;
+    toastedClientErrors.current.set(clientsKeyHash, errorUpdateCount);
     addToast({
       variant: 'error',
       title: 'Could not load the outreach tracker',
       description: clientsErrorMessage ?? 'Please try again.',
     });
-  }, [addToast, clientsErrorMessage, clientsFailed, errorUpdateCount]);
+  }, [addToast, clientsErrorMessage, clientsFailed, clientsKeyHash, errorUpdateCount]);
 
   /**
    * Reloads the list; true once the current list's latest request succeeded. A reload
@@ -1001,6 +1007,20 @@ export function UhpClientTrackerPage({
                     <td colSpan={TABLE_COLUMNS} className="p-8 text-center text-muted-foreground">
                       <Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
                       Loading clients...
+                    </td>
+                  </tr>
+                ) : clientsLoadFailed ? (
+                  <tr>
+                    <td colSpan={TABLE_COLUMNS} className="p-8 text-center text-muted-foreground">
+                      <AlertTriangle className="mr-2 inline h-4 w-4 text-destructive" />
+                      Could not load clients.{' '}
+                      <Button
+                        variant="link"
+                        className="h-auto p-0 align-baseline"
+                        onClick={() => void clientsQuery.refetch()}
+                      >
+                        Try again
+                      </Button>
                     </td>
                   </tr>
                 ) : clients.length === 0 ? (
