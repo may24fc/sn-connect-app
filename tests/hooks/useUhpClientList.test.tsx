@@ -2,6 +2,9 @@ import {
   type Client,
   type ClientsPage,
   fetchClients,
+  isOptimisticClientId,
+  newOptimisticClientId,
+  useCreateUhpClient,
   useUpdateUhpClientRow,
 } from '@/components/uhp/uhpClientListCache';
 import { createQueryClient } from '@/lib/query-client';
@@ -130,5 +133,58 @@ describe('Outreach Tracker row edits', () => {
     expect(replied?.filterCounts.replied).toBe(0);
     expect(result.current.all.data?.clients.find((row) => row.id === 'c1')?.replied).toBe(false);
     expect(result.current.all.data?.filterCounts.replied).toBe(0);
+  });
+
+  it('a successful create replaces its temporary row with the server row', async () => {
+    let releaseCreate: () => void = () => undefined;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          releaseCreate = () => resolve(jsonResponse(201, { data: client('server-1', false) }));
+        });
+      }
+      // Hold list refetches so the assertion sees the success write, not a reload.
+      return new Promise<Response>(() => undefined);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const queryClient = createQueryClient();
+    const listKey = queryKeys.uhp.clients({});
+    queryClient.setQueryData<ClientsPage>(listKey, {
+      clients: [client('c1', false)],
+      filterCounts: { replied: 0, declined: 0, weForm: 0 },
+      sources: null,
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useCreateUhpClient(), { wrapper });
+
+    const optimisticClient = { ...client(newOptimisticClientId(), false), name: 'Client server-1' };
+    let created: Promise<unknown> = Promise.resolve();
+    act(() => {
+      created = result.current.mutateAsync({
+        payload: {
+          name: 'Client server-1',
+          clientType: 'Gym',
+          status: 'Prospect',
+          logInitialOutreach: false,
+        },
+        optimisticClient,
+        listKey,
+      });
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryData<ClientsPage>(listKey)?.clients[0]?.id).toBe(
+        optimisticClient.id
+      )
+    );
+    expect(isOptimisticClientId(optimisticClient.id)).toBe(true);
+
+    await act(async () => {
+      releaseCreate();
+      await created;
+    });
+    const ids = queryClient.getQueryData<ClientsPage>(listKey)?.clients.map((row) => row.id);
+    expect(ids).toEqual(['server-1', 'c1']);
   });
 });

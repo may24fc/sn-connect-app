@@ -77,6 +77,23 @@ export function getClientRowRollback(client: Client, changes: ClientRowChanges):
   return rollback;
 }
 
+const OPTIMISTIC_CLIENT_PREFIX = 'optimistic-client-';
+
+export function newOptimisticClientId(): string {
+  return `${OPTIMISTIC_CLIENT_PREFIX}${crypto.randomUUID()}`;
+}
+
+/** A row still waiting for its create to return a server id; it cannot be opened or edited. */
+export function isOptimisticClientId(id: string): boolean {
+  return id.startsWith(OPTIMISTIC_CLIENT_PREFIX);
+}
+
+function isServerClient(value: unknown): value is Client {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'string' && typeof row.name === 'string';
+}
+
 function updateClientLists(
   queryClient: QueryClient,
   update: (clients: Array<Client>) => Array<Client>
@@ -117,7 +134,7 @@ export async function fetchClients(filters: Record<string, string>): Promise<Cli
 }
 
 export type CreateClientResult =
-  | { kind: 'created'; id: string | null }
+  | { kind: 'created'; client: Client | null }
   | { kind: 'duplicate'; matches: Array<UhpClientContact> };
 
 export type CreateClientVariables = {
@@ -137,7 +154,7 @@ export function useCreateUhpClient() {
         body: JSON.stringify(payload),
       });
       const result = (await response.json()) as {
-        data?: { id?: unknown };
+        data?: unknown;
         duplicates?: unknown;
         error?: string;
       };
@@ -145,7 +162,7 @@ export function useCreateUhpClient() {
         return { kind: 'duplicate', matches: result.duplicates as Array<UhpClientContact> };
       }
       if (!response.ok) throw new Error(result.error ?? 'Failed to create client');
-      return { kind: 'created', id: typeof result.data?.id === 'string' ? result.data.id : null };
+      return { kind: 'created', client: isServerClient(result.data) ? result.data : null };
     },
     onMutate: async ({ optimisticClient, listKey }) => {
       await queryClient.cancelQueries({ queryKey: CLIENTS_FAMILY });
@@ -153,9 +170,18 @@ export function useCreateUhpClient() {
         page ? { ...page, clients: [optimisticClient, ...page.clients] } : page
       );
     },
-    // A duplicate warning or a failed create removes only this create's temporary row.
+    // A duplicate warning or a failed create removes only this create's temporary row; a
+    // created client replaces it with the server row, so it has a real id at once.
     onSuccess: (result, { optimisticClient }) => {
-      if (result.kind === 'duplicate') removeClientRow(queryClient, optimisticClient.id);
+      if (result.kind === 'duplicate') {
+        removeClientRow(queryClient, optimisticClient.id);
+        return;
+      }
+      const created = result.client;
+      if (!created) return;
+      updateClientLists(queryClient, (clients) =>
+        clients.map((row) => (row.id === optimisticClient.id ? { ...row, ...created } : row))
+      );
     },
     onError: (_error, { optimisticClient }) => removeClientRow(queryClient, optimisticClient.id),
     onSettled: () => requestInvalidate(queryClient, CLIENT_LIST_AFFECTS),

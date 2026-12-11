@@ -87,6 +87,8 @@ import {
   type CreateClientPayload,
   emptyOutreachResultCounts,
   fetchClients,
+  isOptimisticClientId,
+  newOptimisticClientId,
   useCreateUhpClient,
   useDeleteUhpClient,
   useUpdateUhpClientRow,
@@ -549,7 +551,7 @@ export function UhpClientTrackerPage({
 
   async function submitClient(payload: CreateClientPayload) {
     const optimisticClient: Client = {
-      id: `optimistic-client-${crypto.randomUUID()}`,
+      id: newOptimisticClientId(),
       name: payload.name,
       client_type: payload.clientType,
       status: 'Prospect',
@@ -583,8 +585,8 @@ export function UhpClientTrackerPage({
       // Read the form through a ref: React nulls event.currentTarget once the handler awaits.
       formRef.current?.reset();
       closeForm();
-      if (attachedScreenshot && result.id) {
-        await uploadUhpScreenshot(result.id, attachedScreenshot).catch(() =>
+      if (attachedScreenshot && result.client) {
+        await uploadUhpScreenshot(result.client.id, attachedScreenshot).catch(() =>
           addToast({
             variant: 'warning',
             title: 'Client added, screenshot not saved',
@@ -1008,186 +1010,198 @@ export function UhpClientTrackerPage({
                     </td>
                   </tr>
                 ) : (
-                  visibleClients.map((client) => (
-                    <tr
-                      key={client.id}
-                      className="cursor-pointer border-b last:border-0 hover:bg-muted/30"
-                      tabIndex={0}
-                      onClick={() => setSelectedClientId(client.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          setSelectedClientId(client.id);
+                  visibleClients.map((client) => {
+                    // A row still being created has no server id yet: it cannot be opened.
+                    const pendingCreate = isOptimisticClientId(client.id);
+                    return (
+                      <tr
+                        key={client.id}
+                        className={
+                          pendingCreate
+                            ? 'border-b last:border-0 opacity-70'
+                            : 'cursor-pointer border-b last:border-0 hover:bg-muted/30'
                         }
-                      }}
-                    >
-                      <td className="px-4 py-3 font-medium">
-                        <span
-                          className="inline-block max-w-[16rem] truncate align-bottom"
-                          title={client.name}
-                        >
-                          {client.name}
-                        </span>
-                        {client.migration_review_required && (
-                          <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
-                            Review
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">{client.client_type ?? 'Unassigned'}</td>
-                      <td className="px-4 py-3">
-                        {UHP_CLIENT_STATUS_VALUES.includes(
-                          client.status as (typeof UHP_CLIENT_STATUS_VALUES)[number]
-                        )
-                          ? client.status
-                          : 'Unknown'}
-                      </td>
-                      <td className="px-4 py-3">{client.lead_owner ?? '—'}</td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        {client.email ? (
+                        tabIndex={pendingCreate ? -1 : 0}
+                        aria-disabled={pendingCreate || undefined}
+                        onClick={() => {
+                          if (!pendingCreate) setSelectedClientId(client.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (pendingCreate) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            setSelectedClientId(client.id);
+                          }
+                        }}
+                      >
+                        <td className="px-4 py-3 font-medium">
                           <span
-                            className="inline-block max-w-[18rem] truncate align-bottom"
-                            title={client.email}
+                            className="inline-block max-w-[16rem] truncate align-bottom"
+                            title={client.name}
                           >
-                            {client.email}
+                            {client.name}
                           </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{client.phone ?? '—'}</td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`Call: ${client.name}`}
-                          checked={client.called}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { called: checked === true },
-                              { called: checked === true },
-                              'Call'
-                            )
-                          }
-                        />
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`Replied: ${client.name}`}
-                          checked={client.replied}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { replied: checked === true },
-                              { replied: checked === true },
-                              'Replied'
-                            )
-                          }
-                        />
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Select
-                          value={client.interest_state}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onValueChange={(value) =>
-                            void updateClientRow(
-                              client,
-                              { interest_state: value },
-                              { interestState: value },
-                              'Interest'
-                            )
-                          }
+                          {client.migration_review_required && (
+                            <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                              Review
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">{client.client_type ?? 'Unassigned'}</td>
+                        <td className="px-4 py-3">
+                          {UHP_CLIENT_STATUS_VALUES.includes(
+                            client.status as (typeof UHP_CLIENT_STATUS_VALUES)[number]
+                          )
+                            ? client.status
+                            : 'Unknown'}
+                        </td>
+                        <td className="px-4 py-3">{client.lead_owner ?? '—'}</td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {client.email ? (
+                            <span
+                              className="inline-block max-w-[18rem] truncate align-bottom"
+                              title={client.email}
+                            >
+                              {client.email}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">{client.phone ?? '—'}</td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
                         >
-                          <SelectTrigger
-                            aria-label={`Interest: ${client.name}`}
-                            className="h-8 w-[8.5rem]"
+                          <Checkbox
+                            aria-label={`Call: ${client.name}`}
+                            checked={client.called}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { called: checked === true },
+                                { called: checked === true },
+                                'Call'
+                              )
+                            }
+                          />
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Checkbox
+                            aria-label={`Replied: ${client.name}`}
+                            checked={client.replied}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { replied: checked === true },
+                                { replied: checked === true },
+                                'Replied'
+                              )
+                            }
+                          />
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Select
+                            value={client.interest_state}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onValueChange={(value) =>
+                              void updateClientRow(
+                                client,
+                                { interest_state: value },
+                                { interestState: value },
+                                'Interest'
+                              )
+                            }
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="unknown">Unknown</SelectItem>
-                            <SelectItem value="interested">Interested</SelectItem>
-                            <SelectItem value="declined">Declined</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`WE Form: ${client.name}`}
-                          checked={client.we_form}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { we_form: checked === true },
-                              { weForm: checked === true },
-                              'WE Form'
-                            )
-                          }
-                        />
-                      </td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          aria-label={`WE Call: ${client.name}`}
-                          checked={client.we_call}
-                          disabled={!canWrite || client.id.startsWith('optimistic-client-')}
-                          onCheckedChange={(checked) =>
-                            void updateClientRow(
-                              client,
-                              { we_call: checked === true },
-                              { weCall: checked === true },
-                              'WE Call'
-                            )
-                          }
-                        />
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        {new Date(client.updated_at).toLocaleDateString()}
-                      </td>
-                      <td className="px-4 py-3">{client.source_name ?? '—'}</td>
-                      <td
-                        className="px-4 py-3"
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        {client.source_url ? (
-                          <a
-                            href={client.source_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={client.source_url}
-                            className="inline-flex max-w-[12rem] items-center gap-1 text-primary hover:underline"
-                          >
-                            <span className="truncate">{uhpLinkLabel(client.source_url)}</span>
-                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                          </a>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                            <SelectTrigger
+                              aria-label={`Interest: ${client.name}`}
+                              className="h-8 w-[8.5rem]"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="unknown">Unknown</SelectItem>
+                              <SelectItem value="interested">Interested</SelectItem>
+                              <SelectItem value="declined">Declined</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Checkbox
+                            aria-label={`WE Form: ${client.name}`}
+                            checked={client.we_form}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { we_form: checked === true },
+                                { weForm: checked === true },
+                                'WE Form'
+                              )
+                            }
+                          />
+                        </td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Checkbox
+                            aria-label={`WE Call: ${client.name}`}
+                            checked={client.we_call}
+                            disabled={!canWrite || isOptimisticClientId(client.id)}
+                            onCheckedChange={(checked) =>
+                              void updateClientRow(
+                                client,
+                                { we_call: checked === true },
+                                { weCall: checked === true },
+                                'WE Call'
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {new Date(client.updated_at).toLocaleDateString()}
+                        </td>
+                        <td className="px-4 py-3">{client.source_name ?? '—'}</td>
+                        <td
+                          className="px-4 py-3"
+                          onClick={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          {client.source_url ? (
+                            <a
+                              href={client.source_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={client.source_url}
+                              className="inline-flex max-w-[12rem] items-center gap-1 text-primary hover:underline"
+                            >
+                              <span className="truncate">{uhpLinkLabel(client.source_url)}</span>
+                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
