@@ -55,17 +55,21 @@ export class SqlSession {
   }
 
   /**
-   * Waits until some other backend is blocked on a lock while running a query that matches.
-   * Pass the racing request as `pending`: if it settles without ever waiting, the race didn't
-   * happen and the error says what the request returned. API requests are cancelled by the role's
-   * statement timeout (about 8 s locally), so commit promptly once this resolves.
+   * Waits until the racing request is provably blocked by THIS session: some backend running a
+   * query like `queryLike` has this session's pid in pg_blocking_pids(). Matching query text
+   * alone could accept an unrelated waiter.
+   *
+   * Timeouts are bounded together: API requests are cancelled by the role's statement timeout
+   * (8 s locally), so the poll gives up after `timeoutMs` (default 7 s, below that limit) and
+   * polls every 100 ms. Pass the racing request as `pending`: if it settles first (finished
+   * without waiting, or cancelled by the timeout before it was observed), this fails loudly with
+   * what it returned, so a waiter can never time out unobserved and let the test pass.
    */
   async waitForLockWaiter(
     queryLike: string,
     pending?: PromiseLike<unknown>,
-    timeoutMs = 60_000
+    timeoutMs = 7_000
   ): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
     const pattern = queryLike.replaceAll("'", "''");
     let settled: { value: unknown } | null = null;
     pending?.then(
@@ -76,23 +80,26 @@ export class SqlSession {
         settled = { value: error };
       }
     );
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (settled) {
-        throw new Error(
-          `the racing request finished without waiting on a lock: ${JSON.stringify((settled as { value: unknown }).value).slice(0, 400)}`
-        );
-      }
+      // pg_stat_activity is snapshotted once per transaction, and this session usually holds one.
       const { out } = await this.run(
-        // pg_stat_activity is snapshotted once per transaction, and this session usually holds one open.
-        `SELECT pg_stat_clear_snapshot(); SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%${pattern}%' AND pid <> pg_backend_pid();`
+        `SELECT pg_stat_clear_snapshot(); SELECT count(*) FROM pg_stat_activity a WHERE a.pid <> pg_backend_pid() AND a.query ILIKE '%${pattern}%' AND pg_backend_pid() = ANY (pg_blocking_pids(a.pid));`
       );
       if (Number(out.split('\n').pop()) > 0) return;
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (settled) {
+        throw new Error(
+          `the racing request settled before it was seen blocked by this session: ${JSON.stringify((settled as { value: unknown }).value).slice(0, 400)}`
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
     const { out } = await this.run(
-      "SELECT string_agg(coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || state || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 120), E'\\n') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle';"
+      "SELECT pg_stat_clear_snapshot(); SELECT string_agg(coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') || ' ' || state || ' blocked_by=' || pg_blocking_pids(pid)::text || ' ' || left(regexp_replace(query, '\\s+', ' ', 'g'), 120), E'\\n') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle';"
     );
-    throw new Error(`no backend waited on a lock for a query like ${queryLike}; active:\n${out}`);
+    throw new Error(
+      `no backend running a query like ${queryLike} was blocked by this session; active:\n${out}`
+    );
   }
 
   async close(): Promise<void> {

@@ -10,7 +10,7 @@
 --   * bsb_okf_sources.content_revision  snapshot identity, bumped by trigger (never by callers)
 --   * bsb_okf_eligibility(...)          the eligibility rule over a note's columns
 --   * bsb_source_is_eligible(uuid)      the same rule, by id
---   * knowledge_embeddings.fts          generated simple+english tsvector + GIN index
+--   * knowledge_embeddings_fts_idx      GIN expression index, simple+english tsvector (bounded)
 --   * bsb_note_chunks                   server-only chunks of one note revision (HNSW + GIN)
 --   * bsb_note_index_state              server-only per-note index revision and readiness
 --   * unified_rag_or_tsquery(text)      OR-of-lexemes tsquery builder (internal)
@@ -61,6 +61,11 @@ $$;
 --   * "Not blank": `~ '\S'` uses Postgres whitespace classes; JavaScript trim() also strips some
 --     Unicode spaces, so SQL may accept a value TypeScript rejects (never the reverse).
 --   * The live Google Drive version (`readDocVersion`): needs a network call.
+-- p_at is the moment expiry and retention are judged at. Readers pass now() (one stable snapshot
+-- per statement: retrieval, catalog). Anything that decides whether to WRITE or PURGE passes
+-- clock_timestamp() taken AFTER it holds the note's row lock: now() is the transaction start,
+-- so a writer that began before a deadline and got the lock after it would still see the note
+-- as live.
 CREATE FUNCTION public.bsb_okf_eligibility(
   p_tenant_key text,
   p_decision text,
@@ -71,7 +76,8 @@ CREATE FUNCTION public.bsb_okf_eligibility(
   p_acl_checked_at timestamptz,
   p_retention_rule text,
   p_retention_until timestamptz,
-  p_expires_at timestamptz
+  p_expires_at timestamptz,
+  p_at timestamptz
 )
 RETURNS boolean
 LANGUAGE sql
@@ -88,25 +94,27 @@ AS $$
     AND p_acl_checked_at IS NOT NULL
     AND (
       p_retention_rule = 'never'
-      OR (p_retention_rule = 'until' AND p_retention_until > now())
+      OR (p_retention_rule = 'until' AND p_retention_until > p_at)
     )
-    AND (p_expires_at IS NULL OR p_expires_at > now()),
+    AND (p_expires_at IS NULL OR p_expires_at > p_at),
     false
   )
 $$;
 
 -- By id, for the retrieval functions and the server's use-time recheck. SECURITY INVOKER: callers
 -- are SECURITY DEFINER functions and the service role, both of which bypass RLS.
+-- Judged at clock_timestamp() (the server's use-time recheck wants the wall clock), hence VOLATILE.
 CREATE FUNCTION public.bsb_source_is_eligible(p_source_id uuid)
 RETURNS boolean
 LANGUAGE sql
-STABLE
+VOLATILE
 SET search_path = public, pg_temp
 AS $$
   SELECT coalesce((
     SELECT public.bsb_okf_eligibility(
       s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at,
+      clock_timestamp()
     )
     FROM public.bsb_okf_sources s
     WHERE s.id = p_source_id
@@ -114,7 +122,32 @@ AS $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- 2. Content revision on bsb_okf_sources
+-- 2. Full-text index on knowledge chunks (expression index, no table rewrite)
+-- -----------------------------------------------------------------------------
+-- Text-search configuration: 'simple' || 'english' in one tsvector. 'english' stems prose
+-- ("onboarding" ~ "onboard") and drops stop words; 'simple' keeps every word as written, which is
+-- what names, ids and titles need (the English stemmer can mangle a surname). Configs are spelled
+-- as regconfig so the expression is IMMUTABLE, as index expressions require.
+-- An expression index instead of a stored generated column: a generated column rewrites the whole
+-- table under ACCESS EXCLUSIVE (blocking reads too) and rebuilds the HNSW index, for a production
+-- row count we have not measured. CREATE INDEX holds only a SHARE lock (writes wait, reads keep
+-- working) for the build. CONCURRENTLY is not possible because migrations run in a transaction
+-- (asserted above). match_unified_chunks repeats the expression exactly, so the planner uses it.
+-- Input is bounded to the first 50,000 characters: a tsvector is capped at 1 MB, and one
+-- oversized legacy chunk would otherwise fail the whole build on production rows. Normal chunks
+-- are about 3,000 characters, so nothing real is cut.
+-- Built FIRST, before any statement that takes an ACCESS EXCLUSIVE lock on a BSB table: locks are
+-- held to the end of the migration's transaction, so building it later would keep
+-- bsb_okf_sources exclusively locked for the whole build. Knowledge writes (uploads, Drive sync)
+-- still wait for the build and the rest of this migration; reads are not blocked.
+CREATE INDEX knowledge_embeddings_fts_idx
+  ON public.knowledge_embeddings USING gin (
+    (to_tsvector('simple'::regconfig, left(chunk_text, 50000))
+      || to_tsvector('english'::regconfig, left(chunk_text, 50000)))
+  );
+
+-- -----------------------------------------------------------------------------
+-- 3. Content revision on bsb_okf_sources
 -- -----------------------------------------------------------------------------
 -- source_modified_at alone is not a safe snapshot identity: a content change can keep the
 -- timestamp. content_revision is bumped by trigger (callers cannot set it) when the content
@@ -132,6 +165,9 @@ RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  -- Row-level BEFORE trigger: this row is already locked by the statement.
+  v_now timestamptz := clock_timestamp();
 BEGIN
   IF TG_OP = 'INSERT' THEN
     NEW.content_revision := 1;
@@ -144,10 +180,10 @@ BEGIN
      OR OLD.source_modified_at IS DISTINCT FROM NEW.source_modified_at
      OR public.bsb_okf_eligibility(
           OLD.tenant_key, OLD.decision, OLD.revoked_at, OLD.source_owner_email, OLD.classification,
-          OLD.processor, OLD.acl_checked_at, OLD.retention_rule, OLD.retention_until, OLD.expires_at
+          OLD.processor, OLD.acl_checked_at, OLD.retention_rule, OLD.retention_until, OLD.expires_at, v_now
         ) IS DISTINCT FROM public.bsb_okf_eligibility(
           NEW.tenant_key, NEW.decision, NEW.revoked_at, NEW.source_owner_email, NEW.classification,
-          NEW.processor, NEW.acl_checked_at, NEW.retention_rule, NEW.retention_until, NEW.expires_at
+          NEW.processor, NEW.acl_checked_at, NEW.retention_rule, NEW.retention_until, NEW.expires_at, v_now
         ) THEN
     NEW.content_revision := OLD.content_revision + 1;
   END IF;
@@ -158,23 +194,6 @@ $$;
 CREATE TRIGGER bsb_okf_sources_content_revision
   BEFORE INSERT OR UPDATE ON public.bsb_okf_sources
   FOR EACH ROW EXECUTE FUNCTION public.bsb_okf_sources_content_revision();
-
--- -----------------------------------------------------------------------------
--- 3. Full-text index on knowledge chunks (expression index, no table rewrite)
--- -----------------------------------------------------------------------------
--- Text-search configuration: 'simple' || 'english' in one tsvector. 'english' stems prose
--- ("onboarding" ~ "onboard") and drops stop words; 'simple' keeps every word as written, which is
--- what names, ids and titles need (the English stemmer can mangle a surname). Configs are spelled
--- as regconfig so the expression is IMMUTABLE, as index expressions require.
--- An expression index instead of a stored generated column: a generated column rewrites the whole
--- table under ACCESS EXCLUSIVE (blocking reads too) and rebuilds the HNSW index, for a production
--- row count we have not measured. CREATE INDEX holds only a SHARE lock (writes wait, reads keep
--- working) for the build. CONCURRENTLY is not possible because migrations run in a transaction
--- (asserted above). match_unified_chunks repeats the expression exactly, so the planner uses it.
-CREATE INDEX knowledge_embeddings_fts_idx
-  ON public.knowledge_embeddings USING gin (
-    (to_tsvector('simple'::regconfig, chunk_text) || to_tsvector('english'::regconfig, chunk_text))
-  );
 
 -- -----------------------------------------------------------------------------
 -- 4. Meeting-note chunks (server-only)
@@ -264,8 +283,8 @@ CREATE TRIGGER bsb_note_index_state_updated_at
 -- -----------------------------------------------------------------------------
 -- 6. Write guards: chunks and the ready mark
 -- -----------------------------------------------------------------------------
--- Both lock the note row FOR SHARE and require full DB eligibility at the same content_revision
--- and source_modified_at. A writer that races a revoke or a content change either commits first
+-- Both lock the note row FOR SHARE, then require full DB eligibility (judged at clock_timestamp()
+-- read after the lock) at the same content_revision and source_modified_at. A writer that races a revoke or a content change either commits first
 -- (and the change's trigger then removes its rows) or waits and then fails here: under READ
 -- COMMITTED the locked row is re-read after the wait and the conditions are re-evaluated. A plain
 -- foreign key takes only FOR KEY SHARE, which does not conflict with a non-key UPDATE.
@@ -275,19 +294,19 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_src public.bsb_okf_sources%ROWTYPE;
 BEGIN
-  PERFORM 1
-  FROM public.bsb_okf_sources s
-  WHERE s.id = NEW.source_id
-    AND s.content_revision = NEW.source_revision
-    AND s.source_modified_at = NEW.source_version
-    AND public.bsb_okf_eligibility(
-      s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
-    )
-  FOR SHARE;
+  SELECT * INTO v_src FROM public.bsb_okf_sources s WHERE s.id = NEW.source_id FOR SHARE;
 
-  IF NOT FOUND THEN
+  IF NOT FOUND
+     OR v_src.content_revision <> NEW.source_revision
+     OR v_src.source_modified_at <> NEW.source_version
+     OR NOT public.bsb_okf_eligibility(
+       v_src.tenant_key, v_src.decision, v_src.revoked_at, v_src.source_owner_email,
+       v_src.classification, v_src.processor, v_src.acl_checked_at, v_src.retention_rule,
+       v_src.retention_until, v_src.expires_at, clock_timestamp()
+     ) THEN
     RAISE EXCEPTION 'bsb_note_chunks: source is not eligible at this revision'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -305,23 +324,23 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_src public.bsb_okf_sources%ROWTYPE;
 BEGIN
   IF NEW.status <> 'ready' THEN
     RETURN NEW;
   END IF;
 
-  PERFORM 1
-  FROM public.bsb_okf_sources s
-  WHERE s.id = NEW.source_id
-    AND s.content_revision = NEW.indexed_revision
-    AND s.source_modified_at = NEW.indexed_version
-    AND public.bsb_okf_eligibility(
-      s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
-    )
-  FOR SHARE;
+  SELECT * INTO v_src FROM public.bsb_okf_sources s WHERE s.id = NEW.source_id FOR SHARE;
 
-  IF NOT FOUND THEN
+  IF NOT FOUND
+     OR v_src.content_revision <> NEW.indexed_revision
+     OR v_src.source_modified_at <> NEW.indexed_version
+     OR NOT public.bsb_okf_eligibility(
+       v_src.tenant_key, v_src.decision, v_src.revoked_at, v_src.source_owner_email,
+       v_src.classification, v_src.processor, v_src.acl_checked_at, v_src.retention_rule,
+       v_src.retention_until, v_src.expires_at, clock_timestamp()
+     ) THEN
     RAISE EXCEPTION 'bsb_note_index_state: source is not eligible at this revision'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -358,7 +377,7 @@ BEGIN
   IF NEW.content_revision = OLD.content_revision
      AND public.bsb_okf_eligibility(
        NEW.tenant_key, NEW.decision, NEW.revoked_at, NEW.source_owner_email, NEW.classification,
-       NEW.processor, NEW.acl_checked_at, NEW.retention_rule, NEW.retention_until, NEW.expires_at
+       NEW.processor, NEW.acl_checked_at, NEW.retention_rule, NEW.retention_until, NEW.expires_at, clock_timestamp()
      ) THEN
     RETURN NEW;
   END IF;
@@ -443,10 +462,12 @@ $$;
 -- Returns the top 24, ordered by score, then similarity, then chunk id.
 --
 -- Vector candidates, two paths:
---   * source_ids NULL (broad search): approximate (HNSW) top 40 by distance, with ef_search raised
---     to 100 so filters applied after the index scan (access level, eligibility) rarely leave the
---     list short. pgvector 0.7 has no iterative scan, so under a very selective filter the list
---     can still hold fewer than 40: that recall tradeoff is accepted for broad questions.
+--   * source_ids NULL (broad search): an approximate (HNSW) candidate pool of 100 by distance
+--     (ef_search is 100 too), then ordered by (distance, id) and cut to 40. Determinism is
+--     relative to that pool: ties at the 40th place are broken by id, but which rows enter the
+--     pool is up to the ANN scan. Filters apply during the scan (access level, eligibility);
+--     pgvector 0.7 has no iterative scan, so under a very selective filter the list can hold
+--     fewer than 40: that recall tradeoff is accepted for broad questions.
 --   * source_ids given (summarize, title-resolved and follow-up lookups): exact top 40 ordered by
 --     (distance, id), with no index, so a selective filter can never underfill the list.
 -- Ranks inside every list are assigned by (distance or full-text rank, then id), so equal scores
@@ -502,17 +523,22 @@ AS $$
     SELECT v.id, row_number() OVER (ORDER BY v.dist, v.id) AS r
     FROM (
       (
-        SELECT ke.id, ke.embedding <=> unified_rag_match_chunks_core.query_embedding AS dist
-        FROM public.knowledge_embeddings ke
-        JOIN public.knowledge_sources ks ON ks.id = ke.source_id
-        WHERE unified_rag_match_chunks_core.query_embedding IS NOT NULL
-          AND unified_rag_match_chunks_core.source_ids IS NULL
-          AND ks.is_active = true
-          AND ks.deleted_at IS NULL
-          AND ks.access_level = ANY (unified_rag_match_chunks_core.allowed_access_levels)
-          AND (ke.embedding <=> unified_rag_match_chunks_core.query_embedding)
-              < 'Infinity'::double precision
-        ORDER BY ke.embedding <=> unified_rag_match_chunks_core.query_embedding
+        SELECT p.id, p.dist
+        FROM (
+          SELECT ke.id, ke.embedding <=> unified_rag_match_chunks_core.query_embedding AS dist
+          FROM public.knowledge_embeddings ke
+          JOIN public.knowledge_sources ks ON ks.id = ke.source_id
+          WHERE unified_rag_match_chunks_core.query_embedding IS NOT NULL
+            AND unified_rag_match_chunks_core.source_ids IS NULL
+            AND ks.is_active = true
+            AND ks.deleted_at IS NULL
+            AND ks.access_level = ANY (unified_rag_match_chunks_core.allowed_access_levels)
+            AND (ke.embedding <=> unified_rag_match_chunks_core.query_embedding)
+                < 'Infinity'::double precision
+          ORDER BY ke.embedding <=> unified_rag_match_chunks_core.query_embedding
+          LIMIT 100
+        ) p
+        ORDER BY p.dist, p.id
         LIMIT 40
       )
       UNION ALL
@@ -532,16 +558,16 @@ AS $$
     SELECT f.id, row_number() OVER (ORDER BY f.rank DESC, f.id) AS r
     FROM (
       SELECT ke.id, ts_rank_cd(
-        (to_tsvector('simple'::regconfig, ke.chunk_text)
-          || to_tsvector('english'::regconfig, ke.chunk_text)),
+        (to_tsvector('simple'::regconfig, left(ke.chunk_text, 50000))
+          || to_tsvector('english'::regconfig, left(ke.chunk_text, 50000))),
         q.tsq
       ) AS rank
       FROM public.knowledge_embeddings ke
       JOIN public.knowledge_sources ks ON ks.id = ke.source_id
       CROSS JOIN q
       WHERE q.tsq IS NOT NULL
-        AND (to_tsvector('simple'::regconfig, ke.chunk_text)
-              || to_tsvector('english'::regconfig, ke.chunk_text)) @@ q.tsq
+        AND (to_tsvector('simple'::regconfig, left(ke.chunk_text, 50000))
+              || to_tsvector('english'::regconfig, left(ke.chunk_text, 50000))) @@ q.tsq
         AND ks.is_active = true
         AND ks.deleted_at IS NULL
         AND ks.access_level = ANY (unified_rag_match_chunks_core.allowed_access_levels)
@@ -565,21 +591,26 @@ AS $$
            OR s.id = ANY (unified_rag_match_chunks_core.source_ids))
       AND public.bsb_okf_eligibility(
         s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at, now()
       )
   ),
   b_vec AS (
     SELECT v.id, row_number() OVER (ORDER BY v.dist, v.id) AS r
     FROM (
       (
-        SELECT c.id, c.embedding <=> unified_rag_match_chunks_core.query_embedding AS dist
-        FROM public.bsb_note_chunks c
-        JOIN b_live e ON e.id = c.source_id AND c.source_revision = e.content_revision
-        WHERE unified_rag_match_chunks_core.query_embedding IS NOT NULL
-          AND unified_rag_match_chunks_core.source_ids IS NULL
-          AND (c.embedding <=> unified_rag_match_chunks_core.query_embedding)
-              < 'Infinity'::double precision
-        ORDER BY c.embedding <=> unified_rag_match_chunks_core.query_embedding
+        SELECT p.id, p.dist
+        FROM (
+          SELECT c.id, c.embedding <=> unified_rag_match_chunks_core.query_embedding AS dist
+          FROM public.bsb_note_chunks c
+          JOIN b_live e ON e.id = c.source_id AND c.source_revision = e.content_revision
+          WHERE unified_rag_match_chunks_core.query_embedding IS NOT NULL
+            AND unified_rag_match_chunks_core.source_ids IS NULL
+            AND (c.embedding <=> unified_rag_match_chunks_core.query_embedding)
+                < 'Infinity'::double precision
+          ORDER BY c.embedding <=> unified_rag_match_chunks_core.query_embedding
+          LIMIT 100
+        ) p
+        ORDER BY p.dist, p.id
         LIMIT 40
       )
       UNION ALL
@@ -777,7 +808,7 @@ AS $$
       AND s.revoked_at IS NULL
       AND public.bsb_okf_eligibility(
         s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at, now()
       )
       AND (
         NOT q.filtered
@@ -836,7 +867,7 @@ AS $$
       AND s.revoked_at IS NULL
       AND public.bsb_okf_eligibility(
         s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at, now()
       )
       AND (
         to_tsvector('simple'::regconfig, s.title) || to_tsvector('english'::regconfig, s.title)
@@ -870,7 +901,7 @@ REVOKE ALL ON FUNCTION public.resolve_bsb_source_titles(text, integer)
 REVOKE ALL ON FUNCTION public.bsb_source_is_eligible(uuid)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.bsb_okf_eligibility(
-  text, text, timestamptz, text, text, text, timestamptz, text, timestamptz, timestamptz
+  text, text, timestamptz, text, text, text, timestamptz, text, timestamptz, timestamptz, timestamptz
 ) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.unified_rag_or_tsquery(text)
   FROM PUBLIC, anon, authenticated;
@@ -893,5 +924,5 @@ GRANT EXECUTE ON FUNCTION public.bsb_source_is_eligible(uuid)
   TO service_role;
 -- bsb_source_is_eligible runs as its caller (service_role), so service_role needs the rule too.
 GRANT EXECUTE ON FUNCTION public.bsb_okf_eligibility(
-  text, text, timestamptz, text, text, text, timestamptz, text, timestamptz, timestamptz
+  text, text, timestamptz, text, text, text, timestamptz, text, timestamptz, timestamptz, timestamptz
 ) TO service_role;

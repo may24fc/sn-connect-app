@@ -19,7 +19,14 @@ import { SqlSession } from './sql-session';
  * - Every way a note leaves (revoke, back to draft, revoked_at alone, expiry moved into the past,
  *   version change, same-timestamp content change, delete) purges every answer that used it,
  *   cited or not, and nothing else. Time-based expiry is redacted on read and swept.
- * - Answers in threads deleted more than 7 days ago are purged.
+ * - Expiry is judged after the lock: a write that waits past a deadline stores the marker; a
+ *   renewal after a lapse erases answers from before it; the sweep waits for writes in flight
+ *   and skips a note renewed while it waited (two sessions, each with lock-wait proof).
+ * - Broad retrieval cuts each list at 40 (fixtures ranked 41st+ in one list rank high in the
+ *   other) and breaks distance ties by id inside the ANN candidate pool.
+ * - persist_unified_turn_answer refuses bad input with fixed messages that never echo it.
+ * - Answers in threads deleted more than 7 days ago are purged; deleted_at is stamped by the
+ *   database, whatever a browser client sends.
  * - A turn that used notes is hidden from its owner once they are no longer an AI admin, and
  *   browser roles cannot set the server-controlled turn columns.
  *
@@ -39,6 +46,14 @@ function axis(index: number): string {
 const QUERY = axis(0);
 const NEAR = axis(0); // cosine 1 with QUERY
 const FAR = axis(1); // cosine 0 with QUERY: below the 0.25 floor
+const vWord = `vcutword${letters(randomUUID())}`;
+const fWord = `fcutword${letters(randomUUID())}`;
+
+/** A unit vector in the plane of axes a and b, at cosine `cos` from axis a. */
+function mix(a: number, b: number, cos: number): string {
+  const sin = Math.sqrt(1 - cos * cos);
+  return `[${Array.from({ length: 1536 }, (_, i) => (i === a ? String(cos) : i === b ? String(sin) : '0')).join(',')}]`;
+}
 const ZERO = `[${Array.from({ length: 1536 }, () => '0').join(',')}]`;
 const SHA = 'a'.repeat(64);
 
@@ -56,7 +71,15 @@ type Note = { id: string; version: string; revision: number };
 type Ref = { sourceId: string; version: string; revision: number };
 
 const notes = new Map<string, Note>();
-const knowledgeIds: Record<'all' | 'admin' | 'bulk', string> = { all: '', admin: '', bulk: '' };
+const knowledgeIds: Record<'all' | 'admin' | 'bulk' | 'vcut' | 'fcut', string> = {
+  all: '',
+  admin: '',
+  bulk: '',
+  vcut: '',
+  fcut: '',
+};
+/** Chunk ids of the cutoff fixtures, by chunk_index. */
+const cutChunks: Record<'vcut' | 'fcut', Array<string>> = { vcut: [], fcut: [] };
 const threadIds: Array<string> = [];
 const createdUserIds: Array<string> = [];
 let admin: Awaited<ReturnType<typeof signInAs>>;
@@ -156,14 +179,15 @@ async function match(args: {
   queryEmbedding?: string | null;
   levels?: Array<string>;
   includeBsb?: boolean;
-  sourceIds?: Array<string>;
+  /** Omit for every fixture source (the exact path); null for the broad (ANN) path. */
+  sourceIds?: Array<string> | null;
 }): Promise<Array<Row>> {
   const { data, error } = await service.rpc('match_unified_chunks', {
     query_embedding: args.queryEmbedding === undefined ? QUERY : args.queryEmbedding,
     query_text: args.queryText ?? null,
     allowed_access_levels: args.levels ?? ['all', 'admin'],
     include_bsb: args.includeBsb ?? true,
-    source_ids: args.sourceIds ?? allSourceIds(),
+    source_ids: args.sourceIds === undefined ? allSourceIds() : args.sourceIds,
   });
   if (error) throw error;
   return (data ?? []) as Array<Row>;
@@ -254,6 +278,27 @@ async function rawAnswer(session: SqlSession, turnId: string) {
   return { reason: reason === '-' ? null : reason, answerIsNull: answerIsNull === 'true' };
 }
 
+function persistSql(turnId: string, n: Note): string {
+  const refs = JSON.stringify([ref(n)]).replaceAll("'", "''");
+  const citations = JSON.stringify([bsbCitation(n)]).replaceAll("'", "''");
+  return `SELECT stored FROM public.persist_unified_turn_answer('${turnId}', 'summarize', 'complete', 'A fictional summary [1].', '${citations}'::jsonb, 'fixture-model', 1, 1, '${refs}'::jsonb);`;
+}
+
+/** Sets a note to expire a few seconds from the database clock (committed at once). */
+function expireSoonSql(id: string, seconds: number): string {
+  return `UPDATE public.bsb_okf_sources SET expires_at = clock_timestamp() + interval '${seconds} seconds' WHERE id = '${id}';`;
+}
+
+/** Sleeps in the database until half a second after the note's deadline. */
+function sleepPastExpirySql(id: string): string {
+  return `SELECT pg_sleep(greatest(0, extract(epoch FROM (expires_at - clock_timestamp()))::float8 + 0.5)) FROM public.bsb_okf_sources WHERE id = '${id}';`;
+}
+
+function sweep() {
+  // Query builders are lazy: .then() sends the request now.
+  return service.rpc('sweep_ineligible_bsb_content', { p_limit: 1000 }).then((result) => result);
+}
+
 async function chunkCount(sourceId: string): Promise<number> {
   const { count, error } = await service
     .from('bsb_note_chunks')
@@ -309,7 +354,7 @@ beforeAll(async () => {
   admin = await signInAs('admin');
   employee = await signInAs('employee');
 
-  for (const level of ['all', 'admin', 'bulk'] as const) {
+  for (const level of ['all', 'admin', 'bulk', 'vcut', 'fcut'] as const) {
     const { data, error } = await service
       .from('knowledge_sources')
       .insert({
@@ -344,8 +389,37 @@ beforeAll(async () => {
       chunk_text: `The ${bulkWord} procedure, identical in every chunk.`,
       embedding: NEAR,
     })),
+    // Vector cutoff: distinct distances from axis 5; only the five ranked 41st-45th by distance
+    // contain the query word, so they top the full-text list.
+    ...Array.from({ length: 45 }, (_, i) => ({
+      source_id: knowledgeIds.vcut,
+      chunk_index: i,
+      chunk_text:
+        i >= 40
+          ? `${vWord} ${vWord} ${vWord} fictional vector cutoff chunk.`
+          : 'Fictional vector cutoff chunk.',
+      embedding: mix(5, 6, 0.99 - i * 0.01),
+    })),
+    // Full-text cutoff: chunk j holds the query word 45 - j times (distinct full-text ranks).
+    // Only the five ranked 41st-45th by text have a usable vector, close to axis 8, so they top
+    // the vector list; the rest are zero vectors, which never enter the vector list.
+    ...Array.from({ length: 45 }, (_, j) => ({
+      source_id: knowledgeIds.fcut,
+      chunk_index: j,
+      chunk_text: `${`${fWord} `.repeat(45 - j)}fictional text cutoff chunk.`,
+      embedding: j >= 40 ? mix(8, 9, 0.99 - (j - 40) * 0.01) : ZERO,
+    })),
   ]);
   if (chunks.error) throw chunks.error;
+  for (const key of ['vcut', 'fcut'] as const) {
+    const { data, error } = await service
+      .from('knowledge_embeddings')
+      .select('id,chunk_index')
+      .eq('source_id', knowledgeIds[key])
+      .order('chunk_index');
+    if (error || !data) throw error ?? new Error(`no ${key} chunks`);
+    cutChunks[key] = (data as Array<{ id: string }>).map((row) => row.id);
+  }
 
   for (const key of [
     'live',
@@ -527,7 +601,7 @@ describe('match_unified_chunks', () => {
     expect(error?.code).toBe('22023');
   });
 
-  it('caps each list at 40, ranks ties by id and scores by RRF (k = 60)', async () => {
+  it('caps each list at 40, ranks ties by id and scores by RRF on the exact path', async () => {
     const args = {
       queryText: bulkWord,
       sourceIds: [knowledgeIds.bulk],
@@ -552,6 +626,90 @@ describe('match_unified_chunks', () => {
     // holds: no returned row has a rank above 40.
     const ranks = first.flatMap((r) => [r.vector_rank ?? 0, r.fts_rank ?? 0]);
     expect(Math.max(...ranks)).toBeLessThanOrEqual(40);
+  });
+
+  it('cuts the broad vector list at 40: the 41st by distance keeps only its full-text score', async () => {
+    const rows = await match({
+      queryEmbedding: axis(5),
+      queryText: vWord,
+      levels: ['all'],
+      includeBsb: false,
+      sourceIds: null,
+    });
+    const ids = cutChunks.vcut;
+    const index = (row: Row) => ids.indexOf(row.chunk_id);
+
+    // Ranked 41st-45th by distance, 1st-5th by text: without the cut they would carry a vector rank.
+    const cut = rows.filter((row) => index(row) >= 40);
+    expect(cut).toHaveLength(5);
+    for (const row of cut) {
+      expect(row.vector_rank).toBeNull();
+      expect(row.fts_rank).toBeGreaterThanOrEqual(1);
+      expect(row.fts_rank).toBeLessThanOrEqual(5);
+      expect(row.rrf_score).toBeCloseTo(1 / (60 + (row.fts_rank ?? 0)), 12);
+    }
+    const kept = rows.filter((row) => index(row) >= 0 && index(row) < 40);
+    expect(kept.length).toBeGreaterThan(0);
+    for (const row of kept) {
+      expect(row.vector_rank).toBe(index(row) + 1);
+      expect(row.fts_rank).toBeNull();
+      expect(row.rrf_score).toBeCloseTo(1 / (60 + index(row) + 1), 12);
+    }
+  });
+
+  it('cuts the broad full-text list at 40: the 41st by text keeps only its vector score', async () => {
+    const rows = await match({
+      queryEmbedding: axis(8),
+      queryText: fWord,
+      levels: ['all'],
+      includeBsb: false,
+      sourceIds: null,
+    });
+    const ids = cutChunks.fcut;
+    const index = (row: Row) => ids.indexOf(row.chunk_id);
+
+    // Ranked 41st-45th by text, 1st-5th by distance: without the cut they would carry a text rank.
+    const cut = rows.filter((row) => index(row) >= 40);
+    expect(cut).toHaveLength(5);
+    for (const row of cut) {
+      expect(row.fts_rank).toBeNull();
+      expect(row.vector_rank).toBe(index(row) - 39);
+      expect(row.rrf_score).toBeCloseTo(1 / (60 + index(row) - 39), 12);
+    }
+    const kept = rows.filter((row) => index(row) >= 0 && index(row) < 40);
+    expect(kept.length).toBeGreaterThan(0);
+    for (const row of kept) {
+      expect(row.fts_rank).toBe(index(row) + 1);
+      expect(row.vector_rank).toBeNull();
+      expect(row.rrf_score).toBeCloseTo(1 / (60 + index(row) + 1), 12);
+    }
+  });
+
+  it('breaks equal-distance ties by id inside the broad candidate pool', async () => {
+    const args = { queryText: bulkWord, levels: ['all'], includeBsb: false, sourceIds: null };
+    const first = await match(args);
+    const second = await match(args);
+    expect(second).toEqual(first);
+
+    // Every chunk at distance 0 from the query, in id order. The whole tie fits in the 100-row
+    // ANN pool, so the vector list must be exactly its first 40 by id.
+    const session = SqlSession.open();
+    let tied: Array<string>;
+    try {
+      const { out } = await session.run(
+        `SELECT ke.id FROM public.knowledge_embeddings ke JOIN public.knowledge_sources ks ON ks.id = ke.source_id WHERE ks.is_active AND ks.deleted_at IS NULL AND ks.access_level = 'all' AND (ke.embedding <=> '${QUERY}'::vector) = 0 ORDER BY ke.id;`
+      );
+      tied = out.split('\n').filter(Boolean);
+    } finally {
+      await session.close();
+    }
+    expect(tied.length).toBeGreaterThan(40);
+    expect(tied.length).toBeLessThanOrEqual(100);
+    const ranked = first.filter((row) => row.vector_rank !== null);
+    expect(ranked.length).toBeGreaterThan(0);
+    for (const row of ranked) {
+      expect(row.vector_rank).toBe(tied.indexOf(row.chunk_id) + 1);
+    }
   });
 
   it('resolves titles to ids server-side and lists the catalog without ids or ranks', async () => {
@@ -787,9 +945,40 @@ describe('persist_unified_turn_answer', () => {
         p_model: 'fixture-model',
         p_bsb_refs: refs,
       });
-      expect(error?.code).toMatch(/^(23514|22023)$/);
+      expect(error?.code).toBe('22023');
+      expect(error?.message).toBe('persist_unified_turn_answer: invalid citations');
     }
   );
+
+  it('refuses bad input with fixed messages that never echo it', async () => {
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const marker = `secretprose${letters(randomUUID())}`;
+    const cases: Array<Record<string, unknown>> = [
+      { p_answer: `${marker} `.repeat(2_000) },
+      {
+        p_citations: [
+          { n: 1, kind: 'knowledge', sourceId: randomUUID(), chunkIndex: 0, text: marker },
+        ],
+      },
+      { p_model: `bad model ${marker}` },
+      { p_intent: marker },
+      { p_bsb_refs: [{ sourceId: marker, version: marker, revision: 1 }] },
+    ];
+    for (const overrides of cases) {
+      const { error } = await service.rpc('persist_unified_turn_answer', {
+        p_turn_id: turnId,
+        p_intent: 'lookup',
+        p_status: 'complete',
+        p_answer: 'A fictional answer.',
+        p_citations: [],
+        p_model: 'fixture-model',
+        p_bsb_refs: [],
+        ...overrides,
+      });
+      expect(error?.code).toBe('22023');
+      expect(JSON.stringify(error)).not.toContain(marker);
+    }
+  });
 
   it('stores the marker when a revoke commits while the write waits (revoke first)', async () => {
     const target = await insertNote('raceRevokeFirst');
@@ -910,6 +1099,120 @@ describe('time-based expiry', () => {
   }, 180_000);
 });
 
+describe('expiry, renewal and the sweep', () => {
+  it('erases answers from before a lapse when an expired note is renewed before the sweep', async () => {
+    const target = await insertNote('renewed');
+    await indexNote('renewed', 'Renewal note text.');
+    const turnId = await answerUsing([target], [target]);
+    const session = SqlSession.open();
+    try {
+      await session.run(expireSoonSql(target.id, 2));
+      expect((await readNote(target.id)).revision).toBe(target.revision);
+      await session.run(sleepPastExpirySql(target.id));
+      expect((await read(turnId))?.redacted).toBe(true);
+
+      // Renewed with no content change; no sweep has run.
+      await updateNote('renewed', { expires_at: at(60) });
+      expect((await readNote(target.id)).revision).toBe(target.revision + 1);
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it('judges expiry after the lock: a write that waited past the deadline stores the marker', async () => {
+    const target = await insertNote('crossExpiry');
+    await indexNote('crossExpiry', 'Crossing note text.');
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const session = SqlSession.open();
+    try {
+      // The held update leaves the note eligible for 2 more seconds and blocks the write's lock.
+      await session.run(
+        `BEGIN; UPDATE public.bsb_okf_sources SET expires_at = clock_timestamp() + interval '2 seconds' WHERE id = '${target.id}';`
+      );
+      const pending = persist(turnId, [ref(target)], [bsbCitation(target)]);
+      await session.waitForLockWaiter('persist_unified_turn_answer', pending);
+      // The write's transaction began before the deadline; cross it while it waits.
+      await session.run(sleepPastExpirySql(target.id));
+      await session.run('COMMIT;');
+      const { data, error } = await pending;
+      expect(error).toBeNull();
+      expect(data).toEqual([{ stored: false, purge_reason: 'bsb_source_withdrawn' }]);
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_withdrawn',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it('makes the sweep wait for a write in flight, then erase it', async () => {
+    // Not indexed: the in-flight answer is the note's only dependent row.
+    const target = await insertNote('inFlight');
+    const turnId = await insertTurn(admin.client, admin.userId, adminThread);
+    const session = SqlSession.open();
+    try {
+      await session.run(expireSoonSql(target.id, 3));
+      const held = await session.run(`BEGIN; ${persistSql(turnId, target)}`);
+      expect(held.out).toBe('t');
+      await session.run(sleepPastExpirySql(target.id));
+
+      const pending = sweep();
+      await session.waitForLockWaiter('sweep_ineligible_bsb_content', pending);
+      await session.run('COMMIT;');
+      const { error } = await pending;
+      expect(error).toBeNull();
+      expect(await rawAnswer(session, turnId)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+
+  it('skips a note renewed while the sweep waited, keeping the answer written after renewal', async () => {
+    const target = await insertNote('sweepRenew');
+    await indexNote('sweepRenew', 'Sweep renewal text.');
+    const oldTurn = await answerUsing([target], [target]);
+    const freshTurn = await insertTurn(admin.client, admin.userId, adminThread);
+    const session = SqlSession.open();
+    try {
+      await session.run(expireSoonSql(target.id, 2));
+      await session.run(sleepPastExpirySql(target.id));
+
+      // In one open transaction: renew, then write a fresh answer at the new revision.
+      const renewed = await session.run(
+        `BEGIN; UPDATE public.bsb_okf_sources SET expires_at = clock_timestamp() + interval '1 hour' WHERE id = '${target.id}' RETURNING content_revision;`
+      );
+      const revision = Number(renewed.out.split('\n').pop());
+      expect(revision).toBe(target.revision + 1);
+      const held = await session.run(persistSql(freshTurn, { ...target, revision }));
+      expect(held.out).toBe('t');
+
+      // The sweep picked the expired note from its snapshot and must wait for the renewal.
+      const pending = sweep();
+      await session.waitForLockWaiter('sweep_ineligible_bsb_content', pending);
+      await session.run('COMMIT;');
+      const { error } = await pending;
+      expect(error).toBeNull();
+
+      expect(await rawAnswer(session, freshTurn)).toEqual({ reason: null, answerIsNull: false });
+      expect(await rawAnswer(session, oldTurn)).toEqual({
+        reason: 'bsb_source_ineligible',
+        answerIsNull: true,
+      });
+      expect((await read(freshTurn))?.redacted).toBe(false);
+    } finally {
+      await session.close();
+    }
+  }, 180_000);
+});
+
 describe('retention of answers in deleted threads', () => {
   it('purges answers in threads deleted more than 7 days ago and keeps the rest', async () => {
     const oldThread = await newThread(admin.userId);
@@ -938,6 +1241,32 @@ describe('retention of answers in deleted threads', () => {
       redaction_reason: 'thread_retention',
     });
     expect((await read(recentTurn))?.redacted).toBe(false);
+  });
+});
+
+describe('soft-delete timestamp of threads', () => {
+  it('stamps deleted_at with the database clock and refuses a thread born deleted', async () => {
+    const thread = await newThread(employee.userId);
+    const { error } = await employee.client
+      .from('unified_ai_threads')
+      .update({ deleted_at: '2999-01-01T00:00:00Z' })
+      .eq('id', thread);
+    expect(error).toBeNull();
+    const { data } = await service
+      .from('unified_ai_threads')
+      .select('deleted_at')
+      .eq('id', thread)
+      .single();
+    const stamped = Date.parse((data as { deleted_at: string }).deleted_at);
+    expect(Math.abs(stamped - Date.now())).toBeLessThan(5 * 60_000);
+
+    const inserted = await employee.client.from('unified_ai_threads').insert({
+      user_id: employee.userId,
+      title: 'RLS unified RAG fixture born deleted',
+      deleted_at: at(-30 * 24 * 60),
+    });
+    expect(inserted.error?.code).toBe('42501');
+    expect(inserted.error?.message).toContain('deleted_at is set by the database');
   });
 });
 

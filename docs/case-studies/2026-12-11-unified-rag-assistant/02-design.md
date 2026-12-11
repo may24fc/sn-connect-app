@@ -138,7 +138,10 @@ never serve a version that is no longer eligible. There are three layers:
    half-indexed note.
 4. **A sweep for time.** Expiry and retention dates pass without any update, so no trigger fires. Reads
    recheck eligibility anyway, and `sweep_ineligible_bsb_content()`, run by the daily reconcile, deletes
-   the chunks and purges the answers.
+   the chunks and purges the answers. It locks each note first, so it waits for any answer still being
+   written and skips a note renewed in the meantime. Every write-or-purge decision judges expiry by the
+   clock read after taking the lock, not by the transaction start time. Renewing a note after it lapsed
+   erases answers from before the lapse.
 
 Embedding needs an API call, which a database trigger can't make. That part runs in a background job (PR2).
 A daily reconcile job catches anything a lost event missed, oldest attempt first, so a few failing notes

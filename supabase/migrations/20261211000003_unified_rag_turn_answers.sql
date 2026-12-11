@@ -20,11 +20,15 @@
 --     ...)                                                     -> bsb_source_withdrawn
 --   * a note's content changes (okf, Drive file, version)      -> bsb_source_changed
 --     (owner decision 2026-12-11: erase answers built on the old version)
+--   * a note is renewed after lapsing (eligibility flips back; answers from before the lapse)
+--                                                              -> bsb_source_ineligible
 --   * a note is deleted                                        -> bsb_source_deleted
 --   * a note expires with no update (sweep_ineligible_bsb_content, run by the daily reconcile)
 --                                                              -> bsb_source_ineligible
 --   * the thread was soft-deleted more than the retention period ago
---     (purge_deleted_thread_answers, run by a daily cron)      -> thread_retention
+--     (purge_deleted_thread_answers, run by a daily cron; deleted_at is stamped by the database)
+--                                                              -> thread_retention
+-- Expiry is always judged at clock_timestamp() read after the relevant row lock, never at now().
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL search_path = public, extensions;
@@ -289,9 +293,31 @@ DECLARE
   v_ref_count integer;
   v_distinct integer;
   v_reason text;
+  v_now timestamptz;
 BEGIN
-  IF p_answer IS NULL THEN
-    RAISE EXCEPTION 'persist_unified_turn_answer: answer is required' USING ERRCODE = 'invalid_parameter_value';
+  -- Validate everything a constraint would check, before any write, with fixed messages: a
+  -- constraint violation's DETAIL echoes the failing row, which would put answer prose in error
+  -- responses and logs.
+  IF p_intent IS NULL OR p_intent NOT IN (
+    'lookup', 'summarize', 'catalog', 'compare', 'performance', 'chitchat', 'out_of_scope'
+  ) THEN
+    RAISE EXCEPTION 'persist_unified_turn_answer: invalid intent' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_status IS NULL OR p_status NOT IN ('complete', 'aborted', 'error') THEN
+    RAISE EXCEPTION 'persist_unified_turn_answer: invalid status' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_answer IS NULL OR char_length(p_answer) > 20000 THEN
+    RAISE EXCEPTION 'persist_unified_turn_answer: answer is missing or too long'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_model IS NULL OR p_model !~ '^[A-Za-z0-9._:-]{1,100}$' THEN
+    RAISE EXCEPTION 'persist_unified_turn_answer: invalid model' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF coalesce(p_prompt_tokens, 0) < 0 OR coalesce(p_completion_tokens, 0) < 0 THEN
+    RAISE EXCEPTION 'persist_unified_turn_answer: invalid token counts' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_citations IS NULL OR NOT coalesce(public.unified_rag_citations_are_valid(p_citations), false) THEN
+    RAISE EXCEPTION 'persist_unified_turn_answer: invalid citations' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   IF p_bsb_refs IS NULL OR jsonb_typeof(p_bsb_refs) <> 'array' OR jsonb_array_length(p_bsb_refs) > 50 THEN
     RAISE EXCEPTION 'persist_unified_turn_answer: bsb refs must be an array of at most 50'
@@ -308,14 +334,21 @@ BEGIN
     source_id uuid, source_version timestamptz, source_revision bigint
   ) ON COMMIT DROP;
   TRUNCATE pg_temp.persist_refs;
-  INSERT INTO pg_temp.persist_refs (source_id, source_version, source_revision)
-  SELECT (r ->> 'sourceId')::uuid, (r ->> 'version')::timestamptz, (r ->> 'revision')::bigint
-  FROM jsonb_array_elements(p_bsb_refs) AS r;
+  BEGIN
+    INSERT INTO pg_temp.persist_refs (source_id, source_version, source_revision)
+    SELECT (r ->> 'sourceId')::uuid, (r ->> 'version')::timestamptz, (r ->> 'revision')::bigint
+    FROM jsonb_array_elements(p_bsb_refs) AS r;
+  EXCEPTION WHEN others THEN
+    -- A cast error names the bad value; keep messages fixed.
+    RAISE EXCEPTION 'persist_unified_turn_answer: bsb refs are malformed'
+      USING ERRCODE = 'invalid_parameter_value';
+  END;
 
   SELECT count(*), count(DISTINCT source_id) INTO v_ref_count, v_distinct FROM pg_temp.persist_refs;
   IF v_ref_count <> v_distinct OR EXISTS (
     SELECT 1 FROM pg_temp.persist_refs
     WHERE source_id IS NULL OR source_version IS NULL OR source_revision IS NULL
+       OR source_revision < 1
   ) THEN
     RAISE EXCEPTION 'persist_unified_turn_answer: bsb refs must be distinct and complete'
       USING ERRCODE = 'invalid_parameter_value';
@@ -336,17 +369,20 @@ BEGIN
   END IF;
 
   -- Lock in id order, then recheck with a fresh snapshot (each statement in this volatile
-  -- function sees rows committed while it waited).
+  -- function sees rows committed while it waited) and a clock read AFTER the locks: now() is the
+  -- transaction start, so a write that began before an expiry and got the lock after it would
+  -- otherwise still see the note as live.
   PERFORM 1 FROM public.bsb_okf_sources s
   WHERE s.id IN (SELECT source_id FROM pg_temp.persist_refs)
   ORDER BY s.id
   FOR SHARE;
+  v_now := clock_timestamp();
 
   SELECT CASE
     WHEN s.id IS NULL THEN 'bsb_source_deleted'
     WHEN NOT public.bsb_okf_eligibility(
       s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at, v_now
     ) THEN 'bsb_source_withdrawn'
     WHEN s.content_revision <> r.source_revision OR s.source_modified_at <> r.source_version
       THEN 'bsb_source_changed'
@@ -358,7 +394,7 @@ BEGIN
     WHEN s.id IS NULL THEN 0
     WHEN NOT public.bsb_okf_eligibility(
       s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+      s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at, v_now
     ) THEN 1
     WHEN s.content_revision <> r.source_revision OR s.source_modified_at <> r.source_version THEN 2
     ELSE 3
@@ -414,10 +450,13 @@ RETURNS TABLE (
   bsb_refs jsonb
 )
 LANGUAGE plpgsql
-STABLE
+VOLATILE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  -- Wall clock, not the transaction start: an answer must be redacted the moment its note expires.
+  v_now timestamptz := clock_timestamp();
 BEGIN
   IF p_turn_ids IS NULL OR cardinality(p_turn_ids) > 200 THEN
     RAISE EXCEPTION 'read_unified_turn_answers: pass at most 200 turn ids'
@@ -444,7 +483,7 @@ BEGIN
           WHERE r.turn_id = a.turn_id
             AND NOT public.bsb_okf_eligibility(
               s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-              s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+              s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at, v_now
             )
         ) THEN 'bsb_source_withdrawn'
         WHEN EXISTS (
@@ -482,8 +521,14 @@ $$;
 -- -----------------------------------------------------------------------------
 -- 6. Purge triggers on bsb_okf_sources
 -- -----------------------------------------------------------------------------
--- Shared purge step: clear the text and citations of every unpurged answer that used the note.
-CREATE FUNCTION public.unified_rag_purge_answers_for_source(p_source_id uuid, p_reason text)
+-- Shared purge step: clear the text and citations of every unpurged answer that used the note at
+-- a revision up to p_max_revision (NULL: any revision). Scoping by revision means a purge for an
+-- old revision can never touch an answer written for a newer one.
+CREATE FUNCTION public.unified_rag_purge_answers_for_source(
+  p_source_id uuid,
+  p_reason text,
+  p_max_revision bigint
+)
 RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -497,14 +542,20 @@ BEGIN
     FROM public.unified_ai_turn_answer_bsb_sources r
    WHERE r.turn_id = a.turn_id
      AND r.bsb_source_id = p_source_id
+     AND (p_max_revision IS NULL OR r.source_revision <= p_max_revision)
      AND a.purged_at IS NULL;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
 END;
 $$;
 
--- UPDATE: whatever column changed, purge when the note is no longer eligible; otherwise purge when
--- its content identity changed (owner decision: erase answers built on the old version).
+-- UPDATE, whatever column changed:
+--   * the note is no longer eligible (judged at the wall clock) -> purge every answer that used it;
+--   * otherwise, its content_revision moved -> purge every answer built on an older revision.
+--     The revision moves on a content change (owner decision: erase answers built on the old
+--     version) and on an eligibility flip, which covers a renewal after an expiry that the sweep
+--     has not reached yet: the note is eligible again, but answers from before the lapse must
+--     not come back.
 CREATE FUNCTION public.bsb_answers_invalidate_on_update()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -514,13 +565,22 @@ AS $$
 BEGIN
   IF NOT public.bsb_okf_eligibility(
     NEW.tenant_key, NEW.decision, NEW.revoked_at, NEW.source_owner_email, NEW.classification,
-    NEW.processor, NEW.acl_checked_at, NEW.retention_rule, NEW.retention_until, NEW.expires_at
+    NEW.processor, NEW.acl_checked_at, NEW.retention_rule, NEW.retention_until, NEW.expires_at,
+    clock_timestamp()
   ) THEN
-    PERFORM public.unified_rag_purge_answers_for_source(NEW.id, 'bsb_source_withdrawn');
-  ELSIF OLD.okf IS DISTINCT FROM NEW.okf
-     OR OLD.drive_file_id IS DISTINCT FROM NEW.drive_file_id
-     OR OLD.source_modified_at IS DISTINCT FROM NEW.source_modified_at THEN
-    PERFORM public.unified_rag_purge_answers_for_source(NEW.id, 'bsb_source_changed');
+    PERFORM public.unified_rag_purge_answers_for_source(NEW.id, 'bsb_source_withdrawn', NULL);
+  ELSIF NEW.content_revision <> OLD.content_revision THEN
+    PERFORM public.unified_rag_purge_answers_for_source(
+      NEW.id,
+      CASE
+        WHEN OLD.okf IS DISTINCT FROM NEW.okf
+          OR OLD.drive_file_id IS DISTINCT FROM NEW.drive_file_id
+          OR OLD.source_modified_at IS DISTINCT FROM NEW.source_modified_at
+        THEN 'bsb_source_changed'
+        ELSE 'bsb_source_ineligible'
+      END,
+      NEW.content_revision - 1
+    );
   END IF;
   RETURN NEW;
 END;
@@ -539,7 +599,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-  PERFORM public.unified_rag_purge_answers_for_source(OLD.id, 'bsb_source_deleted');
+  PERFORM public.unified_rag_purge_answers_for_source(OLD.id, 'bsb_source_deleted', NULL);
   RETURN OLD;
 END;
 $$;
@@ -551,19 +611,31 @@ CREATE TRIGGER bsb_answers_invalidate_on_delete
 -- -----------------------------------------------------------------------------
 -- 7. Sweep for time-based ineligibility (daily reconcile, PR2)
 -- -----------------------------------------------------------------------------
--- retention_until and expires_at pass without any row update, so no trigger fires. This removes
--- chunks, marks index state stale and purges answers for up to p_limit notes that are no longer
--- eligible but still have indexed content or unpurged answers, and deletes chunks left at a
--- superseded revision. Reads never depend on it: retrieval and read_unified_turn_answers check
--- eligibility live. Returns counts only.
+-- retention_until and expires_at pass without any row update, so no trigger fires. Reads never
+-- depend on this (retrieval and read_unified_turn_answers judge eligibility live); it makes the
+-- erasure permanent. For each candidate note:
+--   1. lock it FOR UPDATE. That conflicts with the FOR SHARE that persist and the write guards
+--      hold, so the sweep waits for any in-flight writer to commit, and a renewal in flight
+--      either commits first or waits for the sweep;
+--   2. recheck eligibility at clock_timestamp() under the lock; a note renewed meanwhile is
+--      skipped;
+--   3. delete its chunks, mark its index stale and purge its answers, all scoped to revisions up
+--      to the locked one, so nothing written for a newer revision is touched.
+-- Candidates are ineligible notes with indexed content or unpurged answers, plus notes whose
+-- deadline passed in the last day even if nothing visibly depends on them: an answer whose
+-- persist passed its check just before the deadline can still be uncommitted, invisible to this
+-- query. Persists take seconds, so a day is a wide margin for a daily job. Up to p_limit notes
+-- per run; chunks left at a superseded revision are removed too. Returns counts only.
 CREATE FUNCTION public.sweep_ineligible_bsb_content(p_limit integer DEFAULT 200)
 RETURNS TABLE (sources_swept integer, chunks_deleted integer, answers_purged integer)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
+SET lock_timeout = '30s'
 AS $$
 DECLARE
   v_id uuid;
+  v_src public.bsb_okf_sources%ROWTYPE;
   v_sources integer := 0;
   v_chunks integer := 0;
   v_answers integer := 0;
@@ -574,7 +646,8 @@ BEGIN
     FROM public.bsb_okf_sources s
     WHERE NOT public.bsb_okf_eligibility(
         s.tenant_key, s.decision, s.revoked_at, s.source_owner_email, s.classification,
-        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at
+        s.processor, s.acl_checked_at, s.retention_rule, s.retention_until, s.expires_at,
+        clock_timestamp()
       )
       AND (
         EXISTS (SELECT 1 FROM public.bsb_note_chunks c WHERE c.source_id = s.id)
@@ -588,18 +661,32 @@ BEGIN
           JOIN public.unified_ai_turn_answers a ON a.turn_id = r.turn_id
           WHERE r.bsb_source_id = s.id AND a.purged_at IS NULL
         )
+        OR s.expires_at > clock_timestamp() - interval '1 day'
+        OR (s.retention_rule = 'until' AND s.retention_until > clock_timestamp() - interval '1 day')
       )
     ORDER BY s.id
     LIMIT least(greatest(coalesce(p_limit, 200), 1), 1000)
   LOOP
-    DELETE FROM public.bsb_note_chunks WHERE source_id = v_id;
+    SELECT * INTO v_src FROM public.bsb_okf_sources s WHERE s.id = v_id FOR UPDATE;
+    CONTINUE WHEN NOT FOUND;
+    CONTINUE WHEN public.bsb_okf_eligibility(
+      v_src.tenant_key, v_src.decision, v_src.revoked_at, v_src.source_owner_email,
+      v_src.classification, v_src.processor, v_src.acl_checked_at, v_src.retention_rule,
+      v_src.retention_until, v_src.expires_at, clock_timestamp()
+    );
+
+    DELETE FROM public.bsb_note_chunks
+     WHERE source_id = v_id AND source_revision <= v_src.content_revision;
     GET DIAGNOSTICS v_n = ROW_COUNT;
     v_chunks := v_chunks + v_n;
     UPDATE public.bsb_note_index_state
        SET status = 'stale', indexed_revision = NULL, indexed_version = NULL, ready_at = NULL,
            chunk_count = 0
-     WHERE source_id = v_id AND status <> 'stale';
-    v_answers := v_answers + public.unified_rag_purge_answers_for_source(v_id, 'bsb_source_ineligible');
+     WHERE source_id = v_id AND status <> 'stale'
+       AND (indexed_revision IS NULL OR indexed_revision <= v_src.content_revision);
+    v_answers := v_answers + public.unified_rag_purge_answers_for_source(
+      v_id, 'bsb_source_ineligible', v_src.content_revision
+    );
     v_sources := v_sources + 1;
   END LOOP;
 
@@ -616,6 +703,41 @@ $$;
 -- -----------------------------------------------------------------------------
 -- 8. Retention for answers in deleted threads (daily cron, PR2)
 -- -----------------------------------------------------------------------------
+-- The purge window starts at unified_ai_threads.deleted_at, which the owner writes through RLS
+-- (the soft delete). So the database stamps it: on the null -> set transition by a browser role,
+-- deleted_at := now(), whatever the client sent; any other browser change is refused, and a
+-- thread can't be inserted already deleted. There is no restore today (the update policy only
+-- matches live threads), so un-delete is refused too. SECURITY INVOKER: current_user is the
+-- caller's role. The server's admin client is trusted and not stamped.
+CREATE FUNCTION public.unified_ai_threads_deleted_at_stamp()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF current_user NOT IN ('anon', 'authenticated') THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.deleted_at IS NOT NULL THEN
+      RAISE EXCEPTION 'unified_ai_threads: deleted_at is set by the database'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  ELSIF OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL THEN
+    NEW.deleted_at := now();
+  ELSIF NEW.deleted_at IS DISTINCT FROM OLD.deleted_at THEN
+    RAISE EXCEPTION 'unified_ai_threads: deleted_at is set by the database'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER unified_ai_threads_deleted_at_stamp
+  BEFORE INSERT OR UPDATE ON public.unified_ai_threads
+  FOR EACH ROW EXECUTE FUNCTION public.unified_ai_threads_deleted_at_stamp();
+
 -- Purges answers in threads soft-deleted longer ago than unified_rag_deleted_thread_retention()
 -- (7 days, owner decision 2026-12-11). Bounded per run; returns the number purged.
 CREATE FUNCTION public.purge_deleted_thread_answers(p_limit integer DEFAULT 500)
@@ -657,7 +779,7 @@ REVOKE ALL ON FUNCTION public.sweep_ineligible_bsb_content(integer)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.purge_deleted_thread_answers(integer)
   FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.unified_rag_purge_answers_for_source(uuid, text)
+REVOKE ALL ON FUNCTION public.unified_rag_purge_answers_for_source(uuid, text, bigint)
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.unified_rag_deleted_thread_retention()
   FROM PUBLIC, anon, authenticated;
@@ -668,6 +790,8 @@ REVOKE ALL ON FUNCTION public.unified_ai_turns_server_columns()
 REVOKE ALL ON FUNCTION public.bsb_answers_invalidate_on_update()
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.bsb_answers_invalidate_on_delete()
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.unified_ai_threads_deleted_at_stamp()
   FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.persist_unified_turn_answer(uuid, text, text, text, jsonb, text, integer, integer, jsonb)
