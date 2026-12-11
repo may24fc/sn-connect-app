@@ -21,7 +21,7 @@ export interface RetrievalScope {
   readonly [retrievalScopeBrand]: true;
 }
 
-export interface ScopeFacts {
+interface ScopeFacts {
   role: string | null;
   email: string | null | undefined;
   emailConfirmedAt: string | null | undefined;
@@ -29,8 +29,12 @@ export interface ScopeFacts {
   userStatus: string | null;
 }
 
-/** Pure rule, exported for tests. Mirrors the BSB chat gate (`canSeeApprovedNotes`). */
-export function scopeFromFacts(facts: ScopeFacts): RetrievalScope {
+/**
+ * Pure rule. Mirrors the BSB chat gate (`canSeeApprovedNotes`). Module-private: the only way to
+ * get a branded scope is `resolveRetrievalScope`, which reads the facts itself, so no caller can
+ * mint a permission from facts it supplies.
+ */
+function scopeFromFacts(facts: ScopeFacts): RetrievalScope {
   const includeBsb =
     isAiAdmin(facts.role) &&
     Boolean(facts.email) &&

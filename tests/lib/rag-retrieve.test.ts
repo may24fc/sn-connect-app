@@ -11,9 +11,9 @@ import {
   selectLookupChunks,
   shouldAbstain,
 } from '@/lib/ai/rag/retrieve';
-import { scopeFromFacts } from '@/lib/ai/rag/scope';
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+import { scopeFor } from '../eval/unified-rag/scope-for';
 
 let seq = 0;
 function uuid(n: number): string {
@@ -43,18 +43,8 @@ function chunk(overrides: Partial<RetrievedChunk> = {}): RetrievedChunk {
   };
 }
 
-const employee = scopeFromFacts({
-  role: 'employee',
-  email: 'e@x.test',
-  emailConfirmedAt: 'x',
-  userStatus: 'active',
-});
-const admin = scopeFromFacts({
-  role: 'admin',
-  email: 'a@x.test',
-  emailConfirmedAt: 'x',
-  userStatus: 'active',
-});
+const employee = await scopeFor('employee');
+const admin = await scopeFor('admin');
 
 describe('parseRetrievedRows', () => {
   const row = {
@@ -240,19 +230,20 @@ describe('scope brand', () => {
     expect(employee.includeBsb).toBe(false);
     expect(admin.includeBsb).toBe(true);
     expect(admin.allowedAccessLevels).toEqual(['all', 'admin']);
-    expect(
-      scopeFromFacts({ role: 'admin', email: 'a@x', emailConfirmedAt: null, userStatus: 'active' })
-        .includeBsb
-    ).toBe(false);
-    expect(
-      scopeFromFacts({
-        role: 'super_admin',
-        email: 'a@x',
-        emailConfirmedAt: 'x',
-        userStatus: 'inactive',
-      }).includeBsb
-    ).toBe(false);
     expect(Object.isFrozen(admin)).toBe(true);
+  });
+
+  it.each([
+    ['an unconfirmed email', 'admin', { emailConfirmed: false }],
+    ['an inactive account', 'super_admin', { status: 'inactive' }],
+    ['a missing users row', 'admin', { status: null }],
+  ] as const)('denies BSB to an admin with %s', async (_label, role, options) => {
+    expect((await scopeFor(role, options)).includeBsb).toBe(false);
+  });
+
+  it('exposes no way to build a scope from caller-supplied facts', async () => {
+    const scopeModule: Record<string, unknown> = await import('@/lib/ai/rag/scope');
+    expect(Object.keys(scopeModule).sort()).toEqual(['resolveRetrievalScope']);
   });
 
   it('reads the account status only for admins and fails closed on error', async () => {

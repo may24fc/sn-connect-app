@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ChatStreamEvent } from '@hr-portal/ai';
 import { escapeInlineMarkdown, loadCatalog, renderCatalog } from '@/lib/ai/rag/catalog';
 import {
@@ -9,11 +9,12 @@ import {
   generateAnswer,
   toCompletionInput,
 } from '@/lib/ai/rag/generate';
-import { scopeFromFacts } from '@/lib/ai/rag/scope';
 import { STREAM_ERROR_MESSAGES, type StreamEvent } from '@/lib/ai/rag/stream-events';
+import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import { turnSpanAttributes } from '@/lib/ai/rag/turn';
 import type { ContextSource } from '@/lib/ai/rag/types';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+import { scopeFor } from '../eval/unified-rag/scope-for';
 
 const SOURCE: ContextSource = {
   n: 1,
@@ -152,17 +153,11 @@ describe('helpers', () => {
 });
 
 describe('catalog', () => {
-  const employee = scopeFromFacts({
-    role: 'employee',
-    email: 'e@x',
-    emailConfirmedAt: 'x',
-    userStatus: 'active',
-  });
-  const admin = scopeFromFacts({
-    role: 'admin',
-    email: 'a@x',
-    emailConfirmedAt: 'x',
-    userStatus: 'active',
+  let employee: RetrievalScope;
+  let admin: RetrievalScope;
+  beforeAll(async () => {
+    employee = await scopeFor('employee');
+    admin = await scopeFor('admin');
   });
   const rows = [
     {

@@ -2,11 +2,11 @@ import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import type { ChatMessages } from '@/lib/ai/rag/prompt';
-import { scopeFromFacts } from '@/lib/ai/rag/scope';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
 import { HEADER_TOKENS, idOf } from './fixtures';
+import { scopeFor } from './scope-for';
 import type { Embedder, World } from './world';
 
 /** One golden case (see golden.json). */
@@ -83,12 +83,7 @@ export async function runCase(
   const counters = { stream: 0, map: 0 };
   const recorded = recording(models, prompts, counters);
   const isAdmin = testCase.role === 'admin';
-  const scope = scopeFromFacts({
-    role: isAdmin ? 'admin' : 'employee',
-    email: 'someone@example.test',
-    emailConfirmedAt: '2026-01-01T00:00:00Z',
-    userStatus: 'active',
-  });
+  const scope = await scopeFor(isAdmin ? 'admin' : 'employee');
   const turn = runRagTurn(
     {
       supabase: world.rlsFor(testCase.role).client,
