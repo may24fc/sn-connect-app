@@ -3,7 +3,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { isSameInstant } from '@/lib/bsb/okf';
 import { BSB_TENANT_KEY } from './bsb-live';
-import { neutralizeSourceText } from './prompt';
+
+export { escapeInlineMarkdown };
+import { escapeInlineMarkdown } from './markdown-escape';
 import type { RetrievalScope } from './scope';
 import type { RetrievedChunk } from './types';
 
@@ -211,17 +213,6 @@ export async function loadCatalog(deps: {
   }
 
   return { documents: { total: docs.count ?? items.length, items }, notes: noteSummary };
-}
-
-/**
- * Escapes text for inline Markdown so a title or description can't add links, images, emphasis,
- * HTML or citation-looking markers to the rendered inventory.
- */
-export function escapeInlineMarkdown(text: string): string {
-  return neutralizeSourceText(text)
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[\\`*_{}[\]()<>#+!|~]/g, (char) => `\\${char}`);
 }
 
 function clip(text: string, max: number): string {

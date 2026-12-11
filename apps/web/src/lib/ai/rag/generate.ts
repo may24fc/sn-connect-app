@@ -9,7 +9,8 @@ import {
 } from '@hr-portal/ai';
 import { buildCitationRecords, validateCitations } from './citations';
 import { INTENT_JSON_SCHEMA, type IntentModelCall, intentModelSchema } from './intent';
-import { type ChatMessages, neutralizeTitle } from './prompt';
+import { escapeInlineMarkdown } from './markdown-escape';
+import type { ChatMessages } from './prompt';
 import { type StreamEvent, streamErrorEvent } from './stream-events';
 import type { TextCall } from './summarize';
 import type { CitationRecord, ContextSource } from './types';
@@ -217,11 +218,21 @@ export const OUT_OF_SCOPE_REPLY =
   "That's outside what I can help with. I answer questions from company documents and approved meeting notes. Try asking about a policy, a procedure or a meeting.";
 
 /**
- * D14: a helpful abstention instead of the blanket refusal. Titles are neutralized; the
- * question is not echoed (it can carry anything).
+ * D14: a helpful abstention instead of the blanket refusal. Titles are escaped to literal text
+ * (S2: no links, autolinks or formatting from a title); the question is not echoed.
  */
 export function abstentionAnswer(closestTitles: ReadonlyArray<string>): string {
-  const closest = [...new Set(closestTitles.map(neutralizeTitle))].slice(0, 3);
+  const closest = [
+    ...new Set(
+      closestTitles.map((title) => {
+        // Straight quotes become apostrophes so a title can't close the quotes around it.
+        const flat = title.replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+        return escapeInlineMarkdown(flat.length > 120 ? `${flat.slice(0, 119)}…` : flat);
+      })
+    ),
+  ]
+    .filter(Boolean)
+    .slice(0, 3);
   const parts = ["I couldn't find an answer to that in the sources you can access."];
   if (closest.length > 0) {
     parts.push(`The closest matches were: ${closest.map((title) => `"${title}"`).join(', ')}.`);
