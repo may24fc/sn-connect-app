@@ -12,14 +12,21 @@ import { localEnv, serviceClient } from './local-supabase';
 import { SqlSession } from './sql-session';
 
 /**
- * PR2 follow-up (20261211000008), against the LOCAL stack only: a note at the 200,000-character
- * cap is published in bounded requests (`bsb_note_index_stage`, then `bsb_note_index_finalize`),
- * and no reader ever sees a ready mark over missing or partial chunks:
+ * PR2 follow-up (20261211000008, 20261211000009), against the LOCAL stack only. A note at the
+ * 200,000-character cap is published in bounded requests by an attempt bound to a token:
+ * declare (token + manifest), stage (token, hashes recomputed in SQL), finalize (the stored set
+ * is exactly the manifest, all from this attempt, then the ready mark in one transaction).
  *
- * - the indexer and the real backfill CLI (fake embeddings) index a cap-size note in full;
- * - a partial or mismatched staged set is refused at finalize (BSB02) and nothing is marked;
- * - staging refuses a revision that is already ready (BSB03), so served rows are never touched;
- * - both functions are service-role only (effective EXECUTE).
+ * - The indexer and the real backfill CLI (fake embeddings) index a cap-size note in full.
+ * - R1-S1: two workers interleaving batches never produce a mixed set: the newer declaration
+ *   wins, the older worker's stage and finalize get BSB06.
+ * - R1-S2: a repeated finalize returns already_ready and keeps ready_at.
+ * - R1-S4: staged rows are never served by the retrieval RPC; a retry after an interrupted
+ *   stage replaces them; an edit or a revocation erases them.
+ * - R1-S5: a chunk whose text or hash is not the manifest's is refused (BSB07).
+ * - R1-S6: supersession is BSB04; a failed CHECK on a staged row is a plain 23514.
+ * - The old publish is retired (BSB05); the new functions and the attempts table are not
+ *   reachable by anon or authenticated, and the table not even by service_role.
  *
  * Fixtures are fictional, inserted here and deleted in afterAll.
  */
@@ -37,23 +44,24 @@ const unitEmbed: EmbedBatchFn = async (texts, { gate }) => {
 };
 
 /**
- * Exactly CAP characters in paragraphs of just under 1,200 characters: OKF counts a paragraph
- * as ceil(length / 1200) passages and allows 300, so this stays at about 168.
+ * About `length` characters in paragraphs of just under 1,200 characters (OKF counts a
+ * paragraph as ceil(length / 1200) passages and allows 300). Non-ASCII on purpose: the stage
+ * re-hashes each chunk's UTF-8 bytes in SQL and must agree with the TypeScript chunker.
  */
-function capText(seed: string): string {
-  const sentence = `The ${seed} fixture team reviewed the fictional roster and agreed on the next step. `;
-  const paragraph = sentence
-    .repeat(Math.ceil(1_190 / sentence.length))
-    .slice(0, 1_190)
-    .trim();
-  return Array.from({ length: Math.ceil(CAP / (paragraph.length + 2)) + 1 }, () => paragraph)
+function noteText(seed: string, length = CAP): string {
+  const sentence = `The ${seed} fixture team (café, naïve, 🚀) reviewed the fictional roster. `;
+  // Whole sentences only, so no paragraph ends inside the emoji's surrogate pair.
+  const paragraph = sentence.repeat(Math.floor(1_190 / sentence.length)).trim();
+  return Array.from({ length: Math.ceil(length / (paragraph.length + 2)) + 1 }, () => paragraph)
     .join('\n\n')
-    .slice(0, CAP);
+    .slice(0, length)
+    .replace(/[\uD800-\uDBFF]$/, '') // never end on half of a surrogate pair (invalid JSON)
+    .trim();
 }
 
-async function insertNote(key: string): Promise<{ id: string; text: string }> {
+async function insertNote(key: string, length = CAP): Promise<{ id: string; text: string }> {
   const now = new Date().toISOString();
-  const okf = parseOkfV02(capText(key));
+  const okf = parseOkfV02(noteText(key, length));
   const { data, error } = await service
     .from('bsb_okf_sources')
     .insert({
@@ -87,19 +95,20 @@ async function snapshot(id: string) {
     .single();
   if (error || !data) throw error ?? new Error('note missing');
   const row = data as { content_revision: number; source_modified_at: string };
-  return { revision: row.content_revision, version: row.source_modified_at };
+  return { p_source_id: id, p_revision: row.content_revision, p_version: row.source_modified_at };
 }
 
 async function state(id: string) {
   const { data } = await service
     .from('bsb_note_index_state')
-    .select('status,indexed_revision,chunk_count,last_error_code')
+    .select('status,indexed_revision,chunk_count,ready_at,last_error_code')
     .eq('source_id', id)
     .maybeSingle();
   return data as {
     status: string;
     indexed_revision: number | null;
     chunk_count: number;
+    ready_at: string | null;
     last_error_code: string | null;
   } | null;
 }
@@ -107,7 +116,7 @@ async function state(id: string) {
 async function storedChunks(id: string) {
   const { data, error } = await service
     .from('bsb_note_chunks')
-    .select('chunk_index,start_offset,end_offset,chunk_text,source_revision')
+    .select('chunk_index,start_offset,end_offset,chunk_text,source_revision,attempt_id')
     .eq('source_id', id)
     .order('chunk_index');
   if (error) throw error;
@@ -117,18 +126,63 @@ async function storedChunks(id: string) {
     end_offset: number;
     chunk_text: string;
     source_revision: number;
+    attempt_id: string | null;
   }>;
 }
 
-function rows(text: string) {
+/** Stage rows with vectors on axes starting at `axis` (distinct per worker). */
+function rows(text: string, axis = 0) {
   return chunkBsbNote(text).map((chunk, i) => ({
     chunk_index: chunk.chunkIndex,
     start_offset: chunk.startOffset,
     end_offset: chunk.endOffset,
     content_sha256: chunk.sha256,
     chunk_text: chunk.text,
-    embedding: unitVector(i),
+    embedding: unitVector((axis + i) % 1536),
   }));
+}
+
+const hashes = (text: string) => chunkBsbNote(text).map((chunk) => chunk.sha256);
+
+async function declare(id: string, text: string, attempt = randomUUID()) {
+  const reply = await service.rpc('bsb_note_index_declare', {
+    ...(await snapshot(id)),
+    p_attempt: attempt,
+    p_hashes: hashes(text),
+  });
+  return { attempt, ...reply };
+}
+
+async function stage(id: string, attempt: string, chunks: Array<unknown>) {
+  return service.rpc('bsb_note_index_stage', {
+    ...(await snapshot(id)),
+    p_attempt: attempt,
+    p_chunks: chunks,
+  });
+}
+
+async function finalize(id: string, attempt: string) {
+  return service.rpc('bsb_note_index_finalize', { ...(await snapshot(id)), p_attempt: attempt });
+}
+
+async function stageAll(id: string, attempt: string, all: Array<unknown>) {
+  for (let offset = 0; offset < all.length; offset += STAGE_BATCH) {
+    const { error } = await stage(id, attempt, all.slice(offset, offset + STAGE_BATCH));
+    expect(error).toBeNull();
+  }
+}
+
+/** The note's rows as served by the real retrieval RPC (vector on axis 0, plus full text). */
+async function served(id: string) {
+  const { data, error } = await service.rpc('match_unified_chunks', {
+    query_embedding: unitVector(0),
+    query_text: 'fixture roster',
+    allowed_access_levels: ['all', 'admin'],
+    include_bsb: true,
+    source_ids: [id],
+  });
+  if (error) throw error;
+  return ((data ?? []) as Array<{ source_id: string }>).filter((row) => row.source_id === id);
 }
 
 beforeAll(() => {
@@ -145,29 +199,34 @@ afterAll(async () => {
   await service.from('bsb_okf_sources').delete().like('drive_file_id', `${prefix}-%`);
 }, 60_000);
 
-describe('a note at the 200,000-character cap (PR2 follow-up)', () => {
-  it('the indexer publishes every chunk, verbatim, with a matching ready mark', async () => {
+describe('a note at the 200,000-character cap', () => {
+  it('the indexer publishes every chunk, verbatim, from one attempt, with a matching mark', async () => {
     const note = await insertNote('indexer');
-    expect(note.text.length).toBe(CAP);
+    expect(note.text.length).toBeGreaterThan(CAP - 10);
     const expected = chunkBsbNote(note.text);
     expect(expected.length).toBeGreaterThan(STAGE_BATCH);
 
     const result = await indexBsbSource({ admin: service, embed: unitEmbed }, note.id);
     expect(result).toMatchObject({ outcome: 'indexed', chunks: expected.length });
 
-    const { revision } = await snapshot(note.id);
+    const { p_revision } = await snapshot(note.id);
     expect(await state(note.id)).toMatchObject({
       status: 'ready',
-      indexed_revision: revision,
+      indexed_revision: p_revision,
       chunk_count: expected.length,
       last_error_code: null,
     });
     const stored = await storedChunks(note.id);
     expect(stored.map((c) => c.chunk_index)).toEqual(expected.map((_, i) => i));
+    expect(new Set(stored.map((c) => c.attempt_id)).size).toBe(1);
     for (const chunk of stored) {
-      expect(chunk.source_revision).toBe(revision);
       expect(note.text.slice(chunk.start_offset, chunk.end_offset)).toBe(chunk.chunk_text);
     }
+    expect((await served(note.id)).length).toBeGreaterThan(0);
+
+    // A second run finds exactly this set ready and does nothing.
+    const again = await indexBsbSource({ admin: service, embed: unitEmbed }, note.id);
+    expect(again.outcome).toBe('already_ready');
   }, 120_000);
 
   it('the backfill CLI (fake embeddings) indexes it with no failure', async () => {
@@ -204,129 +263,202 @@ describe('a note at the 200,000-character cap (PR2 follow-up)', () => {
   }, 150_000);
 });
 
-describe('staged publish keeps the atomic guarantee', () => {
-  it('a partial staged set is refused at finalize (BSB02) and nothing is marked ready', async () => {
-    const note = await insertNote('partial');
-    const { revision, version } = await snapshot(note.id);
-    const all = rows(note.text);
-    const first = await service.rpc('bsb_note_index_stage', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_chunks: all.slice(0, STAGE_BATCH),
-      p_reset: true,
-    });
-    expect(first.error).toBeNull();
-    expect(first.data).toBe(STAGE_BATCH);
+describe('two workers (R1-S1, R1-S2)', () => {
+  it('interleaved batches end in one worker’s full set, never a mix', async () => {
+    const note = await insertNote('interleave', 60_000);
+    const a = rows(note.text, 0);
+    const b = rows(note.text, 700);
+    expect(a.length).toBeGreaterThan(STAGE_BATCH);
+    const batches = (all: typeof a) =>
+      Array.from({ length: Math.ceil(all.length / STAGE_BATCH) }, (_, i) =>
+        all.slice(i * STAGE_BATCH, (i + 1) * STAGE_BATCH)
+      );
 
-    const finalize = await service.rpc('bsb_note_index_finalize', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_hashes: all.map((row) => row.content_sha256),
-    });
-    expect(finalize.error?.code).toBe('BSB02');
-    expect((await state(note.id))?.status ?? null).not.toBe('ready');
+    const workerA = await declare(note.id, note.text);
+    expect(workerA.data).toBe('declared');
+    expect((await stage(note.id, workerA.attempt, batches(a)[0] ?? [])).error).toBeNull();
+    const workerB = await declare(note.id, note.text);
+    expect(workerB.data).toBe('declared');
 
-    // A full set with one slot holding other content is refused too.
-    for (let offset = STAGE_BATCH; offset < all.length; offset += STAGE_BATCH) {
-      const { error } = await service.rpc('bsb_note_index_stage', {
-        p_source_id: note.id,
-        p_revision: revision,
-        p_version: version,
-        p_chunks: all.slice(offset, offset + STAGE_BATCH),
-        p_reset: false,
-      });
-      expect(error).toBeNull();
+    // Alternate the two workers' batches: A's are refused from now on.
+    for (const [i, batchB] of batches(b).entries()) {
+      const batchA = batches(a)[i + 1];
+      if (batchA) {
+        expect((await stage(note.id, workerA.attempt, batchA)).error?.code).toBe('BSB06');
+      }
+      expect((await stage(note.id, workerB.attempt, batchB)).error).toBeNull();
     }
-    const swapped = all.map((row) => row.content_sha256);
-    [swapped[0], swapped[1]] = [swapped[1] as string, swapped[0] as string];
-    const mismatch = await service.rpc('bsb_note_index_finalize', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_hashes: swapped,
-    });
-    expect(mismatch.error?.code).toBe('BSB02');
-    expect((await state(note.id))?.status ?? null).not.toBe('ready');
+    expect((await finalize(note.id, workerA.attempt)).error?.code).toBe('BSB06');
+    const done = await finalize(note.id, workerB.attempt);
+    expect(done.error).toBeNull();
+    expect(done.data).toBe('indexed');
 
-    const ok = await service.rpc('bsb_note_index_finalize', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_hashes: all.map((row) => row.content_sha256),
-    });
-    expect(ok.error).toBeNull();
-    expect(ok.data).toBe(all.length);
-    expect(await state(note.id)).toMatchObject({ status: 'ready', chunk_count: all.length });
+    const stored = await storedChunks(note.id);
+    expect(stored).toHaveLength(b.length);
+    expect(stored.every((c) => c.attempt_id === workerB.attempt)).toBe(true);
+    const session = SqlSession.open();
+    try {
+      // Every stored vector is worker B's (axis 700 + index), none of A's.
+      const { out } = await session.run(
+        `SELECT count(*) FROM public.bsb_note_chunks c WHERE c.source_id = '${note.id}' AND (c.embedding::real[])[701 + c.chunk_index] = 1;`
+      );
+      expect(Number(out.split('\n').pop())).toBe(b.length);
+    } finally {
+      await session.close();
+    }
   }, 120_000);
 
-  it('staging refuses a revision that is already ready (BSB03) and leaves its chunks alone', async () => {
-    const note = await insertNote('ready');
-    expect((await indexBsbSource({ admin: service, embed: unitEmbed }, note.id)).outcome).toBe(
-      'indexed'
-    );
-    const before = await storedChunks(note.id);
-    const { revision, version } = await snapshot(note.id);
-    const { error } = await service.rpc('bsb_note_index_stage', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_chunks: rows(note.text).slice(0, 1),
-      p_reset: true,
-    });
-    expect(error?.code).toBe('BSB03');
-    expect(await storedChunks(note.id)).toEqual(before);
-    expect((await state(note.id))?.status).toBe('ready');
-  }, 120_000);
-
-  it('stage and finalize refuse a stale revision (23514) and bad input (22023)', async () => {
-    const note = await insertNote('stale');
-    const { revision, version } = await snapshot(note.id);
-    const stale = await service.rpc('bsb_note_index_stage', {
-      p_source_id: note.id,
-      p_revision: revision + 1,
-      p_version: version,
-      p_chunks: rows(note.text).slice(0, 1),
-      p_reset: true,
-    });
-    expect(stale.error?.code).toBe('23514');
-    const tooMany = await service.rpc('bsb_note_index_stage', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_chunks: rows(note.text).slice(0, 33),
-      p_reset: true,
-    });
-    expect(tooMany.error?.code).toBe('22023');
-    const badHash = await service.rpc('bsb_note_index_finalize', {
-      p_source_id: note.id,
-      p_revision: revision,
-      p_version: version,
-      p_hashes: ['not-a-hash'],
-    });
-    expect(badHash.error?.code).toBe('22023');
-    expect(await storedChunks(note.id)).toHaveLength(0);
+  it('a repeated finalize returns already_ready and keeps ready_at', async () => {
+    const note = await insertNote('double', 30_000);
+    const worker = await declare(note.id, note.text);
+    await stageAll(note.id, worker.attempt, rows(note.text));
+    expect((await finalize(note.id, worker.attempt)).data).toBe('indexed');
+    const first = await state(note.id);
+    const second = await finalize(note.id, worker.attempt);
+    expect(second.error).toBeNull();
+    expect(second.data).toBe('already_ready');
+    expect((await state(note.id))?.ready_at).toBe(first?.ready_at);
   }, 60_000);
 });
 
-describe('effective EXECUTE on the staged publish functions', () => {
-  it('anon and authenticated are denied; service_role is granted', async () => {
+describe('staged rows are never served and are erased (R1-S4)', () => {
+  it('the retrieval RPC returns nothing from a staged, unfinalized note', async () => {
+    const note = await insertNote('unserved', 30_000);
+    const worker = await declare(note.id, note.text);
+    await stageAll(note.id, worker.attempt, rows(note.text));
+    expect((await storedChunks(note.id)).length).toBeGreaterThan(0);
+    expect(await served(note.id)).toHaveLength(0);
+    expect((await finalize(note.id, worker.attempt)).data).toBe('indexed');
+    expect((await served(note.id)).length).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('a fresh run after an interrupted stage replaces the leftovers', async () => {
+    const note = await insertNote('retry', 60_000);
+    const dead = await declare(note.id, note.text);
+    expect((await stage(note.id, dead.attempt, rows(note.text, 900).slice(0, 3))).error).toBeNull();
+
+    const result = await indexBsbSource({ admin: service, embed: unitEmbed }, note.id);
+    expect(result.outcome).toBe('indexed');
+    const stored = await storedChunks(note.id);
+    expect(stored).toHaveLength(result.chunks);
+    expect(stored.some((c) => c.attempt_id === dead.attempt)).toBe(false);
+  }, 60_000);
+
+  it.each([
+    ['an edit', { okf: parseOkfV02(noteText('edited', 20_000)) }],
+    ['a revocation', { decision: 'revoked', revoked_at: new Date().toISOString() }],
+  ])(
+    '%s after a committed stage erases the staged rows',
+    async (_label, update) => {
+      const note = await insertNote(`erase-${randomUUID().slice(0, 8)}`, 30_000);
+      const worker = await declare(note.id, note.text);
+      await stageAll(note.id, worker.attempt, rows(note.text));
+      expect((await storedChunks(note.id)).length).toBeGreaterThan(0);
+      const before = await snapshot(note.id);
+
+      const { error } = await service.from('bsb_okf_sources').update(update).eq('id', note.id);
+      expect(error).toBeNull();
+      expect(await storedChunks(note.id)).toHaveLength(0);
+      // The old attempt can no longer finalize its snapshot: it is superseded.
+      const late = await service.rpc('bsb_note_index_finalize', {
+        ...before,
+        p_attempt: worker.attempt,
+      });
+      expect(late.error?.code).toBe('BSB04');
+    },
+    60_000
+  );
+});
+
+describe('the database checks what is staged (R1-S5, R1-S6)', () => {
+  it('refuses a chunk whose text or hash is not the declared one (BSB07)', async () => {
+    const note = await insertNote('manifest', 20_000);
+    const worker = await declare(note.id, note.text);
+    const [first] = rows(note.text);
+    if (!first) throw new Error('no chunk');
+    // The text changed, the declared hash kept: the SQL hash of the text no longer matches.
+    const edited = { ...first, chunk_text: `${first.chunk_text.slice(0, -1)}X` };
+    expect((await stage(note.id, worker.attempt, [edited])).error?.code).toBe('BSB07');
+    // A self-consistent chunk the manifest never declared.
+    const other = rows(noteText('other', 20_000))[0];
+    expect((await stage(note.id, worker.attempt, [other])).error?.code).toBe('BSB07');
+    // An index outside the manifest.
+    expect(
+      (await stage(note.id, worker.attempt, [{ ...first, chunk_index: 999 }])).error?.code
+    ).toBe('BSB07');
+    expect(await storedChunks(note.id)).toHaveLength(0);
+  }, 60_000);
+
+  it('a finalize over a partial set is refused (BSB02), nothing is marked ready', async () => {
+    const note = await insertNote('partial', 60_000);
+    const worker = await declare(note.id, note.text);
+    const all = rows(note.text);
+    expect((await stage(note.id, worker.attempt, all.slice(0, STAGE_BATCH))).error).toBeNull();
+    expect((await finalize(note.id, worker.attempt)).error?.code).toBe('BSB02');
+    expect((await state(note.id))?.status ?? null).not.toBe('ready');
+  }, 60_000);
+
+  it('supersession is BSB04, and a failed CHECK on a staged row is a plain 23514', async () => {
+    const note = await insertNote('codes', 20_000);
+    const snap = await snapshot(note.id);
+    const stale = await service.rpc('bsb_note_index_declare', {
+      ...snap,
+      p_revision: snap.p_revision + 1,
+      p_attempt: randomUUID(),
+      p_hashes: hashes(note.text),
+    });
+    expect(stale.error?.code).toBe('BSB04');
+
+    const worker = await declare(note.id, note.text);
+    const [first] = rows(note.text);
+    if (!first) throw new Error('no chunk');
+    // Matches the manifest, but breaks the table's offset CHECK.
+    const broken = { ...first, start_offset: 10, end_offset: 5 };
+    expect((await stage(note.id, worker.attempt, [broken])).error?.code).toBe('23514');
+    expect(await storedChunks(note.id)).toHaveLength(0);
+  }, 60_000);
+
+  it('the retired publish raises BSB05 and writes nothing', async () => {
+    const note = await insertNote('retired', 20_000);
+    const { error } = await service.rpc('bsb_note_index_publish', {
+      ...(await snapshot(note.id)),
+      p_chunks: rows(note.text).slice(0, 1),
+    });
+    expect(error?.code).toBe('BSB05');
+    expect(await storedChunks(note.id)).toHaveLength(0);
+  });
+});
+
+describe('privileges', () => {
+  it('anon and authenticated cannot execute the attempt functions; service_role can', async () => {
     const functions = [
-      'bsb_note_index_stage(uuid, bigint, timestamptz, jsonb, boolean)',
-      'bsb_note_index_finalize(uuid, bigint, timestamptz, text[])',
+      'bsb_note_index_declare(uuid, bigint, timestamptz, uuid, text[])',
+      'bsb_note_index_stage(uuid, bigint, timestamptz, uuid, jsonb)',
+      'bsb_note_index_finalize(uuid, bigint, timestamptz, uuid)',
+    ];
+    const helpers = [
+      'bsb_note_index_lock_snapshot(uuid, bigint, timestamptz)',
+      'bsb_note_index_set_matches(uuid, bigint, text[], uuid)',
     ];
     const session = SqlSession.open();
     try {
-      const results: Array<string> = [];
-      for (const fn of functions) {
+      const check = async (fn: string) => {
         const signature = `'public.${fn}'`;
         const { out } = await session.run(
           `SELECT has_function_privilege('anon', ${signature}, 'EXECUTE') || '|' || has_function_privilege('authenticated', ${signature}, 'EXECUTE') || '|' || has_function_privilege('service_role', ${signature}, 'EXECUTE');`
         );
-        results.push(`${fn} ${out.trim()}`);
-      }
-      expect(results).toEqual(functions.map((fn) => `${fn} false|false|true`));
+        return `${fn} ${out.trim()}`;
+      };
+      const results: Array<string> = [];
+      for (const fn of [...functions, ...helpers]) results.push(await check(fn));
+      expect(results).toEqual([
+        ...functions.map((fn) => `${fn} false|false|true`),
+        ...helpers.map((fn) => `${fn} false|false|false`),
+      ]);
+      const { out } = await session.run(
+        "SELECT has_table_privilege('anon', 'public.bsb_note_index_attempts', 'SELECT') || '|' || has_table_privilege('authenticated', 'public.bsb_note_index_attempts', 'SELECT') || '|' || has_table_privilege('service_role', 'public.bsb_note_index_attempts', 'SELECT');"
+      );
+      expect(out.trim()).toBe('false|false|false');
     } finally {
       await session.close();
     }

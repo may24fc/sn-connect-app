@@ -10,11 +10,11 @@ import { SqlSession } from './sql-session';
 /**
  * PR2 review round 1 (20261211000006), against the LOCAL stack only:
  *
- * - B2: `bsb_note_index_publish` replaces a revision's chunks and sets the ready mark in one
- *   transaction, serialized per note. Two overlapping workers, one interrupted midway (its
- *   transaction rolls back while the other waits), end with a ready mark whose count matches the
- *   stored chunks; a reader never sees a ready mark over missing chunks. A chunk-count mismatch
- *   has its own SQLSTATE (BSB01), distinct from supersession (23514).
+ * - B2: a ready mark whose count does not match the stored chunks raises its own SQLSTATE
+ *   (BSB01). The single-request publish this suite first covered is retired (20261211000009);
+ *   staging, overlapping workers and interrupted runs are covered by
+ *   `unified-rag-index-staged.rls.test.ts`. Follow-up R1-B: a revision left ready with one chunk
+ *   is repaired to its full set, never reported `already_ready`.
  * - `bsb_note_index_record_attempt` counts attempts atomically and never downgrades ready.
  * - B3: `sweep_ineligible_bsb_content_v2` reports drained = false when a lock was skipped, and
  *   true once the work is done.
@@ -139,7 +139,6 @@ const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 beforeAll(async () => {
   expect(new URL(localEnv.url).hostname).toMatch(/^(127\.0\.0\.1|localhost)$/);
   await insertNote('race');
-  await insertNote('commitRace');
   await insertNote('plain');
   await insertNote('attempts');
 }, 60_000);
@@ -177,70 +176,7 @@ describe('privileges', () => {
   });
 });
 
-describe('atomic publish (B2)', () => {
-  it('publishes chunks and the ready mark together, and a second publish replaces them', async () => {
-    const id = ids.plain as string;
-    const snap = await snapshot(id);
-    const first = chunkPayload(snap.text);
-    const { data, error } = await service.rpc('bsb_note_index_publish', {
-      p_source_id: id,
-      p_revision: snap.revision,
-      p_version: snap.version,
-      p_chunks: first,
-    });
-    expect(error).toBeNull();
-    expect(data).toBe(first.length);
-    expect(await state(id)).toMatchObject({
-      status: 'ready',
-      indexed_revision: snap.revision,
-      chunk_count: first.length,
-    });
-    expect(await storedChunks(id, snap.revision)).toBe(first.length);
-
-    expect(first.length).toBeGreaterThan(1);
-    const second = chunkPayload(snap.text, 1);
-    const again = await service.rpc('bsb_note_index_publish', {
-      p_source_id: id,
-      p_revision: snap.revision,
-      p_version: snap.version,
-      p_chunks: second,
-    });
-    expect(again.error).toBeNull();
-    expect(await state(id)).toMatchObject({ status: 'ready', chunk_count: 1 });
-    expect(await storedChunks(id, snap.revision)).toBe(1);
-  });
-
-  it('refuses a stale revision or version with 23514 and writes nothing', async () => {
-    const id = ids.attempts as string;
-    const snap = await snapshot(id);
-    for (const [revision, version] of [
-      [snap.revision + 1, snap.version],
-      [snap.revision, new Date(0).toISOString()],
-    ] as const) {
-      const { error } = await service.rpc('bsb_note_index_publish', {
-        p_source_id: id,
-        p_revision: revision,
-        p_version: version,
-        p_chunks: chunkPayload(snap.text, 1),
-      });
-      expect(error?.code).toBe('23514');
-    }
-    expect(await storedChunks(id)).toBe(0);
-    expect(await state(id)).toBeNull();
-  });
-
-  it('refuses malformed input with 22023', async () => {
-    const id = ids.attempts as string;
-    const snap = await snapshot(id);
-    const { error } = await service.rpc('bsb_note_index_publish', {
-      p_source_id: id,
-      p_revision: snap.revision,
-      p_version: snap.version,
-      p_chunks: [],
-    });
-    expect(error?.code).toBe('22023');
-  });
-
+describe('ready marks (B2) and the repair of an incomplete ready set (follow-up R1-B)', () => {
   it('reports a ready mark with the wrong chunk count as BSB01, not as supersession', async () => {
     const id = ids.plain as string;
     const snap = await snapshot(id);
@@ -255,69 +191,40 @@ describe('atomic publish (B2)', () => {
     expect(error?.code).toBe('BSB01');
   });
 
-  it('two overlapping workers, one interrupted midway: the survivor publishes a complete set', async () => {
+  // 20261211000009 retired bsb_note_index_publish, so the one-chunk ready set that a stray
+  // publish could leave is fabricated here as postgres. The indexer must not call it ready.
+  it('a revision left ready with one chunk is repaired to its full set', async () => {
     const id = ids.race as string;
     const snap = await snapshot(id);
+    const [one] = chunkPayload(snap.text, 1);
+    if (!one) throw new Error('no chunk');
+    const vector = `[${one.embedding.join(',')}]`;
     const session = SqlSession.open();
     try {
-      // Worker A: publishes 1 chunk inside a transaction it never commits (it dies midway).
-      const payloadA = JSON.stringify(chunkPayload(snap.text, 1));
       await session.run(
-        `BEGIN; SELECT public.bsb_note_index_publish(${sqlString(id)}::uuid, ${snap.revision}, ${sqlString(snap.version)}::timestamptz, ${sqlString(payloadA)}::jsonb);`
+        `BEGIN; INSERT INTO public.bsb_note_chunks (source_id, source_revision, source_version, chunk_index, start_offset, end_offset, content_sha256, chunk_text, embedding) VALUES (${sqlString(id)}, ${snap.revision}, ${sqlString(snap.version)}, 0, ${one.start_offset}, ${one.end_offset}, ${sqlString(one.content_sha256)}, ${sqlString(one.chunk_text)}, ${sqlString(vector)}::vector); INSERT INTO public.bsb_note_index_state (source_id, status, indexed_revision, indexed_version, ready_at, chunk_count) VALUES (${sqlString(id)}, 'ready', ${snap.revision}, ${sqlString(snap.version)}, clock_timestamp(), 1) ON CONFLICT (source_id) DO UPDATE SET status = 'ready', indexed_revision = EXCLUDED.indexed_revision, indexed_version = EXCLUDED.indexed_version, ready_at = EXCLUDED.ready_at, chunk_count = 1; COMMIT;`
       );
-      // Worker B: the real indexer, through the API. It waits on A (A's uncommitted state row
-      // blocks B's attempt record; A's per-note lock would block B's publish).
-      const pending = indexBsbSource({ admin: service, embed: unitEmbed }, id);
-      await session.waitForLockWaiter('bsb_note_index_', pending);
-
-      // While A holds its uncommitted set, readers see no ready mark and no chunks.
-      expect((await state(id))?.status ?? null).not.toBe('ready');
-      expect(await storedChunks(id)).toBe(0);
-
-      await session.run('ROLLBACK;');
-      const result = await pending;
-      expect(result.outcome).toBe('indexed');
-      const full = chunkBsbNote(snap.text).length;
-      expect(result.chunks).toBe(full);
-      expect(await state(id)).toMatchObject({
-        status: 'ready',
-        indexed_revision: snap.revision,
-        chunk_count: full,
-      });
-      expect(await storedChunks(id, snap.revision)).toBe(full);
-    } finally {
-      await session.run('ROLLBACK;').catch(() => undefined);
-      await session.close();
-    }
-  }, 60_000);
-
-  // PR2 follow-up (20261211000008): the indexer now stages and finalizes, and staging refuses a
-  // revision that is already ready (BSB03). The later worker leaves the published set alone
-  // instead of replacing it, so rows that may be served are never rewritten.
-  it('two overlapping workers that both finish: the later one finds the revision published and leaves it', async () => {
-    const id = ids.commitRace as string;
-    const snap = await snapshot(id);
-    const session = SqlSession.open();
-    try {
-      const payloadA = JSON.stringify(chunkPayload(snap.text, 1));
-      await session.run(
-        `BEGIN; SELECT public.bsb_note_index_publish(${sqlString(id)}::uuid, ${snap.revision}, ${sqlString(snap.version)}::timestamptz, ${sqlString(payloadA)}::jsonb);`
-      );
-      const pending = indexBsbSource({ admin: service, embed: unitEmbed }, id);
-      await session.waitForLockWaiter('bsb_note_index_', pending);
-      await session.run('COMMIT;');
-      const result = await pending;
-      expect(result.outcome).toBe('already_ready');
-      const st = await state(id);
-      expect(st).toMatchObject({
-        status: 'ready',
-        indexed_revision: snap.revision,
-        chunk_count: 1,
-      });
-      expect(await storedChunks(id, snap.revision)).toBe(1);
     } finally {
       await session.close();
     }
+    expect(await state(id)).toMatchObject({ status: 'ready', chunk_count: 1 });
+
+    const result = await indexBsbSource({ admin: service, embed: unitEmbed }, id);
+    expect(result.outcome).toBe('repaired');
+    const full = chunkBsbNote(snap.text).length;
+    expect(full).toBeGreaterThan(1);
+    expect(result.chunks).toBe(full);
+    expect(await state(id)).toMatchObject({
+      status: 'ready',
+      indexed_revision: snap.revision,
+      chunk_count: full,
+    });
+    expect(await storedChunks(id, snap.revision)).toBe(full);
+
+    // Now the stored set is exactly the manifest: a re-run leaves it alone.
+    expect((await indexBsbSource({ admin: service, embed: unitEmbed }, id)).outcome).toBe(
+      'already_ready'
+    );
   }, 60_000);
 });
 
@@ -332,7 +239,11 @@ describe('attempt bookkeeping', () => {
     expect(await state(id)).toMatchObject({ status: 'pending', attempt_count: 5 });
 
     const ready = ids.plain as string;
+    expect((await indexBsbSource({ admin: service, embed: unitEmbed }, ready)).outcome).toBe(
+      'indexed'
+    );
     const before = await state(ready);
+    expect(before).toMatchObject({ status: 'ready' });
     const { error } = await service.rpc('bsb_note_index_record_attempt', {
       p_source_id: ready,
       p_status: 'failed',
