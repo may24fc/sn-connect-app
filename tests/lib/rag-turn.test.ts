@@ -563,6 +563,23 @@ describe('an answer with no valid citation is an abstention', () => {
     expect(outcome.valid).toEqual([]);
   });
 
+  it('keeps the refs of meeting notes shown to the model when an uncited answer is replaced', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin', { stream: uncited }), {
+      question: 'What was decided about the toddler nap time?',
+      history: [],
+    });
+    expect(outcome.abstained).toBe(true);
+    expect(outcome.citations).toEqual([]);
+    const noteSources = outcome.sources.filter((source) => source.kind === 'bsb');
+    expect(noteSources.length).toBeGreaterThan(0);
+    // D15: a note shown to the model is recorded even though nothing cites it, so a later
+    // withdrawal still redacts this turn.
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId).sort()).toEqual(
+      [...new Set(noteSources.map((source) => source.sourceId))].sort()
+    );
+    expect(outcome.text).not.toContain(noteSources[0]?.title ?? '\u0000');
+  });
+
   it('keeps a cited answer unchanged', async () => {
     const { events, outcome } = await drainTurn(await depsFor('employee'), {
       question: 'How often should sunscreen be reapplied during outdoor play?',
