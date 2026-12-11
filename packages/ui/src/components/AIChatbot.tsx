@@ -14,6 +14,7 @@ import {
 import { cn } from '../utils/cn';
 import { UserAvatar } from './people/UserAvatar';
 import { MarkdownContent } from '../utils/markdown';
+import { useFollowLatest } from '../utils/use-follow-latest';
 import { ChatInput, type AttachedFile } from './ai-chat/ChatInput';
 import { TextShimmer } from './ai-chat/TextShimmer';
 import { CitedContent } from './ai-chat/CitedContent';
@@ -189,7 +190,11 @@ export function AIChatbot({
   const [citationPanelOpen, setCitationPanelOpen] = React.useState(false);
   const [highlightedCitationId, setHighlightedCitationId] = React.useState<number | undefined>();
   const [activeCitations, setActiveCitations] = React.useState<Citation[]>([]);
-  const messagesEndRef = React.useRef<HTMLDivElement>(null);
+  const {
+    endRef: messagesEndRef,
+    onScroll: onMessagesScroll,
+    scrollToLatest,
+  } = useFollowLatest('smooth');
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId);
 
@@ -207,13 +212,16 @@ export function AIChatbot({
 
   const currentIsLoading = isStreamingMode ? (isStreamLoading ?? false) : isLoading;
 
-  const scrollToBottom = (): void => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
+  // A new message always jumps to the end; streamed text follows only while the reader is
+  // at the bottom, and the answer's throttled re-renders follow through `onRender`.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: message count is a re-run trigger
   React.useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    scrollToLatest({ force: true });
+  }, [messages.length, scrollToLatest]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each message update is a re-run trigger
+  React.useEffect(() => {
+    scrollToLatest();
+  }, [messages, scrollToLatest]);
 
   // Auto-show history sidebar when entering fullscreen
   React.useEffect(() => {
@@ -690,9 +698,10 @@ export function AIChatbot({
                     isFullscreen ? 'px-8' : 'px-5'
                   )}
                   style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgb(228 228 231) transparent' }}
+                  onScroll={onMessagesScroll}
                 >
                   <div className={cn(isFullscreen && 'max-w-3xl mx-auto')}>
-                    {messages.map((message) => {
+                    {messages.map((message, index) => {
                       if (message.role === 'assistant' && !message.content && message.isStreaming) {
                         return null;
                       }
@@ -750,7 +759,13 @@ export function AIChatbot({
                                   onCitationClick={(id) => handleCitationClick(id, message.citations ?? [])}
                                 />
                               ) : message.role === 'assistant' ? (
-                                <MarkdownContent content={message.content} streaming={message.isStreaming === true} />
+                                <MarkdownContent
+                                  content={message.content}
+                                  streaming={message.isStreaming === true}
+                                  onRender={
+                                    index === messages.length - 1 ? scrollToLatest : undefined
+                                  }
+                                />
                               ) : (
                                 <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
                                   {message.content}

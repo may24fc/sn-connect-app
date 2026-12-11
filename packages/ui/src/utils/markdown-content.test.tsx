@@ -3,7 +3,7 @@ import type * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppLink, LinkProvider } from '../primitives/app-link';
 import { MarkdownContent, parseMarkdownBlocks } from './markdown';
-import { STREAMING_PARSE_MS, toSafeHref } from './markdown-content';
+import { STREAMING_PARSE_MS, isSafeInternalPathname, toSafeHref } from './markdown-content';
 
 function renderMd(content: string): HTMLElement {
   return render(<MarkdownContent content={content} />).container;
@@ -18,6 +18,14 @@ function RouterLink({ href, children, prefetch, ...rest }: RouterLinkProps) {
       {children}
     </a>
   );
+}
+
+function renderInternal(content: string): HTMLElement {
+  return render(
+    <LinkProvider component={RouterLink}>
+      <MarkdownContent content={content} />
+    </LinkProvider>
+  ).container;
 }
 
 describe('MarkdownContent', () => {
@@ -125,6 +133,82 @@ describe('MarkdownContent', () => {
     expect(el.textContent).toBe('Open it.');
   });
 
+  // Input classes for the parser-aligned internal path check.
+  it.each([
+    ['encoded ? inside a segment', '/api%3Fx/leave'],
+    ['encoded # inside a segment', '/auth%23x/leave'],
+    ['encoded ? that would cut a page path short', '/leave%3Fq=1'],
+    ['encoded / inside a segment', '/people%2Fapi'],
+    ['encoded \\ inside a segment', '/people%5Capi'],
+    ['encoded . inside a segment', '/people/%2E'],
+  ])('renders an internal link with an %s as text', (_label, href) => {
+    const el = renderInternal(`Open [it](${href}).`);
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toBe('Open it.');
+  });
+
+  it.each([
+    ['encoded slash then dot segments', '/people/..%2Fapi/x'],
+    ['fully encoded dot segments and slash', '/people/%2e%2e%2fauth/x'],
+    ['mixed literal and encoded dots', '/people/.%2e/api/x'],
+    ['encoded slashes around dots', '/people%2F..%2Fauth'],
+    ['empty segment before api', '/people//api/x'],
+  ])('renders an internal link with %s as text', (_label, href) => {
+    const el = renderInternal(`Open [it](${href}).`);
+    expect(el.querySelector('a')).toBeNull();
+  });
+
+  it('treats a same-origin absolute URL as an internal, non-prefetching link', () => {
+    const origin = window.location.origin;
+    const el = renderInternal(`See [leave](${origin}/leave/requests?tab=mine#top).`);
+    const link = screen.getByRole('link', { name: 'leave' });
+    expect(link.getAttribute('href')).toBe('/leave/requests?tab=mine#top');
+    expect(link.hasAttribute('data-router-link')).toBe(true);
+    expect(link.getAttribute('data-prefetch')).toBe('false');
+    expect(link.hasAttribute('target')).toBe(false);
+    expect(el.querySelectorAll('a')).toHaveLength(1);
+  });
+
+  it.each([
+    ['api', '/api/auth/google/start'],
+    ['auth', '/Auth/Sign-Out'],
+    ['encoded delimiter', '/people%2Fapi'],
+    ['dot segments into api', '/people/../api/x'],
+    ['a whole %2E segment', '/people/%2E'],
+  ])('renders a same-origin absolute URL to %s as text', (_label, path) => {
+    const el = renderInternal(`Open [it](${window.location.origin}${path}).`);
+    expect(el.querySelector('a')).toBeNull();
+  });
+
+  it('allows encoded delimiters in the query string of an internal link', () => {
+    renderInternal('Back to [the list](/leave/requests?next=%2Fdashboard%3Ftab%3D1).');
+    expect(screen.getByRole('link', { name: 'the list' }).getAttribute('href')).toBe(
+      '/leave/requests?next=%2Fdashboard%3Ftab%3D1'
+    );
+  });
+
+  it('keeps an absolute URL on another origin external, even with an /api path', () => {
+    renderMd('[docs](https://other.example/api/reference)');
+    const link = screen.getByRole('link', { name: 'docs' });
+    expect(link.getAttribute('target')).toBe('_blank');
+  });
+
+  it.each([
+    ['/apis/catalog'],
+    ['/api-docs'],
+    ['/authors'],
+    ['/authorization-guide'],
+    ['/people/auth-settings'],
+    ['/leave/api'],
+    ['/%41uthors'],
+    ['/people/caf%C3%A9'],
+  ])('still links the look-alike page path %s', (href) => {
+    renderInternal(`Open [it](${href}).`);
+    const link = screen.getByRole('link', { name: 'it' });
+    expect(link.getAttribute('href')).toBe(href);
+    expect(link.getAttribute('data-prefetch')).toBe('false');
+  });
+
   it('allows a mailto link with a subject', () => {
     renderMd('[Email HR](mailto:hr@example.com?subject=Leave%20request)');
     expect(screen.getByRole('link', { name: 'Email HR' }).getAttribute('href')).toBe(
@@ -188,9 +272,10 @@ describe('MarkdownContent', () => {
     expect(el.textContent).toContain('<script>alert(1)</script>');
   });
 
-  it('percent-encodes a backslash so /\\host stays a same-origin path', () => {
+  it('renders /\\host as text: the parser encodes the backslash, and %5C is refused', () => {
     const el = renderMd('[x](/\\evil.example)');
-    expect(el.querySelector('a')?.getAttribute('href')).toBe('/%5Cevil.example');
+    expect(el.querySelector('a')).toBeNull();
+    expect(el.textContent).toBe('x');
   });
 
   it('keeps citation markers like [1] as plain text', () => {
@@ -217,6 +302,28 @@ describe('MarkdownContent', () => {
       '[1]: https://example.com/one\n[2]: https://example.com/two "Two"\n[3]: /leave'
     );
     expect(el.querySelectorAll('p')[1]?.querySelectorAll('br')).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      'spaced reference, plain definition',
+      'See [ 1 ].\n\n[1]: https://example.com/one',
+      '[ 1 ]',
+      '[1]',
+    ],
+    [
+      'plain reference, spaced definition',
+      'See [1].\n\n[ 1 ]: https://example.com/one',
+      '[1]',
+      '[ 1 ]',
+    ],
+  ])('keeps a numeric citation literal with a %s', (_label, content, shownRef, shownDef) => {
+    const el = renderMd(content);
+    expect(el.querySelector('a')).toBeNull();
+    const paragraphs = [...el.querySelectorAll('p')].map((p) => p.textContent);
+    // The label is shown exactly as written; numeric-ness comes from the normalized identifier.
+    expect(paragraphs[0]).toBe(`See ${shownRef}.`);
+    expect(paragraphs[1]).toBe(`${shownDef}: https://example.com/one`);
   });
 
   it('still resolves non-numeric reference links', () => {
@@ -311,6 +418,30 @@ describe('MarkdownContent streaming', () => {
     expect(container.querySelector('li')?.textContent).toBe('four');
   });
 
+  it('calls onRender after each displayed parse, not after every chunk', () => {
+    vi.useFakeTimers();
+    const onRender = vi.fn();
+    const { rerender } = render(<MarkdownContent content="One" streaming onRender={onRender} />);
+    expect(onRender).toHaveBeenCalledTimes(1);
+
+    rerender(<MarkdownContent content="One two" streaming onRender={onRender} />);
+    rerender(<MarkdownContent content="One two three" streaming onRender={onRender} />);
+    expect(onRender).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(STREAMING_PARSE_MS);
+    });
+    expect(onRender).toHaveBeenCalledTimes(2);
+
+    rerender(<MarkdownContent content="One two three four" onRender={onRender} />);
+    expect(onRender).toHaveBeenCalledTimes(3);
+
+    // A new callback identity alone does not count as a new render of the text.
+    const nextOnRender = vi.fn();
+    rerender(<MarkdownContent content="One two three four" onRender={nextOnRender} />);
+    expect(nextOnRender).not.toHaveBeenCalled();
+  });
+
   it('renders content changes immediately when not streaming', () => {
     const { container, rerender } = render(<MarkdownContent content="one" />);
     rerender(<MarkdownContent content="**two**" />);
@@ -356,5 +487,32 @@ describe('parseMarkdownBlocks (legacy, used by CitedContent)', () => {
     expect(
       parseMarkdownBlocks('## Head\n\n- a\n- b\n\n> q\n\n```js\nx\n```').map((b) => b.type)
     ).toEqual(['heading', 'list', 'blockquote', 'code']);
+  });
+});
+
+describe('isSafeInternalPathname', () => {
+  it('accepts ordinary page paths', () => {
+    for (const pathname of ['/', '/leave', '/people/123', '/apis', '/authors', '/caf%C3%A9']) {
+      expect(isSafeInternalPathname(pathname)).toBe(true);
+    }
+  });
+
+  it('refuses api and auth, encoded delimiters, empty segments and double encoding', () => {
+    for (const pathname of [
+      '/api',
+      '/API/x',
+      '/auth/callback',
+      '/%61pi/x',
+      '/x%2Fy',
+      '/x%5Cy',
+      '/x%2Ey',
+      '/x%3Fy',
+      '/x%23y',
+      '/x//y',
+      '/%252Fapi',
+      '/%E0%A4%A',
+    ]) {
+      expect(isSafeInternalPathname(pathname)).toBe(false);
+    }
   });
 });

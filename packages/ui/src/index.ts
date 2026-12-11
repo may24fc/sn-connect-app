@@ -1,6 +1,7 @@
 // Utility functions
 export { cn } from './utils/cn';
 export { MarkdownContent, parseMarkdownBlocks, renderInlineRich, renderInlineRich as renderInlineBold } from './utils/markdown';
+export { useFollowLatest, type FollowLatest } from './utils/use-follow-latest';
 
 // Primitives
 export { Button, buttonVariants, type ButtonProps } from './primitives/button';

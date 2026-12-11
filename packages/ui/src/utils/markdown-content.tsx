@@ -12,8 +12,9 @@ import { remarkLiteralCitations, remarkSoftBreaks } from './markdown-plugins';
  * AI answers can echo documents and meeting notes, so the markdown is untrusted:
  * - raw HTML is never rendered (react-markdown's default; no `rehype-raw`);
  * - images render as their alt text, so no remote request fires;
- * - links keep only `http:`, `https:`, single-address `mailto:` and internal `/` page paths
- *   (never `/api` or `/auth`), and internal links never prefetch; anything else is text.
+ * - links keep only `http:`, `https:`, single-address `mailto:` and internal page paths
+ *   (never `/api` or `/auth`, including same-origin absolute URLs), and internal links
+ *   never prefetch; anything else is text.
  */
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
@@ -53,43 +54,89 @@ function isSafeMailto(value: string): boolean {
   );
 }
 
-/** True for `/api` and `/api/...`, after dot-segment and percent-decoding normalization. */
-const BLOCKED_PATH = /^\/(?:api|auth)(?:\/|$)/i;
+// Fixed origin for resolving relative hrefs exactly as the router will (WHATWG URL rules).
+const PLACEHOLDER_ORIGIN = 'https://placeholder.invalid';
+
+// Encoded `/`, `\`, `.`, `?` or `#` can make a server or router read a different path than
+// the one checked; answers never need them, so such links stay text.
+const ENCODED_DELIMITER = /%(?:2f|5c|2e|3f|23)/i;
+
+/** First path segments an answer may never link to (API routes, auth flows). */
+const BLOCKED_FIRST_SEGMENTS = new Set(['api', 'auth']);
+
+// After one decode, a remaining `%XX` means the href was double-encoded.
+const STILL_ENCODED = /%[0-9a-f]{2}/i;
 
 /**
- * True for `/api` and `/auth` paths (and anything below them). The path is normalized
- * the way a server might read it before matching: percent-decoding (repeated, so double
- * encoding cannot hide a slash), backslashes as slashes, repeated slashes collapsed and
- * dot segments resolved. Anything that cannot be decoded counts as blocked.
+ * True when a WHATWG-resolved pathname is safe to navigate to: no encoded delimiters, no
+ * empty segments, every segment decodes exactly once (no double encoding), and the first
+ * segment is not `api`/`auth`.
  */
-function isBlockedPath(value: string): boolean {
-  let path = value;
-  try {
-    for (let round = 0; round < 3; round += 1) {
-      const decoded = decodeURIComponent(path);
-      if (decoded === path) break;
-      path = decoded;
+export function isSafeInternalPathname(pathname: string): boolean {
+  if (ENCODED_DELIMITER.test(pathname) || pathname.includes('//')) return false;
+  const segments: Array<string> = [];
+  for (const segment of pathname.split('/').slice(1)) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
     }
-    path = path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-    path = new URL(path, 'http://internal.invalid').pathname.replace(/\/{2,}/g, '/');
-  } catch {
-    return true;
+    if (STILL_ENCODED.test(decoded)) return false;
+    segments.push(decoded.toLowerCase());
   }
-  return BLOCKED_PATH.test(path);
+  return !BLOCKED_FIRST_SEGMENTS.has(segments[0] ?? '');
 }
 
-/** Classifies a link target, or returns null when it must render as plain text. */
-export function toSafeHref(href: string | undefined): SafeHref | null {
+function currentAppOrigin(): string | null {
+  return typeof window === 'undefined' ? null : window.location.origin;
+}
+
+/** The path as written, without query or fragment (`start` = where the path begins). */
+function writtenPathFrom(value: string, start: number): string {
+  return value.slice(start).split(/[?#]/, 1)[0] ?? '';
+}
+
+/**
+ * A root-relative href (`/...`), checked against both the path as written (WHATWG drops a
+ * whole `%2E` segment while resolving) and the pathname the router will resolve.
+ */
+function internalHref(value: string): SafeHref | null {
+  if (ENCODED_DELIMITER.test(writtenPathFrom(value, 0))) return null;
+  let resolved: URL;
+  try {
+    resolved = new URL(value, PLACEHOLDER_ORIGIN);
+  } catch {
+    return null;
+  }
+  // `//host` and `/\host` resolve to another host: protocol-relative, not internal.
+  if (resolved.origin !== PLACEHOLDER_ORIGIN) return null;
+  return isSafeInternalPathname(resolved.pathname) ? { kind: 'internal', href: value } : null;
+}
+
+/** A same-origin absolute URL navigates inside the app, so it gets the internal rules. */
+function sameOriginHref(value: string, url: URL): SafeHref | null {
+  // The written path starts at the first `/`, `\`, `?` or `#` after `scheme://host[:port]`.
+  const authorityStart = value.indexOf('//') + 2;
+  const pathOffset = value.slice(authorityStart).search(/[/\\?#]/);
+  const writtenPath = pathOffset === -1 ? '' : writtenPathFrom(value, authorityStart + pathOffset);
+  if (ENCODED_DELIMITER.test(writtenPath) || !isSafeInternalPathname(url.pathname)) return null;
+  return { kind: 'internal', href: `${url.pathname}${url.search}${url.hash}` };
+}
+
+/**
+ * Classifies a link target, or returns null when it must render as plain text.
+ * `appOrigin` defaults to the current page origin; same-origin absolute URLs are
+ * treated as internal links and go through the same path check.
+ */
+export function toSafeHref(
+  href: string | undefined,
+  appOrigin: string | null = currentAppOrigin()
+): SafeHref | null {
   const value = href?.trim();
   if (!value) return null;
-  if (value.startsWith('/')) {
-    // `//host` and `/\host` are protocol-relative in browsers, so they are not internal.
-    if (value.startsWith('//') || value.startsWith('/\\')) return null;
-    // API and auth routes are not pages to send a reader to (e.g. an OAuth start or
-    // sign-out route), so links to them stay text.
-    if (isBlockedPath(value)) return null;
-    return { kind: 'internal', href: value };
-  }
+  if (value.startsWith('/')) return internalHref(value);
+
   let url: URL;
   try {
     url = new URL(value);
@@ -100,6 +147,7 @@ export function toSafeHref(href: string | undefined): SafeHref | null {
   if (url.protocol === 'mailto:') {
     return isSafeMailto(value) ? { kind: 'mailto', href: value } : null;
   }
+  if (appOrigin && url.origin === appOrigin) return sameOriginHref(value, url);
   return { kind: 'external', href: value };
 }
 
@@ -248,6 +296,11 @@ export interface MarkdownContentProps {
    * (always including the latest text); the final content is parsed as soon as it ends.
    */
   streaming?: boolean;
+  /**
+   * Called after the displayed markdown changes (each throttled parse and the final one),
+   * when its new height is in the DOM. Chats use it to keep the latest line in view.
+   */
+  onRender?: (() => void) | undefined;
 }
 
 export const STREAMING_PARSE_MS = 120;
@@ -286,8 +339,16 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   content,
   className,
   streaming = false,
+  onRender,
 }: MarkdownContentProps): React.ReactNode {
   const parsedContent = useThrottledContent(content, streaming);
+  const onRenderRef = React.useRef(onRender);
+  onRenderRef.current = onRender;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only when the displayed text changes; the callback is read from a ref
+  React.useEffect(() => {
+    onRenderRef.current?.();
+  }, [parsedContent]);
   // Memoized so renders between throttled parses reuse the element and skip re-parsing.
   const rendered = React.useMemo(
     () => (

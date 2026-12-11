@@ -5,7 +5,7 @@
 
 interface MdNode {
   type: string;
-  children?: MdNode[];
+  children?: Array<MdNode>;
   value?: string;
   label?: string | null;
   identifier?: string;
@@ -20,14 +20,20 @@ function textNode(value: string): MdNode {
   return { type: 'text', value };
 }
 
+/** The label as written in the source (e.g. ` 1 `), used when turning a node back into text. */
 function labelOf(node: MdNode): string {
   return node.label ?? node.identifier ?? '';
 }
 
+/**
+ * Numeric-ness comes from the normalized `identifier` (whitespace collapsed and trimmed),
+ * which is what references and definitions are matched on, so `[ 1 ]` and `[1]` behave
+ * the same in both directions.
+ */
 function isNumericReference(node: MdNode): boolean {
   return (
     (node.type === 'linkReference' || node.type === 'definition') &&
-    NUMERIC_LABEL.test(labelOf(node))
+    NUMERIC_LABEL.test((node.identifier ?? labelOf(node)).trim())
   );
 }
 
@@ -38,7 +44,7 @@ function definitionText(node: MdNode): string {
 
 function neutralizeChildren(parent: MdNode): void {
   if (!parent.children) return;
-  const next: MdNode[] = [];
+  const next: Array<MdNode> = [];
   let definitionParagraph: MdNode | null = null;
 
   for (const child of parent.children) {
@@ -88,7 +94,7 @@ const LINE_BREAK = /[\t ]*\r?\n[\t ]*/;
 
 function addBreaks(parent: MdNode): void {
   if (!parent.children) return;
-  const next: MdNode[] = [];
+  const next: Array<MdNode> = [];
   for (const child of parent.children) {
     if (child.type === 'text' && child.value?.includes('\n')) {
       child.value.split(LINE_BREAK).forEach((part, index) => {

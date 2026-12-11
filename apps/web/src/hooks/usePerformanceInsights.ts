@@ -155,6 +155,10 @@ export type PendingInsightTurn = {
   question: string;
   answer: string;
   context: InsightStreamContext | null;
+  /** Id of the saved assistant message, from the `done` frame; lets the UI keep one answer element. */
+  messageId: string | null;
+  /** The stream has ended; the turn is only waiting for the saved conversation to load. */
+  finished: boolean;
 };
 
 export type SendInsightQuestion = {
@@ -177,6 +181,7 @@ function applyStreamEvent(
   if (event.type === 'content') {
     updateTurn((turn) => ({ ...turn, answer: turn.answer + event.text }));
   }
+  if (event.type === 'done') updateTurn((turn) => ({ ...turn, messageId: event.messageId }));
   return null;
 }
 
@@ -240,7 +245,13 @@ export function useInsightChat(options: {
       if (abortRef.current) return;
       const controller = new AbortController();
       abortRef.current = controller;
-      setPending({ question: input.message, answer: '', context: null });
+      setPending({
+        question: input.message,
+        answer: '',
+        context: null,
+        messageId: null,
+        finished: false,
+      });
 
       const { conversationId, streamError } = await streamInsightAnswer(
         input,
@@ -248,6 +259,8 @@ export function useInsightChat(options: {
         (update) => setPending((turn) => (turn ? update(turn) : turn))
       );
       abortRef.current = null;
+      // The answer is complete: render it in full now, not after the reconcile below.
+      setPending((turn) => (turn ? { ...turn, finished: true } : turn));
 
       // Reconcile with the server before clearing the local turn so the
       // persisted messages replace it without a visible gap.
