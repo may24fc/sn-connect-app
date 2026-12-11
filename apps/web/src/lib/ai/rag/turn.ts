@@ -26,6 +26,7 @@ import { type ChatMessages, buildAnswerMessages } from './prompt';
 import {
   type SearchFn,
   bsbExpectations,
+  dropWeakNoteChunks,
   keepLiveChunks,
   locatorFor,
   selectCompareChunks,
@@ -134,6 +135,8 @@ export interface TurnOutcome {
     selected: number;
     bsbDropped: Partial<Record<GateFailure, number>>;
     bsbLimitDenied: boolean;
+    /** #7: carried sources failed the live checks and the search was broadened once. */
+    broadened: boolean;
     mapMissed: number;
     deadlineHit: boolean;
   };
@@ -161,6 +164,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       selected: 0,
       bsbDropped: {},
       bsbLimitDenied: false,
+      broadened: false,
       mapMissed: 0,
       deadlineHit: false,
     },
@@ -205,8 +209,8 @@ function countDrops(target: TurnOutcome, dropped: ReadonlyMap<string, GateFailur
 }
 
 /**
- * Applies the BSB gate and the BSB limit to selected chunks. Returns the chunks that may be
- * shown, with knowledge chunks untouched.
+ * Applies the live BSB gate to selected chunks (knowledge chunks untouched). The BSB limit is
+ * charged separately, once the final content is known (`chargeBsbLimit`).
  */
 async function gateChunks(
   deps: TurnDeps,
@@ -218,16 +222,24 @@ async function gateChunks(
   throwIfAborted(input.signal);
   const { live, dropped } = await gateBsbNotes(gateDeps(deps, input), bsbExpectations(chunks));
   countDrops(outcome, dropped);
-  let kept = keepLiveChunks(chunks, live);
-  if (kept.some((chunk) => chunk.kind === 'bsb')) {
-    throwIfAborted(input.signal);
-    const allowed = await deps.consumeBsbLimit().catch(() => false);
-    if (!allowed) {
-      outcome.metrics.bsbLimitDenied = true;
-      kept = kept.filter((chunk) => chunk.kind !== 'bsb');
-    }
-  }
-  return kept;
+  return keepLiveChunks(chunks, live);
+}
+
+/**
+ * #7: charges the BSB limit only for note content that is actually used, after the final cut.
+ * Returns the chunks to use: unchanged, or without meeting notes when the limit refuses.
+ */
+async function chargeBsbLimit<T extends { kind: RetrievedChunk['kind'] }>(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  used: Array<T>
+): Promise<Array<T>> {
+  if (!used.some((item) => item.kind === 'bsb')) return used;
+  throwIfAborted(input.signal);
+  if (await deps.consumeBsbLimit().catch(() => false)) return used;
+  outcome.metrics.bsbLimitDenied = true;
+  return used.filter((item) => item.kind !== 'bsb');
 }
 
 function bsbRefsOf(sources: ReadonlyArray<ContextSource>): TurnOutcome['bsbRefs'] {
@@ -315,16 +327,52 @@ async function searchAll(
   }
 }
 
-async function retrieveFor(
+interface Retrieved {
+  /** The selection before the live gate (abstention titles come from its documents). */
+  selected: Array<RetrievedChunk>;
+  /** What passed the live gate; empty when `selected` already abstains. */
+  chunks: Array<RetrievedChunk>;
+}
+
+/** Select, abstain before the gate when weak (D5), then gate. */
+async function* selectAndGate(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  selected: Array<RetrievedChunk>
+): AsyncGenerator<StreamEvent, Retrieved> {
+  if (selected.length === 0 || shouldAbstain(selected)) return { selected, chunks: [] };
+  if (selected.some((chunk) => chunk.kind === 'bsb')) {
+    yield { type: 'status', phase: 'checking', label: 'Checking meeting notes are current' };
+  }
+  return { selected, chunks: await gateChunks(deps, input, outcome, selected) };
+}
+
+function usable(retrieved: Retrieved): boolean {
+  return retrieved.chunks.length > 0 && !shouldAbstain(retrieved.chunks);
+}
+
+function documentTitles(retrieved: Retrieved): Array<string> {
+  return [...retrieved.chunks, ...retrieved.selected]
+    .filter((chunk) => chunk.kind === 'knowledge')
+    .map((chunk) => chunk.sourceTitle);
+}
+
+async function* retrieveFor(
   deps: TurnDeps,
   input: TurnInput,
   intent: IntentResult,
   outcome: TurnOutcome
-): Promise<Array<RetrievedChunk>> {
+): AsyncGenerator<StreamEvent, Retrieved> {
   if (intent.intent === 'compare' && intent.subqueries.length >= 2) {
     const lists = await searchAll(deps, input, intent.subqueries);
     outcome.metrics.candidates = lists.reduce((sum, list) => sum + list.length, 0);
-    return selectCompareChunks(lists);
+    return yield* selectAndGate(
+      deps,
+      input,
+      outcome,
+      selectCompareChunks(lists.map(dropWeakNoteChunks))
+    );
   }
 
   // Only the model rewrites follow-ups into standalone questions. On the rules path, a follow-up
@@ -336,30 +384,27 @@ async function retrieveFor(
   const signal = input.signal;
   const embedding = await deps.embed(query, signal);
   throwIfAborted(signal);
-  const carry = input.history.length > 0 ? (input.carrySourceIds ?? []) : [];
-  if (carry.length > 0) {
-    const scoped = await deps.search({
+  const search = async (sourceIds?: Array<string>) => {
+    const hits = await deps.search({
       embedding,
       queryText: query,
       scope: deps.scope,
-      sourceIds: carry,
+      ...(sourceIds ? { sourceIds } : {}),
       ...(signal ? { signal } : {}),
     });
     throwIfAborted(signal);
-    if (!shouldAbstain(scoped)) {
-      outcome.metrics.candidates = scoped.length;
-      return selectLookupChunks(scoped);
-    }
+    outcome.metrics.candidates = hits.length;
+    return selectLookupChunks(dropWeakNoteChunks(hits));
+  };
+
+  const carry = input.history.length > 0 ? (input.carrySourceIds ?? []) : [];
+  if (carry.length > 0) {
+    const scoped = yield* selectAndGate(deps, input, outcome, await search(carry));
+    if (usable(scoped)) return scoped;
+    // #7: the carried sources are weak or failed the live checks: broaden the search once.
+    outcome.metrics.broadened = true;
   }
-  const broad = await deps.search({
-    embedding,
-    queryText: query,
-    scope: deps.scope,
-    ...(signal ? { signal } : {}),
-  });
-  throwIfAborted(signal);
-  outcome.metrics.candidates = broad.length;
-  return selectLookupChunks(broad);
+  return yield* selectAndGate(deps, input, outcome, await search());
 }
 
 const NOT_AVAILABLE_REPLY =
@@ -454,6 +499,67 @@ async function* summarizeTurn(
   );
 }
 
+/** D8: the inventory, or the topic view for "what do you know about X". */
+async function* catalogTurn(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  topic: string | undefined
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
+  if (topic) return yield* topicCatalogTurn(deps, input, outcome, topic);
+  throwIfAborted(input.signal);
+  const catalog = await loadCatalog({
+    supabase: deps.supabase,
+    admin: deps.admin,
+    scope: deps.scope,
+  });
+  // B1: the titles it names are derived from the notes, so they carry provenance.
+  outcome.bsbRefs = catalogBsbRefs(catalog);
+  return yield* fixed(outcome, renderCatalog(catalog));
+}
+
+/** "What do you know about X": grouped hits rendered by the server (D8), no model call. */
+async function* topicCatalogTurn(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  topic: string
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const embedding = await deps.embed(topic, input.signal);
+  throwIfAborted(input.signal);
+  const hits = await deps.search({
+    embedding,
+    queryText: topic,
+    scope: deps.scope,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  throwIfAborted(input.signal);
+  outcome.metrics.candidates = hits.length;
+  // #7: the D5 threshold applies here too, before any Drive check.
+  const relevant = shouldAbstain(hits) ? [] : dropWeakNoteChunks(hits.slice(0, 24));
+  const shown = groupHitsBySource(
+    relevant.some((chunk) => chunk.kind === 'bsb')
+      ? await gateChunks(deps, input, outcome, relevant)
+      : relevant
+  );
+  // #7: charge the BSB limit only if a rendered group is a note.
+  const charged = await chargeBsbLimit(
+    deps,
+    input,
+    outcome,
+    shown.map((group) => ({ ...group, kind: group.chunk.kind }))
+  );
+  const groups =
+    charged.length === shown.length
+      ? shown
+      : groupHitsBySource(relevant.filter((chunk) => chunk.kind === 'knowledge'));
+  outcome.metrics.selected = groups.length;
+  // B1: titles and snippets of rendered notes record those notes' refs.
+  outcome.bsbRefs = topicBsbRefs(groups);
+  return yield* fixed(outcome, renderTopicCatalog(topic, groups));
+}
+
 export async function* runRagTurn(
   deps: TurnDeps,
   input: TurnInput
@@ -500,37 +606,8 @@ export async function* runRagTurn(
         return yield* fixed(outcome, OUT_OF_SCOPE_REPLY);
       case 'performance':
         return { ...outcome, status: 'delegated' };
-      case 'catalog': {
-        yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
-        const topic = intent.subqueries[0];
-        if (!topic) {
-          throwIfAborted(input.signal);
-          const catalog = await loadCatalog({
-            supabase: deps.supabase,
-            admin: deps.admin,
-            scope: deps.scope,
-          });
-          // B1: the titles it names are derived from the notes, so they carry provenance.
-          outcome.bsbRefs = catalogBsbRefs(catalog);
-          return yield* fixed(outcome, renderCatalog(catalog));
-        }
-        const embedding = await deps.embed(topic, input.signal);
-        throwIfAborted(input.signal);
-        const hits = await deps.search({
-          embedding,
-          queryText: topic,
-          scope: deps.scope,
-          ...(input.signal ? { signal: input.signal } : {}),
-        });
-        throwIfAborted(input.signal);
-        outcome.metrics.candidates = hits.length;
-        const live = await gateChunks(deps, input, outcome, hits.slice(0, 24));
-        const groups = groupHitsBySource(live);
-        outcome.metrics.selected = groups.length;
-        // B1: titles and snippets of rendered notes record those notes' refs.
-        outcome.bsbRefs = topicBsbRefs(groups);
-        return yield* fixed(outcome, renderTopicCatalog(topic, groups));
-      }
+      case 'catalog':
+        return yield* catalogTurn(deps, input, outcome, intent.subqueries[0]);
       case 'summarize': {
         const summarized = yield* summarizeTurn(deps, input, intent, outcome);
         if (summarized) return summarized;
@@ -541,27 +618,19 @@ export async function* runRagTurn(
     }
 
     yield { type: 'status', phase: 'searching', label: 'Searching documents' };
-    const selected = await retrieveFor(deps, input, intent, outcome);
-    // Abstain before the gate, so a weak match never spends Drive checks or the BSB limit. Only
-    // document titles are offered here: note titles haven't passed the gate.
-    if (selected.length === 0 || shouldAbstain(selected)) {
+    const retrieved = yield* retrieveFor(deps, input, intent, outcome);
+    // Abstain before the gate when retrieval is weak, so it costs no Drive checks or BSB limit;
+    // after the gate when nothing usable is left. Only document titles are offered (a note title
+    // in an abstention would be note content without provenance).
+    if (!usable(retrieved)) {
       outcome.abstained = true;
-      return yield* fixed(
-        outcome,
-        abstentionAnswer(
-          selected.filter((chunk) => chunk.kind === 'knowledge').map((chunk) => chunk.sourceTitle)
-        )
-      );
+      return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
     }
-    if (selected.some((chunk) => chunk.kind === 'bsb')) {
-      yield { type: 'status', phase: 'checking', label: 'Checking meeting notes are current' };
-    }
-    const chunks = await gateChunks(deps, input, outcome, selected);
+    const chunks = await chargeBsbLimit(deps, input, outcome, retrieved.chunks);
     outcome.metrics.selected = chunks.length;
-
     if (chunks.length === 0 || shouldAbstain(chunks)) {
       outcome.abstained = true;
-      return yield* fixed(outcome, abstentionAnswer(chunks.map((chunk) => chunk.sourceTitle)));
+      return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
     }
 
     const sources = toContextSources(chunks);

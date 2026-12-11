@@ -122,13 +122,25 @@ export function rpcSearch(admin: SupabaseClient): SearchFn {
   };
 }
 
+/** D5: a chunk counts as evidence with a full-text hit or a cosine of at least 0.30. */
+export function meetsEvidenceThreshold(chunk: RetrievedChunk): boolean {
+  return (
+    chunk.ftsRank !== null ||
+    (chunk.similarity !== null && chunk.similarity >= ABSTAIN_MIN_SIMILARITY)
+  );
+}
+
 /** D5 abstention: no full-text hit and no candidate at cosine ≥ 0.30. */
 export function shouldAbstain(chunks: ReadonlyArray<RetrievedChunk>): boolean {
-  return !chunks.some(
-    (chunk) =>
-      chunk.ftsRank !== null ||
-      (chunk.similarity !== null && chunk.similarity >= ABSTAIN_MIN_SIMILARITY)
-  );
+  return !chunks.some(meetsEvidenceThreshold);
+}
+
+/**
+ * #7: meeting-note chunks below the D5 threshold are dropped before selection, so a weak note
+ * match never costs a Drive check or the BSB limit. Knowledge chunks are kept (no live check).
+ */
+export function dropWeakNoteChunks(chunks: ReadonlyArray<RetrievedChunk>): Array<RetrievedChunk> {
+  return chunks.filter((chunk) => chunk.kind === 'knowledge' || meetsEvidenceThreshold(chunk));
 }
 
 function byScore(a: RetrievedChunk, b: RetrievedChunk): number {

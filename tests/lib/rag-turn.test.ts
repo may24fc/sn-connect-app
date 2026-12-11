@@ -301,3 +301,95 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
     expect(outcome.bsbRefs.map((ref) => ref.sourceId)).not.toContain(idOf('B5'));
   });
 });
+
+describe('#7: the evidence threshold, broadening and the BSB limit', () => {
+  /** Makes every meeting-note hit weak: no full-text hit, cosine under 0.30. */
+  const weakNotes: World['search'] = async (request) =>
+    (await world.search(request)).map((chunk) =>
+      chunk.kind === 'bsb' ? { ...chunk, ftsRank: null, similarity: 0.1 } : chunk
+    );
+
+  it('never Drive-checks a note chunk below the threshold on the lookup path', async () => {
+    const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
+    const consume = vi.fn(async () => true);
+    const { outcome } = await drainTurn(
+      await depsFor('admin', {
+        search: weakNotes,
+        gate: { readVersion },
+        consumeBsbLimit: consume,
+      }),
+      { question: 'What was decided about the toddler nap time?', history: [] }
+    );
+    expect(readVersion).not.toHaveBeenCalled();
+    expect(consume).not.toHaveBeenCalled();
+    expect(outcome.sources.every((source) => source.kind === 'knowledge')).toBe(true);
+  });
+
+  it('never Drive-checks a note chunk below the threshold on the topic path', async () => {
+    const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
+    const consume = vi.fn(async () => true);
+    const { outcome } = await drainTurn(
+      await depsFor('admin', {
+        search: weakNotes,
+        gate: { readVersion },
+        consumeBsbLimit: consume,
+      }),
+      { question: 'What do you know about the nap routine?', history: [] }
+    );
+    expect(readVersion).not.toHaveBeenCalled();
+    expect(consume).not.toHaveBeenCalled();
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('broadens the search once when the carried sources fail the live checks', async () => {
+    const search = vi.fn((request: Parameters<World['search']>[0]) => world.search(request));
+    const { outcome } = await drainTurn(await depsFor('admin', { search }), {
+      question: 'What was decided about the toddler nap time?',
+      history: ['What happened with the kitchen refit?'],
+      // B4 was edited in Drive after approval: it fails the live check.
+      carrySourceIds: [idOf('B4')],
+    });
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search.mock.calls[0]?.[0].sourceIds).toEqual([idOf('B4')]);
+    expect(search.mock.calls[1]?.[0].sourceIds).toBeUndefined();
+    expect(outcome.metrics.broadened).toBe(true);
+    expect(outcome.sources.map((source) => source.sourceId)).toContain(idOf('B1'));
+    expect(outcome.sources.map((source) => source.sourceId)).not.toContain(idOf('B4'));
+  });
+
+  it('does not charge the limit when a gated note is not among the rendered topic groups', async () => {
+    const consume = vi.fn(async () => true);
+    // Nine strong documents rank above the note: only eight groups are rendered.
+    const crowded: World['search'] = async (request) => {
+      const hits = await world.search(request);
+      const note = hits.find((chunk) => chunk.kind === 'bsb');
+      const docs = Array.from({ length: 9 }, (_, i) => ({
+        ...(hits.find((chunk) => chunk.kind === 'knowledge') ?? hits[0]),
+        sourceId: `0e1a3c51-9999-4f99-9f99-${String(i).padStart(12, '0')}`,
+        chunkId: `0e1a3c51-9999-4f99-9f99-${String(100 + i).padStart(12, '0')}`,
+        kind: 'knowledge' as const,
+        ftsRank: 1,
+        rrfScore: 1 - i / 100,
+      }));
+      return note ? [...docs, { ...note, rrfScore: 0.001 }] : docs;
+    };
+    const { outcome } = await drainTurn(
+      await depsFor('admin', { search: crowded, consumeBsbLimit: consume }),
+      { question: 'What do you know about the nap routine?', history: [] }
+    );
+    expect(consume).not.toHaveBeenCalled();
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('charges the limit once when a note is used, and drops notes when it refuses', async () => {
+    const consume = vi.fn(async () => false);
+    const { outcome } = await drainTurn(await depsFor('admin', { consumeBsbLimit: consume }), {
+      question: 'What was decided about the toddler nap time?',
+      history: [],
+    });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(outcome.metrics.bsbLimitDenied).toBe(true);
+    expect(outcome.sources.every((source) => source.kind === 'knowledge')).toBe(true);
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+});
