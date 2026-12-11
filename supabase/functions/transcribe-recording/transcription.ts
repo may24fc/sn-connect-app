@@ -6,6 +6,8 @@
 // content, so nothing here ever reads, logs or stores them. A failure carries only a fixed code and,
 // for HTTP failures, the status.
 
+import { SummaryError } from './summary.ts';
+
 export type TranscriptionFailureCode =
   | 'not_configured'
   | 'request_failed'
@@ -26,12 +28,14 @@ export class TranscriptionError extends Error {
 }
 
 /** Fields safe to log or audit for a failure: error type, plus the fixed code and status when known. */
-export function failureFields(error: unknown): {
+export interface FailureFields {
   error_type: string;
   error_code?: TranscriptionFailureCode;
   http_status?: number;
-} {
-  if (error instanceof TranscriptionError) {
+}
+
+export function failureFields(error: unknown): FailureFields {
+  if (error instanceof TranscriptionError || error instanceof SummaryError) {
     return {
       error_type: error.name,
       error_code: error.code,
@@ -101,15 +105,24 @@ export async function requestTranscription(request: TranscriptionRequest): Promi
 
 export interface TranscriptionPipeline {
   transcribe(): Promise<string>;
+  /** Throws on any failure; the transcript is still stored, with no summary. */
   summarize(transcript: string): Promise<string>;
-  persist(transcript: string, summary: string): Promise<void>;
+  persist(result: {
+    transcript: string;
+    /** `null` when summarizing failed: no error text is ever stored in its place. */
+    summary: string | null;
+    /** Fixed code and status of the summary failure, safe to audit. `null` when it succeeded. */
+    summaryFailure: FailureFields | null;
+  }): Promise<void>;
   /** Runs on any failure, before the error is rethrown. Must not log or store the error message. */
   recordFailure(error: unknown): Promise<void>;
 }
 
 /**
- * Transcribes, truncates, summarizes and stores a recording. A failure at any step goes to
- * `recordFailure` and is rethrown, so error text is never summarized or saved as a transcript.
+ * Transcribes, truncates, summarizes and stores a recording. A transcription, persist or other
+ * failure goes to `recordFailure` and is rethrown, so error text is never summarized or saved as a
+ * transcript. A summary failure is not fatal: the transcript is kept, the summary is stored as null,
+ * and only a fixed code and status are logged and handed to `persist`.
  */
 export async function runTranscriptionPipeline(
   pipeline: TranscriptionPipeline,
@@ -125,9 +138,21 @@ export async function runTranscriptionPipeline(
       transcript = transcript.slice(0, maxTranscriptLength);
     }
 
-    const summary = await pipeline.summarize(transcript);
-    await pipeline.persist(transcript, summary);
-    return { transcriptLength: transcript.length, hasSummary: summary.length > 0 };
+    let summary: string | null = null;
+    let summaryFailure: FailureFields | null = null;
+    try {
+      summary = await pipeline.summarize(transcript);
+    } catch (error) {
+      summaryFailure = failureFields(error);
+      console.error(
+        `Summary generation failed: ${summaryFailure.error_type}` +
+          `${summaryFailure.error_code ? ` ${summaryFailure.error_code}` : ''}` +
+          `${summaryFailure.http_status === undefined ? '' : ` HTTP ${summaryFailure.http_status}`}`
+      );
+    }
+
+    await pipeline.persist({ transcript, summary, summaryFailure });
+    return { transcriptLength: transcript.length, hasSummary: summary !== null };
   } catch (error) {
     await pipeline.recordFailure(error);
     throw error;

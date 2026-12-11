@@ -2,6 +2,7 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from '@supabase/supabase-js';
 import { writeAuditLog } from '../_shared/audit.ts';
 import { validateAdminAuthFlexible } from '../_shared/auth.ts';
+import { requestSummary } from './summary.ts';
 import {
   failureFields,
   requestTranscription,
@@ -76,44 +77,16 @@ function transcribeAudio(audioBytes: Uint8Array, filename: string): Promise<stri
 // Summary generation via Anthropic Claude API
 // ---------------------------------------------------------------------------
 
-async function generateSummary(transcript: string): Promise<string> {
-  const apiKey = Deno.env.get('ANTHROPIC_API_KEY');
+const SUMMARY_MODEL = 'claude-haiku-4-5-20251001';
 
-  if (!apiKey) {
-    console.warn('ANTHROPIC_API_KEY not configured. Skipping summary generation.');
-    return '[Summary unavailable - ANTHROPIC_API_KEY not configured]';
-  }
-
-  try {
-    const prompt = `Summarize the following stand-up meeting transcript in 3-5 bullet points. Focus on key decisions, blockers, and action items:\n\n${transcript.slice(0, 10_000)}`;
-
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens_to_sample: 1024,
-        messages: [{ role: 'user', content: prompt }],
-      }),
-      signal: AbortSignal.timeout(60_000),
-    });
-
-    if (!response.ok) {
-      const errorBody = await response.text();
-      throw new Error(`Claude API error (${response.status}): ${errorBody}`);
-    }
-
-    const result = await response.json();
-    return result.content?.[0]?.text ?? '[Summary could not be extracted from response]';
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`Summary generation failed: ${message}`);
-    return `[Summary generation failed: ${message}]`;
-  }
+function generateSummary(transcript: string): Promise<string> {
+  // Throws `SummaryError` on any failure; the pipeline then stores no summary and no error text.
+  return requestSummary({
+    apiKey: Deno.env.get('ANTHROPIC_API_KEY'),
+    transcript,
+    model: SUMMARY_MODEL,
+    timeoutMs: 60_000,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -140,8 +113,9 @@ async function processRecording(recordingId: string): Promise<{ status: string }
     return { status: 'already_processed' };
   }
 
-  // Transcribe, summarize and store. Any failure (download, provider, parse, summary, update) is
-  // recorded by `recordFailure` before it is rethrown, and nothing is stored for it.
+  // Transcribe, summarize and store. A download, transcription or update failure is recorded by
+  // `recordFailure` before it is rethrown, and nothing is stored for it. A summary failure keeps the
+  // transcript and stores no summary.
   await runTranscriptionPipeline(
     {
       transcribe: async () => {
@@ -164,12 +138,13 @@ async function processRecording(recordingId: string): Promise<{ status: string }
       },
       // 5. Generate summary via Claude
       summarize: generateSummary,
-      persist: async (transcript, summary) => {
+      persist: async ({ transcript, summary, summaryFailure }) => {
         // 6. Update recording with transcript and summary
         const { error: updateError } = await supabase
           .from('standup_recordings')
           .update({
             transcript,
+            // null when summarizing failed: never error text.
             summary,
             updated_at: new Date().toISOString(),
           })
@@ -186,7 +161,15 @@ async function processRecording(recordingId: string): Promise<{ status: string }
           recordId: recordingId,
           metadata: {
             transcript_length: transcript.length,
-            has_summary: summary.length > 0,
+            has_summary: summary !== null,
+            // Fixed code and status of a failed summary only, never a provider body or message.
+            ...(summaryFailure === null
+              ? {}
+              : {
+                  summary_error_type: summaryFailure.error_type,
+                  summary_error_code: summaryFailure.error_code,
+                  summary_http_status: summaryFailure.http_status,
+                }),
           },
         });
       },

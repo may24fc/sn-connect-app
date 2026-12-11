@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  SummaryError,
+  parseSummaryBody,
+  requestSummary,
+} from '../../supabase/functions/transcribe-recording/summary';
+import {
   TranscriptionError,
   failureFields,
   parseTranscriptionBody,
@@ -119,6 +124,85 @@ describe('parseTranscriptionBody', () => {
   });
 });
 
+describe('requestSummary', () => {
+  function summaryRequest(fetchImpl: typeof fetch) {
+    return requestSummary({
+      apiKey: 'test-key',
+      transcript: 'We shipped the example feature.',
+      model: 'claude-test-model',
+      timeoutMs: 1000,
+      fetchImpl,
+    });
+  }
+
+  it('returns the summary text and sends a Messages API request with max_tokens', async () => {
+    const fetchImpl = fetchReturning(
+      new Response(JSON.stringify({ content: [{ type: 'text', text: '- Shipped it' }] }), {
+        status: 200,
+      })
+    );
+
+    await expect(summaryRequest(fetchImpl)).resolves.toBe('- Shipped it');
+
+    const [url, init] = vi.mocked(fetchImpl).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body.model).toBe('claude-test-model');
+    expect(body.max_tokens).toBe(1024);
+    expect(body).not.toHaveProperty('max_tokens_to_sample');
+    expect(JSON.stringify(body.messages)).toContain('We shipped the example feature.');
+  });
+
+  it('fails on a non-2xx response without reading its body, and carries only the status', async () => {
+    const response = new Response(`echo: ${CANARY}`, { status: 529 });
+    const text = vi.spyOn(response, 'text');
+    const json = vi.spyOn(response, 'json');
+
+    const error = await summaryRequest(fetchReturning(response)).then(
+      () => null,
+      (caught: unknown) => caught
+    );
+
+    expect(error).toBeInstanceOf(SummaryError);
+    expect((error as SummaryError).message).toBe('summary_http_error_529');
+    expect(text).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
+  });
+
+  it('fails on malformed JSON, a transport error and a missing key with fixed codes', async () => {
+    const codeOf = async (promise: Promise<unknown>) =>
+      (
+        (await promise.then(
+          () => null,
+          (caught: unknown) => caught
+        )) as SummaryError
+      ).message;
+
+    await expect(
+      codeOf(summaryRequest(fetchReturning(new Response(`{"content": "${CANARY}`))))
+    ).resolves.toBe('summary_invalid_json_200');
+    await expect(
+      codeOf(summaryRequest(fetchReturning(new Error(`reset ${CANARY}`))))
+    ).resolves.toBe('summary_request_failed');
+    await expect(
+      codeOf(requestSummary({ apiKey: undefined, transcript: 't', model: 'm', timeoutMs: 1000 }))
+    ).resolves.toBe('summary_not_configured');
+  });
+
+  it('rejects bodies without a non-empty text block', () => {
+    expect(parseSummaryBody({ content: [{ type: 'text', text: 'ok' }] })).toBe('ok');
+    for (const body of [
+      null,
+      {},
+      { content: [] },
+      { content: [{ text: '  ' }] },
+      { content: 'x' },
+    ]) {
+      expect(() => parseSummaryBody(body)).toThrow(SummaryError);
+    }
+  });
+});
+
 describe('failureFields', () => {
   it('reports the fixed code and status for transcription failures and only the type for others', () => {
     expect(failureFields(new TranscriptionError('http_error', 503))).toEqual({
@@ -169,7 +253,11 @@ describe('runTranscriptionPipeline', () => {
     });
 
     expect(steps.summarize).toHaveBeenCalledWith('Hello team');
-    expect(steps.persist).toHaveBeenCalledWith('Hello team', 'summary of 10');
+    expect(steps.persist).toHaveBeenCalledWith({
+      transcript: 'Hello team',
+      summary: 'summary of 10',
+      summaryFailure: null,
+    });
     expect(steps.recordFailure).not.toHaveBeenCalled();
   });
 
@@ -179,7 +267,11 @@ describe('runTranscriptionPipeline', () => {
     await runTranscriptionPipeline(steps, 10);
 
     expect(steps.summarize).toHaveBeenCalledWith('x'.repeat(10));
-    expect(steps.persist).toHaveBeenCalledWith('x'.repeat(10), 'summary of 10');
+    expect(steps.persist).toHaveBeenCalledWith({
+      transcript: 'x'.repeat(10),
+      summary: 'summary of 10',
+      summaryFailure: null,
+    });
   });
 
   it.each([
@@ -214,6 +306,107 @@ describe('runTranscriptionPipeline', () => {
       expect(logged.join('\n')).not.toContain(CANARY);
     }
   );
+
+  describe('when only the summary fails', () => {
+    const TRANSCRIPT = 'We shipped the example feature.';
+
+    function summaryPipeline(response: Response | Error, apiKey: string | null = 'test-key') {
+      return {
+        transcribe: async () => TRANSCRIPT,
+        summarize: (transcript: string) =>
+          requestSummary({
+            apiKey: apiKey ?? undefined,
+            transcript,
+            model: 'claude-test-model',
+            timeoutMs: 1000,
+            fetchImpl: fetchReturning(response),
+          }),
+        persist: vi.fn(async () => undefined),
+        recordFailure: vi.fn(async () => undefined),
+      };
+    }
+
+    it.each([
+      [
+        'a non-2xx response with a body',
+        new Response(`{"error":{"message":"bad prompt ${CANARY}"}}`, { status: 400 }),
+        { error_type: 'SummaryError', error_code: 'http_error', http_status: 400 },
+        'SummaryError http_error HTTP 400',
+      ],
+      [
+        'malformed JSON',
+        new Response(`{"content": [{"text": "${CANARY}`, { status: 200 }),
+        { error_type: 'SummaryError', error_code: 'invalid_json', http_status: 200 },
+        'SummaryError invalid_json HTTP 200',
+      ],
+      [
+        'a body with no summary text',
+        new Response(JSON.stringify({ content: [{ type: 'tool_use', note: CANARY }] }), {
+          status: 200,
+        }),
+        { error_type: 'SummaryError', error_code: 'invalid_response' },
+        'SummaryError invalid_response',
+      ],
+      [
+        'a transport error',
+        new Error(`connection reset ${CANARY}`),
+        { error_type: 'SummaryError', error_code: 'request_failed' },
+        'SummaryError request_failed',
+      ],
+    ])(
+      'on %s: keeps the transcript, stores no summary and leaks nothing',
+      async (_label, response, fields, logLine) => {
+        const steps = summaryPipeline(response);
+
+        await expect(runTranscriptionPipeline(steps, 50_000)).resolves.toEqual({
+          transcriptLength: TRANSCRIPT.length,
+          hasSummary: false,
+        });
+
+        expect(steps.recordFailure).not.toHaveBeenCalled();
+        expect(steps.persist).toHaveBeenCalledTimes(1);
+        const stored = vi.mocked(steps.persist).mock.calls[0]?.[0];
+        expect(stored).toEqual({ transcript: TRANSCRIPT, summary: null, summaryFailure: fields });
+        expect(JSON.stringify(stored)).not.toContain(CANARY);
+        expect(logged.join('\n')).toContain(`Summary generation failed: ${logLine}`);
+        expect(logged.join('\n')).not.toContain(CANARY);
+      }
+    );
+
+    it('stores a successful summary and logs no failure', async () => {
+      const steps = summaryPipeline(
+        new Response(
+          JSON.stringify({ content: [{ type: 'text', text: '- Shipped the feature' }] }),
+          {
+            status: 200,
+          }
+        )
+      );
+
+      await expect(runTranscriptionPipeline(steps, 50_000)).resolves.toMatchObject({
+        hasSummary: true,
+      });
+
+      expect(steps.persist).toHaveBeenCalledWith({
+        transcript: TRANSCRIPT,
+        summary: '- Shipped the feature',
+        summaryFailure: null,
+      });
+      expect(logged.join('\n')).not.toContain('Summary generation failed');
+    });
+
+    it('stores no summary when the API key is not configured', async () => {
+      const steps = summaryPipeline(new Response('{}'), null);
+
+      await runTranscriptionPipeline(steps, 50_000);
+
+      expect(steps.persist).toHaveBeenCalledWith({
+        transcript: TRANSCRIPT,
+        summary: null,
+        summaryFailure: { error_type: 'SummaryError', error_code: 'not_configured' },
+      });
+    });
+  });
 
   it('records the failure when persisting fails, and still rethrows', async () => {
     const steps = pipeline(async () => 'Hello');
