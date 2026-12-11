@@ -43,6 +43,8 @@ const answer = [
   '---',
   '',
   'See the [full policy](https://example.com/leave-policy) or [your requests](/leave). ![chart](https://tracker.example/pixel.png)',
+  '',
+  'Blocked links stay text: [sign out](/auth/sign-out) and [run script](javascript:alert(1)).',
 ].join('\n');
 
 // Only the subset the old parser supported, as saved summaries contain.
@@ -144,13 +146,17 @@ for (const theme of ['light', 'dark'] as const) {
         '/leave'
       );
       await expect(conversation.locator('img')).toHaveCount(0);
+      for (const blocked of ['sign out', 'run script']) {
+        await expect(conversation.getByRole('link', { name: blocked })).toHaveCount(0);
+        await expect(conversation.getByText(blocked, { exact: true })).toBeVisible();
+      }
 
       // The conversation scrolls inside its own pane, so capture its top and its bottom.
       await conversation.locator('h1').scrollIntoViewIfNeeded();
       await capture(`ai-markdown-chat-${theme}-${width}-top`);
-      // The final link is the answer's last line, so this shows the table, tasks, code,
-      // quote, rule and links.
-      await external.scrollIntoViewIfNeeded();
+      // The blocked links are the answer's last line, so this shows the table, tasks, code,
+      // quote, rule, allowed links and blocked links.
+      await conversation.getByText('run script', { exact: true }).scrollIntoViewIfNeeded();
       await capture(`ai-markdown-chat-${theme}-${width}`);
       await expectNoPageOverflow(page);
     }
