@@ -16,6 +16,8 @@ import {
   calendarPeriodBounds,
   previousCalendarPeriodBounds,
 } from '@/lib/metrics-period';
+import { invalidateAndWait, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
+import { queryKeys } from '@/lib/query-keys';
 import {
   UHP_CLIENT_SOURCE_DEFAULTS,
   UHP_CLIENT_STATUS_VALUES,
@@ -51,6 +53,13 @@ import {
   tableHeaderClassName,
   useToast,
 } from '@hr-portal/ui';
+import {
+  type QueryClient,
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
   AlertTriangle,
@@ -69,6 +78,7 @@ import {
   type MutableRefObject,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -170,6 +180,93 @@ function getClientRowRollback(client: Client, changes: ClientRowChanges): Partia
   if (changes.interest_state !== undefined) rollback.interest_state = client.interest_state;
   return rollback;
 }
+
+type OutreachResultCounts = { replied: number; declined: number; weForm: number };
+
+/** One client-list response: the rows plus the filter counts and source options it carries. */
+type ClientsPage = {
+  clients: Array<Client>;
+  filterCounts: OutreachResultCounts;
+  sources: Array<string> | null;
+};
+
+/** Every cached client list, whatever its filters. */
+const CLIENTS_FAMILY = queryKeys.uhp.clientsAll();
+const CLIENT_LIST_AFFECTS = [CLIENTS_FAMILY];
+/** Row edits also reconcile the client detail cache, which holds the same fields. */
+const CLIENT_ROW_AFFECTS = [CLIENTS_FAMILY, queryKeys.uhp.clientDetails()];
+const DEFAULT_SOURCE_OPTIONS: ReadonlyArray<string> = [...UHP_CLIENT_SOURCE_DEFAULTS];
+
+function updateClientLists(
+  queryClient: QueryClient,
+  update: (clients: Array<Client>) => Array<Client>
+) {
+  queryClient.setQueriesData<ClientsPage>({ queryKey: CLIENTS_FAMILY }, (page) =>
+    page ? { ...page, clients: update(page.clients) } : page
+  );
+}
+
+function patchClientRow(queryClient: QueryClient, clientId: string, values: Partial<Client>) {
+  updateClientLists(queryClient, (clients) =>
+    clients.map((row) => (row.id === clientId ? { ...row, ...values } : row))
+  );
+}
+
+function removeClientRow(queryClient: QueryClient, clientId: string) {
+  updateClientLists(queryClient, (clients) => clients.filter((row) => row.id !== clientId));
+}
+
+function clientFilterParams(
+  search: string,
+  outreachResultFilter: string,
+  range: DateRangeValue
+): Record<string, string> {
+  const params: Record<string, string> = {};
+  if (search.trim()) params.search = search.trim();
+  if (outreachResultFilter !== FILTER_ALL_VALUE) params.outreachResult = outreachResultFilter;
+  if (range.from && range.to) {
+    const bounds = calendarDateRangeBounds(range.from, range.to, 'viewer');
+    params.from = bounds.from;
+    params.to = new Date(Date.parse(bounds.until) - 1).toISOString();
+  }
+  return params;
+}
+
+async function fetchClients(filters: Record<string, string>): Promise<ClientsPage> {
+  const response = await fetch(`/api/uhp/clients?${new URLSearchParams(filters).toString()}`, {
+    cache: 'no-store',
+  });
+  const payload = (await response.json()) as {
+    data?: Array<Client>;
+    filterCounts?: OutreachResultCounts;
+    sources?: unknown;
+    error?: string;
+  };
+  if (!response.ok) throw new Error(payload.error ?? 'Failed to load outreach tracker');
+  return {
+    clients: payload.data ?? [],
+    filterCounts: payload.filterCounts ?? emptyOutreachResultCounts,
+    sources: Array.isArray(payload.sources)
+      ? payload.sources.filter((source): source is string => typeof source === 'string')
+      : null,
+  };
+}
+
+type CreateClientResult =
+  | { kind: 'created'; id: string | null }
+  | { kind: 'duplicate'; matches: Array<UhpClientContact> };
+
+type CreateClientVariables = {
+  payload: CreateClientPayload;
+  optimisticClient: Client;
+  listKey: ReturnType<typeof queryKeys.uhp.clients>;
+};
+
+type UpdateClientRowVariables = {
+  client: Client;
+  changes: ClientRowChanges;
+  body: Record<string, unknown>;
+};
 
 type Metrics = {
   outreachAttempts: number;
@@ -296,11 +393,8 @@ export function UhpClientTrackerPage({
   canWrite?: boolean;
 }) {
   const { addToast } = useToast();
+  const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement>(null);
-  const [clients, setClients] = useState<Array<Client>>([]);
-  const [sourceOptions, setSourceOptions] = useState<Array<string>>([
-    ...UHP_CLIENT_SOURCE_DEFAULTS,
-  ]);
   const [newClientSource, setNewClientSource] = useState('');
   const [metrics, setMetrics] = useState<Metrics>(emptyMetrics);
   const [period, setPeriod] = useState<MetricsPeriod>('month');
@@ -315,13 +409,11 @@ export function UhpClientTrackerPage({
     usePeriodRequestGuard(metricsSelectionKey);
   const [search, setSearch] = useState('');
   const [outreachResultFilter, setOutreachResultFilter] = useState(FILTER_ALL_VALUE);
-  const [outreachResultCounts, setOutreachResultCounts] = useState(emptyOutreachResultCounts);
   const [clientFilterRange, setClientFilterRange] = useState<CustomMetricsRange>({
     from: '',
     to: '',
   });
   const [currentPage, setCurrentPage] = useState(1);
-  const [loading, setLoading] = useState(true);
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -372,57 +464,51 @@ export function UhpClientTrackerPage({
     }
   }
 
-  // Only the latest list request may apply: an older response that ends later is dropped.
-  const clientsRequestRef = useRef<LatestRequest>({ id: 0, outcome: Promise.resolve(false) });
-  const fetchClients = useCallback(
-    async (isLatest: () => boolean): Promise<boolean> => {
-      setLoading(true);
-      try {
-        const params = new URLSearchParams();
-        if (search.trim()) params.set('search', search.trim());
-        if (outreachResultFilter !== FILTER_ALL_VALUE) {
-          params.set('outreachResult', outreachResultFilter);
-        }
-        if (clientFilterRange.from && clientFilterRange.to) {
-          const bounds = calendarDateRangeBounds(
-            clientFilterRange.from,
-            clientFilterRange.to,
-            'viewer'
-          );
-          params.set('from', bounds.from);
-          params.set('to', new Date(Date.parse(bounds.until) - 1).toISOString());
-        }
-        const clientsResponse = await fetch(`/api/uhp/clients?${params.toString()}`, {
-          cache: 'no-store',
-        });
-        const clientsPayload = await clientsResponse.json();
-        if (!clientsResponse.ok) {
-          throw new Error(clientsPayload.error ?? 'Failed to load outreach tracker');
-        }
-        if (!isLatest()) return false;
-        setClients(clientsPayload.data);
-        setOutreachResultCounts(clientsPayload.filterCounts ?? emptyOutreachResultCounts);
-        if (Array.isArray(clientsPayload.sources)) setSourceOptions(clientsPayload.sources);
-        return true;
-      } catch (error) {
-        if (!isLatest()) return false;
-        addToast({
-          variant: 'error',
-          title: 'Could not load the outreach tracker',
-          description: error instanceof Error ? error.message : 'Please try again.',
-        });
-        return false;
-      } finally {
-        if (isLatest()) setLoading(false);
-      }
-    },
-    [addToast, clientFilterRange, outreachResultFilter, search]
+  // The list is a query per filter set; filter edits apply after a 250 ms pause.
+  const clientFilters = useMemo(
+    () => clientFilterParams(search, outreachResultFilter, clientFilterRange),
+    [clientFilterRange, outreachResultFilter, search]
   );
-  /** Reloads the list; true once the latest list request (this one or a newer one) succeeded. */
-  const loadClients = useCallback(
-    () => startLatestRequest(clientsRequestRef, fetchClients),
-    [fetchClients]
+  const [appliedClientFilters, setAppliedClientFilters] = useState(clientFilters);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAppliedClientFilters(clientFilters), 250);
+    return () => window.clearTimeout(timer);
+  }, [clientFilters]);
+  const clientsKey = useMemo(
+    () => queryKeys.uhp.clients(appliedClientFilters),
+    [appliedClientFilters]
   );
+  const clientsQuery = useQuery({
+    queryKey: clientsKey,
+    queryFn: () => fetchClients(appliedClientFilters),
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    retry: false,
+  });
+  const clients = clientsQuery.data?.clients ?? [];
+  const outreachResultCounts = clientsQuery.data?.filterCounts ?? emptyOutreachResultCounts;
+  const sourceOptions = clientsQuery.data?.sources ?? DEFAULT_SOURCE_OPTIONS;
+  const loading = clientsQuery.isPending || clientsQuery.isPlaceholderData;
+
+  const { isError: clientsFailed, errorUpdateCount, error: clientsError } = clientsQuery;
+  const clientsErrorMessage = clientsError instanceof Error ? clientsError.message : null;
+  const toastedClientErrors = useRef(0);
+  useEffect(() => {
+    if (!clientsFailed || errorUpdateCount <= toastedClientErrors.current) return;
+    toastedClientErrors.current = errorUpdateCount;
+    addToast({
+      variant: 'error',
+      title: 'Could not load the outreach tracker',
+      description: clientsErrorMessage ?? 'Please try again.',
+    });
+  }, [addToast, clientsErrorMessage, clientsFailed, errorUpdateCount]);
+
+  /** Reloads the list; true once the current list's latest request succeeded. */
+  const loadClients = useCallback(async (): Promise<boolean> => {
+    await invalidateAndWait(queryClient, CLIENT_LIST_AFFECTS);
+    const state = queryClient.getQueryState(clientsKey);
+    return state?.status === 'success' && state.dataUpdatedAt >= state.errorUpdatedAt;
+  }, [clientsKey, queryClient]);
 
   // Metrics refresh independently from the client list. This makes period changes immediate,
   // while mutation reconciliation can run in the background without hiding optimistic values.
@@ -474,11 +560,6 @@ export function UhpClientTrackerPage({
       startLatestRequest(metricsRequestRef, () => fetchLatestMetrics(showLoading)),
     [fetchLatestMetrics]
   );
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => void loadClients(), 250);
-    return () => window.clearTimeout(timer);
-  }, [loadClients]);
 
   useEffect(() => {
     void refreshMetrics(true);
@@ -571,6 +652,39 @@ export function UhpClientTrackerPage({
     });
   }
 
+  const createClientMutation = useMutation({
+    meta: { affects: CLIENT_LIST_AFFECTS },
+    mutationFn: async ({ payload }: CreateClientVariables): Promise<CreateClientResult> => {
+      const response = await fetch('/api/uhp/clients', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const result = (await response.json()) as {
+        data?: { id?: unknown };
+        duplicates?: unknown;
+        error?: string;
+      };
+      if (response.status === 409 && Array.isArray(result.duplicates)) {
+        return { kind: 'duplicate', matches: result.duplicates as Array<UhpClientContact> };
+      }
+      if (!response.ok) throw new Error(result.error ?? 'Failed to create client');
+      return { kind: 'created', id: typeof result.data?.id === 'string' ? result.data.id : null };
+    },
+    onMutate: async ({ optimisticClient, listKey }) => {
+      await queryClient.cancelQueries({ queryKey: CLIENTS_FAMILY });
+      queryClient.setQueryData<ClientsPage>(listKey, (page) =>
+        page ? { ...page, clients: [optimisticClient, ...page.clients] } : page
+      );
+    },
+    // A duplicate warning or a failed create removes only this create's temporary row.
+    onSuccess: (result, { optimisticClient }) => {
+      if (result.kind === 'duplicate') removeClientRow(queryClient, optimisticClient.id);
+    },
+    onError: (_error, { optimisticClient }) => removeClientRow(queryClient, optimisticClient.id),
+    onSettled: () => requestInvalidate(queryClient, CLIENT_LIST_AFFECTS),
+  });
+
   async function submitClient(payload: CreateClientPayload) {
     const optimisticClient: Client = {
       id: `optimistic-client-${crypto.randomUUID()}`,
@@ -590,30 +704,25 @@ export function UhpClientTrackerPage({
       migration_review_required: false,
       updated_at: new Date().toISOString(),
     };
-    const previousClients = clients;
     setSaving(true);
     setDuplicateCheck(null);
     setCurrentPage(1);
-    setClients((current) => [optimisticClient, ...current]);
     try {
-      const response = await fetch('/api/uhp/clients', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+      const result = await createClientMutation.mutateAsync({
+        payload,
+        optimisticClient,
+        listKey: clientsKey,
       });
-      const result = await response.json();
-      if (response.status === 409 && Array.isArray(result.duplicates)) {
-        setClients(previousClients);
-        setDuplicateCheck({ payload, matches: result.duplicates });
+      if (result.kind === 'duplicate') {
+        setDuplicateCheck({ payload, matches: result.matches });
         return;
       }
-      if (!response.ok) throw new Error(result.error ?? 'Failed to create client');
       const attachedScreenshot = screenshot;
       // Read the form through a ref: React nulls event.currentTarget once the handler awaits.
       formRef.current?.reset();
       closeForm();
-      if (attachedScreenshot && result.data?.id) {
-        await uploadUhpScreenshot(result.data.id, attachedScreenshot).catch(() =>
+      if (attachedScreenshot && result.id) {
+        await uploadUhpScreenshot(result.id, attachedScreenshot).catch(() =>
           addToast({
             variant: 'warning',
             title: 'Client added, screenshot not saved',
@@ -624,7 +733,6 @@ export function UhpClientTrackerPage({
       await Promise.all([loadClients(), refreshMetrics()]);
       addToast({ variant: 'success', title: 'Client added to UHP' });
     } catch (error) {
-      setClients(previousClients);
       addToast({
         variant: 'error',
         title: 'Could not add client',
@@ -635,38 +743,59 @@ export function UhpClientTrackerPage({
     }
   }
 
-  // Optimistic: a single-field edit on the row being viewed. The list is not reloaded
+  // Optimistic: a single-field edit on the row being viewed. The list is not refetched
   // afterwards (it is ordered by updated_at, so the row would jump while being clicked);
-  // only the metric cards are refreshed.
-  async function updateClientRow(
-    client: Client,
-    changes: ClientRowChanges,
-    body: Record<string, unknown>,
-    label: string
-  ) {
-    const setRow = (values: Partial<Client>) =>
-      setClients((current) =>
-        current.map((row) => (row.id === client.id ? { ...row, ...values } : row))
-      );
-    const nextReplied = changes.replied;
-    const replyChanged = typeof nextReplied === 'boolean' && nextReplied !== client.replied;
-    if (replyChanged) {
-      setMetrics((current) => updateUhpReplyMetrics(current, client.id, nextReplied));
-    }
-    setRow(changes);
-    try {
+  // only the client's detail cache and the metric cards are refreshed.
+  const updateClientRowMutation = useMutation({
+    meta: { affects: CLIENT_ROW_AFFECTS },
+    mutationFn: async ({ client, body }: UpdateClientRowVariables) => {
       const response = await fetch(`/api/uhp/clients/${client.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (!response.ok) {
-        const result = await response.json().catch(() => ({}));
+        const result = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(result.error ?? 'Failed to update client');
       }
+    },
+    onMutate: async ({ client, changes }) => {
+      // Cancelling an in-flight list load would drop it, so the list is then reloaded on settle.
+      const interruptedLoad = queryClient.isFetching({ queryKey: CLIENTS_FAMILY }) > 0;
+      await queryClient.cancelQueries({ queryKey: CLIENTS_FAMILY });
+      patchClientRow(queryClient, client.id, changes);
+      return { interruptedLoad };
+    },
+    onError: (_error, { client, changes }) => {
+      // The pre-edit values may predate another pending edit; then the list is refetched.
+      rollbackOrRefetch(queryClient, CLIENT_LIST_AFFECTS, () =>
+        patchClientRow(queryClient, client.id, getClientRowRollback(client, changes))
+      );
+    },
+    onSettled: (_data, _error, { client }, context) =>
+      requestInvalidate(
+        queryClient,
+        context?.interruptedLoad
+          ? [CLIENTS_FAMILY, queryKeys.uhp.client(client.id)]
+          : [queryKeys.uhp.client(client.id)]
+      ),
+  });
+
+  async function updateClientRow(
+    client: Client,
+    changes: ClientRowChanges,
+    body: Record<string, unknown>,
+    label: string
+  ) {
+    const nextReplied = changes.replied;
+    const replyChanged = typeof nextReplied === 'boolean' && nextReplied !== client.replied;
+    if (replyChanged) {
+      setMetrics((current) => updateUhpReplyMetrics(current, client.id, nextReplied));
+    }
+    try {
+      await updateClientRowMutation.mutateAsync({ client, changes, body });
       void refreshMetrics();
     } catch (error) {
-      setRow(getClientRowRollback(client, changes));
       if (replyChanged) {
         setMetrics((current) => updateUhpReplyMetrics(current, client.id, client.replied));
       }
@@ -678,19 +807,35 @@ export function UhpClientTrackerPage({
     }
   }
 
+  const deleteClientMutation = useMutation({
+    meta: { affects: CLIENT_LIST_AFFECTS },
+    mutationFn: async (clientId: string) => {
+      const response = await fetch(`/api/uhp/clients/${clientId}`, { method: 'DELETE' });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? 'Failed to delete client');
+    },
+    onMutate: async (clientId) => {
+      await queryClient.cancelQueries({ queryKey: CLIENTS_FAMILY });
+      const previous = queryClient.getQueriesData<ClientsPage>({ queryKey: CLIENTS_FAMILY });
+      removeClientRow(queryClient, clientId);
+      return { previous };
+    },
+    onError: (_error, _clientId, context) => {
+      rollbackOrRefetch(queryClient, CLIENT_LIST_AFFECTS, () => {
+        for (const [key, page] of context?.previous ?? []) queryClient.setQueryData(key, page);
+      });
+    },
+    onSettled: () => requestInvalidate(queryClient, CLIENT_LIST_AFFECTS),
+  });
+
   async function deleteClient() {
     if (!deleteTarget) return;
-    const previousClients = clients;
     setDeleting(true);
-    setClients((current) => current.filter((client) => client.id !== deleteTarget.id));
     try {
-      const response = await fetch(`/api/uhp/clients/${deleteTarget.id}`, { method: 'DELETE' });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? 'Failed to delete client');
+      await deleteClientMutation.mutateAsync(deleteTarget.id);
       addToast({ variant: 'success', title: 'Client deleted', description: deleteTarget.name });
       setDeleteTarget(null);
     } catch (error) {
-      setClients(previousClients);
       addToast({
         variant: 'error',
         title: 'Could not delete client',
@@ -698,7 +843,7 @@ export function UhpClientTrackerPage({
       });
     } finally {
       setDeleting(false);
-      void Promise.all([loadClients(), refreshMetrics()]);
+      void refreshMetrics();
     }
   }
 

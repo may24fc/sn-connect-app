@@ -700,8 +700,10 @@ export const queryKeys = {
     accessGrantsAll: () => [...queryKeys.uhp.all, 'access-grants'] as const,
     accessGrants: (module?: 'client_tracker' | 'portal_reminders' | 'volume_points') =>
       [...queryKeys.uhp.accessGrantsAll(), module ?? 'all'] as const,
+    /** Outreach Tracker client lists for every filter combination. */
+    clientsAll: () => [...queryKeys.uhp.all, 'clients'] as const,
     clients: (filters?: Record<string, string>) =>
-      [...queryKeys.uhp.all, 'clients', filters ?? {}] as const,
+      [...queryKeys.uhp.clientsAll(), filters ?? {}] as const,
     clientDetails: () => [...queryKeys.uhp.all, 'client'] as const,
     client: (id: string) => [...queryKeys.uhp.clientDetails(), id] as const,
     clientMetricsAll: () => [...queryKeys.uhp.all, 'client-metrics'] as const,
