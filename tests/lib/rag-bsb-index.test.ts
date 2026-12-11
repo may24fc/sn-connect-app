@@ -103,7 +103,8 @@ function batchedEmbed(calls: { sent: number } = { sent: 0 }) {
 interface World {
   note?: Record<string, unknown> | null;
   eligible?: boolean;
-  state?: Record<string, unknown> | null;
+  /** The declare reply; defaults to 'declared'. */
+  declare?: Reply;
   /** Snapshot verdicts, one per gate call; the last repeats. 'error' and 'throw' fail the check. */
   gate?: Array<boolean | 'error' | 'throw'>;
   /** Replies for the stage calls by call number (0-based); unlisted calls succeed. */
@@ -126,8 +127,8 @@ function handlerFor(world: World) {
       }
       case 'select:bsb_okf_sources':
         return { data: world.note === undefined ? noteRow() : world.note };
-      case 'select:bsb_note_index_state':
-        return { data: world.state ?? null };
+      case 'bsb_note_index_declare':
+        return world.declare ?? { data: 'declared' };
       case 'bsb_note_index_stage': {
         const call = stageCalls++;
         return (
@@ -137,9 +138,7 @@ function handlerFor(world: World) {
         );
       }
       case 'bsb_note_index_finalize':
-        return (
-          world.finalize ?? { data: (op.payload as { p_hashes: Array<string> }).p_hashes.length }
-        );
+        return world.finalize ?? { data: 'indexed' };
       default:
         return {};
     }
@@ -151,7 +150,12 @@ function run(world: World, embed: EmbedBatchFn = batchedEmbed()) {
   return { fake, result: indexBsbSource({ admin: fake.client, embed, now: NOW }, SOURCE_ID) };
 }
 
-const WRITES = ['bsb_note_index_record_attempt', 'bsb_note_index_stage', 'bsb_note_index_finalize'];
+const WRITES = [
+  'bsb_note_index_declare',
+  'bsb_note_index_record_attempt',
+  'bsb_note_index_stage',
+  'bsb_note_index_finalize',
+];
 const writes = (ops: Array<Op>) => ops.filter((op) => WRITES.includes(op.name));
 const published = (ops: Array<Op>) =>
   ops.some((op) => op.name === 'bsb_note_index_stage' || op.name === 'bsb_note_index_finalize');
@@ -160,42 +164,47 @@ type StagePayload = {
   p_source_id: string;
   p_revision: number;
   p_version: string;
-  p_reset: boolean;
+  p_attempt: string;
   p_chunks: Array<Record<string, unknown>>;
 };
 
 describe('indexBsbSource', () => {
-  it('counts the attempt, stages the chunks, then finalizes with their hashes in order', async () => {
-    const { fake, result } = run({ state: { status: 'stale', indexed_revision: null } });
+  it('declares the attempt and its manifest, counts it, stages with the token, then finalizes', async () => {
+    const { fake, result } = run({});
     const outcome = await result;
     expect(outcome).toMatchObject({ outcome: 'indexed', revision: 3 });
     expect(outcome.chunks).toBeGreaterThan(1);
     expect(outcome.chunks).toBeLessThanOrEqual(STAGE_BATCH);
 
     expect(writes(fake.ops).map((op) => op.name)).toEqual([
+      'bsb_note_index_declare',
       'bsb_note_index_record_attempt',
       'bsb_note_index_stage',
       'bsb_note_index_finalize',
     ]);
-    expect(writes(fake.ops)[0]?.payload).toEqual({
+    const declare = writes(fake.ops)[0]?.payload as { p_attempt: string; p_hashes: Array<string> };
+    expect(declare).toMatchObject({ p_source_id: SOURCE_ID, p_revision: 3, p_version: VERSION });
+    expect(declare.p_attempt).toMatch(/^[0-9a-f-]{36}$/);
+    expect(writes(fake.ops)[1]?.payload).toEqual({
       p_source_id: SOURCE_ID,
       p_status: 'pending',
       p_error_code: null,
       p_count_attempt: true,
     });
-    const publish = writes(fake.ops)[1]?.payload as StagePayload;
+    const publish = writes(fake.ops)[2]?.payload as StagePayload;
     expect(publish).toMatchObject({
       p_source_id: SOURCE_ID,
       p_revision: 3,
       p_version: VERSION,
-      p_reset: true,
+      p_attempt: declare.p_attempt,
     });
     expect(publish.p_chunks).toHaveLength(outcome.chunks);
-    expect(writes(fake.ops)[2]?.payload).toEqual({
+    expect(declare.p_hashes).toEqual(publish.p_chunks.map((chunk) => chunk.content_sha256));
+    expect(writes(fake.ops)[3]?.payload).toEqual({
       p_source_id: SOURCE_ID,
       p_revision: 3,
       p_version: VERSION,
-      p_hashes: publish.p_chunks.map((chunk) => chunk.content_sha256),
+      p_attempt: declare.p_attempt,
     });
     for (const chunk of publish.p_chunks) {
       expect(longText.slice(Number(chunk.start_offset), Number(chunk.end_offset))).toBe(
@@ -253,17 +262,54 @@ describe('indexBsbSource', () => {
     }
   );
 
-  it('does nothing when this revision is already ready (a re-run is a no-op)', async () => {
+  it('does nothing when the database finds this exact set ready (a re-run is a no-op)', async () => {
     const embed = batchedEmbed();
-    const { fake, result } = run({ state: { status: 'ready', indexed_revision: 3 } }, embed);
+    const { fake, result } = run({ declare: { data: 'already_ready' } }, embed);
     expect(await result).toMatchObject({ outcome: 'already_ready', chunks: 0 });
     expect(embed).not.toHaveBeenCalled();
-    expect(writes(fake.ops)).toHaveLength(0);
+    expect(writes(fake.ops).map((op) => op.name)).toEqual(['bsb_note_index_declare']);
   });
 
-  it('re-indexes when the ready mark is for an older revision', async () => {
-    const { result } = run({ state: { status: 'ready', indexed_revision: 2 } });
-    expect((await result).outcome).toBe('indexed');
+  it('R1-B: a ready set that differs from the manifest is repaired, not reported ready', async () => {
+    const { result } = run({ declare: { data: 'repair' } });
+    const outcome = await result;
+    expect(outcome.outcome).toBe('repaired');
+    expect(outcome.chunks).toBeGreaterThan(1);
+  });
+
+  it.each([
+    ['declare', { declare: { error: { code: 'BSB04' } } }, 'superseded'],
+    ['stage', { stage: { 0: { error: { code: 'BSB04' } } } }, 'superseded'],
+    ['finalize', { finalize: { error: { code: 'BSB04' } } }, 'superseded'],
+    ['stage', { stage: { 0: { error: { code: 'BSB06' } } } }, 'attempt_superseded'],
+    ['finalize', { finalize: { error: { code: 'BSB06' } } }, 'attempt_superseded'],
+    ['finalize', { finalize: { data: 'already_ready' } }, 'already_ready'],
+  ] as const)(
+    'a %s answer of %o ends the run as %s, with no failure recorded',
+    async (_step, world, outcome) => {
+      const { fake, result } = run(world as World);
+      expect((await result).outcome).toBe(outcome);
+      const failed = fake.ops.filter(
+        (op) =>
+          op.name === 'bsb_note_index_record_attempt' &&
+          (op.payload as { p_status: string }).p_status === 'failed'
+      );
+      expect(failed).toHaveLength(0);
+    }
+  );
+
+  it('R1-S3: a failed attempt record is classified like the writes', async () => {
+    const fake = fakeAdmin((op) => {
+      if (op.name === 'bsb_note_index_record_attempt') {
+        return { error: { code: '57014' }, status: 500 };
+      }
+      return handlerFor({})(op);
+    });
+    const result = indexBsbSource(
+      { admin: fake.client, embed: batchedEmbed(), now: NOW },
+      SOURCE_ID
+    );
+    await expect(result).rejects.toEqual(new IndexError('statement_timeout'));
   });
 
   it.each([
@@ -278,23 +324,6 @@ describe('indexBsbSource', () => {
     expect((await result).outcome).toBe('ineligible');
     expect(embed).not.toHaveBeenCalled();
     expect(writes(fake.ops)).toHaveLength(0);
-  });
-
-  it.each([
-    ['a refused stage', { stage: { 0: { error: { code: '23514' } } } }],
-    ['a refused finalize', { finalize: { error: { code: '23514' } } }],
-  ])('treats %s (23514) as superseded, with no failure recorded', async (_label, world) => {
-    const { fake, result } = run(world as World);
-    expect((await result).outcome).toBe('superseded');
-    expect(
-      writes(fake.ops).filter((op) => op.name === 'bsb_note_index_record_attempt')
-    ).toHaveLength(1);
-  });
-
-  it('a revision another worker already published (BSB03) is already_ready, not a failure', async () => {
-    const { fake, result } = run({ stage: { 0: { error: { code: 'BSB03' } } } });
-    expect((await result).outcome).toBe('already_ready');
-    expect(fake.ops.some((op) => op.name === 'bsb_note_index_finalize')).toBe(false);
   });
 
   it.each([
@@ -316,6 +345,8 @@ describe('indexBsbSource', () => {
     ],
     ['stage', 'another error', { error: { code: '22023' }, status: 400 }, 'write_failed'],
     ['finalize', 'incomplete set', { error: { code: 'BSB02' }, status: 400 }, 'incomplete_set'],
+    ['stage', 'manifest mismatch', { error: { code: 'BSB07' }, status: 400 }, 'invalid_chunk'],
+    ['stage', 'failed CHECK', { error: { code: '23514' }, status: 400 }, 'invalid_chunk'],
     ['finalize', 'count mismatch', { error: { code: 'BSB01' }, status: 400 }, 'count_mismatch'],
     [
       'finalize',
@@ -339,9 +370,9 @@ describe('indexBsbSource', () => {
     }
   );
 
-  it('a finalize that reports a different count is a count mismatch', async () => {
-    const { result } = run({ finalize: { data: 1 } });
-    await expect(result).rejects.toEqual(new IndexError('count_mismatch'));
+  it('an unexpected finalize answer is a write failure', async () => {
+    const { result } = run({ finalize: { data: 7 } });
+    await expect(result).rejects.toEqual(new IndexError('write_failed'));
   });
 
   it('PR2 follow-up: a note at the 200,000-character cap is staged in bounded batches', async () => {
@@ -362,7 +393,7 @@ describe('indexBsbSource', () => {
       .map((op) => op.payload as StagePayload);
     expect(stages.length).toBe(Math.ceil(outcome.chunks / STAGE_BATCH));
     expect(stages.length).toBeGreaterThan(1);
-    expect(stages.map((stage) => stage.p_reset)).toEqual(stages.map((_, i) => i === 0));
+    expect(new Set(stages.map((stage) => stage.p_attempt)).size).toBe(1);
     const staged = stages.flatMap((stage) => stage.p_chunks);
     expect(staged.map((chunk) => chunk.chunk_index)).toEqual(staged.map((_, i) => i));
     for (const stage of stages) {
@@ -370,8 +401,8 @@ describe('indexBsbSource', () => {
       // Each request stays far below every documented limit (the old single request was ~2.5 MB).
       expect(JSON.stringify(stage).length).toBeLessThan(1_000_000);
     }
-    const finalize = fake.ops.find((op) => op.name === 'bsb_note_index_finalize');
-    expect((finalize?.payload as { p_hashes: Array<string> }).p_hashes).toEqual(
+    const declare = fake.ops.find((op) => op.name === 'bsb_note_index_declare');
+    expect((declare?.payload as { p_hashes: Array<string> }).p_hashes).toEqual(
       staged.map((chunk) => chunk.content_sha256)
     );
     expect(fake.ops.at(-1)?.name).toBe('bsb_note_index_finalize');
