@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { INTENT_TIMEOUT_MS, classifyByRules, classifyIntent } from '@/lib/ai/rag/intent';
+import {
+  INTENT_TIMEOUT_MS,
+  IntentAborted,
+  classifyByRules,
+  classifyIntent,
+} from '@/lib/ai/rag/intent';
 
 describe('classifyByRules', () => {
   it.each([
@@ -154,9 +159,11 @@ describe('classifyIntent', () => {
     controller.abort();
     const call = vi.fn(() => new Promise(() => {}));
     const started = Date.now();
+    // B3: a cancelled turn stops; it never falls back to the rules.
     await expect(
       classifyIntent({ question: 'How much leave?', history: ['x'] }, call, controller.signal)
-    ).resolves.toMatchObject({ source: 'fallback' });
+    ).rejects.toThrow(IntentAborted);
+    expect(call).not.toHaveBeenCalled();
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
@@ -173,7 +180,7 @@ describe('classifyIntent', () => {
       controller.signal
     );
     controller.abort();
-    await expect(pending).resolves.toMatchObject({ source: 'fallback' });
+    await expect(pending).rejects.toThrow(IntentAborted);
     expect(seen?.aborted).toBe(true);
   });
 });

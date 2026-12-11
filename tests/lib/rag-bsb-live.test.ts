@@ -52,7 +52,10 @@ describe('gateBsbNotes', () => {
     expect(result.dropped.size).toBe(0);
     expect(result.live.get(id)).toMatchObject({ revision: 3, title: b1.title });
     expect(result.live.get(id)?.okf.sourceText).toBe(b1.sourceText);
-    expect(sameVersion).toHaveBeenCalledWith(fileId, { timeoutMs: 2_500 });
+    expect(sameVersion).toHaveBeenCalledWith(fileId, {
+      timeoutMs: 2_500,
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it.each([

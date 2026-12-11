@@ -56,9 +56,28 @@ import type { CitationRecord, ContextSource, RetrievedChunk } from './types';
  * this returns `delegated` and the route takes over.
  */
 
-export type EmbedFn = (text: string) => Promise<Array<number>>;
+export type EmbedFn = (text: string, signal?: AbortSignal) => Promise<Array<number>>;
 
-export const openAiEmbed: EmbedFn = async (text) => (await generateEmbedding(text)).embedding;
+/** Embeds with the turn's signal: cancels the request and any retry wait (B3). */
+export const openAiEmbed: EmbedFn = async (text, signal) =>
+  (await generateEmbedding(text, signal ? { signal } : undefined)).embedding;
+
+class TurnAborted extends Error {
+  constructor() {
+    super('aborted');
+    this.name = 'TurnAborted';
+  }
+}
+
+/** B3: checked before each phase, delegation and any BSB quota charge. */
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new TurnAborted();
+}
+
+/** Gate dependencies for this turn, carrying its signal. */
+function gateDeps(deps: TurnDeps, input: TurnInput): BsbLiveDeps {
+  return { ...deps.gate, admin: deps.admin, signal: input.signal };
+}
 
 export interface TurnDeps {
   /** The caller's RLS client (knowledge reads, catalog). */
@@ -189,17 +208,17 @@ function countDrops(target: TurnOutcome, dropped: ReadonlyMap<string, GateFailur
  */
 async function gateChunks(
   deps: TurnDeps,
+  input: TurnInput,
   outcome: TurnOutcome,
   chunks: Array<RetrievedChunk>
 ): Promise<Array<RetrievedChunk>> {
   if (!chunks.some((chunk) => chunk.kind === 'bsb')) return chunks;
-  const { live, dropped } = await gateBsbNotes(
-    { ...deps.gate, admin: deps.admin },
-    bsbExpectations(chunks)
-  );
+  throwIfAborted(input.signal);
+  const { live, dropped } = await gateBsbNotes(gateDeps(deps, input), bsbExpectations(chunks));
   countDrops(outcome, dropped);
   let kept = keepLiveChunks(chunks, live);
   if (kept.some((chunk) => chunk.kind === 'bsb')) {
+    throwIfAborted(input.signal);
     const allowed = await deps.consumeBsbLimit().catch(() => false);
     if (!allowed) {
       outcome.metrics.bsbLimitDenied = true;
@@ -230,6 +249,7 @@ async function* answerFromSources(
   sources: Array<ContextSource>,
   messages: ChatMessages
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  throwIfAborted(input.signal);
   yield { type: 'sources', sources: toStreamSources(sources) };
   yield { type: 'status', phase: 'writing', label: 'Writing the answer' };
   const generated = yield* generateAnswer({
@@ -254,6 +274,45 @@ async function* answerFromSources(
   };
 }
 
+/**
+ * Compare: one search per side, in parallel. The branches share a child signal, so when one
+ * fails (or the turn is cancelled) its siblings are cancelled too (B3).
+ */
+async function searchAll(
+  deps: TurnDeps,
+  input: TurnInput,
+  queries: ReadonlyArray<string>
+): Promise<Array<Array<RetrievedChunk>>> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (input.signal?.aborted) controller.abort();
+  else input.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.all(
+      queries.map(async (query) => {
+        try {
+          throwIfAborted(controller.signal);
+          const embedding = await deps.embed(query, controller.signal);
+          throwIfAborted(controller.signal);
+          const hits = await deps.search({
+            embedding,
+            queryText: query,
+            scope: deps.scope,
+            signal: controller.signal,
+          });
+          throwIfAborted(controller.signal);
+          return hits;
+        } catch (error) {
+          controller.abort();
+          throw error;
+        }
+      })
+    );
+  } finally {
+    input.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 async function retrieveFor(
   deps: TurnDeps,
   input: TurnInput,
@@ -261,11 +320,7 @@ async function retrieveFor(
   outcome: TurnOutcome
 ): Promise<Array<RetrievedChunk>> {
   if (intent.intent === 'compare' && intent.subqueries.length >= 2) {
-    const lists = await Promise.all(
-      intent.subqueries.map(async (query) =>
-        deps.search({ embedding: await deps.embed(query), queryText: query, scope: deps.scope })
-      )
-    );
+    const lists = await searchAll(deps, input, intent.subqueries);
     outcome.metrics.candidates = lists.reduce((sum, list) => sum + list.length, 0);
     return selectCompareChunks(lists);
   }
@@ -276,7 +331,9 @@ async function retrieveFor(
     intent.source === 'model' || input.history.length === 0
       ? intent.standaloneQuery
       : `${input.history[input.history.length - 1] ?? ''} ${intent.standaloneQuery}`.trim();
-  const embedding = await deps.embed(query);
+  const signal = input.signal;
+  const embedding = await deps.embed(query, signal);
+  throwIfAborted(signal);
   const carry = input.history.length > 0 ? (input.carrySourceIds ?? []) : [];
   if (carry.length > 0) {
     const scoped = await deps.search({
@@ -284,7 +341,9 @@ async function retrieveFor(
       queryText: query,
       scope: deps.scope,
       sourceIds: carry,
+      ...(signal ? { signal } : {}),
     });
+    throwIfAborted(signal);
     if (!shouldAbstain(scoped)) {
       outcome.metrics.candidates = scoped.length;
       return selectLookupChunks(scoped);
@@ -294,7 +353,9 @@ async function retrieveFor(
     embedding,
     queryText: query,
     scope: deps.scope,
+    ...(signal ? { signal } : {}),
   });
+  throwIfAborted(signal);
   outcome.metrics.candidates = broad.length;
   return selectLookupChunks(broad);
 }
@@ -323,6 +384,7 @@ async function* summarizeTurn(
 ): AsyncGenerator<StreamEvent, TurnOutcome | null> {
   const title = intent.targetTitle;
   if (!title) return null;
+  throwIfAborted(input.signal);
   const resolution = await resolveSummaryTarget(
     { supabase: deps.supabase, admin: deps.admin, scope: deps.scope },
     title
@@ -338,9 +400,11 @@ async function* summarizeTurn(
     phase: target.kind === 'bsb' ? 'checking' : 'reading',
     label: 'Reading the document',
   };
+  throwIfAborted(input.signal);
   let loaded: SummaryText | null;
   if (target.kind === 'bsb') {
-    loaded = await loadBsbText({ ...deps.gate, admin: deps.admin }, target);
+    loaded = await loadBsbText(gateDeps(deps, input), target);
+    throwIfAborted(input.signal);
     if (loaded && !(await deps.consumeBsbLimit().catch(() => false))) {
       outcome.metrics.bsbLimitDenied = true;
       loaded = null;
@@ -362,6 +426,7 @@ async function* summarizeTurn(
     );
   }
 
+  throwIfAborted(input.signal);
   yield { type: 'status', phase: 'reading', label: 'Reading a long document in sections' };
   const mapped = await runMapPass({
     title: source.title,
@@ -372,6 +437,7 @@ async function* summarizeTurn(
   });
   outcome.metrics.mapMissed = mapped.missed;
   outcome.metrics.deadlineHit = mapped.deadlineHit;
+  throwIfAborted(input.signal);
   if (mapped.withdrawn || !(await stillEligible().catch(() => false))) {
     outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;
     return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
@@ -401,14 +467,30 @@ export async function* runRagTurn(
     return yield* fixed(outcome, PII_REFUSAL);
   }
 
-  const intent = await classifyIntent(
-    { question: input.question, history: input.history, scopeHint: input.scopeHint ?? null },
-    deps.intentCall,
-    input.signal
-  );
+  let intent: IntentResult;
+  try {
+    intent = await classifyIntent(
+      { question: input.question, history: input.history, scopeHint: input.scopeHint ?? null },
+      deps.intentCall,
+      input.signal
+    );
+  } catch {
+    // B3: cancelled during classification. Stop; never fall back to the rules and carry on.
+    yield streamErrorEvent('aborted');
+    return {
+      ...emptyOutcome({
+        intent: 'lookup',
+        standaloneQuery: input.question,
+        subqueries: [],
+        source: 'rules',
+      }),
+      status: 'aborted',
+    };
+  }
   const outcome = emptyOutcome(intent);
 
   try {
+    throwIfAborted(input.signal);
     switch (intent.intent) {
       case 'chitchat':
         return yield* fixed(outcome, CHITCHAT_REPLY);
@@ -420,6 +502,7 @@ export async function* runRagTurn(
         yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
         const topic = intent.subqueries[0];
         if (!topic) {
+          throwIfAborted(input.signal);
           const catalog = await loadCatalog({
             supabase: deps.supabase,
             admin: deps.admin,
@@ -427,13 +510,17 @@ export async function* runRagTurn(
           });
           return yield* fixed(outcome, renderCatalog(catalog));
         }
+        const embedding = await deps.embed(topic, input.signal);
+        throwIfAborted(input.signal);
         const hits = await deps.search({
-          embedding: await deps.embed(topic),
+          embedding,
           queryText: topic,
           scope: deps.scope,
+          ...(input.signal ? { signal: input.signal } : {}),
         });
+        throwIfAborted(input.signal);
         outcome.metrics.candidates = hits.length;
-        const live = await gateChunks(deps, outcome, hits.slice(0, 24));
+        const live = await gateChunks(deps, input, outcome, hits.slice(0, 24));
         const groups = groupHitsBySource(live);
         outcome.metrics.selected = groups.length;
         return yield* fixed(outcome, renderTopicCatalog(topic, groups));
@@ -463,7 +550,7 @@ export async function* runRagTurn(
     if (selected.some((chunk) => chunk.kind === 'bsb')) {
       yield { type: 'status', phase: 'checking', label: 'Checking meeting notes are current' };
     }
-    const chunks = await gateChunks(deps, outcome, selected);
+    const chunks = await gateChunks(deps, input, outcome, selected);
     outcome.metrics.selected = chunks.length;
 
     if (chunks.length === 0 || shouldAbstain(chunks)) {

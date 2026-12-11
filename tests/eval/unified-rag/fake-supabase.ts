@@ -43,7 +43,7 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count: numbe
 
   constructor(
     private readonly rows: Array<Row>,
-    private readonly fail: boolean
+    private fail: boolean
   ) {}
 
   select(columns = '*', options?: { count?: string }): this {
@@ -69,6 +69,12 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count: numbe
   }
   limit(count: number): this {
     this.max = count;
+    return this;
+  }
+
+  /** An aborted signal fails the query the way PostgREST does (an error result, code 20). */
+  abortSignal(signal: AbortSignal): this {
+    if (signal.aborted) this.fail = true;
     return this;
   }
 
@@ -130,7 +136,14 @@ export function fakeSupabase(options: FakeSupabaseOptions): FakeSupabase {
       const result = handler
         ? handler(args)
         : { data: null, error: { code: 'PGRST202', message: 'not found' } };
-      return Promise.resolve(result);
+      const promise = Promise.resolve(result);
+      return Object.assign(promise, {
+        abortSignal(signal: AbortSignal) {
+          return signal.aborted
+            ? Promise.resolve({ data: null, error: { code: '20', message: 'aborted' } })
+            : promise;
+        },
+      });
     },
   };
   return { client: client as unknown as SupabaseClient, calls };

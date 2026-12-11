@@ -101,3 +101,155 @@ describe('B2: delayed handoffs in a long summary', () => {
     expect(outcome.text).toContain('not available to you right now');
   });
 });
+
+describe('B3: cancellation stops the turn at every stage', () => {
+  const NAP = 'What was decided about the toddler nap time?';
+
+  /** Spies on every later I/O, the quota and the model. */
+  function spies() {
+    return {
+      embed: vi.fn((text: string, _signal?: AbortSignal) => fakeEmbed(text)),
+      search: vi.fn((request: Parameters<World['search']>[0]) => world.search(request)),
+      readVersion: vi.fn((fileId: string, _options: { timeoutMs: number; signal: AbortSignal }) =>
+        world.readVersion(fileId)
+      ),
+      consume: vi.fn(async () => true),
+      stream: vi.fn(mockStream),
+      mapCall: vi.fn(mockMap),
+    };
+  }
+
+  async function run(
+    s: ReturnType<typeof spies>,
+    controller: AbortController,
+    question: string,
+    extra: Partial<TurnDeps> = {}
+  ) {
+    const deps = await depsFor('admin', {
+      embed: s.embed,
+      search: s.search,
+      gate: { readVersion: s.readVersion },
+      consumeBsbLimit: s.consume,
+      stream: s.stream,
+      mapCall: s.mapCall,
+      ...extra,
+    });
+    return drainTurn(deps, { question, history: [], signal: controller.signal });
+  }
+
+  function expectAborted(result: { events: Array<StreamEvent>; outcome: TurnOutcome }) {
+    expect(result.outcome.status).toBe('aborted');
+    expect(result.outcome.text).toBe('');
+    expect(result.events.at(-1)).toMatchObject({ type: 'error', code: 'aborted' });
+  }
+
+  it('during classification: no retrieval starts and the rules are not used', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    const intentCall = vi.fn((_m: unknown, options: { signal: AbortSignal }) => {
+      controller.abort();
+      return new Promise((_, reject) =>
+        options.signal.addEventListener('abort', () => reject(new Error('x')))
+      );
+    });
+    const deps = await depsFor('admin', { ...s, consumeBsbLimit: s.consume, intentCall });
+    const result = await drainTurn(deps, {
+      question: NAP,
+      history: ['an earlier question'],
+      signal: controller.signal,
+    });
+    expectAborted(result);
+    expect(s.embed).not.toHaveBeenCalled();
+    expect(s.search).not.toHaveBeenCalled();
+  });
+
+  it('before delegation: a cancelled performance turn is aborted, not delegated', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    const intentCall = vi.fn(async () => {
+      controller.abort();
+      return { intent: 'performance', standaloneQuery: 'x', targetTitle: null, subqueries: [] };
+    });
+    const deps = await depsFor('admin', { intentCall });
+    const result = await drainTurn(deps, {
+      question: 'Which rooms are doing well?',
+      history: ['x'],
+      signal: controller.signal,
+    });
+    // The model answered after the abort; the turn still stops (no delegation).
+    expect(result.outcome.status).toBe('aborted');
+    expect(s.search).not.toHaveBeenCalled();
+  });
+
+  it('during the embedding: the signal reaches it and no search starts', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    s.embed.mockImplementation(async (text, signal) => {
+      controller.abort();
+      expect(signal?.aborted).toBe(true);
+      return fakeEmbed(text);
+    });
+    expectAborted(await run(s, controller, NAP));
+    expect(s.search).not.toHaveBeenCalled();
+    expect(s.readVersion).not.toHaveBeenCalled();
+  });
+
+  it('during the search: no Drive read, quota charge or model call starts', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    s.search.mockImplementation(async (request) => {
+      const hits = await world.search(request);
+      controller.abort();
+      expect(request.signal?.aborted).toBe(true);
+      return hits;
+    });
+    expectAborted(await run(s, controller, NAP));
+    expect(s.readVersion).not.toHaveBeenCalled();
+    expect(s.consume).not.toHaveBeenCalled();
+    expect(s.stream).not.toHaveBeenCalled();
+  });
+
+  it('during the Drive read: the read is cancelled and no quota is charged', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    let readSignal: AbortSignal | undefined;
+    s.readVersion.mockImplementation((_fileId, options) => {
+      readSignal = options.signal;
+      controller.abort();
+      return new Promise(() => {});
+    });
+    expectAborted(await run(s, controller, NAP));
+    expect(readSignal?.aborted).toBe(true);
+    expect(s.consume).not.toHaveBeenCalled();
+    expect(s.stream).not.toHaveBeenCalled();
+  });
+
+  it('during a long summary map pass: no reduce starts', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    s.mapCall.mockImplementation(async (messages, options) => {
+      controller.abort();
+      return mockMap(messages, options);
+    });
+    expectAborted(await run(s, controller, 'Summarize the Enrolment Planning Meeting'));
+    expect(s.stream).not.toHaveBeenCalled();
+    expect(s.mapCall.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
+  it('compare: one failing branch cancels its siblings', async () => {
+    const s = spies();
+    const controller = new AbortController();
+    const seen: Array<AbortSignal | undefined> = [];
+    s.search.mockImplementation(async (request) => {
+      seen.push(request.signal);
+      if (request.queryText.includes('sick')) throw new Error('boom');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return world.search(request);
+    });
+    const result = await run(s, controller, 'Compare annual leave and sick leave');
+    expect(result.outcome.status).toBe('error');
+    expect(seen).toHaveLength(2);
+    expect(seen.every((signal) => signal?.aborted)).toBe(true);
+    expect(s.stream).not.toHaveBeenCalled();
+  });
+});

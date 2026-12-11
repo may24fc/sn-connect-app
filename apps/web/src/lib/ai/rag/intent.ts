@@ -169,6 +169,14 @@ export type IntentModelCall = (
 
 export const INTENT_TIMEOUT_MS = 3_000;
 
+/** The caller's signal aborted during classification: the turn must stop, not fall back. */
+export class IntentAborted extends Error {
+  constructor() {
+    super('aborted');
+    this.name = 'IntentAborted';
+  }
+}
+
 function fromRules(
   input: ClassifyInput,
   match: RuleMatch,
@@ -192,6 +200,7 @@ export async function classifyIntent(
   callModel: IntentModelCall | null,
   signal?: AbortSignal
 ): Promise<IntentResult> {
+  if (signal?.aborted) throw new IntentAborted();
   const rules = classifyByRules(input);
   if ((rules.confident && input.history.length === 0) || !callModel) {
     return fromRules(input, rules, 'rules');
@@ -244,6 +253,8 @@ export async function classifyIntent(
       source: 'model',
     };
   } catch {
+    // B3: a cancelled turn stops; only a timeout or a model failure falls back to the rules.
+    if (signal?.aborted) throw new IntentAborted();
     return fromRules(input, rules, 'fallback');
   } finally {
     clearTimeout(timer);

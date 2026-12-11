@@ -50,13 +50,26 @@ export interface NoteExpectation {
   revision?: number | null;
 }
 
-export type ReadDocVersion = (fileId: string, options: { timeoutMs: number }) => Promise<string>;
+export type ReadDocVersion = (
+  fileId: string,
+  options: { timeoutMs: number; signal: AbortSignal }
+) => Promise<string>;
 
 export interface BsbLiveDeps {
   admin: SupabaseClient;
   readVersion?: ReadDocVersion;
   timeoutMs?: number;
   now?: () => Date;
+  /** The turn's signal (B3): cancels the Drive reads; an aborted gate checks nothing more. */
+  signal?: AbortSignal | undefined;
+}
+
+/** Thrown when the turn is cancelled, so callers stop instead of treating it as a drop. */
+export class GateAborted extends Error {
+  constructor() {
+    super('aborted');
+    this.name = 'GateAborted';
+  }
 }
 
 export type GateFailure =
@@ -74,15 +87,32 @@ export interface GateResult {
   dropped: Map<string, GateFailure>;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('timeout')), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
+type GateDeps = Required<Pick<BsbLiveDeps, 'admin' | 'readVersion' | 'timeoutMs' | 'now'>> &
+  Pick<BsbLiveDeps, 'signal'>;
 
-type GateDeps = Required<Pick<BsbLiveDeps, 'admin' | 'readVersion' | 'timeoutMs' | 'now'>>;
+/** The Drive read, cancelled by its timeout or the turn's signal, whichever comes first. */
+async function readLiveVersion(deps: GateDeps, fileId: string): Promise<string> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (deps.signal?.aborted) controller.abort();
+  else deps.signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), deps.timeoutMs + 100);
+  try {
+    const aborted = new Promise<never>((_, reject) => {
+      if (controller.signal.aborted) reject(new Error('aborted'));
+      controller.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+        once: true,
+      });
+    });
+    return await Promise.race([
+      deps.readVersion(fileId, { timeoutMs: deps.timeoutMs, signal: controller.signal }),
+      aborted,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    deps.signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 /** Steps 1 to 3: the row, `isPublishable` and the DB rule. Returns the row or why it failed. */
 async function readEligibleRow(
@@ -149,13 +179,12 @@ async function checkOne(
 
   const fileId = first.drive_file_id;
   if (typeof fileId !== 'string') return 'drive_unavailable';
+  if (deps.signal?.aborted) throw new GateAborted();
   let liveVersion: string;
   try {
-    liveVersion = await withTimeout(
-      deps.readVersion(fileId, { timeoutMs: deps.timeoutMs }),
-      deps.timeoutMs + 100
-    );
+    liveVersion = await readLiveVersion(deps, fileId);
   } catch {
+    if (deps.signal?.aborted) throw new GateAborted();
     return 'drive_unavailable';
   }
   if (!isSameInstant(liveVersion, snapshot.version)) return 'drive_changed';
@@ -180,7 +209,9 @@ export async function gateBsbNotes(
     readVersion: deps.readVersion ?? readDocVersion,
     timeoutMs: deps.timeoutMs ?? BSB_LIVE_TIMEOUT_MS,
     now: deps.now ?? (() => new Date()),
+    signal: deps.signal,
   };
+  if (deps.signal?.aborted) throw new GateAborted();
   const unique = new Map<string, NoteExpectation>();
   for (const note of notes) if (!unique.has(note.sourceId)) unique.set(note.sourceId, note);
 
@@ -193,6 +224,8 @@ export async function gateBsbNotes(
   const results = await Promise.all(
     checked.map((note) => checkOne(resolved, note).catch((): GateFailure => 'missing'))
   );
+  // A cancelled turn stops here rather than reporting every note as dropped.
+  if (deps.signal?.aborted) throw new GateAborted();
   results.forEach((result, index) => {
     const id = checked[index]?.sourceId;
     if (!id) return;

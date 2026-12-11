@@ -83,6 +83,8 @@ export interface SearchRequest {
   scope: RetrievalScope;
   /** Restricts to these sources (follow-up turns); rechecked by the RPC and the BSB gate. */
   sourceIds?: ReadonlyArray<string>;
+  /** Cancels the query (B3). */
+  signal?: AbortSignal;
 }
 
 /** A retrieval backend: the RPC in production, an in-memory index in the CI eval. */
@@ -107,13 +109,14 @@ export function rpcSearch(admin: SupabaseClient): SearchFn {
     const sourceIds = request.sourceIds
       ?.filter((id) => uuid.safeParse(id).success)
       .slice(0, MAX_SCOPED_SOURCE_IDS);
-    const { data, error } = await admin.rpc('match_unified_chunks', {
+    const query = admin.rpc('match_unified_chunks', {
       query_embedding: JSON.stringify(request.embedding),
       query_text: request.queryText.slice(0, 2_000),
       allowed_access_levels: [...request.scope.allowedAccessLevels],
       include_bsb: request.scope.includeBsb,
       source_ids: sourceIds && sourceIds.length > 0 ? sourceIds : null,
     });
+    const { data, error } = await (request.signal ? query.abortSignal(request.signal) : query);
     if (error) throw new RetrievalError(typeof error.code === 'string' ? error.code : null);
     return parseRetrievedRows(data);
   };

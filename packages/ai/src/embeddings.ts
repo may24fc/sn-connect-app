@@ -15,7 +15,13 @@ export interface EmbeddingConfig {
   maxRetries?: number;
   /** Base delay in ms between retries (exponential backoff). Defaults to 1000. */
   retryBaseDelayMs?: number;
+  /** Cancels the request and any retry wait. An aborted call rejects and is not retried. */
+  signal?: AbortSignal;
 }
+
+type ResolvedEmbeddingConfig = Required<Omit<EmbeddingConfig, 'signal'>> & {
+  signal?: AbortSignal | undefined;
+};
 
 /**
  * Result of generating an embedding for a single text input.
@@ -45,7 +51,7 @@ export interface BatchEmbeddingResult {
   errors: Record<number, string>;
 }
 
-const DEFAULT_CONFIG: Required<EmbeddingConfig> = {
+const DEFAULT_CONFIG: Required<Omit<EmbeddingConfig, 'signal'>> = {
   apiKey: '',
   model: AI_MODELS.embedding,
   dimensions: 1536,
@@ -64,13 +70,16 @@ const DEFAULT_CONFIG: Required<EmbeddingConfig> = {
 async function generateEmbeddingVector(
   client: OpenAI,
   text: string,
-  config: Required<EmbeddingConfig>
+  config: ResolvedEmbeddingConfig
 ): Promise<number[]> {
-  const response = await client.embeddings.create({
-    model: config.model,
-    input: text,
-    dimensions: config.dimensions,
-  });
+  const response = await client.embeddings.create(
+    {
+      model: config.model,
+      input: text,
+      dimensions: config.dimensions,
+    },
+    config.signal ? { signal: config.signal } : undefined
+  );
 
   const embedding = response.data[0]?.embedding;
   if (!embedding) {
@@ -96,9 +105,21 @@ export function estimateTokenCount(text: string): number {
  *
  * @param ms - Milliseconds to wait
  */
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('aborted'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -113,19 +134,23 @@ function delay(ms: number): Promise<void> {
 async function withRetry<T>(
   fn: () => Promise<T>,
   maxRetries: number,
-  baseDelayMs: number
+  baseDelayMs: number,
+  signal?: AbortSignal
 ): Promise<T> {
   let lastError: Error | undefined;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) throw new Error('aborted');
     try {
       return await fn();
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
+      // A cancelled call is not retried.
+      if (signal?.aborted) throw new Error('aborted');
 
       if (attempt < maxRetries) {
         const delayMs = baseDelayMs * Math.pow(2, attempt);
-        await delay(delayMs);
+        await delay(delayMs, signal);
       }
     }
   }
@@ -162,7 +187,7 @@ export async function generateEmbedding(
   text: string,
   config?: EmbeddingConfig
 ): Promise<EmbeddingResult> {
-  const mergedConfig: Required<EmbeddingConfig> = {
+  const mergedConfig: ResolvedEmbeddingConfig = {
     ...DEFAULT_CONFIG,
     ...config,
   };
@@ -171,7 +196,8 @@ export async function generateEmbedding(
   const embedding = await withRetry(
     () => generateEmbeddingVector(client, text, mergedConfig),
     mergedConfig.maxRetries,
-    mergedConfig.retryBaseDelayMs
+    mergedConfig.retryBaseDelayMs,
+    mergedConfig.signal
   );
 
   return {
@@ -205,7 +231,7 @@ export async function generateBatchEmbeddings(
   texts: string[],
   config?: EmbeddingConfig
 ): Promise<BatchEmbeddingResult> {
-  const mergedConfig: Required<EmbeddingConfig> = {
+  const mergedConfig: ResolvedEmbeddingConfig = {
     ...DEFAULT_CONFIG,
     ...config,
   };
