@@ -27,6 +27,9 @@ export {
   chatWithoutContext,
   streamCompletion,
   completeText,
+  completeJson,
+  CompleteJsonError,
+  type CompleteJsonOptions,
   type CompletionStreamOptions,
   type ChatRole,
   type ChatMessage,
@@ -35,6 +38,7 @@ export {
   type SourceCitation,
   type ChatResponse,
   type ChatStreamEvent,
+  STREAM_INCOMPLETE_ERROR,
 } from './chat';
 
 export {

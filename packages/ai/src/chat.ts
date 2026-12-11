@@ -1,5 +1,9 @@
 import OpenAI from 'openai';
-import { createChatCompletion, modelRequestParams } from './completions';
+import {
+  createChatCompletion,
+  modelRequestParams,
+  type ReasoningEffortSetting,
+} from './completions';
 import { AI_MODELS } from './models';
 
 /**
@@ -103,8 +107,13 @@ export type ChatStreamEvent =
   | {
       type: 'done';
       usage: { inputTokens: number; outputTokens: number };
+      /** The provider's finish reason (`stop`, `length`, ...), when the adapter knows it. */
+      finishReason?: string;
     }
   | { type: 'error'; error: string };
+
+/** Fixed error text for a stream that ended without the provider's finish reason. */
+export const STREAM_INCOMPLETE_ERROR = 'The response stream ended before it was complete.';
 
 const DEFAULT_MAX_COMPLETION_TOKENS = 4096;
 
@@ -389,8 +398,25 @@ export interface CompletionStreamOptions {
   temperature?: number;
   /** Aborts the upstream request, e.g. when the client disconnects. */
   signal?: AbortSignal;
+  /**
+   * SDK retries for this request only. Unset keeps the client default. Callers that gate each
+   * request (the RAG library) pass 0, so a retry can't resend the prompt after the gate.
+   */
+  maxRetries?: number;
   /** OpenAI API key. Falls back to OPENAI_API_KEY env var. */
   apiKey?: string;
+}
+
+/** Per-request SDK options: the abort signal and, when set, the retry count. */
+function requestOptions(options: {
+  signal?: AbortSignal | undefined;
+  maxRetries?: number | undefined;
+}): OpenAI.RequestOptions | undefined {
+  if (!options.signal && options.maxRetries === undefined) return undefined;
+  return {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+  };
 }
 
 /**
@@ -420,26 +446,37 @@ export async function* streamCompletion(
           ...options.messages.map((m) => ({ role: m.role, content: m.content })),
         ],
       },
-      options.signal ? { signal: options.signal } : undefined
+      requestOptions(options)
     );
 
     let inputTokens = 0;
     let outputTokens = 0;
+    let finishReason: string | null = null;
 
     for await (const chunk of stream) {
-      const delta = chunk.choices[0]?.delta?.content;
+      const choice = chunk.choices[0];
+      const delta = choice?.delta?.content;
       if (delta) {
         yield { type: 'text_delta', text: delta };
       }
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
       if (chunk.usage) {
         inputTokens = chunk.usage.prompt_tokens ?? 0;
         outputTokens = chunk.usage.completion_tokens ?? 0;
       }
     }
 
+    // A stream that ends without the provider's finish reason was cut off: an error, never a
+    // synthesized `done`.
+    if (finishReason === null) {
+      yield { type: 'error', error: STREAM_INCOMPLETE_ERROR };
+      return;
+    }
+
     yield {
       type: 'done',
       usage: { inputTokens, outputTokens },
+      finishReason,
     };
   } catch (error) {
     yield {
@@ -470,11 +507,143 @@ export async function completeText(
         ...options.messages.map((m) => ({ role: m.role, content: m.content })),
       ],
     },
-    options.signal ? { signal: options.signal } : undefined
+    requestOptions(options)
   );
 
   return {
     text: response.choices[0]?.message?.content ?? '',
+    usage: {
+      inputTokens: response.usage?.prompt_tokens ?? 0,
+      outputTokens: response.usage?.completion_tokens ?? 0,
+    },
+  };
+}
+
+/**
+ * Options for a structured completion. The model must answer with JSON matching `jsonSchema`
+ * (OpenAI strict json_schema mode), and the caller's `parse` validates it again before use.
+ */
+export interface CompleteJsonOptions<T> {
+  systemPrompt: string;
+  messages: ChatMessage[];
+  /** Schema name sent to the API: letters, digits, `_` or `-`, at most 64 characters. */
+  schemaName: string;
+  /** A strict JSON Schema: every property required, `additionalProperties: false`. */
+  jsonSchema: Record<string, unknown>;
+  /** Validates the parsed JSON, e.g. `schema.parse`. Throwing rejects the call. */
+  parse: (value: unknown) => T;
+  /** Model to use. Defaults to `AI_MODELS.fast`. */
+  model?: string;
+  /** Maximum completion tokens, reasoning tokens included. Defaults to 512. */
+  maxTokens?: number;
+  /** Overrides the per-model default reasoning effort (`none` for the fast model). */
+  reasoningEffort?: ReasoningEffortSetting;
+  signal?: AbortSignal;
+  /** SDK retries for this request only. Unset keeps the client default; the RAG library passes 0. */
+  maxRetries?: number;
+  apiKey?: string;
+}
+
+/** Thrown when the model's reply is missing, truncated, refused or fails validation. */
+export class CompleteJsonError extends Error {
+  readonly reason:
+    | 'empty'
+    | 'refused'
+    | 'truncated'
+    | 'invalid_json'
+    | 'invalid_shape'
+    | 'provider'
+    | 'aborted';
+  /** The provider's HTTP status for `provider` failures, when it gave one. */
+  readonly status: number | null;
+
+  constructor(reason: CompleteJsonError['reason'], status: number | null = null) {
+    super(`Structured completion failed: ${reason}${status === null ? '' : ` (${status})`}`);
+    this.name = 'CompleteJsonError';
+    this.reason = reason;
+    this.status = status;
+  }
+}
+
+/** The HTTP status of an SDK error, if it carries a numeric one. Nothing else is read. */
+function providerStatus(error: unknown): number | null {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return null;
+  const status = (error as { status: unknown }).status;
+  return typeof status === 'number' && Number.isInteger(status) ? status : null;
+}
+
+/**
+ * Non-streaming structured completion. Sends a strict `json_schema` response format, parses the
+ * reply and runs `parse` on it. Every failure throws `CompleteJsonError` with a fixed message:
+ * reply problems by reason, and provider or network exceptions as `provider` (with the HTTP
+ * status only) or `aborted`. Upstream exception text can echo the request, so it never passes
+ * this boundary.
+ */
+export async function completeJson<T>(
+  options: CompleteJsonOptions<T>
+): Promise<{ value: T; usage: { inputTokens: number; outputTokens: number } }> {
+  const client = createClient(options.apiKey);
+  const model = options.model ?? AI_MODELS.fast;
+  let response: OpenAI.Chat.Completions.ChatCompletion;
+  try {
+    response = await requestJson(client, model, options);
+  } catch (error) {
+    if (options.signal?.aborted) throw new CompleteJsonError('aborted');
+    throw new CompleteJsonError('provider', providerStatus(error));
+  }
+  return parseJsonReply(response, options);
+}
+
+function requestJson<T>(
+  client: ReturnType<typeof createClient>,
+  model: string,
+  options: CompleteJsonOptions<T>
+): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+  return createChatCompletion(
+    client,
+    {
+      model,
+      max_completion_tokens: options.maxTokens ?? 512,
+      ...modelRequestParams(model, { reasoningEffort: options.reasoningEffort }),
+      response_format: {
+        type: 'json_schema',
+        json_schema: { name: options.schemaName, strict: true, schema: options.jsonSchema },
+      },
+      messages: [
+        { role: 'system', content: options.systemPrompt },
+        ...options.messages.map((m) => ({ role: m.role, content: m.content })),
+      ],
+    },
+    requestOptions(options)
+  );
+}
+
+function parseJsonReply<T>(
+  response: OpenAI.Chat.Completions.ChatCompletion,
+  options: CompleteJsonOptions<T>
+): { value: T; usage: { inputTokens: number; outputTokens: number } } {
+  const choice = response.choices[0];
+  if (choice?.message?.refusal) throw new CompleteJsonError('refused');
+  if (choice?.finish_reason === 'length') throw new CompleteJsonError('truncated');
+  const content = choice?.message?.content;
+  if (!content) throw new CompleteJsonError('empty');
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content);
+  } catch {
+    throw new CompleteJsonError('invalid_json');
+  }
+
+  let value: T;
+  try {
+    value = options.parse(raw);
+  } catch {
+    throw new CompleteJsonError('invalid_shape');
+  }
+
+  return {
+    value,
     usage: {
       inputTokens: response.usage?.prompt_tokens ?? 0,
       outputTokens: response.usage?.completion_tokens ?? 0,

@@ -209,12 +209,21 @@ importers:
       recharts:
         specifier: ^2.15.4
         version: 2.15.4(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+      remark-gfm:
+        specifier: ^4.0.1
+        version: 4.0.1
+      remark-parse:
+        specifier: ^11.0.0
+        version: 11.0.0
       resend:
         specifier: ^6.9.3
         version: 6.12.4
       tailwind-merge:
         specifier: ^2.6.0
         version: 2.6.1
+      unified:
+        specifier: ^11.0.5
+        version: 11.0.5
       unpdf:
         specifier: ^1.6.0
         version: 1.6.2
@@ -222,6 +231,9 @@ importers:
         specifier: ^3.24.1
         version: 3.25.76
     devDependencies:
+      '@types/mdast':
+        specifier: ^4.0.4
+        version: 4.0.4
       '@types/pdfkit':
         specifier: ^0.13.4
         version: 0.13.9

@@ -32,6 +32,8 @@ export default defineConfig({
       '@hr-portal/ui': path.resolve(__dirname, './packages/ui/src'),
       '@hr-portal/database': path.resolve(__dirname, './packages/database/src'),
       '@hr-portal/ai': path.resolve(__dirname, './packages/ai/src'),
+      // Next's server-only marker throws outside a server bundle; tests run modules directly.
+      'server-only': path.resolve(__dirname, './tests/stubs/server-only.ts'),
     },
   },
 });

@@ -8,6 +8,10 @@ export default defineConfig({
     alias: [
       { find: /^@\//, replacement: fileURLToPath(new URL('./apps/web/src/', import.meta.url)) },
       {
+        find: /^server-only$/,
+        replacement: fileURLToPath(new URL('./tests/stubs/server-only.ts', import.meta.url)),
+      },
+      {
         find: /^next\/server$/,
         replacement: fileURLToPath(
           new URL('./apps/web/node_modules/next/server.js', import.meta.url)
