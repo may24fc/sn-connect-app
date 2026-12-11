@@ -42,6 +42,13 @@ function safeCut(text: string, at: number): number {
   return code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
 }
 
+/** Never start inside a surrogate pair: a start on a low half moves past it. */
+function safeStart(text: string, at: number): number {
+  const code = text.charCodeAt(at);
+  const before = text.charCodeAt(at - 1);
+  return code >= 0xdc00 && code <= 0xdfff && before >= 0xd800 && before <= 0xdbff ? at + 1 : at;
+}
+
 /** The best break in (from, to]: a blank line, then a sentence end, then any whitespace. */
 function findBreak(text: string, from: number, to: number): number {
   const window = text.slice(from, to);
@@ -90,7 +97,7 @@ function chunkRange(text: string, range: TextRange): Array<TextRange> {
     if (piece.end > piece.start) out.push(piece);
     if (end >= range.end) break;
     const back = Math.max(end - CHUNK_OVERLAP_CHARS, start + 1);
-    start = wordStart(text, back, end);
+    start = safeStart(text, wordStart(text, back, end));
   }
   return out;
 }

@@ -96,6 +96,22 @@ describe('chunkBsbNote', () => {
     }
   });
 
+  it.each(['a😀', 'ab😀', '😀a😀', 'abc😀😀'])(
+    'never starts or ends a chunk inside a surrogate pair (mixed widths, no whitespace: %s)',
+    (unit) => {
+      // Odd and even periods move the overlap start onto every alignment, low halves included.
+      const text = unit.repeat(Math.ceil(9_000 / unit.length));
+      const chunks = chunkBsbNote(text);
+      expect(chunks.length).toBeGreaterThan(2);
+      for (const chunk of chunks) {
+        expect(text.slice(chunk.startOffset, chunk.endOffset)).toBe(chunk.text);
+        expect(/^[\uDC00-\uDFFF]/.test(chunk.text)).toBe(false);
+        expect(/[\uD800-\uDBFF]$/.test(chunk.text)).toBe(false);
+        expect(chunk.text.isWellFormed()).toBe(true);
+      }
+    }
+  );
+
   it('returns no chunks when nothing but the header remains', () => {
     expect(chunkBsbNote(HEADER)).toEqual([]);
   });
