@@ -103,6 +103,16 @@ describe('index-bsb-source function', () => {
     expect(vi.mocked(indexBsbSource).mock.calls[0]?.[1]).toBe(SOURCE_ID);
   });
 
+  it('passes the indexer gate through to embedTexts (B1)', async () => {
+    const { embedNoteChunks } = await import('@/lib/inngest/functions/index-bsb-source');
+    const { embedTexts } = await import('@hr-portal/ai');
+    vi.mocked(embedTexts).mockResolvedValue({ embeddings: [[1]], totalTokens: 3, requests: 1 });
+    const gate = vi.fn(async () => true);
+    const signal = new AbortController().signal;
+    await embedNoteChunks(['chunk'], { gate, signal });
+    expect(embedTexts).toHaveBeenCalledWith(['chunk'], { gate, signal });
+  });
+
   it.each([
     { sourceId: 'not-a-uuid', reason: 'approve' },
     { sourceId: SOURCE_ID, reason: 'manual' },

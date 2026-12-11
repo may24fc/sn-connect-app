@@ -768,7 +768,8 @@ describe('write guards', () => {
     const wrongRevision = await markReady({ ...n, revision: n.revision + 5 });
     expect(wrongRevision.error?.code).toBe('23514');
     const wrongCount = await markReady(n, 3);
-    expect(wrongCount.error?.code).toBe('23514');
+    // 20261211000006: a count mismatch has its own SQLSTATE, distinct from supersession.
+    expect(wrongCount.error?.code).toBe('BSB01');
   });
 
   it('fails a waiting chunk writer when a same-timestamp content change commits first', async () => {

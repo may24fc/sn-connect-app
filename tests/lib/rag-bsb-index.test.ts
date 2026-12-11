@@ -1,12 +1,15 @@
-import { type EmbedBatchFn, IndexError, indexBsbSource } from '@/lib/ai/rag/bsb-index';
 // @vitest-environment node
+
+import { type EmbedBatchFn, IndexError, indexBsbSource } from '@/lib/ai/rag/bsb-index';
+import { EmbedGateClosedError } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { describe, expect, it, vi } from 'vitest';
 
 /**
- * PR2 (D3): the indexer writes chunks for the note's current revision, then the ready mark last,
- * and treats a write-guard refusal (23514) as "superseded, skip". The database is a recording
- * fake: each call is one operation, answered by a handler.
+ * PR2 (D3), review round 1: the indexer counts the attempt, re-checks the exact snapshot before
+ * every embedding request (B1), and publishes chunks plus the ready mark in one RPC (B2). A
+ * refusal (23514) or a closed gate is "superseded, skip"; a count mismatch (BSB01) is a failure.
+ * The database is a recording fake: each call is one operation, answered by a handler.
  */
 
 const SOURCE_ID = '00000000-0000-4000-8000-0000000000a1';
@@ -45,141 +48,154 @@ function noteRow(overrides: Record<string, unknown> = {}): Record<string, unknow
   };
 }
 
-type Op = {
-  table: string;
-  action: 'select' | 'insert' | 'upsert' | 'update' | 'delete' | 'rpc';
-  payload?: unknown;
-  filters: Array<[string, unknown]>;
-};
+type Op = { name: string; payload?: unknown };
 type Reply = { data?: unknown; error?: { code?: string } | null };
 
 function fakeAdmin(handle: (op: Op) => Reply) {
   const ops: Array<Op> = [];
-  const builder = (table: string) => {
-    const op: Op = { table, action: 'select', filters: [] };
-    const run = () => {
-      ops.push(op);
-      const reply = handle(op);
-      return { data: reply.data ?? null, error: reply.error ?? null };
-    };
-    const chain = {
-      select: () => chain,
-      insert: (payload: unknown) => Object.assign(op, { action: 'insert', payload }) && chain,
-      upsert: (payload: unknown) => Object.assign(op, { action: 'upsert', payload }) && chain,
-      update: (payload: unknown) => Object.assign(op, { action: 'update', payload }) && chain,
-      delete: () => Object.assign(op, { action: 'delete' }) && chain,
-      eq: (column: string, value: unknown) => {
-        op.filters.push([column, value]);
-        return chain;
-      },
-      maybeSingle: () => Promise.resolve(run()),
-      // biome-ignore lint/suspicious/noThenProperty: a thenable query builder, like supabase-js
-      then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-        Promise.resolve(run()).then(resolve, reject),
-    };
-    return chain;
+  const answer = (op: Op) => {
+    ops.push(op);
+    const reply = handle(op);
+    return { data: reply.data ?? null, error: reply.error ?? null };
   };
   const client = {
-    from: (table: string) => builder(table),
-    rpc: (name: string, payload: unknown) => {
-      const op: Op = { table: name, action: 'rpc', payload, filters: [] };
-      ops.push(op);
-      const reply = handle(op);
-      return Promise.resolve({ data: reply.data ?? null, error: reply.error ?? null });
+    from: (table: string) => {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: () => Promise.resolve(answer({ name: `select:${table}` })),
+      };
+      return chain;
     },
+    rpc: (name: string, payload: unknown) => Promise.resolve(answer({ name, payload })),
   };
   return { client: client as unknown as SupabaseClient, ops };
 }
 
-const vectors: EmbedBatchFn = vi.fn(async (texts) => ({
-  embeddings: texts.map(() => new Array(1536).fill(0.01)),
-  totalTokens: texts.length * 10,
-}));
+/** Embeds per batch of 2, honoring the gate before each batch, like embedTexts. */
+function batchedEmbed(calls: { sent: number } = { sent: 0 }) {
+  return vi.fn<EmbedBatchFn>(async (texts, { gate }) => {
+    const embeddings: Array<Array<number>> = [];
+    for (let offset = 0; offset < texts.length; offset += 2) {
+      if (gate && !(await gate())) throw new EmbedGateClosedError();
+      calls.sent += 1;
+      for (const _ of texts.slice(offset, offset + 2)) embeddings.push(new Array(1536).fill(0.01));
+    }
+    return { embeddings, totalTokens: texts.length * 10 };
+  });
+}
 
 interface World {
   note?: Record<string, unknown> | null;
   eligible?: boolean;
   state?: Record<string, unknown> | null;
-  insertError?: { code: string } | null;
-  readyError?: { code: string } | null;
+  /** Snapshot verdicts, one per gate call; the last repeats. */
+  gate?: Array<boolean>;
+  publishError?: { code: string } | null;
 }
 
 function handlerFor(world: World) {
+  const verdicts = [...(world.gate ?? [true])];
   return (op: Op): Reply => {
-    if (op.action === 'rpc') return { data: world.eligible ?? true };
-    if (op.table === 'bsb_okf_sources')
-      return { data: world.note === undefined ? noteRow() : world.note };
-    if (op.table === 'bsb_note_index_state' && op.action === 'select')
-      return { data: world.state ?? null };
-    if (op.table === 'bsb_note_chunks' && op.action === 'insert')
-      return { error: world.insertError ?? null };
-    if (op.table === 'bsb_note_index_state' && op.action === 'update')
-      return { error: world.readyError ?? null };
-    return {};
+    switch (op.name) {
+      case 'bsb_source_is_eligible':
+        return { data: world.eligible ?? true };
+      case 'bsb_source_snapshot_is_eligible':
+        return { data: verdicts.length > 1 ? verdicts.shift() : verdicts[0] };
+      case 'select:bsb_okf_sources':
+        return { data: world.note === undefined ? noteRow() : world.note };
+      case 'select:bsb_note_index_state':
+        return { data: world.state ?? null };
+      case 'bsb_note_index_publish':
+        return world.publishError
+          ? { error: world.publishError }
+          : { data: (op.payload as { p_chunks: Array<unknown> }).p_chunks.length };
+      default:
+        return {};
+    }
   };
 }
 
-function run(world: World, embed: EmbedBatchFn = vectors) {
+function run(world: World, embed: EmbedBatchFn = batchedEmbed()) {
   const fake = fakeAdmin(handlerFor(world));
   return { fake, result: indexBsbSource({ admin: fake.client, embed, now: NOW }, SOURCE_ID) };
 }
 
+const writes = (ops: Array<Op>) =>
+  ops.filter(
+    (op) => op.name === 'bsb_note_index_record_attempt' || op.name === 'bsb_note_index_publish'
+  );
+
 describe('indexBsbSource', () => {
-  it('writes chunks at the current revision, then marks that revision ready (last)', async () => {
-    const { fake, result } = run({
-      state: { status: 'stale', indexed_revision: null, attempt_count: 2 },
-    });
+  it('counts the attempt, then publishes chunks and the ready mark in one RPC', async () => {
+    const { fake, result } = run({ state: { status: 'stale', indexed_revision: null } });
     const outcome = await result;
     expect(outcome).toMatchObject({ outcome: 'indexed', revision: 3 });
     expect(outcome.chunks).toBeGreaterThan(1);
 
-    const writes = fake.ops.filter((op) => op.action !== 'select' && op.action !== 'rpc');
-    expect(writes.map((op) => `${op.action}:${op.table}`)).toEqual([
-      'upsert:bsb_note_index_state',
-      'delete:bsb_note_chunks',
-      ...Array.from({ length: Math.ceil(outcome.chunks / 50) }, () => 'insert:bsb_note_chunks'),
-      'update:bsb_note_index_state',
+    expect(writes(fake.ops).map((op) => op.name)).toEqual([
+      'bsb_note_index_record_attempt',
+      'bsb_note_index_publish',
     ]);
-    // The attempt is counted and timed before any work.
-    expect(writes[0]?.payload).toMatchObject({ status: 'pending', attempt_count: 3 });
-    // The leftover chunks of this revision are cleared first, scoped to the revision.
-    expect(writes[1]?.filters).toEqual([
-      ['source_id', SOURCE_ID],
-      ['source_revision', 3],
-    ]);
-    const inserted = writes
-      .filter((op) => op.action === 'insert')
-      .flatMap((op) => op.payload as Array<Record<string, unknown>>);
-    expect(inserted).toHaveLength(outcome.chunks);
-    for (const row of inserted) {
-      expect(row).toMatchObject({
-        source_id: SOURCE_ID,
-        source_revision: 3,
-        source_version: VERSION,
-      });
-      expect(longText.slice(Number(row.start_offset), Number(row.end_offset))).toBe(row.chunk_text);
-    }
-    expect(writes.at(-1)?.payload).toMatchObject({
-      status: 'ready',
-      indexed_revision: 3,
-      indexed_version: VERSION,
-      chunk_count: outcome.chunks,
+    expect(writes(fake.ops)[0]?.payload).toEqual({
+      p_source_id: SOURCE_ID,
+      p_status: 'pending',
+      p_error_code: null,
+      p_count_attempt: true,
     });
+    const publish = writes(fake.ops)[1]?.payload as {
+      p_revision: number;
+      p_version: string;
+      p_chunks: Array<Record<string, unknown>>;
+    };
+    expect(publish).toMatchObject({ p_source_id: SOURCE_ID, p_revision: 3, p_version: VERSION });
+    expect(publish.p_chunks).toHaveLength(outcome.chunks);
+    for (const chunk of publish.p_chunks) {
+      expect(longText.slice(Number(chunk.start_offset), Number(chunk.end_offset))).toBe(
+        chunk.chunk_text
+      );
+      expect(chunk.embedding).toHaveLength(1536);
+    }
+  });
+
+  it('checks the exact snapshot (id, revision, version) before every embedding batch', async () => {
+    const calls = { sent: 0 };
+    const { fake, result } = run({}, batchedEmbed(calls));
+    const outcome = await result;
+    const gates = fake.ops.filter((op) => op.name === 'bsb_source_snapshot_is_eligible');
+    expect(gates.length).toBe(calls.sent);
+    expect(gates.length).toBe(Math.ceil(outcome.chunks / 2));
+    for (const gate of gates) {
+      expect(gate.payload).toEqual({ p_source_id: SOURCE_ID, p_revision: 3, p_version: VERSION });
+    }
+  });
+
+  it('B1: a note withdrawn before the first submission sends nothing and is superseded', async () => {
+    const calls = { sent: 0 };
+    const { fake, result } = run({ gate: [false] }, batchedEmbed(calls));
+    expect((await result).outcome).toBe('superseded');
+    expect(calls.sent).toBe(0);
+    expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
+  });
+
+  it('B1: a note withdrawn between batches stops the next batch and publishes nothing', async () => {
+    const calls = { sent: 0 };
+    const { fake, result } = run({ gate: [true, false] }, batchedEmbed(calls));
+    expect((await result).outcome).toBe('superseded');
+    expect(calls.sent).toBe(1);
+    expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
   });
 
   it('does nothing when this revision is already ready (a re-run is a no-op)', async () => {
-    const embed = vi.fn(vectors);
-    const { fake, result } = run(
-      { state: { status: 'ready', indexed_revision: 3, attempt_count: 1 } },
-      embed
-    );
+    const embed = batchedEmbed();
+    const { fake, result } = run({ state: { status: 'ready', indexed_revision: 3 } }, embed);
     expect(await result).toMatchObject({ outcome: 'already_ready', chunks: 0 });
     expect(embed).not.toHaveBeenCalled();
-    expect(fake.ops.some((op) => op.action !== 'select' && op.action !== 'rpc')).toBe(false);
+    expect(writes(fake.ops)).toHaveLength(0);
   });
 
   it('re-indexes when the ready mark is for an older revision', async () => {
-    const { result } = run({ state: { status: 'ready', indexed_revision: 2, attempt_count: 1 } });
+    const { result } = run({ state: { status: 'ready', indexed_revision: 2 } });
     expect((await result).outcome).toBe('indexed');
   });
 
@@ -190,38 +206,47 @@ describe('indexBsbSource', () => {
     ['a draft', { note: noteRow({ decision: 'draft' }) }],
     ['ineligible by the DB rule', { eligible: false }],
   ])('skips a note that is %s, with no write and no embedding', async (_label, world) => {
-    const embed = vi.fn(vectors);
+    const embed = batchedEmbed();
     const { fake, result } = run(world as World, embed);
     expect((await result).outcome).toBe('ineligible');
     expect(embed).not.toHaveBeenCalled();
-    expect(fake.ops.some((op) => op.action !== 'select' && op.action !== 'rpc')).toBe(false);
+    expect(writes(fake.ops)).toHaveLength(0);
   });
 
-  it('treats a refused chunk insert (23514) as superseded: no ready mark, no error', async () => {
-    const { fake, result } = run({ insertError: { code: '23514' } });
+  it('treats a refused publish (23514) as superseded, with no failure recorded', async () => {
+    const { fake, result } = run({ publishError: { code: '23514' } });
     expect((await result).outcome).toBe('superseded');
-    expect(fake.ops.some((op) => op.action === 'update')).toBe(false);
+    expect(
+      writes(fake.ops).filter((op) => op.name === 'bsb_note_index_record_attempt')
+    ).toHaveLength(1);
   });
 
-  it('treats a refused ready mark (23514) as superseded', async () => {
-    const { result } = run({ readyError: { code: '23514' } });
-    expect((await result).outcome).toBe('superseded');
+  it('B2: a chunk-count mismatch (BSB01) is a failure with its own code, not supersession', async () => {
+    const { fake, result } = run({ publishError: { code: 'BSB01' } });
+    await expect(result).rejects.toEqual(new IndexError('count_mismatch'));
+    expect(writes(fake.ops).at(-1)?.payload).toMatchObject({
+      p_status: 'failed',
+      p_error_code: 'count_mismatch',
+      p_count_attempt: false,
+    });
   });
 
-  it('records a fixed error code and throws for a retryable failure', async () => {
+  it('fails any other publish error with write_failed (retryable)', async () => {
+    const { result } = run({ publishError: { code: '55P03' } });
+    await expect(result).rejects.toEqual(new IndexError('write_failed'));
+  });
+
+  it('records a fixed error code and throws for an embedding failure, with no provider text', async () => {
     const failing: EmbedBatchFn = async () => {
       throw new Error('provider said something with note text');
     };
     const { fake, result } = run({}, failing);
     await expect(result).rejects.toEqual(new IndexError('embed_failed'));
-    const last = fake.ops.filter((op) => op.action === 'upsert').at(-1);
-    expect(last?.payload).toMatchObject({ status: 'failed', last_error_code: 'embed_failed' });
+    expect(writes(fake.ops).at(-1)?.payload).toMatchObject({
+      p_status: 'failed',
+      p_error_code: 'embed_failed',
+    });
     expect(JSON.stringify(fake.ops)).not.toContain('provider said');
-  });
-
-  it('fails a write error with write_failed, not superseded', async () => {
-    const { result } = run({ insertError: { code: '23505' } });
-    await expect(result).rejects.toEqual(new IndexError('write_failed'));
   });
 
   it('marks a note with nothing after the header as failed (no_chunks), never ready', async () => {
@@ -236,17 +261,21 @@ describe('indexBsbSource', () => {
       }),
     });
     expect((await result).outcome).toBe('no_content');
-    const writes = fake.ops.filter((op) => op.action !== 'select' && op.action !== 'rpc');
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.payload).toMatchObject({ status: 'failed', last_error_code: 'no_chunks' });
+    expect(writes(fake.ops)).toHaveLength(1);
+    expect(writes(fake.ops)[0]?.payload).toMatchObject({
+      p_status: 'failed',
+      p_error_code: 'no_chunks',
+      p_count_attempt: true,
+    });
   });
 
   it('embeds each chunk with the title and day prefix', async () => {
-    const embed = vi.fn(vectors);
+    const embed = batchedEmbed();
     await run({}, embed).result;
     const inputs = embed.mock.calls[0]?.[0] ?? [];
     expect(inputs.length).toBeGreaterThan(1);
-    for (const input of inputs)
+    for (const input of inputs) {
       expect(input.startsWith('Fictional Roster Meeting — 2026-03-10\n\n')).toBe(true);
+    }
   });
 });

@@ -4,9 +4,15 @@ import { embedTexts } from '@hr-portal/ai';
 import { z } from 'zod';
 import { inngest } from '../client';
 
-/** Batched embeddings: about 96 inputs per request, each bounded by a timeout. */
-export const embedNoteChunks: EmbedBatchFn = async (texts, { signal }) => {
-  const { embeddings, totalTokens } = await embedTexts(texts, signal ? { signal } : {});
+/**
+ * Batched embeddings: about 96 inputs per request, each bounded by a timeout. The indexer's gate
+ * runs immediately before every request, retries included (B1).
+ */
+export const embedNoteChunks: EmbedBatchFn = async (texts, { signal, gate }) => {
+  const { embeddings, totalTokens } = await embedTexts(texts, {
+    ...(signal ? { signal } : {}),
+    ...(gate ? { gate } : {}),
+  });
   return { embeddings, totalTokens };
 };
 

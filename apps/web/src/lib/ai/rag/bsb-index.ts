@@ -1,32 +1,38 @@
 import 'server-only';
 import { isOkfV02 } from '@/lib/bsb/okf';
+import { EmbedGateClosedError } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chunkBsbNote, embeddingInput } from './bsb-chunks';
 import { BSB_TENANT_KEY, isBsbRowUsable } from './bsb-live';
 
 /**
  * D3: indexes one meeting note for retrieval. Shared by the Inngest function and the backfill
- * script. The order is what keeps readers safe: chunks for the note's current revision are
- * written first, and the ready mark (`indexed_revision`) last; `match_unified_chunks` serves a
- * note only when the mark equals its current `content_revision`, so a reader never sees a
- * half-indexed or superseded note.
+ * script. Readers are safe by construction: `bsb_note_index_publish` replaces the revision's
+ * chunks and sets the ready mark in ONE transaction (serialized per note, whoever runs it), and
+ * `match_unified_chunks` serves a note only when the mark equals its current `content_revision`.
+ * A worker that dies midway leaves nothing behind (review round 1, B2).
  *
- * The database guards both writes: each takes a share lock on the note and refuses (SQLSTATE
- * 23514) unless the note is eligible at exactly the revision and version written. A refusal means
- * the note changed or was withdrawn while we worked: that run is superseded and skipped, never
- * retried with stale text (the newer revision gets its own run).
+ * Note text leaves for OpenAI only after a one-statement check that the note is still eligible
+ * at exactly the revision and version that were read (`bsb_source_snapshot_is_eligible`), run
+ * immediately before every embedding request, retries included (B1). No live Google Drive check
+ * here: retrieval already re-checks Drive before any chunk reaches a prompt (PR3).
+ *
+ * The publish refuses (SQLSTATE 23514) unless the note is eligible at exactly the revision and
+ * version written. A refusal or a closed gate means the note changed or was withdrawn while we
+ * worked: that run is superseded and skipped, never retried with stale text (the newer revision
+ * gets its own run). A chunk-count mismatch has its own code (BSB01) and is a failure.
  *
  * Nothing here logs or returns note text or titles: results are an outcome label and counts.
  */
 
 export type IndexOutcome =
-  /** Chunks written and the revision marked ready. */
+  /** Chunks published and the revision marked ready. */
   | 'indexed'
   /** This revision was already ready: nothing to do. */
   | 'already_ready'
   /** The note is missing or not eligible (draft, revoked, expired, not publishable). */
   | 'ineligible'
-  /** The note changed or was withdrawn during the run (a 23514 refusal): skipped. */
+  /** The note changed or was withdrawn during the run (closed gate or a 23514 refusal): skipped. */
   | 'superseded'
   /** Nothing is left after the recorder header: marked failed, never served. */
   | 'no_content';
@@ -39,9 +45,19 @@ export interface IndexResult {
   embeddingTokens: number;
 }
 
+export interface EmbedBatchOptions {
+  signal?: AbortSignal;
+  /**
+   * Must be awaited immediately before every outbound request (retries included), with the
+   * request started in the same step; false means send nothing more and reject with
+   * `EmbedGateClosedError`. `embedTexts` implements this contract.
+   */
+  gate?: () => Promise<boolean>;
+}
+
 export type EmbedBatchFn = (
   texts: ReadonlyArray<string>,
-  options: { signal?: AbortSignal }
+  options: EmbedBatchOptions
 ) => Promise<{ embeddings: Array<Array<number>>; totalTokens: number }>;
 
 export interface IndexDeps {
@@ -53,7 +69,7 @@ export interface IndexDeps {
 }
 
 /** Fixed error codes stored in `bsb_note_index_state.last_error_code` (never content). */
-export type IndexErrorCode = 'read_failed' | 'embed_failed' | 'write_failed';
+export type IndexErrorCode = 'read_failed' | 'embed_failed' | 'write_failed' | 'count_mismatch';
 
 export class IndexError extends Error {
   constructor(readonly code: IndexErrorCode) {
@@ -62,15 +78,13 @@ export class IndexError extends Error {
   }
 }
 
-/** Rows per chunk insert: each insert is its own short transaction. */
-const INSERT_BATCH = 50;
-
 const NOTE_COLUMNS =
   'id,tenant_key,decision,revoked_at,expires_at,retention_rule,retention_until,classification,processor,source_owner_email,acl_checked_at,okf,title,source_modified_at,content_revision';
 
-function isGuardRefusal(error: { code?: string } | null): boolean {
-  return error?.code === '23514';
-}
+/** Not eligible at this revision and version (the publish's own check or a write guard). */
+const SUPERSEDED = '23514';
+/** The ready guard's chunk-count mismatch (20261211000006). */
+const COUNT_MISMATCH = 'BSB01';
 
 async function readNote(admin: SupabaseClient, sourceId: string) {
   const { data, error } = await admin
@@ -86,29 +100,27 @@ async function readNote(admin: SupabaseClient, sourceId: string) {
 async function readState(admin: SupabaseClient, sourceId: string) {
   const { data, error } = await admin
     .from('bsb_note_index_state')
-    .select('status,indexed_revision,attempt_count')
+    .select('status,indexed_revision')
     .eq('source_id', sourceId)
     .maybeSingle();
   if (error) throw new IndexError('read_failed');
-  return data as { status: string; indexed_revision: number | null; attempt_count: number } | null;
+  return data as { status: string; indexed_revision: number | null } | null;
 }
 
+/** Atomic in the database: counts the attempt and never downgrades a ready mark. */
 async function recordAttempt(
   admin: SupabaseClient,
   sourceId: string,
-  attempts: number,
-  now: Date,
-  fields: { status: 'pending' | 'failed'; last_error_code: string | null }
+  status: 'pending' | 'failed',
+  errorCode: string | null,
+  countAttempt: boolean
 ): Promise<void> {
-  const { error } = await admin.from('bsb_note_index_state').upsert(
-    {
-      source_id: sourceId,
-      ...fields,
-      attempt_count: attempts,
-      last_attempt_at: now.toISOString(),
-    },
-    { onConflict: 'source_id' }
-  );
+  const { error } = await admin.rpc('bsb_note_index_record_attempt', {
+    p_source_id: sourceId,
+    p_status: status,
+    p_error_code: errorCode,
+    p_count_attempt: countAttempt,
+  });
   if (error) throw new IndexError('write_failed');
 }
 
@@ -143,28 +155,28 @@ export async function indexBsbSource(deps: IndexDeps, sourceId: string): Promise
     result.outcome = 'already_ready';
     return result;
   }
-  const attempts = (state?.attempt_count ?? 0) + 1;
 
   const chunks = chunkBsbNote(note.okf.sourceText);
   if (chunks.length === 0) {
-    await recordAttempt(deps.admin, sourceId, attempts, now(), {
-      status: 'failed',
-      last_error_code: 'no_chunks',
-    });
+    await recordAttempt(deps.admin, sourceId, 'failed', 'no_chunks', true);
     result.outcome = 'no_content';
     return result;
   }
-  await recordAttempt(deps.admin, sourceId, attempts, now(), {
-    status: 'pending',
-    last_error_code: null,
-  });
+  await recordAttempt(deps.admin, sourceId, 'pending', null, true);
 
   const fail = async (code: IndexErrorCode): Promise<never> => {
-    await recordAttempt(deps.admin, sourceId, attempts, now(), {
-      status: 'failed',
-      last_error_code: code,
-    }).catch(() => undefined);
+    await recordAttempt(deps.admin, sourceId, 'failed', code, false).catch(() => undefined);
     throw new IndexError(code);
+  };
+
+  // B1: the exact snapshot whose text is about to leave, re-checked before every request.
+  const gate = async (): Promise<boolean> => {
+    const { data, error } = await deps.admin.rpc('bsb_source_snapshot_is_eligible', {
+      p_source_id: sourceId,
+      p_revision: revision,
+      p_version: version,
+    });
+    return !error && data === true;
   };
 
   let vectors: Array<Array<number>>;
@@ -172,61 +184,39 @@ export async function indexBsbSource(deps: IndexDeps, sourceId: string): Promise
     const title = typeof note.title === 'string' ? note.title : '';
     const embedded = await deps.embed(
       chunks.map((chunk) => embeddingInput(title, version, chunk)),
-      deps.signal ? { signal: deps.signal } : {}
+      deps.signal ? { signal: deps.signal, gate } : { gate }
     );
     vectors = embedded.embeddings;
     result.embeddingTokens = embedded.totalTokens;
     if (vectors.length !== chunks.length) return await fail('embed_failed');
   } catch (error) {
     if (error instanceof IndexError) throw error;
+    if (error instanceof EmbedGateClosedError) {
+      result.outcome = 'superseded';
+      return result;
+    }
     return await fail('embed_failed');
   }
 
-  // A failed earlier attempt can leave some chunks at this revision: start this revision over.
-  const { error: clearError } = await deps.admin
-    .from('bsb_note_chunks')
-    .delete()
-    .eq('source_id', sourceId)
-    .eq('source_revision', revision);
-  if (clearError) return await fail('write_failed');
-
-  for (let offset = 0; offset < chunks.length; offset += INSERT_BATCH) {
-    const rows = chunks.slice(offset, offset + INSERT_BATCH).map((chunk, i) => ({
-      source_id: sourceId,
-      source_revision: revision,
-      source_version: version,
+  const { data: published, error: publishError } = await deps.admin.rpc('bsb_note_index_publish', {
+    p_source_id: sourceId,
+    p_revision: revision,
+    p_version: version,
+    p_chunks: chunks.map((chunk, i) => ({
       chunk_index: chunk.chunkIndex,
       start_offset: chunk.startOffset,
       end_offset: chunk.endOffset,
       content_sha256: chunk.sha256,
       chunk_text: chunk.text,
-      embedding: JSON.stringify(vectors[offset + i]),
-    }));
-    const { error } = await deps.admin.from('bsb_note_chunks').insert(rows);
-    if (isGuardRefusal(error)) {
-      result.outcome = 'superseded';
-      return result;
-    }
-    if (error) return await fail('write_failed');
-  }
-
-  // Last: the ready mark. The guard recounts the chunks at this revision.
-  const { error: readyError } = await deps.admin
-    .from('bsb_note_index_state')
-    .update({
-      status: 'ready',
-      indexed_revision: revision,
-      indexed_version: version,
-      ready_at: now().toISOString(),
-      chunk_count: chunks.length,
-      last_error_code: null,
-    })
-    .eq('source_id', sourceId);
-  if (isGuardRefusal(readyError)) {
+      embedding: vectors[i],
+    })),
+  });
+  if (publishError?.code === SUPERSEDED) {
     result.outcome = 'superseded';
     return result;
   }
-  if (readyError) return await fail('write_failed');
+  if (publishError?.code === COUNT_MISMATCH) return await fail('count_mismatch');
+  if (publishError || Number(published) !== chunks.length) return await fail('write_failed');
 
   result.outcome = 'indexed';
   result.chunks = chunks.length;
