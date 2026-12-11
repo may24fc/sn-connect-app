@@ -361,7 +361,7 @@ concurrency key covers only Inngest, not the backfill script. The delete, the in
 are now one database function, serialized per note, that re-checks the snapshot under the note's
 lock:
 
-Source: supabase/migrations/20261211000006_unified_rag_index_publish.sql:105-118
+Source: supabase/migrations/20261211000006_unified_rag_index_publish.sql:105-118 @ c52e9efd
 ```sql
   -- One publish per note at a time, whoever runs it (Inngest, the backfill, a retry).
   PERFORM pg_advisory_xact_lock(hashtextextended('bsb_note_index:' || p_source_id::text, 0));
@@ -440,7 +440,7 @@ Source: scripts/ai/backfill-bsb-config.ts:151-163 @ 776c7a69
   per-client log level, so that switch is the only way to stop it logging request bodies.
 - **S6:** the overlap start gets the same surrogate guard as the end:
 
-Source: apps/web/src/lib/ai/rag/bsb-chunks.ts:45-50
+Source: apps/web/src/lib/ai/rag/bsb-chunks.ts:45-50 @ c52e9efd
 ```ts
 /** Never start inside a surrogate pair: a start on a low half moves past it. */
 function safeStart(text: string, at: number): number {
@@ -466,7 +466,7 @@ in `extensions`. The publish function casts to a bare `vector`, but its search p
 `extensions` on the publish function's search path, as PR1's vector functions already do. A
 schema in the path that doesn't exist is skipped, so the one setting covers both layouts:
 
-Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:42-43
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:42-43 @ c52e9efd
 ```sql
 ALTER FUNCTION public.bsb_note_index_publish(uuid, bigint, timestamptz, jsonb)
   SET search_path = public, extensions, pg_temp;
@@ -482,7 +482,7 @@ source row, and its invalidation trigger then locks the state row. When the two 
 broke the deadlock by aborting one of them, and that could be the revocation. The function now
 takes the source lock first:
 
-Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:66-69
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:66-69 @ c52e9efd
 ```sql
   -- Lock order: source, then state (the order a revocation and its invalidation trigger use).
   PERFORM 1 FROM public.bsb_okf_sources s WHERE s.id = p_source_id FOR SHARE;
@@ -504,7 +504,7 @@ its limit and reported `drained = false`. `sweep_ineligible_bsb_content_v3` take
 those clean notes: each call still locks and checks each one once per run, then moves past it.
 A note skipped for a lock holds the cursor back, so it is retried on the next call:
 
-Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:195-202
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:195-202 @ c52e9efd
 ```sql
       IF NOT v_row.has_content AND NOT v_cursor_held THEN
         v_cursor := v_row.id;
@@ -525,7 +525,7 @@ Inngest job could purge at the same time. The second runner found its rows alrea
 updated 0 of them and reported drained. `purge_deleted_thread_answers_v2` lets one runner purge
 at a time:
 
-Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:241-246
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:241-246 @ c52e9efd
 ```sql
   IF NOT pg_try_advisory_xact_lock(hashtextextended('purge_deleted_thread_answers', 0)) THEN
     RETURN QUERY SELECT 0, false, true;
@@ -544,7 +544,7 @@ sweep is reported in the same way.
   a retryable `gate_check_failed` instead of `superseded`. Inngest retries it, and the backfill
   counts it as failed and exits nonzero:
 
-Source: apps/web/src/lib/ai/rag/bsb-index.ts:209-210
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:209-210 @ c52e9efd
 ```ts
     if (error instanceof EmbedGateClosedError) {
       if (gateCheckFailed) return await fail('gate_check_failed');
@@ -556,3 +556,93 @@ Source: apps/web/src/lib/ai/rag/bsb-index.ts:209-210
   rows its own runs wrote.
 - **R2-N1:** a test checks effective `EXECUTE` on all six functions from `000006` and
   `000007`: denied for `anon` and `authenticated`, granted for `service_role`.
+
+### PR2 follow-up: one note failed to publish in production
+
+PR2 merged as `c52e9efd`, and the pre-approved production backfill ran once. It indexed 579 of
+580 eligible notes (7,815 chunks, 6.33 million embedding tokens). One note failed with
+`write_failed`, and the run exited 1. Nobody read production data to find out which note failed
+or why: that needs the owner's approval, and the backfill approval covers counts only. The
+diagnosis below comes from the code alone.
+
+**What can produce `write_failed`.** The publish sent all of a note's chunks and their vectors
+in a single request. The indexer mapped only two errors: `23514` (superseded) and `BSB01` (count
+mismatch). Everything else was reported as `write_failed`. A note at the 200,000-character cap
+makes about 70 chunks. With vectors serialized as JSON numbers, that is roughly 2.5 MB in one
+request and one statement. The repo sets no request-body limit. PostgREST documents none, Kong's
+body check is off by default, and Cloudflare allows at least 100 MB, so size alone is an unlikely
+cause. The statement timeout is the API role's 8 s: `service_role` has no setting of its own, so
+`authenticator`'s 8 s applies, and Supabase documents the same for hosted projects. The candidates
+are therefore:
+- the largest note's statement running past 8 s (`57014`);
+- a lock wait past 5 s (`55P03`), for example behind an intake update of the same note;
+- the gateway giving up or having no database connection (504, 544, `PGRST003`);
+- a dropped connection.
+
+Each of these was indistinguishable from the others. `BSB01` is ruled out, because it had its own
+code. The code alone can't tell which one happened, so the fix makes the next failure say what it
+is, and removes the single large request.
+
+**Fixed failure classes.** A failed write is classified from its HTTP status and SQLSTATE only,
+never from the message:
+
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:125-135
+```ts
+export function classifyWriteError(error: WriteError, status?: number): WriteFailureClass {
+  const code = error?.code ?? '';
+  if (status === 413) return 'payload_too_large';
+  if (code === '57014') return 'statement_timeout';
+  if (code === '55P03') return 'lock_timeout';
+  if (code === 'BSB01') return 'count_mismatch';
+  if (code === 'BSB02') return 'incomplete_set';
+  if (code === 'PGRST003' || status === 504 || status === 544) return 'gateway_timeout';
+  if (!status) return 'network';
+  return 'write_failed';
+}
+```
+
+The class is stored as the note's `last_error_code` and counted in the backfill report and its
+audit row. The backfill's audit row stays counts-only, as round 1 decided, so no note id is
+printed or audited. The failing note can be found later from the state row alone, which needs no
+content.
+
+**Publish in bounded requests, still atomic.** The indexer now stages the exact revision's chunks
+16 at a time (about 0.5 MB per request) with `bsb_note_index_stage`. Readers serve a note's
+chunks only while its state is ready at the note's current revision, so staged rows are invisible.
+Staging also refuses a revision that is already ready, so rows that may be served are never
+touched:
+
+Source: supabase/migrations/20261211000008_unified_rag_index_staged_publish.sql:76-82
+```sql
+  -- Never touch the rows of a revision that readers may be serving.
+  IF EXISTS (
+    SELECT 1 FROM public.bsb_note_index_state st
+    WHERE st.source_id = p_source_id AND st.status = 'ready' AND st.indexed_revision = p_revision
+  ) THEN
+    RAISE EXCEPTION 'bsb_note_index_stage: already published' USING ERRCODE = 'BSB03';
+  END IF;
+```
+
+Then `bsb_note_index_finalize` checks, under the note's lock, that the stored rows are exactly the
+expected set, and sets the ready mark in the same transaction:
+
+Source: supabase/migrations/20261211000008_unified_rag_index_staged_publish.sql:164-175
+```sql
+  -- (source, revision, chunk_index) is unique, so n rows with indexes up to n-1 are exactly
+  -- 0..n-1; the hashes then pin each slot's content.
+  SELECT count(*), max(c.chunk_index),
+         array_agg(c.content_sha256 ORDER BY c.chunk_index)
+    INTO v_count, v_max, v_stored
+    FROM public.bsb_note_chunks c
+   WHERE c.source_id = p_source_id AND c.source_revision = p_revision;
+
+  IF v_count <> v_n OR v_max <> v_n - 1 OR v_stored IS DISTINCT FROM p_hashes THEN
+    RAISE EXCEPTION 'bsb_note_index_finalize: the staged set is not the expected one'
+      USING ERRCODE = 'BSB02';
+  END IF;
+```
+
+A worker that dies between batches, or two workers that overlap, leave a set that fails this
+check (`BSB02`, a retryable `incomplete_set`). Nothing is marked ready. The next run's first batch
+clears the revision's rows and starts again. Staged rows are erased like published ones: the
+invalidation trigger and the sweep delete chunks whether or not the note is ready.

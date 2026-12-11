@@ -274,6 +274,29 @@ Results:
 - **Static checks:** `tsc --noEmit` is clean for `apps/web` and `packages/ai`. Biome is clean on
   the added test file. `pnpm precheck` passed.
 
+### PR2 follow-up (staged publish)
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/lib/rag-bsb-index.test.ts` (+14) | unit | 34 | The indexer stages and then finalizes with the hashes in order. A note at the 200,000-character cap is staged in batches of 16, each under 1 MB, with a reset only on the first batch. A failure in a later batch never finalizes. 23514 at stage or finalize is superseded, and `BSB03` is `already_ready`. Each failure class: 413, `57014`, `55P03`, 544, `PGRST003`/504, no status, `BSB02`, `BSB01` and any other error. Each is recorded with exactly the fixed fields, never the message |
+| `tests/lib/rag-bsb-backfill-failures.test.ts` (new) | unit | 1 | The backfill counts failures by class (`statement_timeout: 2`, `payload_too_large: 1`, `unexpected: 1`). The audit metadata carries the same counts. No note id or text appears in the report or the audit metadata |
+| `tests/rls/unified-rag-index-publish.rls.test.ts` (1 test changed) | rls (local) | 15 | The overlap test now expects the later worker to find the revision already published and leave it alone (`already_ready`, the earlier set and count intact). Before, it expected the later worker to replace that set; with staging, rows that may be served are never rewritten |
+| `tests/rls/unified-rag-index-staged.rls.test.ts` (new) | rls and real-stack (local) | 6 | A cap-size note through the real indexer and through the real backfill CLI (`--fake-embeddings`): every chunk is stored verbatim with a matching ready mark. A partial set and a full set with two hashes swapped are refused (`BSB02`) with nothing marked, then the right set finalizes. Staging a ready revision is refused (`BSB03`) and its chunks are unchanged. A stale revision is refused (23514), and so is bad input (22023). Effective `EXECUTE` is checked for `anon`, `authenticated` and `service_role` |
+
+Mutation checks (each reverted afterwards):
+- Without the `57014` branch in `classifyWriteError`, exactly the four statement-timeout cases fail.
+- With everything staged in one request, exactly the cap-size batching test and the later-batch
+  failure test fail.
+
+Results:
+- **Unit:** `rag-bsb-index`, `rag-bsb-backfill-failures` and `inngest-bsb-index`, 46 tests.
+- **Local RLS and real-stack:** `pnpm db:migrate:local` applied `20261211000008`. The new staged
+  suite passed 6 of 6. The first run failed 3 tests on the fixture, not the code: OKF counts a
+  paragraph as `ceil(length / 1200)` passages with a limit of 300, so the cap-size text now uses
+  paragraphs just under 1,200 characters. The full `pnpm test:rls` passed 24 files and 316 tests,
+  including the real-stack backfill suite. No `rls-` fixture rows or backfill audit rows are left.
+- **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
+
 ### How to run
 
 ```bash
