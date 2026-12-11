@@ -248,6 +248,32 @@ Results:
 - **Static checks:** `tsc --noEmit` is clean for `apps/web` and `packages/ai`. Biome is clean on
   the added files (warnings only). `pnpm precheck` passed.
 
+### Review round 2 (fixes for the round-1 re-review)
+
+New and changed tests, all green:
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/rls/unified-rag-index-round2.rls.test.ts` (new) | rls (local) | 8 | R2-B1: every feature function that uses `vector` (in its body, argument types or return type) has `extensions` on its search path. R2-B2: a held state row, then a late attempt recording on a ready note and a revocation both waiting; after the release both commit and the note ends stale with no chunks. R2-S1: the round-1 sweep reports undrained with 250 recently expired clean notes, `runErasure` on v3 drains them in at least two calls, and a clean note skipped for a lock keeps the cursor behind it until a later call checks it; a second concurrent sweep gets `busy`. R2-S2: while one runner holds the purge (a psql transaction), a second gets `busy` with `drained = false`, and `runErasure` reports the purge incomplete; after the commit the purge drains and all three fixture answers are purged. R2-N1: `has_function_privilege` for `anon`, `authenticated` and `service_role` on all six functions from `000006` and `000007` |
+| `tests/lib/rag-bsb-reconcile.test.ts` (+5) | unit | 21 | The cursor goes from each call to the next and never into logs or the report; a busy sweep stops at once and is incomplete; a busy purge is incomplete even after purging 0; the purge trusts the database's `drained`, not the row count; the old integer reply is a failure |
+| `tests/lib/rag-bsb-index.test.ts` (+3) | unit | 20 | R2-S3: a gate check that returns an error before the first batch or between batches, or that throws, ends as `gate_check_failed` (recorded, retryable), never `superseded`, and publishes nothing |
+| `tests/lib/ai-embed-texts.test.ts` (+2) | unit | 15 | R2-S4: an explicit `baseURL` reaches the SDK constructor even with a conflicting `OPENAI_BASE_URL` set; without one, no `baseURL` is passed |
+| `tests/lib/backfill-bsb-config.test.ts` (+1) | unit | 23 | R2-S4: the target's OpenAI endpoint is always `https://api.openai.com/v1`, whatever the shell or the env file says |
+| `tests/rls/unified-rag-backfill.rls.test.ts` (changed) | real-stack (local) | 8 | R2-S5: each apply prints its audit row's record id; the test reads its row by that id and deletes only those rows |
+| `tests/api/bsb-index-reconcile-cron.test.ts`, `tests/lib/inngest-bsb-erasure.test.ts` | unit | 12, 6 | Fixtures carry the new `busy` field |
+
+Mutation checks (each reverted afterwards):
+- With the old `bsb_note_index_record_attempt` body (no source lock first) put back in the local
+  database, the R2-B2 test fails: the revocation is aborted with `40P01` (deadlock).
+- With the publish function's search path put back to `public, pg_temp`, the R2-B1 test fails.
+- Without the `gate_check_failed` branch, exactly the three R2-S3 cases fail.
+
+Results:
+- **Unit:** the ten affected files, 139 tests.
+- **Local RLS and real-stack:** `pnpm test:rls`: 23 files and 310 tests passed, including the real-stack backfill suite, after `pnpm db:migrate:local` applied `20261211000007`. No `rls-` fixture rows remain.
+- **Static checks:** `tsc --noEmit` is clean for `apps/web` and `packages/ai`. Biome is clean on
+  the added test file. `pnpm precheck` passed.
+
 ### How to run
 
 ```bash

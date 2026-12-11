@@ -325,7 +325,7 @@ sent the note's text out. The fix follows PR3's `guardedModelCall` pattern: the 
 `embedTexts` a gate that checks the exact snapshot it read (id, revision and version, one
 statement):
 
-Source: apps/web/src/lib/ai/rag/bsb-index.ts:172-180
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:172-180 @ 776c7a69
 ```ts
   // B1: the exact snapshot whose text is about to leave, re-checked before every request.
   const gate = async (): Promise<boolean> => {
@@ -341,7 +341,7 @@ Source: apps/web/src/lib/ai/rag/bsb-index.ts:172-180
 `embedTexts` runs that gate inside the request attempt, so every batch and every retry is
 checked, and nothing is awaited between the verdict and the request:
 
-Source: packages/ai/src/embeddings.ts:360-366
+Source: packages/ai/src/embeddings.ts:360-366 @ 776c7a69
 ```ts
       async () => {
         if (options.gate && !(await options.gate().catch(() => false))) {
@@ -388,7 +388,7 @@ mark.
 about 4 s and skips notes it can't lock, so a run far below its limit can still leave work. The
 new `sweep_ineligible_bsb_content_v2` reports `drained` itself, and the loop trusts only that:
 
-Source: apps/web/src/lib/ai/rag/bsb-reconcile.ts:142-154
+Source: apps/web/src/lib/ai/rag/bsb-reconcile.ts:142-154 @ 776c7a69
 ```ts
     const { data, error } = await deps.admin
       .rpc('sweep_ineligible_bsb_content_v2', { p_limit: SWEEP_LIMIT })
@@ -418,7 +418,7 @@ plan, and this repo already schedules with Inngest.
 - **S3:** the backfill reads its credentials only from the selected file. A remote target must be
   the expected project:
 
-Source: scripts/ai/backfill-bsb-config.ts:151-163
+Source: scripts/ai/backfill-bsb-config.ts:151-163 @ 776c7a69
 ```ts
   if (!local) {
     if (args.envFile !== PROD_ENV_FILE) throw new BackfillConfigError('remote_needs_prod_env');
@@ -452,3 +452,107 @@ function safeStart(text: string, at: number): number {
 
 - **S7:** the real-stack test runs the CLI with the local-only `--source-ids`, so it touches only
   its own notes.
+
+### Review round 2: what changed and why
+
+Round 2 reviewed the round-1 fixes (`f43b2361..776c7a69`). Its findings changed code that
+excerpts in the round-1 section show, so those excerpts are now pinned to `776c7a69`. Migration
+`20261211000006` was already applied locally, so it stays as it is, and every SQL change is in
+`20261211000007`.
+
+**R2-B1: the publish could not find `vector`.** PR1 supports pgvector installed in `public` or
+in `extensions`. The publish function casts to a bare `vector`, but its search path listed only
+`public`. With pgvector in `extensions`, every publish would have failed. The fix puts
+`extensions` on the publish function's search path, as PR1's vector functions already do. A
+schema in the path that doesn't exist is skipped, so the one setting covers both layouts:
+
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:42-43
+```sql
+ALTER FUNCTION public.bsb_note_index_publish(uuid, bigint, timestamptz, jsonb)
+  SET search_path = public, extensions, pg_temp;
+```
+
+A test now pins the search path of every feature function that uses `vector`, whether in its
+body, its argument types or its return type.
+
+**R2-B2: attempt bookkeeping and revocation locked the same rows in opposite orders.**
+`bsb_note_index_record_attempt` locked the state row first. Over a ready row, its upsert fired
+the ready guard, which then locked the source row. A revocation runs the other way: it locks the
+source row, and its invalidation trigger then locks the state row. When the two met, Postgres
+broke the deadlock by aborting one of them, and that could be the revocation. The function now
+takes the source lock first:
+
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:66-69
+```sql
+  -- Lock order: source, then state (the order a revocation and its invalidation trigger use).
+  PERFORM 1 FROM public.bsb_okf_sources s WHERE s.id = p_source_id FOR SHARE;
+
+  INSERT INTO public.bsb_note_index_state AS st (
+```
+
+I checked the rest of `000006` for the same problem. The publish function locks the source,
+then the chunks, then the state row. The sweep locks the source row for update before touching
+chunks or state. `bsb_index_candidates` takes no row locks. A two-session test reproduces the
+race: one session holds the state row, an attempt recording waits behind it, and a revocation
+waits too. Against the old function body the revocation was aborted with `40P01`. Against the new
+one, both statements commit.
+
+**R2-S1: already-clean notes kept the sweep from draining.** For a day after a note's deadline
+passes, the sweep keeps selecting it, even when nothing of it is stored. That covers an answer
+write that was still in flight at the deadline. With 200 or more such notes, every call filled
+its limit and reported `drained = false`. `sweep_ineligible_bsb_content_v3` takes a cursor for
+those clean notes: each call still locks and checks each one once per run, then moves past it.
+A note skipped for a lock holds the cursor back, so it is retried on the next call:
+
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:195-202
+```sql
+      IF NOT v_row.has_content AND NOT v_cursor_held THEN
+        v_cursor := v_row.id;
+      END IF;
+    EXCEPTION WHEN lock_not_available THEN
+      v_skipped := v_skipped + 1;
+      IF NOT v_row.has_content THEN
+        v_cursor_held := true;
+      END IF;
+```
+
+Notes with stored text or a ready index are always selected first and don't use the cursor,
+because sweeping them clears them. The cursor is a note id, so it stays inside
+`sweepUntilDrained` and is never logged or reported.
+
+**R2-S2: two purge runners could misreport drained.** The daily Vercel route and the 6-hourly
+Inngest job could purge at the same time. The second runner found its rows already purged,
+updated 0 of them and reported drained. `purge_deleted_thread_answers_v2` lets one runner purge
+at a time:
+
+Source: supabase/migrations/20261211000007_unified_rag_index_round2.sql:241-246
+```sql
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('purge_deleted_thread_answers', 0)) THEN
+    RETURN QUERY SELECT 0, false, true;
+    RETURN;
+  END IF;
+
+  v_purged := public.purge_deleted_thread_answers(p_limit);
+```
+
+A runner that finds the lock taken gets `busy`, and the job reports the purge incomplete. The
+`drained` flag now comes from the data (nothing left to purge), not from the row count. A busy
+sweep is reported in the same way.
+
+**The other round-2 items.**
+- **R2-S3:** if the snapshot check before a batch fails, the gate still closes. The note ends as
+  a retryable `gate_check_failed` instead of `superseded`. Inngest retries it, and the backfill
+  counts it as failed and exits nonzero:
+
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:209-210
+```ts
+    if (error instanceof EmbedGateClosedError) {
+      if (gateCheckFailed) return await fail('gate_check_failed');
+```
+
+- **R2-S4:** the backfill always passes `https://api.openai.com/v1` to `embedTexts`. Note text
+  can no longer follow an `OPENAI_BASE_URL` inherited from the shell.
+- **R2-S5:** the CLI prints the record id of its audit row. The real-stack test deletes only the
+  rows its own runs wrote.
+- **R2-N1:** a test checks effective `EXECUTE` on all six functions from `000006` and
+  `000007`: denied for `anon` and `authenticated`, granted for `service_role`.
