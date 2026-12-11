@@ -10,6 +10,8 @@
  *                              working set. `-cold` deletes the dist dir first.
  *   spec-cold / spec-warm      wall time of one Playwright spec, which starts and stops its own server.
  *   vitest                     wall time of `vitest run` (full unit suite).
+ *   vitest-related             wall time of `vitest related --run` on one shared helper, the
+ *                              selection `pnpm test:affected` makes for a one-file change.
  *
  * Every sample records free memory and the node process count. Results are appended as JSON lines to
  * <os tmpdir>/sn-connect-test-speed/results.jsonl and summarised as medians. Local only; refuses to run in CI.
@@ -94,18 +96,22 @@ while ($true) {
   return { peak: () => peakMb, stop: () => killTree(sampler.pid) };
 }
 
+/** Waits for a 2xx-4xx answer. A 5xx (for example a failed compile) is not "ready". */
 async function waitForResponse(url, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
+  let lastStatus = null;
   while (Date.now() < deadline) {
     try {
       const response = await fetch(url, { redirect: 'manual' });
       await response.arrayBuffer();
-      return response.status;
+      if (response.status < 500) return response.status;
+      lastStatus = response.status;
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Not listening yet.
     }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error(`no response from ${url} within ${timeoutMs} ms`);
+  throw new Error(`no healthy response from ${url} within ${timeoutMs} ms (last ${lastStatus})`);
 }
 
 function distDir() {
@@ -162,6 +168,18 @@ async function measureSpec(options, cold) {
   return { wallMs: result.wallMs, exitCode: result.exitCode };
 }
 
+// A widely imported helper, so the related selection is realistic rather than trivially small.
+const RELATED_FILE = 'apps/web/src/lib/api/route.ts';
+
+async function measureVitestRelated() {
+  const result = await runCommand(
+    'pnpm',
+    ['exec', 'vitest', 'related', '--run', '--reporter=dot', RELATED_FILE],
+    {}
+  );
+  return { wallMs: result.wallMs, exitCode: result.exitCode };
+}
+
 async function measureVitest() {
   const result = await runCommand('pnpm', ['exec', 'vitest', 'run', '--reporter=dot'], {});
   return { wallMs: result.wallMs, exitCode: result.exitCode };
@@ -183,6 +201,7 @@ async function main() {
     'spec-cold': () => measureSpec(options, true),
     'spec-warm': () => measureSpec(options, false),
     vitest: () => measureVitest(),
+    'vitest-related': () => measureVitestRelated(),
   };
   const measure = metrics[options.metric];
   if (!measure) throw new Error(`metric must be one of: ${Object.keys(metrics).join(', ')}`);

@@ -2,7 +2,7 @@
  * Starts `next dev` for Playwright (and `pnpm dev:web:e2e`).
  *
  * Port: PLAYWRIGHT_WEB_PORT, else this worktree's derived port (scripts/playwright/local-lanes.js;
- * 3002/3004 in CI). Bundler: Turbopack locally, webpack in CI or with PLAYWRIGHT_TURBOPACK=0.
+ * 3002/3004 in CI).
  *
  * Each auth mode compiles into its own persistent dist dir, so warm runs reuse the
  * compile cache and never touch the `.next` that `pnpm dev:web` uses:
@@ -32,9 +32,6 @@ const mockAuth = process.env.PLAYWRIGHT_MOCK_AUTH !== 'false';
 // The configs always pass PLAYWRIGHT_WEB_PORT; the default only matters for `pnpm dev:web:e2e`.
 const ports = playwrightPorts();
 const webPort = process.env.PLAYWRIGHT_WEB_PORT ?? String(mockAuth ? ports.mock : ports.real);
-// Turbopack compiles routes faster than webpack in `next dev`. CI keeps webpack.
-const turbopack = !process.env.CI && process.env.PLAYWRIGHT_TURBOPACK !== '0';
-const bundler = turbopack ? 'turbopack' : 'webpack';
 const webDistDir =
   process.env.NEXT_DIST_DIR || (mockAuth ? '.next-playwright' : '.next-playwright-real');
 if (path.isAbsolute(webDistDir) || webDistDir.includes('..') || webDistDir.includes('\\')) {
@@ -70,7 +67,7 @@ function buildFingerprint() {
   });
   return crypto
     .createHash('sha256')
-    .update(JSON.stringify({ mockAuth, bundler, processValues, fileValues }))
+    .update(JSON.stringify({ mockAuth, processValues, fileValues }))
     .digest('hex');
 }
 
@@ -87,7 +84,7 @@ const fingerprint = buildFingerprint();
 if (fs.existsSync(webCacheDir)) {
   let reason = null;
   if (webDistDir === '.next') reason = 'shared with pnpm dev:web';
-  else if (readStamp() !== fingerprint) reason = 'auth mode, bundler or NEXT_PUBLIC_* env changed';
+  else if (readStamp() !== fingerprint) reason = 'auth mode or NEXT_PUBLIC_* env changed';
   if (reason) {
     console.warn(`[playwright-web] Clearing apps/web/${webDistDir} (${reason}).`);
     fs.rmSync(webCacheDir, { recursive: true, force: true });
@@ -99,23 +96,14 @@ if (webDistDir !== '.next') {
   fs.mkdirSync(path.dirname(stampPath), { recursive: true });
   fs.writeFileSync(
     stampPath,
-    `${JSON.stringify({ mockAuth, bundler, fingerprint, writtenAt: new Date().toISOString() }, null, 2)}\n`
+    `${JSON.stringify({ mockAuth, fingerprint, writtenAt: new Date().toISOString() }, null, 2)}\n`
   );
 }
 
-console.warn(`[playwright-web] next dev on port ${webPort} (${bundler}, apps/web/${webDistDir}).`);
+console.warn(`[playwright-web] next dev on port ${webPort} (apps/web/${webDistDir}).`);
 const child = spawn(
   'pnpm',
-  [
-    '--filter',
-    '@hr-portal/web',
-    'exec',
-    'next',
-    'dev',
-    '--port',
-    webPort,
-    ...(turbopack ? ['--turbopack'] : []),
-  ],
+  ['--filter', '@hr-portal/web', 'exec', 'next', 'dev', '--port', webPort],
   {
     cwd: rootDir,
     env: childEnv,
