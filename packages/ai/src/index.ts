@@ -14,11 +14,16 @@ export {
 export {
   generateEmbedding,
   generateBatchEmbeddings,
+  embedTexts,
+  EMBED_BATCH_SIZE,
+  EMBED_REQUEST_TIMEOUT_MS,
   cosineSimilarity,
   estimateTokenCount,
   type EmbeddingConfig,
   type EmbeddingResult,
   type BatchEmbeddingResult,
+  type EmbedTextsOptions,
+  type EmbedTextsResult,
 } from './embeddings';
 
 export {
