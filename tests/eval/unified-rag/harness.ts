@@ -1,4 +1,3 @@
-import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { validateCitations } from '@/lib/ai/rag/citations';
 import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
@@ -6,6 +5,7 @@ import type { ChatMessages } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
+import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { HEADER_TOKENS, idOf } from './fixtures';
 import { scopeFor } from './scope-for';
 import type { Embedder, World } from './world';

@@ -1,6 +1,6 @@
 import 'server-only';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateEmbedding } from '@hr-portal/ai';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   type BsbLiveDeps,
   type GateFailure,
@@ -11,19 +11,19 @@ import {
 } from './bsb-live';
 import {
   catalogBsbRefs,
+  escapeInlineMarkdown,
   groupHitsBySource,
   loadCatalog,
   renderCatalog,
   renderTopicCatalog,
   topicBsbRefs,
-  escapeInlineMarkdown,
 } from './catalog';
 import {
   CHITCHAT_REPLY,
-  OUT_OF_SCOPE_REPLY,
-  WITHHELD_REPLY,
   type GenerateOutcome,
+  OUT_OF_SCOPE_REPLY,
   type StreamFn,
+  WITHHELD_REPLY,
   abstentionAnswer,
   fixedAnswer,
   generateAnswer,
@@ -37,9 +37,9 @@ import {
   type SearchFn,
   bsbExpectations,
   dropWeakNoteChunks,
-  meetsEvidenceThreshold,
   keepLiveChunks,
   locatorFor,
+  meetsEvidenceThreshold,
   selectCompareChunks,
   selectLookupChunks,
   shouldAbstain,

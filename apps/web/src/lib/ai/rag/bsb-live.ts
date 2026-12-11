@@ -1,7 +1,7 @@
 import 'server-only';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { readDocVersion } from '@/lib/bsb/drive';
-import { isOkfV02, isPublishable, isSameInstant, type OkfV02 } from '@/lib/bsb/okf';
+import { type OkfV02, isOkfV02, isPublishable, isSameInstant } from '@/lib/bsb/okf';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
  * Use-time gate for meeting notes. Retrieval already filters on `bsb_source_is_eligible()`, but

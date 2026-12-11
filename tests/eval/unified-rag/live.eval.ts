@@ -1,12 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { streamCompletion } from '@hr-portal/ai';
-import { describe, expect, it } from 'vitest';
 import { stripBoilerplate } from '@/lib/ai/rag/boilerplate';
 import { fastIntentCall, fastMapCall } from '@/lib/ai/rag/generate';
 import { classifyByRules } from '@/lib/ai/rag/intent';
 import { MAX_SECTIONS, SINGLE_PASS_MAX, planSections } from '@/lib/ai/rag/summarize';
 import { openAiEmbed } from '@/lib/ai/rag/turn';
+import { streamCompletion } from '@hr-portal/ai';
+import { describe, expect, it } from 'vitest';
 import { KNOWLEDGE, NOTES, type NoteFixture } from './fixtures';
 import golden from './golden.json';
 import {

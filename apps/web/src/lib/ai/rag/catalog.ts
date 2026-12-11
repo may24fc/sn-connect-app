@@ -1,7 +1,7 @@
 import 'server-only';
+import { meetsPublishMetadataRules } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { meetsPublishMetadataRules } from '@/lib/bsb/okf';
 import { BSB_TENANT_KEY } from './bsb-live';
 
 export { escapeInlineMarkdown };

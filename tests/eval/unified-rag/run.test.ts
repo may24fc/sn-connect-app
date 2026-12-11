@@ -13,8 +13,8 @@ import {
   runCase,
   scoreCase,
 } from './harness';
-import { type EvalWorlds, buildEvalWorlds, fakeEmbed } from './world';
 import { PROBES, probeNotes } from './probes';
+import { type EvalWorlds, buildEvalWorlds, fakeEmbed } from './world';
 
 /**
  * The unified RAG eval in CI mode (plan §7): mocked models, the deterministic fake embedder and

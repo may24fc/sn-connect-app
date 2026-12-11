@@ -1,11 +1,11 @@
-import { render } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
-import { MarkdownContent } from '@hr-portal/ui/utils/markdown';
 import { renderCatalog, renderTopicCatalog } from '@/lib/ai/rag/catalog';
 import { abstentionAnswer } from '@/lib/ai/rag/generate';
 import { escapeInlineMarkdown } from '@/lib/ai/rag/markdown-escape';
 import { renderTargetOptions } from '@/lib/ai/rag/summarize';
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
+import { MarkdownContent } from '@hr-portal/ui/utils/markdown';
+import { render } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 
 /**
  * #11 and S2: server-written answers that embed document text (catalog, topic view, abstention,

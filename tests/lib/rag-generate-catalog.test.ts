@@ -1,6 +1,3 @@
-// @vitest-environment node
-import { beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ChatStreamEvent } from '@hr-portal/ai';
 import {
   CATALOG_SCAN_MAX,
   CatalogError,
@@ -16,14 +13,17 @@ import {
   generateAnswer,
   toCompletionInput,
 } from '@/lib/ai/rag/generate';
+import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import {
   STREAM_ERROR_MESSAGES,
   type StreamEvent,
   encodeStreamEvent,
 } from '@/lib/ai/rag/stream-events';
-import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import { turnSpanAttributes } from '@/lib/ai/rag/turn';
 import type { ContextSource } from '@/lib/ai/rag/types';
+import type { ChatStreamEvent } from '@hr-portal/ai';
+// @vitest-environment node
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { scopeFor } from '../eval/unified-rag/scope-for';
 

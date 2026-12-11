@@ -1,11 +1,11 @@
-// @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   INTENT_TIMEOUT_MS,
   IntentAborted,
   classifyByRules,
   classifyIntent,
 } from '@/lib/ai/rag/intent';
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 describe('classifyByRules', () => {
   it.each([

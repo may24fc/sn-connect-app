@@ -1,9 +1,9 @@
-// @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type StreamFn, WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
 import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { idOf } from '../eval/unified-rag/fixtures';
 import { mockMap, mockStream } from '../eval/unified-rag/harness';

@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { completeJson, completeText, streamCompletion } from '@hr-portal/ai';
 import { fastIntentCall, fastMapCall, generateAnswer } from '@/lib/ai/rag/generate';
+import { completeJson, completeText, streamCompletion } from '@hr-portal/ai';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * B2 (re-check): the real OpenAI SDK against a local stand-in server that always answers with a

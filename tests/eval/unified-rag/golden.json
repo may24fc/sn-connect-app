@@ -188,7 +188,11 @@
       "question": "What documents do you have access to?",
       "expectIntent": "catalog",
       "expect": "fixed",
-      "expectText": ["Executive Salary Bands 2027", "Meeting notes (showing the 5 most recent", "Parent Committee Meeting"],
+      "expectText": [
+        "Executive Salary Bands 2027",
+        "Meeting notes (showing the 5 most recent",
+        "Parent Committee Meeting"
+      ],
       "forbidText": ["Fee Review Meeting"]
     },
     {

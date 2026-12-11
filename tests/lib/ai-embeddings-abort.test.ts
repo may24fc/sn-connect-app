@@ -10,6 +10,9 @@ vi.mock('openai', () => ({
 
 const { generateEmbedding } = await import('@hr-portal/ai');
 
+/** Not a secret: the OpenAI SDK is mocked above, so no request leaves the test. */
+const FAKE_KEY = 'fake'; // credential-check-allow: placeholder for a mocked SDK
+
 beforeEach(() => {
   create.mockReset();
 });
@@ -18,7 +21,7 @@ describe('generateEmbedding cancellation (PR3 review B3)', () => {
   it('passes the signal to the SDK request', async () => {
     create.mockResolvedValue({ data: [{ embedding: [0.1, 0.2] }] });
     const controller = new AbortController();
-    await generateEmbedding('q', { apiKey: 'test', signal: controller.signal });
+    await generateEmbedding('q', { apiKey: FAKE_KEY, signal: controller.signal });
     expect(create).toHaveBeenCalledWith(expect.any(Object), { signal: controller.signal });
   });
 
@@ -31,7 +34,7 @@ describe('generateEmbedding cancellation (PR3 review B3)', () => {
     const started = Date.now();
     await expect(
       generateEmbedding('q', {
-        apiKey: 'test',
+        apiKey: FAKE_KEY,
         signal: controller.signal,
         retryBaseDelayMs: 5_000,
       })
@@ -44,7 +47,7 @@ describe('generateEmbedding cancellation (PR3 review B3)', () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
-      generateEmbedding('q', { apiKey: 'test', signal: controller.signal })
+      generateEmbedding('q', { apiKey: FAKE_KEY, signal: controller.signal })
     ).rejects.toThrow('aborted');
     expect(create).not.toHaveBeenCalled();
   });

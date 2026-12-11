@@ -1,7 +1,7 @@
 import 'server-only';
+import { isSameInstant } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { isSameInstant } from '@/lib/bsb/okf';
 import type { LiveNote, NoteExpectation } from './bsb-live';
 import type { RetrievalScope } from './scope';
 import type { ContextSource, RetrievedChunk } from './types';

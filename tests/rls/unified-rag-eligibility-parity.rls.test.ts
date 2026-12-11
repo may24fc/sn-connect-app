@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import { isBsbRowUsable } from '@/lib/ai/rag/bsb-live';
+import { describe, expect, it } from 'vitest';
 import { NOTES, noteRow } from '../eval/unified-rag/fixtures';
 import { serviceClient } from './local-supabase';
 import { SqlSession } from './sql-session';

@@ -1,10 +1,10 @@
 import 'server-only';
-import type { SupabaseClient, User } from '@supabase/supabase-js';
 import {
+  type KnowledgeAccessLevel,
   getAllowedKnowledgeAccessLevels,
   isAiAdmin,
-  type KnowledgeAccessLevel,
 } from '@/app/api/ai/_lib';
+import type { SupabaseClient, User } from '@supabase/supabase-js';
 
 /**
  * D4: what a turn may retrieve. `match_unified_chunks` trusts its `allowed_access_levels` and

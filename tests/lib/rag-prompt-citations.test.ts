@@ -1,5 +1,3 @@
-// @vitest-environment node
-import { describe, expect, it } from 'vitest';
 import { buildCitationRecords, validateCitations } from '@/lib/ai/rag/citations';
 import {
   ANSWER_SYSTEM_PROMPT,
@@ -17,6 +15,8 @@ import {
   streamErrorEvent,
 } from '@/lib/ai/rag/stream-events';
 import type { ContextSource } from '@/lib/ai/rag/types';
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
 
 const SOURCE_ID = '0e1a3c51-1111-4a51-9a51-00000000000a';
 

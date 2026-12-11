@@ -1,5 +1,3 @@
-// @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
 import type { LiveNote } from '@/lib/ai/rag/bsb-live';
 import {
   CONTEXT_CHAR_BUDGET,
@@ -13,7 +11,10 @@ import {
   shouldAbstain,
 } from '@/lib/ai/rag/retrieve';
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+import { NOTES, idOf } from '../eval/unified-rag/fixtures';
 import { scopeFor } from '../eval/unified-rag/scope-for';
 import {
   QueryVectorError,
@@ -22,7 +23,6 @@ import {
   fuseRanks,
   vectorNorm,
 } from '../eval/unified-rag/world';
-import { NOTES, idOf } from '../eval/unified-rag/fixtures';
 
 let seq = 0;
 function uuid(n: number): string {

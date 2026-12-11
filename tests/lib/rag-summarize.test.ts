@@ -1,11 +1,10 @@
-// @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
 import { keptText, stripBoilerplate } from '@/lib/ai/rag/boilerplate';
+import type { LiveNote } from '@/lib/ai/rag/bsb-live';
 import {
   MAX_SECTIONS,
   SECTION_CHARS,
-  type TitleCandidate,
   SummaryLookupError,
+  type TitleCandidate,
   decideTarget,
   loadBsbText,
   loadKnowledgeText,
@@ -15,11 +14,12 @@ import {
   stitchChunks,
   titleScore,
 } from '@/lib/ai/rag/summarize';
+import type { RetrievedChunk } from '@/lib/ai/rag/types';
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest';
 import { fakeSupabase, snapshotRpc } from '../eval/unified-rag/fake-supabase';
 import { HEADER_TOKENS, NOTES, noteRow } from '../eval/unified-rag/fixtures';
 import { scopeFor } from '../eval/unified-rag/scope-for';
-import type { LiveNote } from '@/lib/ai/rag/bsb-live';
-import type { RetrievedChunk } from '@/lib/ai/rag/types';
 
 function paragraphs(totalChars: number): string {
   const parts: Array<string> = [];

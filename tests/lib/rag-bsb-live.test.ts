@@ -1,5 +1,3 @@
-// @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
 import {
   BSB_LIVE_MAX_NOTES,
   gateBsbNotes,
@@ -7,6 +5,8 @@ import {
   recheckBsbSnapshot,
   recheckBsbSnapshotSet,
 } from '@/lib/ai/rag/bsb-live';
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest';
 import { fakeSupabase, snapshotRpc, snapshotSetRpc } from '../eval/unified-rag/fake-supabase';
 import { NOTES, noteRow } from '../eval/unified-rag/fixtures';
 

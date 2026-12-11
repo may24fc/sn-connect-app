@@ -1,9 +1,9 @@
-// @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
 import { type StreamFn, WITHHELD_REPLY, generateAnswer } from '@/lib/ai/rag/generate';
 import { guardedModelCall } from '@/lib/ai/rag/model-gate';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { ContextSource } from '@/lib/ai/rag/types';
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest';
 
 /** B2 (re-check): the final gate and the request it guards are one step. */
 
