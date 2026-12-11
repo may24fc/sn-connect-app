@@ -67,14 +67,19 @@ callers can't bypass because only the server role may execute it.
 
 | Object | Purpose | Client access |
 |---|---|---|
-| `knowledge_embeddings.fts` | A generated `tsvector` over the chunk text, with a GIN index | Unchanged (the existing RLS) |
-| `bsb_note_chunks` | Chunk text, character offsets into the note, a SHA-256 of the slice, an embedding and a generated `tsvector`, for one note version | None |
+| `knowledge_embeddings_fts_idx` | A GIN expression index over `simple` plus `english` `tsvector`s of the chunk text (no new column, no table rewrite) | Unchanged (the existing RLS) |
+| `bsb_okf_sources.content_revision` | A counter bumped by trigger when a note's content changes or it flips between eligible and not; the identity of an indexed or cited snapshot | Unchanged |
+| `bsb_note_chunks` | Chunk text, character offsets into the note, a SHA-256 of the slice, an embedding and a generated `tsvector`, for one note revision | None |
 | `bsb_note_index_state` | Per note: which version is indexed and whether it is `ready`, plus attempt bookkeeping for the reconcile job | None |
 | `bsb_source_is_eligible(id)` | The single SQL eligibility predicate | Service role only |
 | `match_unified_chunks(...)` | Hybrid retrieval across both kinds | Service role only |
-| `list_eligible_bsb_sources(...)` | Catalog and title lookup for meeting notes | Service role only |
-| `unified_ai_turns.intent / answer_version / status` | Per-turn metadata for the new pipeline | The existing own-row policies |
-| `unified_ai_turn_answers` | The generated answer, structured citations (no text) and the list of every source shown to the model | None |
+| `list_eligible_bsb_sources(...)` | Catalog: titles, dates and counts only (no ids) | Service role only |
+| `resolve_bsb_source_titles(...)` | Title lookup returning ids, for the server's summarize resolver | Service role only |
+| `unified_ai_turns.intent / answer_version / status / uses_bsb` | Per-turn metadata, set by the server only; a turn that used meeting notes is visible only while its owner is still an admin | The existing own-row policies, plus the `uses_bsb` role gate |
+| `unified_ai_turn_answers` | The generated answer and structured citations (no text) | None, not even the service role |
+| `unified_ai_turn_answer_bsb_sources` | Every meeting note shown to the model, with the version and revision it saw | None, not even the service role |
+| `persist_unified_turn_answer(...)` / `read_unified_turn_answers(...)` | The only write and read paths for answers; both apply the revocation rules | Service role only |
+| `sweep_ineligible_bsb_content()` / `purge_deleted_thread_answers()` | Time-based clean-up: expiry and the 7-day retention for deleted threads | Service role only |
 
 ### Why answers moved out of the turns table
 
@@ -118,18 +123,22 @@ and matching them closer together, rank higher.
 Meeting notes are approved, revoked and edited in Google Drive independently of chat. The index must
 never serve a version that is no longer eligible. There are three layers:
 
-1. **A trigger invalidates.** When a note leaves the approved state, is revoked, or its version or text
-   changes, a trigger on `bsb_okf_sources` deletes that note's chunks, marks its index state stale and
-   purges stored answers that used it, all in the same transaction as the change. Deleting the note
-   cascades to its chunks and index state. The trigger purges the answers too, because they reference the
-   note through JSON rather than a foreign key.
-2. **A guard on insert.** A chunk can only be inserted for the current version of an approved,
-   unrevoked note. The guard takes a share lock on the note row, so an indexing job that races a
-   revocation either finishes before the revoke (whose trigger then deletes its chunks) or waits for it
-   and fails. Revoked content can't be left behind in the index.
-3. **A ready marker.** Indexing writes chunks first and marks the version `ready` last. Retrieval serves a
-   note only when its ready version equals its current version, so a reader never sees a half-indexed
-   note.
+1. **A trigger invalidates.** After any update to a note, the shared eligibility rule runs on the new
+   row, whatever column changed. If the note is no longer eligible, or its content changed, a trigger
+   deletes its chunks, marks its index state stale and purges stored answers that used it, all in the
+   same transaction. A content change bumps `content_revision`, even when the timestamp stays the same.
+   Deleting a note purges its answers first, then cascades to chunks, index state and refs.
+2. **Guards on write.** A chunk, or a `ready` mark, can only be written for the current revision of an
+   eligible note. The guard takes a share lock on the note row, so an indexing job that races a
+   revocation or an edit either finishes first (and the trigger then deletes its work) or waits and
+   fails. Answers are written the same way, through `persist_unified_turn_answer`, which stores the
+   redaction marker instead if anything moved while the model was writing.
+3. **A ready marker.** Indexing writes chunks first and marks the revision `ready` last. Retrieval serves
+   a note only when its ready revision equals its current revision, so a reader never sees a
+   half-indexed note.
+4. **A sweep for time.** Expiry and retention dates pass without any update, so no trigger fires. Reads
+   recheck eligibility anyway, and `sweep_ineligible_bsb_content()`, run by the daily reconcile, deletes
+   the chunks and purges the answers.
 
 Embedding needs an API call, which a database trigger can't make. That part runs in a background job (PR2).
 A daily reconcile job catches anything a lost event missed, oldest attempt first, so a few failing notes
@@ -143,7 +152,7 @@ directly during its use-time recheck. Some checks deliberately stay in TypeScrip
 
 | Check | Where it runs | Why not in SQL |
 |---|---|---|
-| The note's structured content is valid (version, size, passage count, every passage found in the text) | TypeScript (`isOkfV02`), when indexing and at use time | It means reading up to 200,000 characters per note on every query. Any change to the content resets the ready marker through the trigger, so a ready version is always one that passed the check. |
+| The note's structured content is valid (version, size, passage count, every passage found in the text) | TypeScript (`isOkfV02`), when indexing and at use time | It means reading up to 200,000 characters per note on every query. Any change to the content bumps the revision and resets the ready marker, so a ready revision is always one that passed the check. A PR3 test runs the same fixtures through both gates. |
 | The live Google Drive version still matches | TypeScript (`readDocVersion`), at use time | It needs a network call. |
 | "Not blank" for the owner and classification fields | Both. SQL treats Unicode-only whitespace as non-blank, and the TypeScript trim doesn't | Postgres and JavaScript define whitespace differently. SQL is the looser filter, and TypeScript runs after it. |
 | Text length limits | TypeScript | JavaScript counts UTF-16 units and Postgres counts code points, so the limits differ for some emoji. |
@@ -204,12 +213,15 @@ that.
 
 ### Stored answers and revocation
 
-`unified_ai_turn_answers.context_refs` lists every source the model saw, by kind and id. It doesn't list
-only the cited ones, because uncited sources still shape the prose. When a note is revoked or changes, the
-trigger finds every answer that references it through a GIN index and **purges** it in the same
-transaction: the text and citations are removed, and a purge time and reason are recorded. The row stays,
-so a reload can tell "purged" apart from "never existed" and show the right notice. The structured
-citations are checked so that they can only hold ids, offsets and hashes, never quoted text.
+`unified_ai_turn_answer_bsb_sources` lists every meeting note the model saw, with the version and revision
+it saw. It doesn't list only the cited ones, because uncited sources still shape the prose. When a note
+stops being eligible, changes or is deleted, the trigger finds every answer that used it through that
+table and **purges** it in the same transaction: the text and citations are removed, and a purge time and
+reason are recorded. The row stays, so a reload can tell "purged" apart from "never existed" and show the
+right notice. Reads go through `read_unified_turn_answers`, which also redacts any answer whose notes
+have since expired or moved on, so the answer is hidden even before the sweep runs. Answers in a thread
+deleted more than 7 days ago are purged too. Citations are checked so that they can only hold ids,
+offsets and hashes, never quoted text. No role can read the answer tables directly.
 
 ## Streaming
 
@@ -226,7 +238,7 @@ Each PR holds one risk class, so each review looks at one kind of risk:
 | PR | Scope | Risk class | Security review |
 |---|---|---|---|
 | PR0 | "Thinking…" shimmer without a spinner | UI | No |
-| **PR1** | Both migrations, both functions, the predicate, trigger and guard | Migrations and RLS | Yes |
+| **PR1** | Both migrations: retrieval and catalog functions, eligibility rule, revision, guards, persist and read functions, purge triggers, sweep, retention | Migrations and RLS | Yes |
 | PR2 | Note chunker, indexing job, reconcile cron, backfill script | Batch jobs and service role | Yes |
 | PR3 | Retrieval, intent, prompt, citations, evaluation harness | Service-role access and prompts | Yes |
 | PR4 | The new route behind a flag, persistence, reload, limits, traces | API route and auth | Yes |
@@ -241,7 +253,7 @@ rendering the wrong conversation. The other makes chat render Markdown safely.
 | Risk | Mitigation |
 |---|---|
 | The server passes `include_bsb = true` for an ineligible user | One scope resolver with a branded return type; unit tests on every call site; security review on PR3 and PR4 |
-| A revoked note survives in the index or in stored answers | The trigger deletes and purges in the same transaction; the insert guard closes the indexing race; RLS tests cover revoke and version change |
+| A revoked note survives in the index or in stored answers | The trigger deletes and purges in the same transaction on any change that makes a note ineligible; guards and the persist function close the write races; reads recheck and the sweep handles expiry; RLS tests cover each path, including two-session races |
 | Generated prose follows instructions inside a note | Data framing, no tools, safe rendering, citation validation, and injection probes in the evaluation |
-| The `ALTER` on `knowledge_embeddings` locks the table | It rewrites a small table; `lock_timeout` makes the migration fail fast instead of queueing behind traffic |
+| The `ALTER` on `knowledge_embeddings` locks the table | No column is added, so nothing is rewritten; the index build holds a share lock briefly, and `lock_timeout` makes the migration fail fast instead of queueing behind traffic |
 | The embedding model changes | The vector dimension is in one marked place in the migration; changing models means re-embedding knowledge chunks too (see `adr.md`) |
