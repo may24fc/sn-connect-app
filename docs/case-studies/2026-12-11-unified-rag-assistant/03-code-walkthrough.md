@@ -182,3 +182,134 @@ numbers, booleans and enum labels, never questions, titles or answers.
 
 Performance turns return `status: 'delegated'`. D10 runs them alone through the Insights library,
 so they stay in the route (PR4).
+
+## PR2 · Sync and backfill
+
+PR2 fills the meeting-note index that PR1 built and PR3 reads. Four ways in all go through one
+indexer: the intake job, the approve action, a daily reconcile cron and a one-off backfill script.
+
+### Reading order
+
+1. `bsb-chunks.ts`: `chunkBsbNote(sourceText)`, the header-free, offset-native splitter.
+2. `bsb-index.ts`: `indexBsbSource(deps, sourceId)`, one note's current revision, end to end.
+3. `functions/index-bsb-source.ts`: the Inngest function, one run per note at a time.
+4. `bsb-reconcile.ts` and `api/cron/bsb-index-reconcile/route.ts`: the daily safety net.
+5. `bsb-backfill.ts` and `scripts/ai/backfill-bsb-note-index.ts`: the resumable backfill.
+6. `embedTexts` in `packages/ai/src/embeddings.ts`: array input, 96 texts per request.
+
+### 1. A chunk is a slice of the note, not a copy
+
+`chunkDocument` in `packages/ai` has the right sizes, but it rebuilds chunk text from split units,
+so its offsets don't map back to the source. The new splitter works on offsets only, and each
+chunk is exactly `sourceText.slice(start, end)` with its own hash:
+
+Source: apps/web/src/lib/ai/rag/bsb-chunks.ts:101-115
+```ts
+export function chunkBsbNote(sourceText: string): Array<BsbChunk> {
+  const ranges = stripBoilerplate(sourceText);
+  const pieces = ranges.flatMap((range) => chunkRange(sourceText, range));
+  return pieces.map((piece, chunkIndex) => {
+    const text = sourceText.slice(piece.start, piece.end);
+    if (text.length > DB_CHUNK_MAX_CHARS) throw new Error('chunk exceeds the stored maximum');
+    return {
+      chunkIndex,
+      startOffset: piece.start,
+      endOffset: piece.end,
+      text,
+      sha256: sha256Hex(text),
+    };
+  });
+}
+```
+
+`stripBoilerplate` is the same function the summarize path uses, so the recorder header never
+reaches a chunk. The title and date go into the embedding input only (`embeddingInput`), never into
+the stored text.
+
+### 2. Write the chunks, then the ready mark, and let the database say no
+
+The indexer reads the note's `content_revision` with the note, writes chunks at that revision,
+and marks it ready last. PR1's guards lock the note and refuse (SQLSTATE 23514) a write for a
+revision that is no longer current or a note that is no longer eligible. The indexer doesn't treat
+that as an error: the note moved on, and the newer revision gets its own run.
+
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:205-211
+```ts
+    const { error } = await deps.admin.from('bsb_note_chunks').insert(rows);
+    if (isGuardRefusal(error)) {
+      result.outcome = 'superseded';
+      return result;
+    }
+    if (error) return await fail('write_failed');
+  }
+```
+
+The ready mark has the same check, and its guard also recounts the chunks at that revision.
+Failures store a fixed code (`embed_failed`, `write_failed`, `no_chunks`) in
+`bsb_note_index_state.last_error_code`, never provider text.
+
+### 3. Index requests carry ids only
+
+Intake sends the event in its own step, so a failed send is retried without re-running the
+Drive sync:
+
+Source: apps/web/src/lib/inngest/functions/process-bsb-intake.ts:26-34
+```ts
+    // D3: a separate step, so a failed send is retried without re-running the sync. A note that
+    // never gets the event is picked up by the daily reconcile.
+    if (synced.sourceId) {
+      await step.sendEvent('request-index', {
+        name: 'bsb/source.index.requested',
+        data: { sourceId: synced.sourceId, reason: 'intake' },
+      });
+    }
+    return synced.result;
+```
+
+Approval sends the same event after the update and swallows a send failure, so the approval never
+fails because the queue is down. The function parses the event with Zod before it creates the
+service-role client, and runs one job per note at a time (`concurrency` keyed on `sourceId`).
+
+### 4. The daily cron drains the sweep before anything else
+
+The sweep backs the 24-hour erasure guarantee, so it runs first and repeats while a run is full.
+Notes it could not lock (`sources_skipped`) count toward "full", because they are still waiting.
+The loop stops at 4 runs or when under 10 s of the budget is left, and says so (`sweepIncomplete`):
+
+Source: apps/web/src/lib/ai/rag/bsb-reconcile.ts:111-123
+```ts
+    const { data, error } = await deps.admin
+      .rpc('sweep_ineligible_bsb_content', { p_limit: SWEEP_LIMIT })
+      .abortSignal(timeout(DB_CALL_TIMEOUT_MS));
+    const run = error ? null : toSweepRun(data);
+    if (!run) {
+      report.failed.push('sweep');
+      return;
+    }
+    report.sweepRuns.push(run);
+    deps.log?.('bsb index sweep run', { run: i + 1, ...run });
+    if (run.sources_swept + run.sources_skipped < SWEEP_LIMIT) return;
+  }
+  report.sweepIncomplete = true;
+```
+Then the purge of answers in long-deleted threads loops the same way, and last the re-enqueue
+sends up to 200 missing or stale notes, oldest attempt first. Each database call has an abort
+timeout, each send a 5 s timeout, and the whole run a 50 s budget. A failed step makes the
+response 503, so Vercel shows the cron run as failed instead of quietly green.
+
+### 5. The backfill refuses production unless asked twice
+
+Source: scripts/ai/backfill-bsb-note-index.ts:100-107
+```ts
+  const local = isLocalHost(url);
+  if (!local) {
+    if (args.envFile !== PROD_ENV_FILE) {
+      throw new Error(`A remote database needs --env-file=${PROD_ENV_FILE}`);
+    }
+    if (args.apply && !args.confirmProd) throw new Error('A production apply needs --confirm-prod');
+    if (args.fakeEmbeddings) throw new Error('--fake-embeddings is for a local database only');
+  }
+```
+
+Selection is "eligible and not ready at the current revision", the same query the reconcile uses,
+so the script resumes by construction: a re-run after a partial run picks up only what is left.

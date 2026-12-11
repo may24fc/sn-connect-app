@@ -156,3 +156,68 @@ pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-snapsho
 pnpm eval:rag:live -- --estimate   # request estimate only; no API calls
 pnpm eval:rag:live                 # spends API credit: each run needs the owner's go-ahead
 ```
+
+## PR2 · Sync and backfill
+
+### Tests added
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/lib/rag-bsb-chunks.test.ts` | unit | 8 | The recorder header never reaches a chunk; every chunk equals `sourceText.slice(start, end)` and carries its SHA-256; chunk size and overlap; sentence breaks before word breaks; no cut between surrogate halves; a header-only note gives no chunks; a short note is one chunk; the embedding input carries title and day, the stored text doesn't |
+| `tests/lib/rag-bsb-index.test.ts` | unit | 14 | Write order: pending mark with the attempt counted, then delete at this revision, then chunk inserts, then the ready mark last, with `source_revision`, `indexed_revision` and the chunk count. Already ready at this revision: nothing written or embedded; ready at an older one: re-indexed. Missing, revoked, expired, draft or ineligible by the DB rule: no write, no embedding. A 23514 on the chunk insert or the ready mark is `superseded` (no ready mark, no error); any other write error is `write_failed`; an embedding failure stores `embed_failed` and no provider text; a header-only note is `failed`/`no_chunks`, never ready |
+| `tests/lib/ai-embed-texts.test.ts` | unit | 6 | 96 inputs per request (96, 96, 5 for 197); vectors ordered by `index`, not response order; every request carries the timeout, `maxRetries: 0` and the signal; a missing or wrong-size vector rejects the whole call; a failed batch is retried whole; an empty input sends nothing |
+| `tests/lib/rag-bsb-reconcile.test.ts` | unit | 11 | The sweep repeats while `sources_swept + sources_skipped` reaches the limit and stops on a short run; each run is logged with its four counts (`sources_skipped` included); 4-run cap and low-budget stop both flag `sweepIncomplete`; a failed sweep doesn't stop the purge or the re-enqueue; the purge loop and its cap; every database call carries an abort signal; re-enqueue picks missing or stale notes only, never-attempted first, then oldest attempt; at most 200 per run in batches of 100; a failed send stops and is reported |
+| `tests/api/bsb-index-reconcile-cron.test.ts` | unit (route) | 7 | A missing or wrong `CRON_SECRET` is 401 before the service-role client is created; any query parameter is 400 (Zod, strict); a 50 s deadline; totals only in the response; events go through Inngest; one counts-only audit row; 503 when a step failed; 500 with a fixed message when the run throws |
+| `tests/lib/inngest-bsb-index.test.ts` | unit | 10 | Intake sends `bsb/source.index.requested` (reason `intake`) after `created` or `refreshed` only, and none after `unchanged`, `revoked`, `outside_folder` or a failed sync (the failure is still recorded); the index function rejects a malformed id, an unknown reason or an empty event before touching the service role |
+| `tests/api/bsb-sources-route.test.ts` (2 added, 1 extended) | unit (route) | 15 | Approval queues the note for indexing; a failed send still approves; a blocked approval sends nothing |
+| `tests/rls/unified-rag-backfill.rls.test.ts` | real-stack (local only) | 6 | See below |
+
+### The backfill against the local stack
+
+`tests/rls/unified-rag-backfill.rls.test.ts` runs the real CLI (`pnpm ai:backfill-bsb-index`)
+against local Supabase, with five fictional notes it inserts and deletes itself. Embeddings are
+`--fake-embeddings` (deterministic vectors, no OpenAI call), which the script refuses for a remote
+database. In order:
+
+1. **Dry run**: the fixtures are selected and nothing is written; the output has no title and no
+   note text (the test checks for a marker word that appears in every fixture).
+2. **Superseded**: the embedding step edits the note, which bumps its `content_revision`. The
+   chunk-insert guard refuses the stale revision (23514), the run reports `superseded`, and no
+   chunk or ready mark exists at the old revision.
+3. **Apply**: every eligible fixture is ready at its current revision, the stored chunk count
+   matches, and every stored chunk equals its slice of the note. The note edited in step 2 is
+   indexed at its new revision. The revoked note has no state and no chunks.
+4. **Re-run is a no-op**: state rows (including `attempt_count` and `ready_at`) and chunk ids are
+   unchanged, and the indexer reports `already_ready`.
+5. **Revoked between plan and apply**: the apply re-checks, skips the note (`ineligible`), and the
+   revoke trigger has already erased its chunks.
+
+Afterwards the local dry run shows 0 eligible notes again: nothing persists.
+
+### Mutation checks
+
+- Counting only `sources_swept` toward a full sweep run (dropping `sources_skipped`) fails exactly
+  the sweep-loop test.
+- Not treating 23514 as a guard refusal fails exactly the two `superseded` tests.
+
+Both mutations were reverted.
+
+### Results
+
+- Unit: the 7 files above, 71 tests passed; the full unit suite, 267 files and 2,560 tests passed (1 skipped, pre-existing),
+  after one fix: a comment in `bsb-backfill.ts` named the embedding model, which the model-id guard
+  (`tests/lib/ai-model-ids.test.ts`) rightly refused.
+- RLS and real-stack (local): `pnpm test:rls`, 21 files and 285 tests passed, the new suite
+  included.
+- `tsc --noEmit` clean for `apps/web` and `packages/ai`; Biome clean on the added files (warnings
+  only: CLI `console.log` and two complexity notes); `pnpm precheck` passed.
+- Not run, by design: the production backfill, `supabase db push` and the live eval. The owner
+  runs the production gates.
+
+### How to run
+
+```bash
+pnpm exec vitest run tests/lib/rag-bsb- tests/lib/ai-embed-texts.test.ts tests/lib/inngest-bsb-index.test.ts tests/api/bsb-index-reconcile-cron.test.ts tests/api/bsb-sources-route.test.ts
+pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-backfill.rls.test.ts   # local stack only
+pnpm ai:backfill-bsb-index            # dry run against apps/web/.env.local (local)
+```
