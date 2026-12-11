@@ -91,8 +91,32 @@ describe('completeJson', () => {
     expect((error as Error).message).not.toContain('MODEL TEXT');
   });
 
-  it('propagates API errors', async () => {
-    create.mockRejectedValue(new Error('429'));
-    await expect(call()).rejects.toThrow('429');
+  it('turns API errors into a fixed provider error with the status only', async () => {
+    create.mockRejectedValue(Object.assign(new Error('rate limited'), { status: 429 }));
+    await expect(call()).rejects.toMatchObject({ reason: 'provider', status: 429 });
+  });
+
+  it('replaces a provider exception with a fixed, text-free error (S3)', async () => {
+    const leaked = 'SYNTHETIC-LEAK: user question about Fictional Person and her salary';
+    const upstream = Object.assign(new Error(leaked), { status: 400, error: { message: leaked } });
+    create.mockRejectedValue(upstream);
+    const caught = await call().catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(CompleteJsonError);
+    expect(caught).toMatchObject({ reason: 'provider', status: 400 });
+    expect(String((caught as Error).message)).toBe('Structured completion failed: provider (400)');
+    expect(JSON.stringify(caught)).not.toContain('SYNTHETIC-LEAK');
+    expect(String((caught as Error).stack)).not.toContain('SYNTHETIC-LEAK');
+    expect((caught as Error).cause).toBeUndefined();
+  });
+
+  it('reports a cancelled call as aborted, with no provider text', async () => {
+    const controller = new AbortController();
+    create.mockImplementation(async () => {
+      controller.abort();
+      throw new Error('SYNTHETIC-LEAK aborted request body');
+    });
+    const caught = await call({ signal: controller.signal }).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ reason: 'aborted', status: null });
+    expect(String((caught as Error).message)).not.toContain('SYNTHETIC-LEAK');
   });
 });

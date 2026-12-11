@@ -511,26 +511,60 @@ export interface CompleteJsonOptions<T> {
 
 /** Thrown when the model's reply is missing, truncated, refused or fails validation. */
 export class CompleteJsonError extends Error {
-  readonly reason: 'empty' | 'refused' | 'truncated' | 'invalid_json' | 'invalid_shape';
+  readonly reason:
+    | 'empty'
+    | 'refused'
+    | 'truncated'
+    | 'invalid_json'
+    | 'invalid_shape'
+    | 'provider'
+    | 'aborted';
+  /** The provider's HTTP status for `provider` failures, when it gave one. */
+  readonly status: number | null;
 
-  constructor(reason: CompleteJsonError['reason']) {
-    super(`Structured completion failed: ${reason}`);
+  constructor(reason: CompleteJsonError['reason'], status: number | null = null) {
+    super(`Structured completion failed: ${reason}${status === null ? '' : ` (${status})`}`);
     this.name = 'CompleteJsonError';
     this.reason = reason;
+    this.status = status;
   }
+}
+
+/** The HTTP status of an SDK error, if it carries a numeric one. Nothing else is read. */
+function providerStatus(error: unknown): number | null {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return null;
+  const status = (error as { status: unknown }).status;
+  return typeof status === 'number' && Number.isInteger(status) ? status : null;
 }
 
 /**
  * Non-streaming structured completion. Sends a strict `json_schema` response format, parses the
- * reply and runs `parse` on it. Network and API errors propagate; reply problems throw
- * `CompleteJsonError` with a fixed message that never echoes model output.
+ * reply and runs `parse` on it. Every failure throws `CompleteJsonError` with a fixed message:
+ * reply problems by reason, and provider or network exceptions as `provider` (with the HTTP
+ * status only) or `aborted`. Upstream exception text can echo the request, so it never passes
+ * this boundary.
  */
 export async function completeJson<T>(
   options: CompleteJsonOptions<T>
 ): Promise<{ value: T; usage: { inputTokens: number; outputTokens: number } }> {
   const client = createClient(options.apiKey);
   const model = options.model ?? AI_MODELS.fast;
-  const response = await createChatCompletion(
+  let response: OpenAI.Chat.Completions.ChatCompletion;
+  try {
+    response = await requestJson(client, model, options);
+  } catch (error) {
+    if (options.signal?.aborted) throw new CompleteJsonError('aborted');
+    throw new CompleteJsonError('provider', providerStatus(error));
+  }
+  return parseJsonReply(response, options);
+}
+
+function requestJson<T>(
+  client: ReturnType<typeof createClient>,
+  model: string,
+  options: CompleteJsonOptions<T>
+): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+  return createChatCompletion(
     client,
     {
       model,
@@ -547,7 +581,12 @@ export async function completeJson<T>(
     },
     options.signal ? { signal: options.signal } : undefined
   );
+}
 
+function parseJsonReply<T>(
+  response: OpenAI.Chat.Completions.ChatCompletion,
+  options: CompleteJsonOptions<T>
+): { value: T; usage: { inputTokens: number; outputTokens: number } } {
   const choice = response.choices[0];
   if (choice?.message?.refusal) throw new CompleteJsonError('refused');
   if (choice?.finish_reason === 'length') throw new CompleteJsonError('truncated');

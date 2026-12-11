@@ -24,4 +24,10 @@ const result = spawnSync(
   ['exec', 'vitest', 'run', '--config', 'vitest.eval.config.ts', '--reporter=verbose'],
   { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' }
 );
+// A launch failure gets a fixed message: the error object can carry the command line and paths,
+// and nothing from the environment is ever printed (S3).
+if (result.error) {
+  console.error('The live RAG eval could not be started.');
+  process.exit(1);
+}
 process.exit(result.status ?? 1);
