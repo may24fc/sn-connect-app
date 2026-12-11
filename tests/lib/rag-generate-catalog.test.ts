@@ -243,8 +243,21 @@ describe('catalog', () => {
   });
 
   it('lists notes for an admin from the catalog RPC', async () => {
+    const noteId = '0e1a3c51-2222-4b52-9b52-0000000000aa';
     const service = fakeSupabase({
-      tables: {},
+      tables: {
+        bsb_okf_sources: [
+          {
+            id: noteId,
+            tenant_key: 'sn-group',
+            decision: 'approved',
+            revoked_at: null,
+            title: 'Ops',
+            source_modified_at: '2026-03-10T09:00:00.000Z',
+            content_revision: 4,
+          },
+        ],
+      },
       rpcs: {
         list_eligible_bsb_sources: () => ({
           data: [
@@ -265,7 +278,10 @@ describe('catalog', () => {
       admin: service.client,
       scope: admin,
     });
-    expect(catalog.notes).toMatchObject({ total: 3, recent: [{ title: 'Ops' }] });
+    expect(catalog.notes).toMatchObject({
+      total: 3,
+      recent: [{ title: 'Ops', ref: { sourceId: noteId, revision: 4 } }],
+    });
     expect(renderCatalog(catalog)).toContain('### Meeting notes (3, 2026-01-01 to 2026-03-10)');
   });
 

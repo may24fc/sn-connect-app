@@ -226,12 +226,20 @@ async function insertTurn(client: SupabaseClient, userId: string, threadId: stri
   return (data as { id: string }).id;
 }
 
-async function persist(turnId: string, refs: Array<Ref>, citations: Array<unknown>) {
+async function persist(
+  turnId: string,
+  refs: Array<Ref>,
+  citations: Array<unknown>,
+  intent = 'summarize'
+) {
   return service.rpc('persist_unified_turn_answer', {
     p_turn_id: turnId,
-    p_intent: 'summarize',
+    p_intent: intent,
     p_status: 'complete',
-    p_answer: 'A fictional generated summary [1].',
+    p_answer:
+      intent === 'catalog'
+        ? 'A fictional inventory naming a meeting note title.'
+        : 'A fictional generated summary [1].',
     p_citations: citations,
     p_model: 'fixture-model',
     p_prompt_tokens: 10,
@@ -1412,6 +1420,65 @@ describe('turn columns and the meeting-note role gate', () => {
     const { error } = await persist(turnId, [ref(note('live'))], [bsbCitation(note('live'))]);
     expect(error).toBeNull();
 
+    const visible = await client.from('unified_ai_turns').select('id,uses_bsb').eq('id', turnId);
+    expect(visible.data).toEqual([{ id: turnId, uses_bsb: true }]);
+
+    const demote = await service.from('users').update({ role: 'employee' }).eq('id', userId);
+    expect(demote.error).toBeNull();
+    const hidden = await client.from('unified_ai_turns').select('id').eq('id', turnId);
+    expect(hidden.error).toBeNull();
+    expect(hidden.data).toEqual([]);
+  });
+});
+
+describe('catalog answers that name notes (PR3 B1)', () => {
+  // A catalog answer renders note titles (and topic snippets) without citing them, so it
+  // persists refs only. Withdrawal and demotion must still hide it.
+  async function catalogAnswer(client: SupabaseClient, userId: string, thread: string, n: Note) {
+    const turnId = await insertTurn(client, userId, thread);
+    const { data, error } = await persist(turnId, [ref(n)], [], 'catalog');
+    expect(error).toBeNull();
+    expect((data as Array<{ stored: boolean }>)[0]?.stored).toBe(true);
+    return turnId;
+  }
+
+  it('redacts a stored catalog answer when a note it names is withdrawn', async () => {
+    const target = await insertNote('catalogWithdrawn');
+    const turnId = await catalogAnswer(admin.client, admin.userId, adminThread, target);
+    expect(await read(turnId)).toMatchObject({ redacted: false, answer: expect.any(String) });
+    const turn = await admin.client.from('unified_ai_turns').select('uses_bsb').eq('id', turnId);
+    expect(turn.data).toEqual([{ uses_bsb: true }]);
+
+    await updateNote('catalogWithdrawn', {
+      decision: 'revoked',
+      revoked_at: new Date().toISOString(),
+    });
+    expect(await read(turnId)).toMatchObject({
+      answer: null,
+      citations: [],
+      redacted: true,
+      redaction_reason: 'bsb_source_withdrawn',
+    });
+  });
+
+  it('hides a catalog turn that named a note from its owner after demotion', async () => {
+    const email = `rls-rag-catalog-demote-${runId}@example.com`;
+    const password = randomUUID();
+    const created = await service.auth.admin.createUser({ email, password, email_confirm: true });
+    if (created.error || !created.data.user) throw created.error ?? new Error('no user');
+    const userId = created.data.user.id;
+    createdUserIds.push(userId);
+    const promote = await service
+      .from('users')
+      .update({ role: 'admin', status: 'active' })
+      .eq('id', userId);
+    expect(promote.error).toBeNull();
+
+    const client = anonClient();
+    const signedIn = await client.auth.signInWithPassword({ email, password });
+    expect(signedIn.error).toBeNull();
+    const thread = await newThread(userId);
+    const turnId = await catalogAnswer(client, userId, thread, note('live'));
     const visible = await client.from('unified_ai_turns').select('id,uses_bsb').eq('id', turnId);
     expect(visible.data).toEqual([{ id: turnId, uses_bsb: true }]);
 

@@ -3,10 +3,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateEmbedding } from '@hr-portal/ai';
 import { type BsbLiveDeps, type GateFailure, gateBsbNotes, recheckBsbSnapshot } from './bsb-live';
 import {
+  catalogBsbRefs,
   groupHitsBySource,
   loadCatalog,
   renderCatalog,
   renderTopicCatalog,
+  topicBsbRefs,
   escapeInlineMarkdown,
 } from './catalog';
 import {
@@ -508,6 +510,8 @@ export async function* runRagTurn(
             admin: deps.admin,
             scope: deps.scope,
           });
+          // B1: the titles it names are derived from the notes, so they carry provenance.
+          outcome.bsbRefs = catalogBsbRefs(catalog);
           return yield* fixed(outcome, renderCatalog(catalog));
         }
         const embedding = await deps.embed(topic, input.signal);
@@ -523,6 +527,8 @@ export async function* runRagTurn(
         const live = await gateChunks(deps, input, outcome, hits.slice(0, 24));
         const groups = groupHitsBySource(live);
         outcome.metrics.selected = groups.length;
+        // B1: titles and snippets of rendered notes record those notes' refs.
+        outcome.bsbRefs = topicBsbRefs(groups);
         return yield* fixed(outcome, renderTopicCatalog(topic, groups));
       }
       case 'summarize': {

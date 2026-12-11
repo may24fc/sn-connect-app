@@ -253,3 +253,51 @@ describe('B3: cancellation stops the turn at every stage', () => {
     expect(s.stream).not.toHaveBeenCalled();
   });
 });
+
+describe('B1: catalog answers carry the provenance of every note they name', () => {
+  it('records a ref for each meeting note the full catalog lists', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: 'What documents do you have access to?',
+      history: [],
+    });
+    expect(outcome.intent).toBe('catalog');
+    const listed = world.notes.filter((note) => !note.revoked);
+    for (const note of listed) expect(outcome.text).toContain(note.title.split(' ')[0]);
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId).sort()).toEqual(
+      listed.map((note) => note.id).sort()
+    );
+    for (const ref of outcome.bsbRefs) {
+      const note = world.notes.find((n) => n.id === ref.sourceId);
+      expect(ref.revision).toBe(note?.contentRevision);
+    }
+  });
+
+  it('records refs for the notes a topic answer renders, by title or snippet', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: 'What do you know about the nap routine?',
+      history: [],
+    });
+    expect(outcome.intent).toBe('catalog');
+    expect(outcome.text).toContain('Daycare Operations Meeting');
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId)).toContain(idOf('B1'));
+  });
+
+  it('records no refs when no note is rendered (employee)', async () => {
+    for (const question of ['What documents do you have?', 'What do you know about sunscreen?']) {
+      const { outcome } = await drainTurn(await depsFor('employee'), { question, history: [] });
+      expect(outcome.bsbRefs).toEqual([]);
+    }
+  });
+
+  it('leaves out a listed title it cannot resolve to a note (fail closed)', async () => {
+    const row = world.noteRows.find((r) => r.id === idOf('B5'));
+    if (!row) throw new Error('fixture row missing');
+    row.title = 'Renamed since listing';
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: 'What documents do you have access to?',
+      history: [],
+    });
+    expect(outcome.text).not.toContain('Parent Committee Meeting');
+    expect(outcome.bsbRefs.map((ref) => ref.sourceId)).not.toContain(idOf('B5'));
+  });
+});

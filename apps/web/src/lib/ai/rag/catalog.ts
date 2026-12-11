@@ -1,6 +1,8 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { isSameInstant } from '@/lib/bsb/okf';
+import { BSB_TENANT_KEY } from './bsb-live';
 import { neutralizeSourceText } from './prompt';
 import type { RetrievalScope } from './scope';
 import type { RetrievedChunk } from './types';
@@ -13,8 +15,17 @@ import type { RetrievedChunk } from './types';
  * - Knowledge: `knowledge_sources` through the caller's RLS client (title, description, tags,
  *   updated_at), filtered to the scope's access levels as well.
  * - Meeting notes: `list_eligible_bsb_sources` (titles, dates, count and range; no ids), AI admins
- *   only (owner-approved exception: DB eligibility, no per-title Drive check).
+ *   only (owner-approved exception: DB eligibility, no per-title Drive check). Each listed title
+ *   is then resolved to its note (id, approved version, revision) so the answer records a ref
+ *   for every note it names (B1: a title is derived from the note, so withdrawal or demotion
+ *   must hide the answer). A title that can't be resolved is left out (fail closed).
  */
+
+export interface BsbRef {
+  sourceId: string;
+  version: string;
+  revision: number;
+}
 
 export const CATALOG_DOC_LIMIT = 40;
 export const CATALOG_NOTE_LIMIT = 15;
@@ -48,8 +59,89 @@ export interface Catalog {
     total: number;
     oldest: string | null;
     newest: string | null;
-    recent: Array<{ title: string; date: string }>;
+    recent: Array<{ title: string; date: string; ref: BsbRef }>;
   } | null;
+}
+
+/** Every meeting note the rendered catalog names (B1). */
+export function catalogBsbRefs(catalog: Catalog): Array<BsbRef> {
+  return (catalog.notes?.recent ?? []).map((note) => note.ref);
+}
+
+/** Every meeting note a topic answer renders, by its title or a snippet (B1). */
+export function topicBsbRefs(groups: ReadonlyArray<{ chunk: RetrievedChunk }>): Array<BsbRef> {
+  const refs = new Map<string, BsbRef>();
+  for (const { chunk } of groups) {
+    if (chunk.kind === 'bsb' && chunk.sourceRevision !== null && !refs.has(chunk.sourceId)) {
+      refs.set(chunk.sourceId, {
+        sourceId: chunk.sourceId,
+        version: chunk.sourceVersion,
+        revision: chunk.sourceRevision,
+      });
+    }
+  }
+  return [...refs.values()];
+}
+
+const noteIdentitySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  source_modified_at: z.string(),
+  content_revision: z.union([z.number(), z.string().regex(/^\d+$/)]),
+});
+
+/**
+ * Resolves listed note titles to their rows: same title and the same approved version. Only
+ * identity columns are read (never the note text).
+ */
+async function resolveNoteRefs(
+  admin: SupabaseClient,
+  rows: ReadonlyArray<{ title: string; source_modified_at: string }>
+): Promise<Array<{ title: string; date: string; ref: BsbRef }>> {
+  if (rows.length === 0) return [];
+  const { data, error } = await admin
+    .from('bsb_okf_sources')
+    .select('id, title, source_modified_at, content_revision')
+    .eq('tenant_key', BSB_TENANT_KEY)
+    .eq('decision', 'approved')
+    .is('revoked_at', null)
+    .in('title', [...new Set(rows.map((row) => row.title))]);
+  if (error) throw new CatalogError();
+  const identities = (Array.isArray(data) ? data : [])
+    .map((row) => noteIdentitySchema.safeParse(row))
+    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
+  return matchIdentities(rows, identities);
+}
+
+type NoteIdentity = z.infer<typeof noteIdentitySchema>;
+
+/** Pairs each listed row with an unused identity of the same title and approved version. */
+function matchIdentities(
+  rows: ReadonlyArray<{ title: string; source_modified_at: string }>,
+  identities: ReadonlyArray<NoteIdentity>
+): Array<{ title: string; date: string; ref: BsbRef }> {
+  const used = new Set<string>();
+  const resolved: Array<{ title: string; date: string; ref: BsbRef }> = [];
+  for (const row of rows) {
+    const match = identities.find(
+      (identity) =>
+        !used.has(identity.id) &&
+        identity.title === row.title &&
+        isSameInstant(identity.source_modified_at, row.source_modified_at)
+    );
+    if (!match) continue;
+    used.add(match.id);
+    resolved.push({
+      title: row.title,
+      date: row.source_modified_at,
+      ref: {
+        sourceId: match.id,
+        version: match.source_modified_at,
+        revision: Number(match.content_revision),
+      },
+    });
+  }
+  return resolved;
 }
 
 export class CatalogError extends Error {
@@ -101,7 +193,7 @@ export async function loadCatalog(deps: {
       total: first ? Number(first.total_count) : 0,
       oldest: first?.oldest_modified_at ?? null,
       newest: first?.newest_modified_at ?? null,
-      recent: rows.map((row) => ({ title: row.title, date: row.source_modified_at })),
+      recent: await resolveNoteRefs(deps.admin, rows),
     };
   }
 
