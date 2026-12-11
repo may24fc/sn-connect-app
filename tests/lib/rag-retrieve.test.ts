@@ -15,7 +15,13 @@ import {
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { scopeFor } from '../eval/unified-rag/scope-for';
-import { buildWorld, fakeEmbed, fuseRanks } from '../eval/unified-rag/world';
+import {
+  QueryVectorError,
+  buildWorld,
+  fakeEmbed,
+  fuseRanks,
+  vectorNorm,
+} from '../eval/unified-rag/world';
 import { NOTES, idOf } from '../eval/unified-rag/fixtures';
 
 let seq = 0;
@@ -338,6 +344,33 @@ describe('#12: the app and the eval order and filter like the RPC', () => {
     );
     expect(ranks.get('a')).toEqual({ vr: 1, fr: null, cos: 0.9 });
     expect(ranks.get('b')).toEqual({ vr: null, fr: 1, cos: 0.1 });
+  });
+
+  it('gives a stored zero vector no vector rank, as the RPC does (NaN distance)', () => {
+    const ranks = fuseRanks([
+      { chunk: { chunkId: 'zero' }, cos: Number.NaN, fts: 2 },
+      { chunk: { chunkId: 'vector-only-zero' }, cos: Number.NaN, fts: 0 },
+      { chunk: { chunkId: 'b' }, cos: 0.5, fts: 0 },
+    ]);
+    expect(ranks.get('zero')).toEqual({ vr: null, fr: 1, cos: Number.NaN });
+    expect(ranks.has('vector-only-zero')).toBe(false);
+    expect(ranks.get('b')).toMatchObject({ vr: 1, fr: null });
+  });
+
+  it('rejects a zero-norm query vector, as the RPC does', async () => {
+    const world = await buildWorld({ embed: fakeEmbed });
+    const zero = new Array<number>(513).fill(0);
+    await expect(
+      world.search({ embedding: zero, queryText: 'nap time', scope: admin })
+    ).rejects.toThrow(QueryVectorError);
+  });
+
+  it('never embeds text as a zero vector, and token-free text matches nothing by vector', async () => {
+    const vector = await fakeEmbed('?!');
+    expect(vectorNorm(vector)).toBeCloseTo(1);
+    const world = await buildWorld({ embed: fakeEmbed });
+    const hits = await world.search({ embedding: vector, queryText: '?!', scope: admin });
+    expect(hits).toEqual([]);
   });
 
   it('does not match a meeting note by its title in full-text search', async () => {

@@ -32,7 +32,11 @@ export function fuseRanks(
 ): Map<string, { vr: number | null; fr: number | null; cos: number }> {
   const idOrder = (a: PoolEntry, b: PoolEntry) =>
     a.chunk.chunkId < b.chunk.chunkId ? -1 : a.chunk.chunkId > b.chunk.chunkId ? 1 : 0;
-  const vector = [...pool].sort((a, b) => b.cos - a.cos || idOrder(a, b)).slice(0, listSize);
+  // A stored zero vector has no direction: its distance is NaN, which never ranks in SQL.
+  const vector = pool
+    .filter((entry) => Number.isFinite(entry.cos))
+    .sort((a, b) => b.cos - a.cos || idOrder(a, b))
+    .slice(0, listSize);
   const fullText = pool
     .filter((entry) => entry.fts > 0)
     .sort((a, b) => b.fts - a.fts || idOrder(a, b))
@@ -75,16 +79,36 @@ function fnv1a(text: string): number {
   return hash;
 }
 
-/** Deterministic hashed bag-of-words embedder (CI only). */
+/**
+ * Deterministic hashed bag-of-words embedder (CI only). Like a real embedding model it never
+ * returns a zero vector: text with no tokens gets a unit vector on a dimension no token uses,
+ * so it has a direction but matches nothing.
+ */
 export const fakeEmbed: Embedder = async (text) => {
-  const vector = new Array<number>(DIMENSIONS).fill(0);
+  const vector = new Array<number>(DIMENSIONS + 1).fill(0);
   for (const token of tokens(text)) {
     const index = fnv1a(token) % DIMENSIONS;
     vector[index] = (vector[index] ?? 0) + 1;
   }
-  const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0)) || 1;
+  const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
+  if (norm === 0) {
+    vector[DIMENSIONS] = 1;
+    return vector;
+  }
   return vector.map((value) => value / norm);
 };
+
+export function vectorNorm(vector: ReadonlyArray<number>): number {
+  return Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
+}
+
+/** The RPC's check (`unified_rag_checked_query_vector`): a finite, non-zero norm. */
+export class QueryVectorError extends Error {
+  constructor() {
+    super('match_unified_chunks: query embedding must have a finite, non-zero norm');
+    this.name = 'QueryVectorError';
+  }
+}
 
 function cosine(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
   let dot = 0;
@@ -97,7 +121,8 @@ function cosine(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
     na += x * x;
     nb += y * y;
   }
-  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+  // As pgvector: a zero vector has no direction, so the cosine is NaN (never 0).
+  return na && nb ? dot / Math.sqrt(na * nb) : Number.NaN;
 }
 
 interface Span {
@@ -313,7 +338,8 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
       return [
         {
           ...base,
-          similarity: rank.cos,
+          // The RPC returns a non-finite similarity as NULL.
+          similarity: Number.isFinite(rank.cos) ? rank.cos : null,
           vectorRank: rank.vr,
           ftsRank: rank.fr,
           rrfScore:
@@ -327,6 +353,8 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
   const search: SearchFn = async (request) => {
     searches.push(request);
     const queryVector = [...request.embedding];
+    const norm = vectorNorm(queryVector);
+    if (!(norm > 0 && Number.isFinite(norm))) throw new QueryVectorError();
     const queryTokens = [...new Set(tokens(request.queryText))];
     const results = [
       ...searchKind('knowledge', request, queryVector, queryTokens),
