@@ -177,6 +177,19 @@ Action: Morgan Ellis will order twenty bottles of SPF 50 sunscreen before the en
 
 Action: the room leaders will update the daily routine posters.`;
 
+const educatorNote = `Recorder: ZX-RECORDER-5520
+ASR engine: whisperline-v9
+File ID: rec-file-90417
+Language: en-AU
+
+Mia's daycare educator, building Mia's confidence
+
+The educator met Mia's family to talk about settling in. Mia now joins the morning group circle and chose the painting table on her own twice this week.
+
+Plan: the educator will give Mia a small helper job at lunch each day to build her confidence.
+
+Action: the family will send a photo of the family pet so Mia can share it at group time.`;
+
 function longNote(): string {
   const parts: Array<string> = ['Enrolment Planning Meeting, full transcript'];
   const topics = [
@@ -281,6 +294,18 @@ export const NOTES: Array<NoteFixture> = [
     driveFileId: 'drivefixture0000000000000005',
     approvedVersion: '2026-09-20T09:00:00+00:00',
     driveVersion: '2026-09-20T09:00:00.000Z',
+    revoked: false,
+    contentRevision: 1,
+  },
+  {
+    // The plan's acceptance prompt #2 (fictional child).
+    key: 'B6',
+    id: '0e1a3c51-2222-4b52-9b52-000000000006',
+    title: "Mia's daycare educator — building Mia's confidence",
+    sourceText: educatorNote,
+    driveFileId: 'drivefixture0000000000000006',
+    approvedVersion: '2026-10-14T09:00:00+00:00',
+    driveVersion: '2026-10-14T09:00:00.000Z',
     revoked: false,
     contentRevision: 1,
   },

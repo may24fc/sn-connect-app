@@ -40,6 +40,36 @@ describe('classifyByRules', () => {
     });
   });
 
+  it.each([
+    'Could you summarize all the knowledge you have?',
+    'Give me an overview of all the documents',
+    'Summarise everything you know',
+  ])('treats the collection-wide summary "%s" as catalog, before named summaries', (question) => {
+    expect(classifyByRules({ question, history: [] })).toMatchObject({
+      intent: 'catalog',
+      confident: true,
+    });
+  });
+
+  it('still treats "summarize all notes about X" as a named or topic summary, not the catalog', () => {
+    expect(
+      classifyByRules({ question: 'Summarize all the notes about sunscreen', history: [] }).intent
+    ).toBe('summarize');
+  });
+
+  it('resolves "what is the summary of this <title>" to a named summary (acceptance #2)', () => {
+    expect(
+      classifyByRules({
+        question: "What is the summary of this Mia's daycare educator — building Mia's confidence",
+        history: [],
+      })
+    ).toMatchObject({
+      intent: 'summarize',
+      confident: true,
+      targetTitle: "Mia's daycare educator — building Mia's confidence",
+    });
+  });
+
   it('treats the performance deep link as a confident hint', () => {
     expect(
       classifyByRules({
@@ -57,6 +87,20 @@ describe('classifyByRules', () => {
 describe('classifyIntent', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('keeps a collection-wide summary on the catalog even when the model says summarize', async () => {
+    const result = await classifyIntent(
+      { question: 'Could you summarize all the knowledge you have?', history: ['hello'] },
+      async () => ({
+        intent: 'summarize',
+        standaloneQuery: 'summarize all the knowledge',
+        targetTitle: 'all the knowledge you have',
+        subqueries: [],
+      })
+    );
+    expect(result.intent).toBe('catalog');
+    expect(result.targetTitle).toBeUndefined();
   });
 
   it('skips the model when the rules are confident and there is no history', async () => {

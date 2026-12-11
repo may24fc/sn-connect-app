@@ -37,16 +37,16 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('unified RAG eval (CI mode)', () => {
-  it('has the planned 34 cases', () => {
-    expect(cases).toHaveLength(34);
+  it('has the planned 36 cases', () => {
+    expect(cases).toHaveLength(36);
     const byCategory = cases.reduce<Record<string, number>>((acc, c) => {
       acc[c.category] = (acc[c.category] ?? 0) + 1;
       return acc;
     }, {});
     expect(byCategory).toEqual({
       lookup: 8,
-      summarize: 6,
-      catalog: 5,
+      summarize: 7,
+      catalog: 6,
       compare: 4,
       performance: 3,
       out_of_scope: 3,

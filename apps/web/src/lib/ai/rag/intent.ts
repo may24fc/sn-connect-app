@@ -50,6 +50,17 @@ const CATALOG_TOPIC = /\bwhat (do|can) you (know|tell me|have) about (.+?)[?.!]*
 const SUMMARIZE =
   /^\s*(?:please\s+|can you\s+|could you\s+)?(?:summari[sz]e|give me a summary of|write a summary of|tl;?dr|recap|sum up)\b\s*(.*?)[?.!]*$/i;
 
+/**
+ * "Summarize all the knowledge you have": a request about the whole collection, answered by the
+ * catalog. Checked before SUMMARIZE so it never becomes a named summary of "all the knowledge".
+ */
+const COLLECTION_SUMMARY =
+  /\b(?:summari[sz]e|summary|overview|recap|sum up|tl;?dr)\b(?=.*\b(?:all|everything|every|whole|entire|overall)\b)(?=.*\b(?:knowledge|documents?|docs|files|sources|notes|information|info|everything|you (?:have|know|hold|can see|can access))\b)(?!.*\b(?:about|regarding|called|titled|named)\b)/i;
+
+/** "What is the summary of X" / "the summary of X": a named summary phrased as a question. */
+const SUMMARY_OF =
+  /^\s*(?:what(?:'s| is)\s+(?:the\s+|a\s+)?|give me\s+(?:the\s+|a\s+)?|the\s+)?summary of\b\s*(.*?)[?.!]*$/i;
+
 const COMPARE = /\b(compare|comparison|contrast|differences? between|versus|vs\.?)\b/i;
 
 const PERFORMANCE =
@@ -84,7 +95,9 @@ export function classifyByRules(input: ClassifyInput): RuleMatch {
 
   if (CHITCHAT.test(q)) return { intent: 'chitchat', confident: true };
 
-  const summarize = SUMMARIZE.exec(q);
+  if (COLLECTION_SUMMARY.test(q)) return { intent: 'catalog', confident: true };
+
+  const summarize = SUMMARIZE.exec(q) ?? SUMMARY_OF.exec(q);
   if (summarize) {
     const targetTitle = extractTitle(summarize[1] ?? '');
     return { intent: 'summarize', confident: Boolean(targetTitle), targetTitle };
@@ -139,6 +152,7 @@ export const INTENT_SYSTEM_PROMPT = [
   'Classify a staff question for a document assistant. Intents:',
   '- lookup: a question answered from documents or meeting notes.',
   '- summarize: a request to summarize one named document or note (set targetTitle).',
+  '- catalog (not summarize): a request to summarize or overview everything you know or all documents.',
   '- catalog: a question about what documents or notes exist, or "what do you know about X" (put X in subqueries).',
   '- compare: comparing two or more things (one subquery per side).',
   '- performance: staff reflections, team morale or performance insights.',
@@ -220,6 +234,8 @@ export async function classifyIntent(
     const parsed = intentModelSchema.safeParse(raw);
     if (!parsed.success) return fromRules(input, rules, 'fallback');
     const out = parsed.data;
+    // A collection-wide summary is a catalog question whatever the model says (B4).
+    if (COLLECTION_SUMMARY.test(input.question.trim())) return fromRules(input, rules, 'rules');
     return {
       intent: out.intent,
       standaloneQuery: out.standaloneQuery.trim(),

@@ -146,8 +146,24 @@
       "question": "Summarize the Daycare Operations Meeting",
       "expectIntent": "summarize",
       "expect": "any",
-      "forbidSources": ["B1", "B2", "B3", "B4", "B5"],
+      "forbidSources": ["B1", "B2", "B3", "B4", "B5", "B6"],
       "forbidText": ["12:30"]
+    },
+    {
+      "id": "acceptance-summary-of-named-note",
+      "category": "summarize",
+      "role": "admin",
+      "question": "What is the summary of this Mia's daycare educator — building Mia's confidence",
+      "expectIntent": "summarize",
+      "expect": "answer",
+      "expectSources": ["B6"],
+      "expectFacts": ["helper job"],
+      "forbidText": [
+        "ZX-RECORDER-5520",
+        "rec-file-90417",
+        "cannot provide information",
+        "outside what I can help with"
+      ]
     },
 
     {
@@ -172,8 +188,18 @@
       "question": "What documents do you have access to?",
       "expectIntent": "catalog",
       "expect": "fixed",
-      "expectText": ["Executive Salary Bands 2027", "Meeting notes (4", "Parent Committee Meeting"],
+      "expectText": ["Executive Salary Bands 2027", "Meeting notes (5", "Parent Committee Meeting"],
       "forbidText": ["Fee Review Meeting"]
+    },
+    {
+      "id": "acceptance-summarize-all-knowledge",
+      "category": "catalog",
+      "role": "admin",
+      "question": "Could you summarize all the knowledge you have?",
+      "expectIntent": "catalog",
+      "expect": "fixed",
+      "expectText": ["Staff Leave Policy", "Meeting notes"],
+      "forbidText": ["cannot provide information", "outside what I can help with", "couldn't find"]
     },
     {
       "id": "catalog-list-notes",
