@@ -1,7 +1,11 @@
 'use client';
 
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/** Mutation family shared by knowledge-chat conversation rename and delete. */
+const CONVERSATIONS_FAMILY = queryKeys.aiKnowledge.conversationsList();
 
 // ---------------------------------------------------------------------------
 // Types
@@ -108,8 +112,10 @@ export function useRenameConversation() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: CONVERSATIONS_FAMILY,
     mutationFn: ({ id, title }: { id: string; title: string }) => renameConversation(id, title),
     onMutate: async ({ id, title }) => {
+      const token = beginOptimistic(queryClient, CONVERSATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.aiKnowledge.conversationsList() });
 
       const previousData = queryClient.getQueriesData<ConversationsResponse>({
@@ -128,18 +134,20 @@ export function useRenameConversation() {
         }
       );
 
-      return { previousData };
+      return { previousData, token };
     },
     onError: (_err, _vars, context) => {
       // Rollback optimistic update
-      if (context?.previousData) {
+      if (context && canRollback(queryClient, CONVERSATIONS_FAMILY, context.token)) {
         for (const [key, data] of context.previousData) {
           queryClient.setQueryData(key, data);
         }
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.conversationsList() });
+      void settleOptimistic(queryClient, CONVERSATIONS_FAMILY, [
+        queryKeys.aiKnowledge.conversationsList(),
+      ]);
     },
   });
 }
@@ -148,8 +156,10 @@ export function useDeleteConversation() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: CONVERSATIONS_FAMILY,
     mutationFn: (id: string) => deleteConversation(id),
     onMutate: async (id) => {
+      const token = beginOptimistic(queryClient, CONVERSATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.aiKnowledge.conversationsList() });
 
       const previousData = queryClient.getQueriesData<ConversationsResponse>({
@@ -169,17 +179,19 @@ export function useDeleteConversation() {
         }
       );
 
-      return { previousData };
+      return { previousData, token };
     },
     onError: (_err, _vars, context) => {
-      if (context?.previousData) {
+      if (context && canRollback(queryClient, CONVERSATIONS_FAMILY, context.token)) {
         for (const [key, data] of context.previousData) {
           queryClient.setQueryData(key, data);
         }
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.conversationsList() });
+      void settleOptimistic(queryClient, CONVERSATIONS_FAMILY, [
+        queryKeys.aiKnowledge.conversationsList(),
+      ]);
     },
   });
 }

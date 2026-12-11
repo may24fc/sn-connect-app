@@ -1,10 +1,25 @@
+import {
+  type OptimisticToken,
+  beginOptimistic,
+  canRollback,
+  settleOptimistic,
+} from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { TaskUpdateInput } from '@/lib/schemas/task.schema';
-import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  type QueryKey,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useRef } from 'react';
 import type { TaskRecord } from './useTasks';
 
+/** Mutation family shared by every optimistic task-list mutation. */
+export const TASKS_FAMILY = queryKeys.tasks.all;
+
 interface TaskMutationContext {
+  token: OptimisticToken;
   previousTaskLists: Array<[ReadonlyArray<unknown>, unknown]>;
   previousTask: unknown;
   previousWorkTracker: Array<[ReadonlyArray<unknown>, unknown]>;
@@ -15,6 +30,7 @@ async function applyOptimisticTaskUpdate(
   taskId: string,
   payload: TaskUpdateInput
 ): Promise<TaskMutationContext> {
+  const token = beginOptimistic(queryClient, TASKS_FAMILY);
   await queryClient.cancelQueries({ queryKey: queryKeys.tasks.all });
   await queryClient.cancelQueries({ queryKey: queryKeys.workTracker.all });
 
@@ -98,7 +114,7 @@ async function applyOptimisticTaskUpdate(
     };
   });
 
-  return { previousTaskLists, previousTask, previousWorkTracker };
+  return { token, previousTaskLists, previousTask, previousWorkTracker };
 }
 
 function rollbackOptimisticTaskUpdate(
@@ -106,6 +122,7 @@ function rollbackOptimisticTaskUpdate(
   taskId: string,
   context: TaskMutationContext | undefined
 ): void {
+  if (!context || !canRollback(queryClient, TASKS_FAMILY, context.token)) return;
   for (const [key, data] of context?.previousTaskLists ?? []) {
     queryClient.setQueryData(key, data);
   }
@@ -117,19 +134,23 @@ function rollbackOptimisticTaskUpdate(
   }
 }
 
-function invalidateTaskQueries(queryClient: QueryClient, taskId: string): void {
-  void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.workTracker.all });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.tasks.detail(taskId) });
-  // Project progress and health are server-computed from all child tasks.
-  void queryClient.invalidateQueries({ queryKey: queryKeys.projects.all });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.adminProjects.all });
+/** Keys reconciled once the task family is idle. */
+function taskReconcileKeys(taskId: string): Array<QueryKey> {
+  return [
+    queryKeys.tasks.all,
+    queryKeys.workTracker.all,
+    queryKeys.tasks.detail(taskId),
+    // Project progress and health are server-computed from all child tasks.
+    queryKeys.projects.all,
+    queryKeys.adminProjects.all,
+  ];
 }
 
 export function useUpdateTask(taskId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: TASKS_FAMILY,
     mutationFn: async (payload: TaskUpdateInput): Promise<{ data: TaskRecord }> => {
       const response = await fetch(`/api/tasks/${taskId}`, {
         method: 'PATCH',
@@ -149,7 +170,7 @@ export function useUpdateTask(taskId: string) {
       rollbackOptimisticTaskUpdate(queryClient, taskId, context);
     },
     onSettled: () => {
-      invalidateTaskQueries(queryClient, taskId);
+      void settleOptimistic(queryClient, TASKS_FAMILY, taskReconcileKeys(taskId));
     },
   });
 }
@@ -160,6 +181,7 @@ export function useUpdateTaskStatus() {
   const latestMutationByTask = useRef(new Map<string, number>());
 
   return useMutation({
+    mutationKey: TASKS_FAMILY,
     mutationFn: async ({
       taskId,
       status,
@@ -216,10 +238,11 @@ export function useUpdateTaskStatus() {
       }
     },
     onSettled: (_data, _error, { taskId }, context) => {
-      if (context?.mutationVersion === latestMutationByTask.current.get(taskId)) {
-        latestMutationByTask.current.delete(taskId);
-        invalidateTaskQueries(queryClient, taskId);
-      }
+      const latest = context?.mutationVersion === latestMutationByTask.current.get(taskId);
+      if (latest) latestMutationByTask.current.delete(taskId);
+      // Always settle so the family's queued reconcile drains even if a superseded move
+      // settles last; only the latest move for a card asks for its own keys.
+      void settleOptimistic(queryClient, TASKS_FAMILY, latest ? taskReconcileKeys(taskId) : []);
     },
   });
 }

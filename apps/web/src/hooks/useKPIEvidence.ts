@@ -1,3 +1,4 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { KPIEvidenceType } from '@hr-portal/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +19,12 @@ export interface KPIEvidenceRow {
   download_url?: string | null;
 }
 
+/**
+ * Evidence lists live under `queryKeys.performance.all`, which every
+ * performance mutation reconciles, so evidence mutations join that family.
+ */
+const PERFORMANCE_FAMILY = queryKeys.performance.all;
+
 export function useKPIEvidence(kpiId: string | null | undefined) {
   return useQuery({
     queryKey: queryKeys.performance.kpiEvidence(kpiId || ''),
@@ -35,6 +42,7 @@ export function useDeleteKPIEvidence(kpiId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: PERFORMANCE_FAMILY,
     mutationFn: async (evidenceId: string): Promise<void> => {
       const response = await fetch(
         `/api/performance/kpis/${kpiId}/evidence?evidenceId=${evidenceId}`,
@@ -46,6 +54,7 @@ export function useDeleteKPIEvidence(kpiId: string) {
       }
     },
     onMutate: async (evidenceId) => {
+      const token = beginOptimistic(queryClient, PERFORMANCE_FAMILY);
       const queryKey = queryKeys.performance.kpiEvidence(kpiId);
       await queryClient.cancelQueries({ queryKey });
       const previousEvidence = queryClient.getQueryData<{ data: KPIEvidenceRow[] }>(queryKey);
@@ -54,15 +63,16 @@ export function useDeleteKPIEvidence(kpiId: string) {
           ? { ...current, data: current.data.filter((evidence) => evidence.id !== evidenceId) }
           : current
       );
-      return { previousEvidence };
+      return { previousEvidence, token };
     },
     onError: (_error, _evidenceId, context) => {
+      if (!context || !canRollback(queryClient, PERFORMANCE_FAMILY, context.token)) return;
       queryClient.setQueryData(queryKeys.performance.kpiEvidence(kpiId), context?.previousEvidence);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.kpiEvidence(kpiId),
-      });
+    onSettled: () => {
+      void settleOptimistic(queryClient, PERFORMANCE_FAMILY, [
+        queryKeys.performance.kpiEvidence(kpiId),
+      ]);
     },
   });
 }

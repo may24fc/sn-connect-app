@@ -1,11 +1,16 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AnnouncementRecord } from './useAnnouncements';
+
+/** Mutation family shared by every announcement mutation. */
+const ANNOUNCEMENTS_FAMILY = queryKeys.announcements.all;
 
 export function usePublishAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: ANNOUNCEMENTS_FAMILY,
     mutationFn: async (id: string): Promise<{ data: AnnouncementRecord }> => {
       const response = await fetch(`/api/announcements/${id}/publish`, {
         method: 'POST',
@@ -18,8 +23,8 @@ export function usePublishAnnouncement() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, ANNOUNCEMENTS_FAMILY, [queryKeys.announcements.all]);
     },
   });
 }
@@ -28,6 +33,7 @@ export function useArchiveAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: ANNOUNCEMENTS_FAMILY,
     mutationFn: async (id: string): Promise<{ data: AnnouncementRecord }> => {
       const response = await fetch(`/api/announcements/${id}/archive`, {
         method: 'POST',
@@ -40,8 +46,8 @@ export function useArchiveAnnouncement() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, ANNOUNCEMENTS_FAMILY, [queryKeys.announcements.all]);
     },
   });
 }
@@ -50,6 +56,7 @@ export function useRestoreAnnouncement() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: ANNOUNCEMENTS_FAMILY,
     mutationFn: async (id: string): Promise<{ data: AnnouncementRecord }> => {
       const response = await fetch(`/api/announcements/${id}/restore`, {
         method: 'POST',
@@ -62,8 +69,8 @@ export function useRestoreAnnouncement() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, ANNOUNCEMENTS_FAMILY, [queryKeys.announcements.all]);
     },
   });
 }
@@ -72,6 +79,7 @@ export function useToggleAnnouncementPin() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: ANNOUNCEMENTS_FAMILY,
     mutationFn: async ({ id, pinned }: { id: string; pinned: boolean }) => {
       const response = await fetch(`/api/announcements/${id}/pin`, {
         method: pinned ? 'POST' : 'DELETE',
@@ -85,6 +93,7 @@ export function useToggleAnnouncementPin() {
       return response.json();
     },
     onMutate: async ({ id, pinned }) => {
+      const token = beginOptimistic(queryClient, ANNOUNCEMENTS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.announcements.all });
       const previousAnnouncements = queryClient.getQueriesData<unknown>({
         queryKey: queryKeys.announcements.all,
@@ -108,16 +117,19 @@ export function useToggleAnnouncementPin() {
         }
       );
 
-      return { previousAnnouncements };
+      return { previousAnnouncements, token };
     },
     onError: (_error, _variables, context) => {
-      context?.previousAnnouncements.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context || !canRollback(queryClient, ANNOUNCEMENTS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousAnnouncements) {
+        queryClient.setQueryData(key, data);
+      }
     },
     onSettled: (_data, _error, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.announcements.detail(variables.id),
-      });
+      void settleOptimistic(queryClient, ANNOUNCEMENTS_FAMILY, [
+        queryKeys.announcements.all,
+        queryKeys.announcements.detail(variables.id),
+      ]);
     },
   });
 }

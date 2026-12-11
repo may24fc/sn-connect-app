@@ -1,3 +1,4 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AnnouncementRecord } from './useAnnouncements';
@@ -5,6 +6,9 @@ import type { AnnouncementRecord } from './useAnnouncements';
 interface AnnouncementCacheResponse {
   data: AnnouncementRecord | Array<AnnouncementRecord>;
 }
+
+/** Mutation family shared by every announcement mutation. */
+const ANNOUNCEMENTS_FAMILY = queryKeys.announcements.all;
 
 function markReadInCache(
   old: AnnouncementCacheResponse | undefined,
@@ -28,6 +32,7 @@ export function useMarkAnnouncementRead() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: ANNOUNCEMENTS_FAMILY,
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/announcements/${id}/read`, {
         method: 'POST',
@@ -41,6 +46,7 @@ export function useMarkAnnouncementRead() {
       return response.json();
     },
     onMutate: async (id) => {
+      const token = beginOptimistic(queryClient, ANNOUNCEMENTS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.announcements.all });
       const previousAnnouncements = queryClient.getQueriesData<unknown>({
         queryKey: queryKeys.announcements.all,
@@ -51,13 +57,16 @@ export function useMarkAnnouncementRead() {
         (old) => markReadInCache(old, id)
       );
 
-      return { previousAnnouncements };
+      return { previousAnnouncements, token };
     },
     onError: (_error, _id, context) => {
-      context?.previousAnnouncements.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context || !canRollback(queryClient, ANNOUNCEMENTS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousAnnouncements) {
+        queryClient.setQueryData(key, data);
+      }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.announcements.all });
+      void settleOptimistic(queryClient, ANNOUNCEMENTS_FAMILY, [queryKeys.announcements.all]);
     },
   });
 }

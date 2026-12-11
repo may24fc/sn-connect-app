@@ -1,6 +1,10 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ResourceRecord } from './useResources';
+
+/** Bookmarks share the resource-library family with every resource mutation. */
+const RESOURCES_FAMILY = queryKeys.resources.all;
 
 export interface BookmarkRecord {
   id: string;
@@ -30,6 +34,7 @@ export function useBookmarkResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async ({
       resourceId,
       notes,
@@ -48,6 +53,7 @@ export function useBookmarkResource() {
       return response.json();
     },
     onMutate: async ({ resourceId, notes }) => {
+      const token = beginOptimistic(queryClient, RESOURCES_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.resources.bookmarks() });
       const previousBookmarks = queryClient.getQueryData<BookmarksResponse>(queryKeys.resources.bookmarks());
       const resource = queryClient.getQueryData<{ data: ResourceRecord }>(
@@ -72,14 +78,17 @@ export function useBookmarkResource() {
         };
       });
 
-      return { previousBookmarks };
+      return { previousBookmarks, token };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.resources.bookmarks(), context?.previousBookmarks);
+      if (!context || !canRollback(queryClient, RESOURCES_FAMILY, context.token)) return;
+      queryClient.setQueryData(queryKeys.resources.bookmarks(), context.previousBookmarks);
     },
     onSettled: (_data, _error, { resourceId }) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(resourceId) });
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.bookmarks(),
+        queryKeys.resources.detail(resourceId),
+      ]);
     },
   });
 }
@@ -88,6 +97,7 @@ export function useRemoveBookmark() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (resourceId: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/resources/${resourceId}/bookmark`, {
         method: 'DELETE',
@@ -101,6 +111,7 @@ export function useRemoveBookmark() {
       return response.json();
     },
     onMutate: async (resourceId) => {
+      const token = beginOptimistic(queryClient, RESOURCES_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.resources.bookmarks() });
       const previousBookmarks = queryClient.getQueryData<BookmarksResponse>(queryKeys.resources.bookmarks());
       queryClient.setQueryData<BookmarksResponse>(queryKeys.resources.bookmarks(), (old) =>
@@ -109,14 +120,17 @@ export function useRemoveBookmark() {
           : old
       );
 
-      return { previousBookmarks };
+      return { previousBookmarks, token };
     },
     onError: (_error, _resourceId, context) => {
-      queryClient.setQueryData(queryKeys.resources.bookmarks(), context?.previousBookmarks);
+      if (!context || !canRollback(queryClient, RESOURCES_FAMILY, context.token)) return;
+      queryClient.setQueryData(queryKeys.resources.bookmarks(), context.previousBookmarks);
     },
     onSettled: (_data, _error, resourceId) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(resourceId) });
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.bookmarks(),
+        queryKeys.resources.detail(resourceId),
+      ]);
     },
   });
 }

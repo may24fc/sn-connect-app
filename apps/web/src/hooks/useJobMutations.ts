@@ -1,6 +1,13 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+
+/**
+ * Mutation family shared by every application-list mutation. The
+ * applications page pauses its polling while this family is mutating.
+ */
+export const APPLICATIONS_FAMILY = queryKeys.applications.all;
 
 interface CreateJobPayload {
   title: string;
@@ -100,6 +107,7 @@ export function useRestoreJobPosting() {
 export function useUpdateApplicationStatus() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: APPLICATIONS_FAMILY,
     mutationFn: async ({
       id,
       status,
@@ -121,6 +129,7 @@ export function useUpdateApplicationStatus() {
       return res.json();
     },
     onMutate: async ({ id, status, notes }) => {
+      const token = beginOptimistic(queryClient, APPLICATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.applications.all });
       const previousApplications = queryClient.getQueriesData<unknown>({
         queryKey: queryKeys.applications.all,
@@ -163,13 +172,16 @@ export function useUpdateApplicationStatus() {
           : old
       );
 
-      return { previousApplications };
+      return { previousApplications, token };
     },
     onError: (_error, _variables, context) => {
-      context?.previousApplications.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context || !canRollback(queryClient, APPLICATIONS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousApplications) {
+        queryClient.setQueryData(key, data);
+      }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+      void settleOptimistic(queryClient, APPLICATIONS_FAMILY, [queryKeys.applications.all]);
     },
   });
 }
@@ -177,6 +189,7 @@ export function useUpdateApplicationStatus() {
 export function useRemoveApplication() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: APPLICATIONS_FAMILY,
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/applications/${id}`, {
         method: 'DELETE',
@@ -188,6 +201,7 @@ export function useRemoveApplication() {
       return res.json() as Promise<{ data: { id: string } }>;
     },
     onMutate: async (id) => {
+      const token = beginOptimistic(queryClient, APPLICATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.applications.all });
       const previousApplications = queryClient.getQueriesData<unknown>({
         queryKey: queryKeys.applications.all,
@@ -205,13 +219,16 @@ export function useRemoveApplication() {
               }
             : old
       );
-      return { previousApplications };
+      return { previousApplications, token };
     },
     onError: (_error, _id, context) => {
-      context?.previousApplications.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context || !canRollback(queryClient, APPLICATIONS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousApplications) {
+        queryClient.setQueryData(key, data);
+      }
     },
     onSettled: (_data, _error, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+      void settleOptimistic(queryClient, APPLICATIONS_FAMILY, [queryKeys.applications.all]);
       queryClient.removeQueries({ queryKey: queryKeys.applications.detail(id) });
     },
   });
@@ -220,6 +237,7 @@ export function useRemoveApplication() {
 export function useHireApplication() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: APPLICATIONS_FAMILY,
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/applications/${id}/hire`, {
         method: 'POST',
@@ -243,8 +261,10 @@ export function useHireApplication() {
       }>;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+      void settleOptimistic(queryClient, APPLICATIONS_FAMILY, [
+        queryKeys.applications.all,
+        queryKeys.jobs.all,
+      ]);
     },
   });
 }
@@ -252,6 +272,7 @@ export function useHireApplication() {
 export function useBulkImportApplications() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: APPLICATIONS_FAMILY,
     mutationFn: async ({
       jobPostingId,
       files,
@@ -282,7 +303,7 @@ export function useBulkImportApplications() {
       }>;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+      void settleOptimistic(queryClient, APPLICATIONS_FAMILY, [queryKeys.applications.all]);
     },
   });
 }
@@ -290,6 +311,7 @@ export function useBulkImportApplications() {
 export function useEvaluateApplication() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: APPLICATIONS_FAMILY,
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/applications/${id}/evaluate`, {
         method: 'POST',
@@ -303,7 +325,7 @@ export function useEvaluateApplication() {
       }>;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.all });
+      void settleOptimistic(queryClient, APPLICATIONS_FAMILY, [queryKeys.applications.all]);
     },
   });
 }

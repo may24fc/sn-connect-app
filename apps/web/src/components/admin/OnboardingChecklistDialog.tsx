@@ -2,6 +2,7 @@
 
 import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import type { OnboardingProfileListItem } from '@/hooks/useOnboardingProfiles';
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { getOnboardingStepLabel } from '@/lib/onboarding-step';
 import { queryKeys } from '@/lib/query-keys';
 import {
@@ -40,6 +41,9 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
+
+/** Mutation family shared by every onboarding checklist and template mutation. */
+const ONBOARDING_FAMILY = queryKeys.onboarding.all;
 
 interface OnboardingTaskRecord {
   id: string;
@@ -459,6 +463,7 @@ export function OnboardingChecklistManager({
   };
 
   const createTaskMutation = useMutation({
+    mutationKey: ONBOARDING_FAMILY,
     mutationFn: async () => {
       const payload = normalizeDraft();
       const checklistId = await ensureChecklist();
@@ -478,7 +483,8 @@ export function OnboardingChecklistManager({
       return response.json();
     },
     onMutate: async () => {
-      if (!selectedProfile?.employee_id || !checklist?.id) return {};
+      const token = beginOptimistic(queryClient, ONBOARDING_FAMILY);
+      if (!selectedProfile?.employee_id || !checklist?.id) return { token };
       const payload = normalizeDraft();
       const queryKey = queryKeys.onboarding.checklist(selectedProfile.employee_id);
       await queryClient.cancelQueries({ queryKey });
@@ -500,24 +506,28 @@ export function OnboardingChecklistManager({
           reference_url: payload.referenceUrl,
         },
       ]);
-      return { previousChecklist, queryKey };
+      return { previousChecklist, queryKey, token };
     },
     onError: (error, _variables, context) => {
-      if (context?.queryKey) queryClient.setQueryData(context.queryKey, context.previousChecklist);
+      if (context?.queryKey && canRollback(queryClient, ONBOARDING_FAMILY, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousChecklist);
+      }
       addToast({
         title: 'Unable to add checklist task',
         description: error instanceof Error ? error.message : 'Please try again.',
         variant: 'error',
       });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
-      await invalidateSelectedChecklist();
       addToast({ title: 'Checklist task added', variant: 'success' });
     },
+    onSettled: () =>
+      settleOptimistic(queryClient, ONBOARDING_FAMILY, () => invalidateSelectedChecklist()),
   });
 
   const updateTaskMutation = useMutation({
+    mutationKey: ONBOARDING_FAMILY,
     mutationFn: async (taskId: string) => {
       const payload = normalizeDraft();
       if (!checklist?.id) {
@@ -540,7 +550,8 @@ export function OnboardingChecklistManager({
       return response.json();
     },
     onMutate: async (taskId) => {
-      if (!selectedProfile?.employee_id) return {};
+      const token = beginOptimistic(queryClient, ONBOARDING_FAMILY);
+      if (!selectedProfile?.employee_id) return { token };
       const payload = normalizeDraft();
       const queryKey = queryKeys.onboarding.checklist(selectedProfile.employee_id);
       await queryClient.cancelQueries({ queryKey });
@@ -562,21 +573,29 @@ export function OnboardingChecklistManager({
             }
           : task
       ));
-      return { previousChecklist, queryKey };
+      return { previousChecklist, queryKey, token };
     },
     onError: (error, _taskId, context) => {
-      if (context?.queryKey) queryClient.setQueryData(context.queryKey, context.previousChecklist);
-      addToast({ title: 'Unable to update checklist task', description: error instanceof Error ? error.message : 'Please try again.', variant: 'error' });
+      if (context?.queryKey && canRollback(queryClient, ONBOARDING_FAMILY, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousChecklist);
+      }
+      addToast({
+        title: 'Unable to update checklist task',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'error',
+      });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setTaskDraft(DEFAULT_TASK_DRAFT);
       setEditingTaskId(null);
-      await invalidateSelectedChecklist();
       addToast({ title: 'Checklist task updated', variant: 'success' });
     },
+    onSettled: () =>
+      settleOptimistic(queryClient, ONBOARDING_FAMILY, () => invalidateSelectedChecklist()),
   });
 
   const deleteTaskMutation = useMutation({
+    mutationKey: ONBOARDING_FAMILY,
     mutationFn: async (taskId: string) => {
       if (!checklist?.id) {
         throw new Error('Checklist not found.');
@@ -598,26 +617,35 @@ export function OnboardingChecklistManager({
       return response.json();
     },
     onMutate: async (taskId) => {
-      if (!selectedProfile?.employee_id) return {};
+      const token = beginOptimistic(queryClient, ONBOARDING_FAMILY);
+      if (!selectedProfile?.employee_id) return { token };
       const queryKey = queryKeys.onboarding.checklist(selectedProfile.employee_id);
       await queryClient.cancelQueries({ queryKey });
       const previousChecklist = queryClient.getQueryData<{ data: OnboardingChecklistRecord[] }>(queryKey);
       updateChecklistTasks(selectedProfile.employee_id, (tasks) => tasks.filter((task) => task.id !== taskId));
-      return { previousChecklist, queryKey };
+      return { previousChecklist, queryKey, token };
     },
     onError: (error, _taskId, context) => {
-      if (context?.queryKey) queryClient.setQueryData(context.queryKey, context.previousChecklist);
-      addToast({ title: 'Unable to remove checklist task', description: error instanceof Error ? error.message : 'Please try again.', variant: 'error' });
+      if (context?.queryKey && canRollback(queryClient, ONBOARDING_FAMILY, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousChecklist);
+      }
+      addToast({
+        title: 'Unable to remove checklist task',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'error',
+      });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setEditingTaskId(null);
       setTaskDraft(DEFAULT_TASK_DRAFT);
-      await invalidateSelectedChecklist();
       addToast({ title: 'Checklist task removed', variant: 'success' });
     },
+    onSettled: () =>
+      settleOptimistic(queryClient, ONBOARDING_FAMILY, () => invalidateSelectedChecklist()),
   });
 
   const clearChecklistMutation = useMutation({
+    mutationKey: ONBOARDING_FAMILY,
     mutationFn: async () => {
       if (!checklist?.id) {
         throw new Error('Checklist not found.');
@@ -639,26 +667,37 @@ export function OnboardingChecklistManager({
       }
     },
     onMutate: async () => {
-      if (!selectedProfile?.employee_id) return {};
+      const token = beginOptimistic(queryClient, ONBOARDING_FAMILY);
+      if (!selectedProfile?.employee_id) return { token };
       const queryKey = queryKeys.onboarding.checklist(selectedProfile.employee_id);
       await queryClient.cancelQueries({ queryKey });
-      const previousChecklist = queryClient.getQueryData<{ data: OnboardingChecklistRecord[] }>(queryKey);
+      const previousChecklist = queryClient.getQueryData<{ data: OnboardingChecklistRecord[] }>(
+        queryKey
+      );
       updateChecklistTasks(selectedProfile.employee_id, () => []);
-      return { previousChecklist, queryKey };
+      return { previousChecklist, queryKey, token };
     },
     onError: (error, _variables, context) => {
-      if (context?.queryKey) queryClient.setQueryData(context.queryKey, context.previousChecklist);
-      addToast({ title: 'Unable to clear checklist', description: error instanceof Error ? error.message : 'Please try again.', variant: 'error' });
+      if (context?.queryKey && canRollback(queryClient, ONBOARDING_FAMILY, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousChecklist);
+      }
+      addToast({
+        title: 'Unable to clear checklist',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'error',
+      });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setEditingTaskId(null);
       setTaskDraft(DEFAULT_TASK_DRAFT);
-      await invalidateSelectedChecklist();
       addToast({ title: 'Checklist cleared', variant: 'success' });
     },
+    onSettled: () =>
+      settleOptimistic(queryClient, ONBOARDING_FAMILY, () => invalidateSelectedChecklist()),
   });
 
   const saveTemplateMutation = useMutation({
+    mutationKey: ONBOARDING_FAMILY,
     mutationFn: async ({ tasks }: { tasks: Array<OnboardingTemplateTaskRecord> }) => {
       const response = await fetch(
         `/api/checklist-templates?flowType=onboarding&scope=${roleLabel}`,
@@ -679,23 +718,30 @@ export function OnboardingChecklistManager({
       return response.json();
     },
     onMutate: async ({ tasks }) => {
+      const token = beginOptimistic(queryClient, ONBOARDING_FAMILY);
       const queryKey = queryKeys.onboarding.template(roleLabel);
       await queryClient.cancelQueries({ queryKey });
       const previousTemplate = queryClient.getQueryData<OnboardingTemplateResponse>(queryKey);
       queryClient.setQueryData<OnboardingTemplateResponse>(queryKey, (current) =>
         current ? { ...current, data: { ...current.data, tasks } } : current
       );
-      return { previousTemplate, queryKey };
+      return { previousTemplate, queryKey, token };
     },
     onError: (error, _variables, context) => {
-      if (context?.queryKey) queryClient.setQueryData(context.queryKey, context.previousTemplate);
-      addToast({ title: 'Unable to save default checklist', description: error instanceof Error ? error.message : 'Please try again.', variant: 'error' });
+      if (context?.queryKey && canRollback(queryClient, ONBOARDING_FAMILY, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousTemplate);
+      }
+      addToast({
+        title: 'Unable to save default checklist',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'error',
+      });
     },
-    onSuccess: async () => {
+    onSuccess: () => {
       setEditingTaskId(null);
       setTaskDraft(DEFAULT_TASK_DRAFT);
-      await invalidateTemplate();
     },
+    onSettled: () => settleOptimistic(queryClient, ONBOARDING_FAMILY, () => invalidateTemplate()),
   });
 
   const isSavingTask =

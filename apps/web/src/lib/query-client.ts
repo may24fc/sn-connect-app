@@ -1,4 +1,5 @@
-import { QueryClient } from '@tanstack/react-query';
+import { type Query, QueryClient } from '@tanstack/react-query';
+import { isQueryFamilyMutating } from './mutation-helpers';
 
 /**
  * Creates a configured QueryClient instance for TanStack Query.
@@ -9,23 +10,34 @@ import { QueryClient } from '@tanstack/react-query';
  * - gcTime: 10 minutes — unused data garbage collected after this duration
  * - retry: 1 — single retry on failure for queries
  * - refetchOnWindowFocus: false — prevents refetch on tab focus (reduce API calls)
- * - refetchOnReconnect: true — refetch when network reconnects
+ * - refetchOnReconnect / refetchOnMount: true, except while a mutation in the
+ *   query's family is pending (see "Standard mutation contract" in
+ *   docs/apps/web/architecture/optimistic-ui.md). A background refetch that
+ *   starts during a pending optimistic mutation returns server state that
+ *   predates it, and would briefly undo the optimistic change. The last
+ *   mutation in the family to settle reconciles instead.
  */
 export function createQueryClient(): QueryClient {
-  return new QueryClient({
+  // `client` is read only when a default runs, which is after construction.
+  const unlessFamilyMutating = (query: Query): boolean =>
+    !isQueryFamilyMutating(client, query.queryKey);
+
+  const client: QueryClient = new QueryClient({
     defaultOptions: {
       queries: {
         staleTime: 5 * 60 * 1000, // 5 minutes (stable data default)
         gcTime: 10 * 60 * 1000, // 10 minutes (formerly cacheTime)
         retry: 1,
         refetchOnWindowFocus: false,
-        refetchOnReconnect: true,
+        refetchOnReconnect: unlessFamilyMutating,
+        refetchOnMount: unlessFamilyMutating,
       },
       mutations: {
         retry: 0,
       },
     },
   });
+  return client;
 }
 
 /**

@@ -1,5 +1,6 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export interface OKRTargetEvidenceRow {
@@ -18,6 +19,12 @@ export interface OKRTargetEvidenceRow {
   download_url?: string | null;
 }
 
+/**
+ * Evidence lists live under `queryKeys.performance.all`, which every
+ * performance mutation reconciles, so evidence mutations join that family.
+ */
+const PERFORMANCE_FAMILY = queryKeys.performance.all;
+
 export function useOKRTargetEvidence(okrTargetId: string | null | undefined) {
   return useQuery({
     queryKey: queryKeys.performance.okrTargetEvidence(okrTargetId || ''),
@@ -35,6 +42,7 @@ export function useCreateOKRTargetEvidence(okrTargetId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: PERFORMANCE_FAMILY,
     mutationFn: async (
       payload:
         | { file: File; label?: string | null }
@@ -69,9 +77,9 @@ export function useCreateOKRTargetEvidence(okrTargetId: string) {
       return response.json();
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargetEvidence(okrTargetId),
-      });
+      void settleOptimistic(queryClient, PERFORMANCE_FAMILY, [
+        queryKeys.performance.okrTargetEvidence(okrTargetId),
+      ]);
     },
   });
 }
@@ -80,6 +88,7 @@ export function useDeleteOKRTargetEvidence(okrTargetId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: PERFORMANCE_FAMILY,
     mutationFn: async (evidenceId: string): Promise<void> => {
       const response = await fetch(
         `/api/performance/okr-targets/${okrTargetId}/evidence?evidenceId=${evidenceId}`,
@@ -92,21 +101,26 @@ export function useDeleteOKRTargetEvidence(okrTargetId: string) {
       }
     },
     onMutate: async (evidenceId) => {
+      const token = beginOptimistic(queryClient, PERFORMANCE_FAMILY);
       const queryKey = queryKeys.performance.okrTargetEvidence(okrTargetId);
       await queryClient.cancelQueries({ queryKey });
       const previousEvidence = queryClient.getQueryData<{ data: OKRTargetEvidenceRow[] }>(queryKey);
       queryClient.setQueryData<{ data: OKRTargetEvidenceRow[] }>(queryKey, (current) =>
         current ? { ...current, data: current.data.filter((evidence) => evidence.id !== evidenceId) } : current
       );
-      return { previousEvidence };
+      return { previousEvidence, token };
     },
     onError: (_error, _evidenceId, context) => {
-      queryClient.setQueryData(queryKeys.performance.okrTargetEvidence(okrTargetId), context?.previousEvidence);
+      if (!context || !canRollback(queryClient, PERFORMANCE_FAMILY, context.token)) return;
+      queryClient.setQueryData(
+        queryKeys.performance.okrTargetEvidence(okrTargetId),
+        context?.previousEvidence
+      );
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.performance.okrTargetEvidence(okrTargetId),
-      });
+    onSettled: () => {
+      void settleOptimistic(queryClient, PERFORMANCE_FAMILY, [
+        queryKeys.performance.okrTargetEvidence(okrTargetId),
+      ]);
     },
   });
 }

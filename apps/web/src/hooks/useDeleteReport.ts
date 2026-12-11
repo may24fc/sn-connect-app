@@ -1,10 +1,15 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+
+/** Mutation family shared by report delete, restore, and list transitions. */
+const REPORTS_FAMILY = queryKeys.reports.all;
 
 export function useDeleteReport() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: REPORTS_FAMILY,
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/reports/${id}`, {
         method: 'DELETE',
@@ -18,6 +23,7 @@ export function useDeleteReport() {
       return response.json();
     },
     onMutate: async (id) => {
+      const token = beginOptimistic(queryClient, REPORTS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.reports.all });
       const previousReports = queryClient.getQueriesData<unknown>({ queryKey: queryKeys.reports.all });
       queryClient.setQueriesData<{ data: Array<{ id: string }>; pagination?: { total: number } }>(
@@ -33,14 +39,17 @@ export function useDeleteReport() {
               }
             : old
       );
-      return { previousReports };
+      return { previousReports, token };
     },
     onError: (_error, _id, context) => {
-      context?.previousReports.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context || !canRollback(queryClient, REPORTS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousReports) {
+        queryClient.setQueryData(key, data);
+      }
     },
     onSettled: (_data, _error, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
       queryClient.removeQueries({ queryKey: queryKeys.reports.detail(id) });
+      void settleOptimistic(queryClient, REPORTS_FAMILY, [queryKeys.reports.all]);
     },
   });
 }

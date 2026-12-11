@@ -1,5 +1,6 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
-import { queryKeys, type PaTaskFilters } from '@/lib/query-keys';
+import { type PaTaskFilters, queryKeys } from '@/lib/query-keys';
 import type { PaTaskRecord } from '@/types/pa-task.types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -81,9 +82,13 @@ export function usePaTask(taskId: string | null | undefined, enabled = true) {
   });
 }
 
+/** Mutation family shared by every PA task list mutation. */
+const PA_TASKS_FAMILY = queryKeys.paTasks.all;
+
 export function useCreatePaTask() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: PA_TASKS_FAMILY,
     mutationFn: async (payload: {
       title: string;
       description?: string | null;
@@ -105,7 +110,7 @@ export function useCreatePaTask() {
       return readJson<{ data: PaTaskRecord }>(response, 'Failed to create PA task');
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.lists() });
+      void settleOptimistic(queryClient, PA_TASKS_FAMILY, [queryKeys.paTasks.lists()]);
     },
   });
 }
@@ -113,6 +118,7 @@ export function useCreatePaTask() {
 export function useUpdatePaTask(taskId: string) {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: PA_TASKS_FAMILY,
     mutationFn: async (payload: {
       title?: string;
       description?: string | null;
@@ -134,6 +140,7 @@ export function useUpdatePaTask(taskId: string) {
       return readJson<{ data: PaTaskRecord }>(response, 'Failed to update PA task');
     },
     onMutate: async (payload) => {
+      const token = beginOptimistic(queryClient, PA_TASKS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.paTasks.all });
       const previousTaskLists = queryClient.getQueriesData<PaTaskListResponse>({
         queryKey: queryKeys.paTasks.lists(),
@@ -167,15 +174,20 @@ export function useUpdatePaTask(taskId: string) {
         old ? { ...old, data: { ...old.data, ...applyUpdate(old.data) } } : old
       );
 
-      return { previousTaskLists, previousTask };
+      return { previousTaskLists, previousTask, token };
     },
     onError: (_error, _payload, context) => {
-      context?.previousTaskLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      queryClient.setQueryData(queryKeys.paTasks.detail(taskId), context?.previousTask);
+      if (!context || !canRollback(queryClient, PA_TASKS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousTaskLists) {
+        queryClient.setQueryData(key, data);
+      }
+      queryClient.setQueryData(queryKeys.paTasks.detail(taskId), context.previousTask);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.detail(taskId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.lists() });
+      void settleOptimistic(queryClient, PA_TASKS_FAMILY, [
+        queryKeys.paTasks.detail(taskId),
+        queryKeys.paTasks.lists(),
+      ]);
     },
   });
 }
@@ -183,11 +195,13 @@ export function useUpdatePaTask(taskId: string) {
 export function useDeletePaTask() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: PA_TASKS_FAMILY,
     mutationFn: async (taskId: string): Promise<void> => {
       const response = await fetch(`/api/pa-tasks/${taskId}`, { method: 'DELETE' });
       await readJson<{ data: { id: string } }>(response, 'Failed to delete PA task');
     },
     onMutate: async (taskId) => {
+      const token = beginOptimistic(queryClient, PA_TASKS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.paTasks.all });
       const previousTaskLists = queryClient.getQueriesData<PaTaskListResponse>({
         queryKey: queryKeys.paTasks.lists(),
@@ -201,13 +215,16 @@ export function useDeletePaTask() {
             }
           : old
       );
-      return { previousTaskLists };
+      return { previousTaskLists, token };
     },
     onError: (_error, _taskId, context) => {
-      context?.previousTaskLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
+      if (!context || !canRollback(queryClient, PA_TASKS_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousTaskLists) {
+        queryClient.setQueryData(key, data);
+      }
     },
     onSettled: (_, _error, taskId) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.paTasks.lists() });
+      void settleOptimistic(queryClient, PA_TASKS_FAMILY, [queryKeys.paTasks.lists()]);
       void queryClient.removeQueries({ queryKey: queryKeys.paTasks.detail(taskId) });
       void queryClient.removeQueries({ queryKey: queryKeys.paTasks.attachments(taskId) });
     },

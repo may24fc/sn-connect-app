@@ -1,4 +1,10 @@
 import type { buildChristmasTreeSnapshot } from '@/app/api/christmas-tree/_lib';
+import {
+  beginOptimistic,
+  canRollback,
+  isQueryFamilyMutating,
+  settleOptimistic,
+} from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import type {
@@ -14,7 +20,13 @@ import type {
 } from '@/lib/schemas/christmas-tree.schema';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { REALTIME_SUBSCRIBE_STATES } from '@supabase/supabase-js';
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  type QueryKey,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 
 export type ChristmasTreeSnapshot = Awaited<ReturnType<typeof buildChristmasTreeSnapshot>>;
@@ -22,9 +34,39 @@ export type ChristmasTreeSnapshot = Awaited<ReturnType<typeof buildChristmasTree
 const RECENT_LOCAL_MUTATION_WINDOW_MS = 2_000;
 const localSnapshotUpdatedAt = new WeakMap<QueryClient, number>();
 
+/** Mutation family shared by every Christmas Tree mutation (all write one snapshot). */
+const TREE_FAMILY = queryKeys.christmasTree.all;
+/** Clients whose tree snapshot missed a server write while the family was mutating. */
+const treeNeedsReconcile = new WeakSet<QueryClient>();
+
 function cacheLocalMutationSnapshot(queryClient: QueryClient, data: ChristmasTreeSnapshot) {
   queryClient.setQueryData(queryKeys.christmasTree.current(), data);
   localSnapshotUpdatedAt.set(queryClient, Date.now());
+}
+
+/**
+ * Caches a mutation's server snapshot only when no other tree mutation is pending.
+ * A snapshot returned while another change is in flight predates that change and would
+ * briefly undo it; the last mutation to settle refetches instead.
+ */
+function cacheSnapshotWhenIdle(queryClient: QueryClient, data: ChristmasTreeSnapshot) {
+  if (queryClient.isMutating({ mutationKey: TREE_FAMILY }) > 1) {
+    treeNeedsReconcile.add(queryClient);
+    return;
+  }
+  cacheLocalMutationSnapshot(queryClient, data);
+}
+
+/**
+ * Reconcile step for `settleOptimistic`: once the family is idle, refetch the tree if a
+ * server snapshot was skipped meanwhile or the caller asks for it.
+ */
+function treeReconcile(queryClient: QueryClient, reconcile: ReadonlyArray<QueryKey> = []) {
+  return () => {
+    const stale = treeNeedsReconcile.delete(queryClient);
+    if (!stale && reconcile.length === 0) return undefined;
+    return queryClient.invalidateQueries({ queryKey: queryKeys.christmasTree.current() });
+  };
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -45,30 +87,39 @@ export function useChristmasTree() {
 export function useDrawChristmasExchangeGiftPartner() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: () =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/exchange-gift', {
         method: 'POST',
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useSaveChristmasExchangeGiftAddress() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasExchangeGiftAddressInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/exchange-gift/address', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function usePlaceChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasOrnamentPlacementInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', {
         method: 'POST',
@@ -76,6 +127,7 @@ export function usePlaceChristmasOrnament() {
         body: JSON.stringify(payload),
       }),
     onMutate: async (payload) => {
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -104,21 +156,28 @@ export function usePlaceChristmasOrnament() {
           ],
         };
       });
-      return { previousSnapshot };
+      return { previousSnapshot, token };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context && canRollback(queryClient, TREE_FAMILY, context.token)) {
+        queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
+      }
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useDeleteChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: () =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', { method: 'DELETE' }),
     onMutate: async () => {
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -131,44 +190,58 @@ export function useDeleteChristmasOrnament() {
             }
           : old
       );
-      return { previousSnapshot };
+      return { previousSnapshot, token };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context && canRollback(queryClient, TREE_FAMILY, context.token)) {
+        queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
+      }
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useAdminDeleteChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (ornamentId: string) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ornamentId }),
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useEnableChristmasDecoration() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasDecorationEnableInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/decorations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }),
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useRemoveChristmasDecoration() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasDecorationRemoveInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/decorations', {
         method: 'DELETE',
@@ -176,7 +249,8 @@ export function useRemoveChristmasDecoration() {
         body: JSON.stringify(payload),
       }),
     onMutate: async (payload) => {
-      if (!('strandId' in payload)) return { previousSnapshot: null, removedLight: false };
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
+      if (!('strandId' in payload)) return { previousSnapshot: null, removedLight: false, token };
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -192,19 +266,25 @@ export function useRemoveChristmasDecoration() {
         );
         localSnapshotUpdatedAt.set(queryClient, Date.now());
       }
-      return { previousSnapshot, removedLight };
+      return { previousSnapshot, removedLight, token };
     },
     onError: (_error, _payload, context) => {
-      if (context?.removedLight && context.previousSnapshot) {
+      if (
+        context?.removedLight &&
+        context.previousSnapshot &&
+        canRollback(queryClient, TREE_FAMILY, context.token)
+      ) {
         queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
         localSnapshotUpdatedAt.set(queryClient, Date.now());
       }
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
     onSettled: (_data, _error, _payload, context) => {
-      if (context?.removedLight) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.christmasTree.current() });
-      }
+      void settleOptimistic(
+        queryClient,
+        TREE_FAMILY,
+        treeReconcile(queryClient, context?.removedLight ? [queryKeys.christmasTree.current()] : [])
+      );
     },
   });
 }
@@ -215,6 +295,7 @@ export function useSaveChristmasStrand() {
   const confirmed = useRef(new Map<string, ChristmasStrandGeometry>());
   const pending = useRef(new Map<string, Promise<ChristmasTreeSnapshot>>());
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasStrandSaveInput) => {
       const send = () =>
         fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/decorations', {
@@ -234,10 +315,13 @@ export function useSaveChristmasStrand() {
       return request;
     },
     onMutate: async (payload) => {
+      // Strand moves keep their own per-strand version ordering and targeted rollback; the
+      // token only joins them to the tree family.
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
       const strandId = payload.strandId;
       if (!strandId) {
         if (payload.decoration !== 'lights')
-          return { strandId: null, version: 0, optimisticId: null, previousSnapshot: null };
+          return { strandId: null, version: 0, optimisticId: null, previousSnapshot: null, token };
         const queryKey = queryKeys.christmasTree.current();
         await queryClient.cancelQueries({ queryKey });
         const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -258,7 +342,7 @@ export function useSaveChristmasStrand() {
             : old
         );
         localSnapshotUpdatedAt.set(queryClient, Date.now());
-        return { strandId: null, version: 0, optimisticId, previousSnapshot };
+        return { strandId: null, version: 0, optimisticId, previousSnapshot, token };
       }
       const version = (versions.current.get(strandId) ?? 0) + 1;
       versions.current.set(strandId, version);
@@ -282,7 +366,7 @@ export function useSaveChristmasStrand() {
         );
         localSnapshotUpdatedAt.set(queryClient, Date.now());
       }
-      return { strandId, version, optimisticId: null, previousSnapshot: null };
+      return { strandId, version, optimisticId: null, previousSnapshot: null, token };
     },
     onError: (_error, _payload, context) => {
       if (context?.optimisticId) {
@@ -322,7 +406,7 @@ export function useSaveChristmasStrand() {
         const current = queryClient.getQueryData<ChristmasTreeSnapshot>(
           queryKeys.christmasTree.current()
         );
-        cacheLocalMutationSnapshot(queryClient, {
+        cacheSnapshotWhenIdle(queryClient, {
           ...data,
           strands: data.strands.map((strand) => {
             const moving = pending.current.has(strand.id);
@@ -348,9 +432,16 @@ export function useSaveChristmasStrand() {
       localSnapshotUpdatedAt.set(queryClient, Date.now());
     },
     onSettled: (_data, _error, payload, context) => {
-      if (payload.strandId && versions.current.get(payload.strandId) !== context?.version) return;
-      if (pending.current.size > 0) return;
-      void queryClient.invalidateQueries({ queryKey: queryKeys.christmasTree.current() });
+      // A superseded move, or one with a later move still queued, adds no keys: the later
+      // move settles after it and reconciles, which keeps the per-strand ordering guard.
+      const superseded =
+        Boolean(payload.strandId && versions.current.get(payload.strandId) !== context?.version) ||
+        pending.current.size > 0;
+      void settleOptimistic(
+        queryClient,
+        TREE_FAMILY,
+        treeReconcile(queryClient, superseded ? [] : [queryKeys.christmasTree.current()])
+      );
     },
   });
 }
@@ -358,6 +449,7 @@ export function useSaveChristmasStrand() {
 export function useMoveChristmasOrnament() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasOrnamentMoveInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/ornament', {
         method: 'PATCH',
@@ -365,6 +457,7 @@ export function useMoveChristmasOrnament() {
         body: JSON.stringify(payload),
       }),
     onMutate: async (payload) => {
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -380,18 +473,24 @@ export function useMoveChristmasOrnament() {
             }
           : old
       );
-      return { previousSnapshot };
+      return { previousSnapshot, token };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context && canRollback(queryClient, TREE_FAMILY, context.token)) {
+        queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
+      }
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useUpsertChristmasWish() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasWishUpsertInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/wishes', {
         method: 'PUT',
@@ -399,6 +498,7 @@ export function useUpsertChristmasWish() {
         body: JSON.stringify(payload),
       }),
     onMutate: async (payload) => {
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -430,18 +530,24 @@ export function useUpsertChristmasWish() {
           ),
         };
       });
-      return { previousSnapshot };
+      return { previousSnapshot, token };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context && canRollback(queryClient, TREE_FAMILY, context.token)) {
+        queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
+      }
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
 export function useDeleteChristmasWish() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: TREE_FAMILY,
     mutationFn: (payload: ChristmasWishDeleteInput) =>
       fetchJson<ChristmasTreeSnapshot>('/api/christmas-tree/wishes', {
         method: 'DELETE',
@@ -449,6 +555,7 @@ export function useDeleteChristmasWish() {
         body: JSON.stringify(payload),
       }),
     onMutate: async (payload) => {
+      const token = beginOptimistic(queryClient, TREE_FAMILY);
       const queryKey = queryKeys.christmasTree.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<ChristmasTreeSnapshot>(queryKey);
@@ -471,12 +578,17 @@ export function useDeleteChristmasWish() {
             }
           : old
       );
-      return { previousSnapshot };
+      return { previousSnapshot, token };
     },
     onError: (_error, _variables, context) => {
-      queryClient.setQueryData(queryKeys.christmasTree.current(), context?.previousSnapshot);
+      if (context && canRollback(queryClient, TREE_FAMILY, context.token)) {
+        queryClient.setQueryData(queryKeys.christmasTree.current(), context.previousSnapshot);
+      }
     },
-    onSuccess: (data) => cacheLocalMutationSnapshot(queryClient, data),
+    onSuccess: (data) => cacheSnapshotWhenIdle(queryClient, data),
+    onSettled: () => {
+      void settleOptimistic(queryClient, TREE_FAMILY, treeReconcile(queryClient));
+    },
   });
 }
 
@@ -508,6 +620,11 @@ export function useChristmasTreeRealtime(
         Date.now() - (localSnapshotUpdatedAt.get(queryClient) ?? 0) <
         RECENT_LOCAL_MUTATION_WINDOW_MS;
       if (!ignoreRecentLocalMutation && recentlyUpdatedLocally) return;
+      if (isQueryFamilyMutating(queryClient, queryKeys.christmasTree.current())) {
+        // The refetch would predate the pending change; the last tree mutation refetches.
+        treeNeedsReconcile.add(queryClient);
+        return;
+      }
 
       refreshWhenVisibleRef.current = false;
       void queryClient.invalidateQueries(

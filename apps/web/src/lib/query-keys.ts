@@ -698,9 +698,10 @@ export const queryKeys = {
     clientMetrics: (from?: string, to?: string) =>
       [...queryKeys.uhp.all, 'client-metrics', from ?? '', to ?? ''] as const,
     reminders: () => [...queryKeys.uhp.all, 'reminders'] as const,
-    vpEntries: (month: string) => [...queryKeys.uhp.all, 'vp-entries', month] as const,
-    vpSummary: (month: string) => [...queryKeys.uhp.all, 'vp-summary', month] as const,
-    vpTargets: (month: string) => [...queryKeys.uhp.all, 'vp-targets', month] as const,
+    /** Volume Points family: summary and entries for every loaded period. */
+    volumePoints: () => [...queryKeys.uhp.all, 'volume-points'] as const,
+    volumePointsPeriod: (fromMonth: string, toMonth: string) =>
+      [...queryKeys.uhp.volumePoints(), fromMonth, toMonth] as const,
   },
 
   // Ticket Handlers

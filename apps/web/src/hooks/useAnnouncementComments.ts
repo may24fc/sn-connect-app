@@ -1,4 +1,5 @@
 import { ensureOk } from '@/lib/api-error';
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -17,6 +18,9 @@ export interface AnnouncementCommentsResponse {
   data: Array<AnnouncementComment>;
   meta: { allowComments: boolean };
 }
+
+/** Mutation family shared by every announcement mutation. */
+const ANNOUNCEMENTS_FAMILY = queryKeys.announcements.all;
 
 export function useAnnouncementComments(
   announcementId?: string | null,
@@ -42,6 +46,7 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: ANNOUNCEMENTS_FAMILY,
     mutationFn: async (payload: { content: string }): Promise<{ data: AnnouncementComment }> => {
       if (!announcementId) {
         throw new Error('Announcement ID is required to add a comment');
@@ -58,6 +63,7 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
     },
     onMutate: async ({ content }) => {
       if (!announcementId) return undefined;
+      const token = beginOptimistic(queryClient, ANNOUNCEMENTS_FAMILY);
       const queryKey = queryKeys.announcements.comments(announcementId);
       await queryClient.cancelQueries({ queryKey });
       const previousComments = queryClient.getQueryData<AnnouncementCommentsResponse>(queryKey);
@@ -80,7 +86,7 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
             }
           : old
       );
-      return { queryKey, previousComments, optimisticId };
+      return { queryKey, previousComments, optimisticId, token };
     },
     onSuccess: (response, _payload, context) => {
       if (context) {
@@ -97,14 +103,16 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
       }
     },
     onError: (_error, _payload, context) => {
-      if (context) queryClient.setQueryData(context.queryKey, context.previousComments);
+      if (context && canRollback(queryClient, ANNOUNCEMENTS_FAMILY, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousComments);
+      }
     },
     onSettled: () => {
-      if (announcementId) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.announcements.comments(announcementId),
-        });
-      }
+      void settleOptimistic(
+        queryClient,
+        ANNOUNCEMENTS_FAMILY,
+        announcementId ? [queryKeys.announcements.comments(announcementId)] : []
+      );
     },
   });
 }

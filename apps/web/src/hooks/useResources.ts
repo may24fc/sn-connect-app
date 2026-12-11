@@ -1,8 +1,12 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { ensureOk } from '@/lib/api-error';
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { type ResourceFilters, queryKeys } from '@/lib/query-keys';
 import type { CreateResourceInput, UpdateResourceInput } from '@/lib/schemas/resource.schema';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+/** Mutation family shared by every resource-library mutation (lists, details, bookmarks). */
+const RESOURCES_FAMILY = queryKeys.resources.all;
 
 // ============================================
 // Types
@@ -139,6 +143,7 @@ export function useCreateResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (payload: CreateResourceInput): Promise<{ data: ResourceRecord }> => {
       const response = await fetch('/api/resources', {
         method: 'POST',
@@ -153,8 +158,8 @@ export function useCreateResource() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [queryKeys.resources.all]);
     },
   });
 }
@@ -163,6 +168,7 @@ export function useUpdateResource(id: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (payload: UpdateResourceInput): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}`, {
         method: 'PATCH',
@@ -177,9 +183,11 @@ export function useUpdateResource(id: string) {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: () => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+      ]);
     },
   });
 }
@@ -188,6 +196,7 @@ export function useDeleteResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/resources/${id}`, { method: 'DELETE' });
       if (!response.ok) {
@@ -196,8 +205,8 @@ export function useDeleteResource() {
       }
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [queryKeys.resources.all]);
     },
   });
 }
@@ -206,6 +215,7 @@ export function usePublishResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (id: string): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}/publish`, { method: 'POST' });
       if (!response.ok) {
@@ -214,9 +224,11 @@ export function usePublishResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: (_data, _error, id) => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+      ]);
     },
   });
 }
@@ -225,6 +237,7 @@ export function useArchiveResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (id: string): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}/archive`, { method: 'POST' });
       if (!response.ok) {
@@ -233,9 +246,11 @@ export function useArchiveResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: (_data, _error, id) => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+      ]);
     },
   });
 }
@@ -244,6 +259,7 @@ export function useRestoreResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (id: string): Promise<{ data: ResourceRecord }> => {
       const response = await fetch(`/api/resources/${id}/restore`, { method: 'POST' });
       if (!response.ok) {
@@ -252,9 +268,11 @@ export function useRestoreResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
+    onSettled: (_data, _error, id) => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+      ]);
     },
   });
 }
@@ -263,6 +281,7 @@ export function useToggleResourceFeatured() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async ({
       id,
       featured,
@@ -278,6 +297,7 @@ export function useToggleResourceFeatured() {
     },
     // Optimistic update for instant UI feedback
     onMutate: async ({ id, featured }) => {
+      const token = beginOptimistic(queryClient, RESOURCES_FAMILY);
       // Cancel outgoing refetches
       await queryClient.cancelQueries({ queryKey: queryKeys.resources.all });
       await queryClient.cancelQueries({ queryKey: queryKeys.resources.detail(id) });
@@ -308,20 +328,25 @@ export function useToggleResourceFeatured() {
         };
       });
 
-      return { previousResourceLists, previousResource };
+      return { previousResourceLists, previousResource, token };
     },
     onError: (_err, { id }, context) => {
-      // Rollback on error
-      context?.previousResourceLists.forEach(([key, data]) => queryClient.setQueryData(key, data));
-      if (context?.previousResource) {
+      // Rollback on error, unless a later resource mutation has started since
+      if (!context || !canRollback(queryClient, RESOURCES_FAMILY, context.token)) return;
+      for (const [key, data] of context.previousResourceLists) {
+        queryClient.setQueryData(key, data);
+      }
+      if (context.previousResource) {
         queryClient.setQueryData(queryKeys.resources.detail(id), context.previousResource);
       }
     },
     onSettled: (_, __, { id }) => {
-      // Always refetch after mutation completes
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.featured() });
+      // Refetch once no resource mutation is pending
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+        queryKeys.resources.featured(),
+      ]);
     },
   });
 }
@@ -330,6 +355,7 @@ export function useUploadResource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (
       formData: FormData
     ): Promise<{
@@ -347,8 +373,8 @@ export function useUploadResource() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [queryKeys.resources.all]);
     },
   });
 }
@@ -361,7 +387,7 @@ export function usePendingResources() {
   return useQuery({
     queryKey: ['resources', 'pending'],
     queryFn: async () => {
-      const response = await fetch(`/api/resources/pending`);
+      const response = await fetch('/api/resources/pending');
       if (!response.ok) throw new Error('Failed to fetch pending resources');
       return response.json();
     },
@@ -371,6 +397,7 @@ export function usePendingResources() {
 export function useApproveResource() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (id: string) => {
       const response = await fetch(`/api/resources/${id}/approve`, { method: 'POST' });
       if (!response.ok) {
@@ -379,10 +406,12 @@ export function useApproveResource() {
       }
       return response.json();
     },
-    onSuccess: (_, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
-      queryClient.invalidateQueries({ queryKey: ['resources', 'pending'] });
+    onSettled: (_data, _error, id) => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+        queryKeys.resources.pending(),
+      ]);
     },
   });
 }
@@ -390,6 +419,7 @@ export function useApproveResource() {
 export function useRejectResource() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async ({ id, notes }: { id: string; notes?: string }) => {
       const response = await fetch(`/api/resources/${id}/reject`, {
         method: 'POST',
@@ -402,10 +432,12 @@ export function useRejectResource() {
       }
       return response.json();
     },
-    onSuccess: (_, { id }) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.detail(id) });
-      queryClient.invalidateQueries({ queryKey: ['resources', 'pending'] });
+    onSettled: (_data, _error, { id }) => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [
+        queryKeys.resources.all,
+        queryKeys.resources.detail(id),
+        queryKeys.resources.pending(),
+      ]);
     },
   });
 }
@@ -503,6 +535,7 @@ export function useBulkUploadResources() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: RESOURCES_FAMILY,
     mutationFn: async (payload: {
       files: Array<File>;
       isPublic: boolean;
@@ -533,8 +566,8 @@ export function useBulkUploadResources() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.resources.all });
+    onSettled: () => {
+      void settleOptimistic(queryClient, RESOURCES_FAMILY, [queryKeys.resources.all]);
     },
   });
 }

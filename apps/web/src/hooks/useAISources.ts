@@ -1,5 +1,6 @@
-import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { type AISourceFilters, queryKeys } from '@/lib/query-keys';
+import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
 import type { AccessLevel, FileStatus, KnowledgeSource } from '@hr-portal/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -26,6 +27,9 @@ interface UpdateSourcePayload {
 /**
  * Hook to fetch AI knowledge sources with filters and pagination
  */
+/** Mutation family shared by every knowledge-source mutation. */
+const AI_SOURCES_FAMILY = queryKeys.aiKnowledge.sources();
+
 export function useAISources(filters: AISourceFilters = {}) {
   return useQuery({
     queryKey: queryKeys.aiKnowledge.sourcesList(filters),
@@ -80,6 +84,7 @@ export function useUploadSource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: AI_SOURCES_FAMILY,
     mutationFn: async ({
       file,
       accessLevel = 'all',
@@ -115,8 +120,8 @@ export function useUploadSource() {
 
       return response.json();
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.sources() });
+    onSettled: () => {
+      void settleOptimistic(queryClient, AI_SOURCES_FAMILY, [queryKeys.aiKnowledge.sources()]);
     },
   });
 }
@@ -128,6 +133,7 @@ export function useUpdateSource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: AI_SOURCES_FAMILY,
     mutationFn: async (payload: UpdateSourcePayload): Promise<{ data: KnowledgeSource }> => {
       const { id, ...updates } = payload;
       const response = await fetch(`/api/ai/sources/${id}`, {
@@ -144,6 +150,7 @@ export function useUpdateSource() {
       return response.json();
     },
     onMutate: async (payload) => {
+      const token = beginOptimistic(queryClient, AI_SOURCES_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.aiKnowledge.sources() });
 
       const previousSources = queryClient.getQueriesData<AISourcesResponse>({
@@ -166,17 +173,17 @@ export function useUpdateSource() {
         }
       );
 
-      return { previousSources };
+      return { previousSources, token };
     },
     onError: (_err, _payload, context) => {
-      if (context?.previousSources) {
+      if (context && canRollback(queryClient, AI_SOURCES_FAMILY, context.token)) {
         for (const [key, data] of context.previousSources) {
           queryClient.setQueryData(key, data);
         }
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.sources() });
+      void settleOptimistic(queryClient, AI_SOURCES_FAMILY, [queryKeys.aiKnowledge.sources()]);
     },
   });
 }
@@ -188,6 +195,7 @@ export function useDeleteSource() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: AI_SOURCES_FAMILY,
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/ai/sources/${id}`, {
         method: 'DELETE',
@@ -201,6 +209,7 @@ export function useDeleteSource() {
       return response.json();
     },
     onMutate: async (id) => {
+      const token = beginOptimistic(queryClient, AI_SOURCES_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.aiKnowledge.sources() });
 
       const previousSources = queryClient.getQueriesData<AISourcesResponse>({
@@ -222,17 +231,17 @@ export function useDeleteSource() {
         }
       );
 
-      return { previousSources };
+      return { previousSources, token };
     },
     onError: (_err, _id, context) => {
-      if (context?.previousSources) {
+      if (context && canRollback(queryClient, AI_SOURCES_FAMILY, context.token)) {
         for (const [key, data] of context.previousSources) {
           queryClient.setQueryData(key, data);
         }
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.aiKnowledge.sources() });
+      void settleOptimistic(queryClient, AI_SOURCES_FAMILY, [queryKeys.aiKnowledge.sources()]);
     },
   });
 }

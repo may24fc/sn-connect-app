@@ -1,3 +1,4 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type TicketFilters, queryKeys } from '@/lib/query-keys';
 import type {
@@ -205,8 +206,11 @@ export function useTicketComments(ticketId?: string, options: { enabled?: boolea
 
 export function useCreateTicketComment(ticketId?: string) {
   const queryClient = useQueryClient();
+  // Mutation family: this ticket's comment list.
+  const family = queryKeys.tickets.comments(ticketId ?? 'unknown');
 
   return useMutation({
+    mutationKey: family,
     mutationFn: async (payload: { content: string }): Promise<{ data: TicketCommentRecord }> => {
       if (!ticketId) {
         throw new Error('Ticket ID is required to add a comment');
@@ -227,6 +231,7 @@ export function useCreateTicketComment(ticketId?: string) {
     },
     onMutate: async ({ content }) => {
       if (!ticketId) return undefined;
+      const token = beginOptimistic(queryClient, family);
       const queryKey = queryKeys.tickets.comments(ticketId);
       await queryClient.cancelQueries({ queryKey });
       const previousComments = queryClient.getQueryData<{ data: Array<TicketCommentRecord> }>(queryKey);
@@ -249,7 +254,7 @@ export function useCreateTicketComment(ticketId?: string) {
             }
           : old
       );
-      return { queryKey, previousComments, optimisticId };
+      return { queryKey, previousComments, optimisticId, token };
     },
     onSuccess: (response, _payload, context) => {
       if (context) {
@@ -266,11 +271,13 @@ export function useCreateTicketComment(ticketId?: string) {
       }
     },
     onError: (_error, _payload, context) => {
-      if (context) queryClient.setQueryData(context.queryKey, context.previousComments);
+      if (context && canRollback(queryClient, family, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousComments);
+      }
     },
     onSettled: () => {
       if (ticketId) {
-        queryClient.invalidateQueries({ queryKey: queryKeys.tickets.comments(ticketId) });
+        void settleOptimistic(queryClient, family, [queryKeys.tickets.comments(ticketId)]);
       }
     },
   });

@@ -1,3 +1,4 @@
+import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -38,8 +39,11 @@ export function useTaskComments(taskId?: string | null, options: { enabled?: boo
 
 export function useCreateTaskComment(taskId?: string | null) {
   const queryClient = useQueryClient();
+  // Mutation family: this task's comment list.
+  const family = queryKeys.tasks.comments(taskId ?? 'unknown');
 
   return useMutation({
+    mutationKey: family,
     mutationFn: async (payload: { content: string }): Promise<{ data: TaskComment }> => {
       if (!taskId) {
         throw new Error('Task ID is required to add a comment');
@@ -60,6 +64,7 @@ export function useCreateTaskComment(taskId?: string | null) {
     },
     onMutate: async ({ content }) => {
       if (!taskId) return undefined;
+      const token = beginOptimistic(queryClient, family);
       const queryKey = queryKeys.tasks.comments(taskId);
       await queryClient.cancelQueries({ queryKey });
       const previousComments = queryClient.getQueryData<{ data: Array<TaskComment> }>(queryKey);
@@ -82,7 +87,7 @@ export function useCreateTaskComment(taskId?: string | null) {
             }
           : old
       );
-      return { queryKey, previousComments, optimisticId };
+      return { queryKey, previousComments, optimisticId, token };
     },
     onSuccess: (response, _payload, context) => {
       if (context) {
@@ -99,11 +104,13 @@ export function useCreateTaskComment(taskId?: string | null) {
       }
     },
     onError: (_error, _payload, context) => {
-      if (context) queryClient.setQueryData(context.queryKey, context.previousComments);
+      if (context && canRollback(queryClient, family, context.token)) {
+        queryClient.setQueryData(context.queryKey, context.previousComments);
+      }
     },
     onSettled: () => {
       if (taskId) {
-        queryClient.invalidateQueries({ queryKey: queryKeys.tasks.comments(taskId) });
+        void settleOptimistic(queryClient, family, [queryKeys.tasks.comments(taskId)]);
       }
     },
   });
