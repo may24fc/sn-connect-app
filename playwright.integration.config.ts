@@ -1,15 +1,26 @@
 import { defineConfig, devices } from '@playwright/test';
 import type { E2EOptions } from './e2e/fixtures';
+import {
+  acquirePlaywrightLane,
+  assertServerPortFree,
+  playwrightPorts,
+  reuseExistingServer,
+} from './scripts/playwright/local-lanes';
 
 /**
  * Real-stack suite: Control Hub with real Supabase Auth against the LOCAL Supabase stack.
  * No `page.route` stubs are allowed in `e2e/integration/`; requests reach API handlers,
  * Zod validation, and RLS. Global setup aborts unless Supabase points at localhost and
  * the sample accounts (`pnpm e2e:seed`) can sign in.
+ *
+ * Locally the port defaults to this worktree's integration port (CI keeps 3003) and the run
+ * waits for a machine-wide lane: see scripts/playwright/local-lanes.js.
  */
-const webPort = Number(process.env.PLAYWRIGHT_INTEGRATION_PORT ?? '3003');
+const webPort = Number(process.env.PLAYWRIGHT_INTEGRATION_PORT ?? playwrightPorts().integration);
 const baseURL = `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
+acquirePlaywrightLane({ config: 'playwright.integration.config.ts', port: webPort });
+assertServerPortFree({ port: webPort, envVar: 'PLAYWRIGHT_INTEGRATION_PORT' });
 
 export default defineConfig<E2EOptions>({
   testDir: './e2e/integration',
@@ -39,7 +50,8 @@ export default defineConfig<E2EOptions>({
   webServer: {
     command: 'node scripts/playwright/start-playwright-web.js',
     url: `${baseURL}/login`,
-    reuseExistingServer: !isCI,
+    // CI: false, as before. Locally: only with PLAYWRIGHT_REUSE_SERVER=1.
+    reuseExistingServer: reuseExistingServer(),
     timeout: 180_000,
     env: {
       PLAYWRIGHT_WEB_PORT: String(webPort),

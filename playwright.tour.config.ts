@@ -1,4 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
+import { acquirePlaywrightLane } from './scripts/playwright/local-lanes';
+
+// Counts toward the machine-wide Playwright lane cap (scripts/playwright/local-lanes.js).
+acquirePlaywrightLane({ config: 'playwright.tour.config.ts' });
 
 export default defineConfig({
   testDir: './e2e',

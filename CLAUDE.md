@@ -25,6 +25,7 @@ SN Connect is a pnpm + Turborepo monorepo for the Control Hub internal portal (`
 - Backfill scripts are dry-run by default. Never run an `:apply` command against production without explicit approval.
 - Before changing client mutation or cache behavior, read `docs/apps/web/architecture/optimistic-ui.md` and classify the mutation as optimistic or server-confirmed.
 - Playwright builds into its own `apps/web/.next-playwright*` dist dirs and no longer deletes the `.next` used by `pnpm dev:web`. Specs in `e2e/spec-map.json` `realAuthSpecs` need `PLAYWRIGHT_MOCK_AUTH=false`.
+- Local Playwright runs queue for a machine-wide lane (`PLAYWRIGHT_MAX_LANES`, default 1) and use per-worktree ports; a wait is not a failure. See `AGENTS.md` "Running and reporting".
 
 ## Process Rules (single source: `AGENTS.md`)
 
@@ -50,6 +51,7 @@ pnpm dev:all          # both apps
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm test:affected     # unit tests related to the change set (full run on config/lockfile changes)
 pnpm test:e2e:local    # mock-auth UI specs (alias of the default config)
 pnpm test:e2e:smoke    # @smoke UI specs, as run in CI
 pnpm test:e2e:integration  # real-stack specs against local Supabase
@@ -57,7 +59,9 @@ pnpm test:rls          # RLS tests against local Supabase
 pnpm e2e:seed          # local-only sample accounts for real-stack and RLS tests
 pnpm e2e:affected      # specs and layers for the current change set
 pnpm supabase:start
+pnpm supabase:start:lean  # local stack without services no test uses (default for tests)
 pnpm supabase:status
+pnpm dev:cleanup       # list this repo's dev/test servers; prints a stop command per likely orphan
 pnpm db:migrate:local  # local stack only
 pnpm db:generate       # types from the local stack
 pnpm db:migrate        # PRODUCTION push via linked project; release step only, after gates pass

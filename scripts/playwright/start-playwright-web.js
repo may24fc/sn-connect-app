@@ -1,6 +1,9 @@
 /**
  * Starts `next dev` for Playwright (and `pnpm dev:web:e2e`).
  *
+ * Port: PLAYWRIGHT_WEB_PORT, else this worktree's derived port (scripts/playwright/local-lanes.js;
+ * 3002/3004 in CI).
+ *
  * Each auth mode compiles into its own persistent dist dir, so warm runs reuse the
  * compile cache and never touch the `.next` that `pnpm dev:web` uses:
  *   mock auth (default)          -> apps/web/.next-playwright
@@ -19,12 +22,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
+const { playwrightPorts } = require('./local-lanes');
+
 const rootDir = process.cwd();
 const webDir = path.join(rootDir, 'apps', 'web');
-const webPort = process.env.PLAYWRIGHT_WEB_PORT ?? '3002';
 // `false` starts a real-auth server (playwright.integration.config.ts, or specs that sign in
 // with the seeded local Supabase accounts).
 const mockAuth = process.env.PLAYWRIGHT_MOCK_AUTH !== 'false';
+// The configs always pass PLAYWRIGHT_WEB_PORT; the default only matters for `pnpm dev:web:e2e`.
+const ports = playwrightPorts();
+const webPort = process.env.PLAYWRIGHT_WEB_PORT ?? String(mockAuth ? ports.mock : ports.real);
 const webDistDir =
   process.env.NEXT_DIST_DIR || (mockAuth ? '.next-playwright' : '.next-playwright-real');
 if (path.isAbsolute(webDistDir) || webDistDir.includes('..') || webDistDir.includes('\\')) {
@@ -93,6 +100,7 @@ if (webDistDir !== '.next') {
   );
 }
 
+console.warn(`[playwright-web] next dev on port ${webPort} (apps/web/${webDistDir}).`);
 const child = spawn(
   'pnpm',
   ['--filter', '@hr-portal/web', 'exec', 'next', 'dev', '--port', webPort],

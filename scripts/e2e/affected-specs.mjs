@@ -110,7 +110,7 @@ function report(files, specs, layers, unmapped, realAuthSpecs) {
   if (realSpecs.length > 0) {
     const specList = realSpecs.join(' ');
     console.info(
-      `  PLAYWRIGHT_MOCK_AUTH=false pnpm exec playwright test ${specList}  # real auth (port 3004; run pnpm e2e:seed first)`
+      `  PLAYWRIGHT_MOCK_AUTH=false pnpm exec playwright test ${specList}  # real auth (worktree real-auth port; run pnpm e2e:seed first)`
     );
   }
   if (layers.has('smoke')) console.info('  pnpm test:e2e:smoke');
