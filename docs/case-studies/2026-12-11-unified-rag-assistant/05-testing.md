@@ -20,7 +20,7 @@ Each PR appends its section. PR1's database tests are summarized in the task tra
 | `tests/lib/ai-complete-json.test.ts` | unit | 10 | Strict `json_schema` on the fast tier with reasoning off; strong-tier policy; empty, refused, truncated, invalid JSON, invalid shape, provider error and abort each rejected with a fixed reason and no provider text |
 | `tests/lib/ai-embeddings-abort.test.ts` | unit | 3 | The embedding call receives the signal; an abort during the retry delay stops at once; an aborted call is not retried |
 | `tests/eval/unified-rag/run.test.ts` | unit (CI eval) | 45 | The 36 golden cases, the metric bar, gate drops on the revoked and stale probes, map-reduce coverage, follow-up scope carry, BSB refs, the 13 injection probes' mechanics and verdicts, and an injection that appears only in streamed deltas |
-| `tests/rls/unified-rag-eligibility-parity.rls.test.ts` | rls (local, read-only) | 22 | The same rows through `bsb_okf_eligibility` and the TypeScript gate, each with a pinned expected result, plus every stored local note through `bsb_source_is_eligible()` |
+| `tests/rls/unified-rag-eligibility-parity.rls.test.ts` | rls (local, rolled back) | 22 | The same rows through `bsb_okf_eligibility` and the TypeScript gate, each with a pinned expected result, plus 15 fixture rows of its own through `bsb_source_is_eligible()` in a rolled-back transaction |
 | `tests/rls/unified-rag-index.rls.test.ts` (added block) | rls (local) | 2 | A catalog answer that names a note is redacted when the note is withdrawn and hidden when the reader is demoted |
 
 The existing chat suites (`ai-chat-route`, both trace-redaction suites, `ai-chat-cache-removal`,
@@ -84,10 +84,14 @@ agree on 19. The twentieth is the documented gap: an owner field that is a singl
 no-break space. Postgres `\S` matches it, but JavaScript `trim()` removes it. SQL accepts that row
 and TypeScript rejects it. That's the safe direction, because the TypeScript gate decides whether
 text is read. A second check reads every stored local note and asserts that TypeScript never
-accepts a note that `bsb_source_is_eligible()` rejects. That check now fails when the table is
-empty, rather than passing with nothing compared. The local `bsb_okf_sources` table has 0 rows, so
-it fails locally (21 of 22 pass). It was not seeded, to keep the parity run read-only; it needs
-seeded rows (PR2 or `pnpm e2e:seed`) to mean anything.
+accepts a note that `bsb_source_is_eligible()` rejects. That check doesn't depend on what is in the
+local table. It inserts 15 of its own fixture rows through `SqlSession` (psql in the local
+database container), inside a transaction that is always rolled back. It calls the wrapper as
+`service_role` and pins each row's SQL and TypeScript verdicts, including the no-break-space owner
+and an invalid OKF payload (SQL accepts both, TypeScript rejects both). A count assertion checks
+that every fixture was read back, so an empty loop can't pass. The check gives the same result on
+a fresh `supabase start` and leaves no rows behind: 22 of 22 pass locally, and `bsb_okf_sources`
+still has 0 rows afterwards.
 
 ### How to run
 
