@@ -69,7 +69,13 @@ export interface IndexDeps {
 }
 
 /** Fixed error codes stored in `bsb_note_index_state.last_error_code` (never content). */
-export type IndexErrorCode = 'read_failed' | 'embed_failed' | 'write_failed' | 'count_mismatch';
+export type IndexErrorCode =
+  | 'read_failed'
+  /** The eligibility check before an embedding batch failed (round 2, S3): retry, not supersede. */
+  | 'gate_check_failed'
+  | 'embed_failed'
+  | 'write_failed'
+  | 'count_mismatch';
 
 export class IndexError extends Error {
   constructor(readonly code: IndexErrorCode) {
@@ -169,14 +175,23 @@ export async function indexBsbSource(deps: IndexDeps, sourceId: string): Promise
     throw new IndexError(code);
   };
 
-  // B1: the exact snapshot whose text is about to leave, re-checked before every request.
+  // B1: the exact snapshot whose text is about to leave, re-checked before every request. A
+  // check that errors keeps the gate closed too, but it is not proof the note changed, so it
+  // ends as a retryable failure instead of `superseded` (round 2, S3).
+  let gateCheckFailed = false;
   const gate = async (): Promise<boolean> => {
-    const { data, error } = await deps.admin.rpc('bsb_source_snapshot_is_eligible', {
-      p_source_id: sourceId,
-      p_revision: revision,
-      p_version: version,
-    });
-    return !error && data === true;
+    try {
+      const { data, error } = await deps.admin.rpc('bsb_source_snapshot_is_eligible', {
+        p_source_id: sourceId,
+        p_revision: revision,
+        p_version: version,
+      });
+      if (error) gateCheckFailed = true;
+      return !error && data === true;
+    } catch {
+      gateCheckFailed = true;
+      return false;
+    }
   };
 
   let vectors: Array<Array<number>>;
@@ -192,6 +207,7 @@ export async function indexBsbSource(deps: IndexDeps, sourceId: string): Promise
   } catch (error) {
     if (error instanceof IndexError) throw error;
     if (error instanceof EmbedGateClosedError) {
+      if (gateCheckFailed) return await fail('gate_check_failed');
       result.outcome = 'superseded';
       return result;
     }

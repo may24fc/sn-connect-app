@@ -89,8 +89,8 @@ interface World {
   note?: Record<string, unknown> | null;
   eligible?: boolean;
   state?: Record<string, unknown> | null;
-  /** Snapshot verdicts, one per gate call; the last repeats. */
-  gate?: Array<boolean>;
+  /** Snapshot verdicts, one per gate call; the last repeats. 'error' and 'throw' fail the check. */
+  gate?: Array<boolean | 'error' | 'throw'>;
   publishError?: { code: string } | null;
 }
 
@@ -100,8 +100,12 @@ function handlerFor(world: World) {
     switch (op.name) {
       case 'bsb_source_is_eligible':
         return { data: world.eligible ?? true };
-      case 'bsb_source_snapshot_is_eligible':
-        return { data: verdicts.length > 1 ? verdicts.shift() : verdicts[0] };
+      case 'bsb_source_snapshot_is_eligible': {
+        const verdict = verdicts.length > 1 ? verdicts.shift() : verdicts[0];
+        if (verdict === 'throw') throw new Error('fetch failed');
+        if (verdict === 'error') return { error: { code: '57014' } };
+        return { data: verdict };
+      }
       case 'select:bsb_okf_sources':
         return { data: world.note === undefined ? noteRow() : world.note };
       case 'select:bsb_note_index_state':
@@ -185,6 +189,26 @@ describe('indexBsbSource', () => {
     expect(calls.sent).toBe(1);
     expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
   });
+
+  it.each([
+    ['returns an error before the first batch', ['error'], 0],
+    ['returns an error between batches', [true, 'error'], 1],
+    ['throws between batches', [true, 'throw'], 1],
+  ] as const)(
+    'R2-S3: a gate check that %s is a retryable failure, not superseded',
+    async (_label, gate, sentBatches) => {
+      const calls = { sent: 0 };
+      const { fake, result } = run({ gate: [...gate] }, batchedEmbed(calls));
+      await expect(result).rejects.toEqual(new IndexError('gate_check_failed'));
+      expect(calls.sent).toBe(sentBatches);
+      expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
+      expect(writes(fake.ops).at(-1)?.payload).toMatchObject({
+        p_status: 'failed',
+        p_error_code: 'gate_check_failed',
+        p_count_attempt: false,
+      });
+    }
+  );
 
   it('does nothing when this revision is already ready (a re-run is a no-op)', async () => {
     const embed = batchedEmbed();
