@@ -203,7 +203,7 @@ indexer: the intake job, the approve action, a daily reconcile cron and a one-of
 so its offsets don't map back to the source. The new splitter works on offsets only, and each
 chunk is exactly `sourceText.slice(start, end)` with its own hash:
 
-Source: apps/web/src/lib/ai/rag/bsb-chunks.ts:101-115
+Source: apps/web/src/lib/ai/rag/bsb-chunks.ts:101-115 @ f43b2361
 ```ts
 export function chunkBsbNote(sourceText: string): Array<BsbChunk> {
   const ranges = stripBoilerplate(sourceText);
@@ -233,7 +233,7 @@ and marks it ready last. PR1's guards lock the note and refuse (SQLSTATE 23514) 
 revision that is no longer current or a note that is no longer eligible. The indexer doesn't treat
 that as an error: the note moved on, and the newer revision gets its own run.
 
-Source: apps/web/src/lib/ai/rag/bsb-index.ts:205-211
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:205-211 @ f43b2361
 ```ts
     const { error } = await deps.admin.from('bsb_note_chunks').insert(rows);
     if (isGuardRefusal(error)) {
@@ -253,7 +253,7 @@ Failures store a fixed code (`embed_failed`, `write_failed`, `no_chunks`) in
 Intake sends the event in its own step, so a failed send is retried without re-running the
 Drive sync:
 
-Source: apps/web/src/lib/inngest/functions/process-bsb-intake.ts:26-34
+Source: apps/web/src/lib/inngest/functions/process-bsb-intake.ts:26-34 @ f43b2361
 ```ts
     // D3: a separate step, so a failed send is retried without re-running the sync. A note that
     // never gets the event is picked up by the daily reconcile.
@@ -276,7 +276,7 @@ The sweep backs the 24-hour erasure guarantee, so it runs first and repeats whil
 Notes it could not lock (`sources_skipped`) count toward "full", because they are still waiting.
 The loop stops at 4 runs or when under 10 s of the budget is left, and says so (`sweepIncomplete`):
 
-Source: apps/web/src/lib/ai/rag/bsb-reconcile.ts:111-123
+Source: apps/web/src/lib/ai/rag/bsb-reconcile.ts:111-123 @ f43b2361
 ```ts
     const { data, error } = await deps.admin
       .rpc('sweep_ineligible_bsb_content', { p_limit: SWEEP_LIMIT })
@@ -299,7 +299,7 @@ response 503, so Vercel shows the cron run as failed instead of quietly green.
 
 ### 5. The backfill refuses production unless asked twice
 
-Source: scripts/ai/backfill-bsb-note-index.ts:100-107
+Source: scripts/ai/backfill-bsb-note-index.ts:100-107 @ f43b2361
 ```ts
   const local = isLocalHost(url);
   if (!local) {
@@ -313,3 +313,142 @@ Source: scripts/ai/backfill-bsb-note-index.ts:100-107
 
 Selection is "eligible and not ready at the current revision", the same query the reconcile uses,
 so the script resumes by construction: a re-run after a partial run picks up only what is left.
+
+### Review round 1: what changed and why
+
+The excerpts above are pinned to `f43b2361`, the code that went to review. Codex's code and
+security reviews found three blockers in it. This is the code that replaced it.
+
+**B1: text left for OpenAI after a stale check.** The indexer checked eligibility once, by id,
+and then awaited state reads and an attempt write before it embedded. A revoke in that gap still
+sent the note's text out. The fix follows PR3's `guardedModelCall` pattern: the indexer hands
+`embedTexts` a gate that checks the exact snapshot it read (id, revision and version, one
+statement):
+
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:172-180
+```ts
+  // B1: the exact snapshot whose text is about to leave, re-checked before every request.
+  const gate = async (): Promise<boolean> => {
+    const { data, error } = await deps.admin.rpc('bsb_source_snapshot_is_eligible', {
+      p_source_id: sourceId,
+      p_revision: revision,
+      p_version: version,
+    });
+    return !error && data === true;
+  };
+```
+
+`embedTexts` runs that gate inside the request attempt, so every batch and every retry is
+checked, and nothing is awaited between the verdict and the request:
+
+Source: packages/ai/src/embeddings.ts:360-366
+```ts
+      async () => {
+        if (options.gate && !(await options.gate().catch(() => false))) {
+          throw new EmbedGateClosedError();
+        }
+        // No await between the gate's verdict and the request.
+        requests += 1;
+        const response = await client.embeddings.create(
+```
+
+There is no live Google Drive check at index time. Chunks are never shown to anyone without
+passing PR3's use-time gate, which re-reads Drive (`recheckBsbSnapshotSet`), so a Drive call per
+note here would add latency and quota use without protecting a reader.
+
+**B2: overlapping workers could publish a ready mark over a partial set.** Inngest's
+concurrency key covers only Inngest, not the backfill script. The delete, the inserts and the mark
+are now one database function, serialized per note, that re-checks the snapshot under the note's
+lock:
+
+Source: supabase/migrations/20261211000006_unified_rag_index_publish.sql:105-118
+```sql
+  -- One publish per note at a time, whoever runs it (Inngest, the backfill, a retry).
+  PERFORM pg_advisory_xact_lock(hashtextextended('bsb_note_index:' || p_source_id::text, 0));
+
+  SELECT * INTO v_src FROM public.bsb_okf_sources s WHERE s.id = p_source_id FOR SHARE;
+  IF NOT FOUND
+     OR v_src.content_revision <> p_revision
+     OR v_src.source_modified_at <> p_version
+     OR NOT public.bsb_okf_eligibility(
+       v_src.tenant_key, v_src.decision, v_src.revoked_at, v_src.source_owner_email,
+       v_src.classification, v_src.processor, v_src.acl_checked_at, v_src.retention_rule,
+       v_src.retention_until, v_src.expires_at, clock_timestamp()
+     ) THEN
+    RAISE EXCEPTION 'bsb_note_index_publish: superseded' USING ERRCODE = 'check_violation';
+  END IF;
+```
+
+A worker that dies anywhere before its commit leaves nothing behind. The ready guard now raises
+its chunk-count mismatch as `BSB01`, so a bug can't pass as supersession (23514).
+`bsb_note_index_record_attempt` counts attempts in one statement and never downgrades a ready
+mark.
+
+**B3: a short sweep run isn't proof the sweep is done.** The sweep stops starting notes after
+about 4 s and skips notes it can't lock, so a run far below its limit can still leave work. The
+new `sweep_ineligible_bsb_content_v2` reports `drained` itself, and the loop trusts only that:
+
+Source: apps/web/src/lib/ai/rag/bsb-reconcile.ts:142-154
+```ts
+    const { data, error } = await deps.admin
+      .rpc('sweep_ineligible_bsb_content_v2', { p_limit: SWEEP_LIMIT })
+      .abortSignal(timeout(DB_CALL_TIMEOUT_MS));
+    const run = error ? null : toSweepRun(data);
+    if (!run) {
+      report.failed.push('sweep');
+      return;
+    }
+    report.sweepRuns.push(run);
+    deps.log?.('bsb index sweep run', { run: i + 1, ...run });
+    if (run.drained) return;
+  }
+  report.sweepIncomplete = true;
+```
+
+An undrained run makes the cron answer 503 and is recorded in the audit row. The follow-up comes
+from a new Inngest cron, `bsb-erasure-sweep`, which runs the sweep and the purge every 6 hours in
+UTC and throws when it doesn't finish. It uses Inngest because sub-daily Vercel crons need a paid
+plan, and this repo already schedules with Inngest.
+
+**The should-fix items.**
+- **S1:** candidates are picked in the database (`bsb_index_candidates`), with filter, order and
+  limit together, so the API's 1,000-row cap can't hide a note.
+- **S2:** budget skips and a failed audit write (the helper's own `false`) count as failures, and
+  a backfill apply writes one audit row.
+- **S3:** the backfill reads its credentials only from the selected file. A remote target must be
+  the expected project:
+
+Source: scripts/ai/backfill-bsb-config.ts:151-163
+```ts
+  if (!local) {
+    if (args.envFile !== PROD_ENV_FILE) throw new BackfillConfigError('remote_needs_prod_env');
+    const expected = args.projectRef ?? linkedProjectRef?.trim() ?? null;
+    if (!(expected && PROJECT_REF.test(expected))) {
+      throw new BackfillConfigError('remote_needs_project');
+    }
+    if (parsed.protocol !== 'https:' || parsed.hostname !== `${expected}.supabase.co`) {
+      throw new BackfillConfigError('remote_wrong_project');
+    }
+    if (args.apply && !args.confirmProd) throw new BackfillConfigError('prod_apply_needs_confirm');
+    if (args.fakeEmbeddings) throw new BackfillConfigError('fake_embeddings_local_only');
+    if (args.sourceIds) throw new BackfillConfigError('source_ids_local_only');
+  }
+```
+
+- **S4:** every CLI error is a fixed message.
+- **S5:** `createOpenAIClient` refuses while `DEBUG=true`. The installed v4 SDK has no
+  per-client log level, so that switch is the only way to stop it logging request bodies.
+- **S6:** the overlap start gets the same surrogate guard as the end:
+
+Source: apps/web/src/lib/ai/rag/bsb-chunks.ts:45-50
+```ts
+/** Never start inside a surrogate pair: a start on a low half moves past it. */
+function safeStart(text: string, at: number): number {
+  const code = text.charCodeAt(at);
+  const before = text.charCodeAt(at - 1);
+  return code >= 0xdc00 && code <= 0xdfff && before >= 0xd800 && before <= 0xdbff ? at + 1 : at;
+}
+```
+
+- **S7:** the real-stack test runs the CLI with the local-only `--source-ids`, so it touches only
+  its own notes.
