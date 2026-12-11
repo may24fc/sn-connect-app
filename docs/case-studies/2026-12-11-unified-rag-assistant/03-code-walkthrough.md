@@ -586,7 +586,7 @@ is, and removes the single large request.
 **Fixed failure classes.** A failed write is classified from its HTTP status and SQLSTATE only,
 never from the message:
 
-Source: apps/web/src/lib/ai/rag/bsb-index.ts:125-135
+Source: apps/web/src/lib/ai/rag/bsb-index.ts:142-154
 ```ts
 export function classifyWriteError(error: WriteError, status?: number): WriteFailureClass {
   const code = error?.code ?? '';
@@ -595,6 +595,8 @@ export function classifyWriteError(error: WriteError, status?: number): WriteFai
   if (code === '55P03') return 'lock_timeout';
   if (code === 'BSB01') return 'count_mismatch';
   if (code === 'BSB02') return 'incomplete_set';
+  // Supersession is BSB04 in the attempt functions, so a 23514 here is a failed CHECK.
+  if (code === 'BSB07' || code === '23514') return 'invalid_chunk';
   if (code === 'PGRST003' || status === 504 || status === 544) return 'gateway_timeout';
   if (!status) return 'network';
   return 'write_failed';
@@ -606,13 +608,13 @@ audit row. The backfill's audit row stays counts-only, as round 1 decided, so no
 printed or audited. The failing note can be found later from the state row alone, which needs no
 content.
 
-**Publish in bounded requests, still atomic.** The indexer now stages the exact revision's chunks
-16 at a time (about 0.5 MB per request) with `bsb_note_index_stage`. Readers serve a note's
-chunks only while its state is ready at the note's current revision, so staged rows are invisible.
-Staging also refuses a revision that is already ready, so rows that may be served are never
-touched:
+**First version: bounded requests.** The first fix (`64992818`, migration `20261211000008`)
+staged the exact revision's chunks 16 at a time, about 0.5 MB per request. Readers serve a
+note's chunks only while its state is ready at the note's current revision, so staged rows are
+invisible. Staging refused a revision that was already ready, and the indexer read that refusal
+as `already_ready`:
 
-Source: supabase/migrations/20261211000008_unified_rag_index_staged_publish.sql:76-82
+Source: supabase/migrations/20261211000008_unified_rag_index_staged_publish.sql:76-82 @ f5e1f130
 ```sql
   -- Never touch the rows of a revision that readers may be serving.
   IF EXISTS (
@@ -623,26 +625,110 @@ Source: supabase/migrations/20261211000008_unified_rag_index_staged_publish.sql:
   END IF;
 ```
 
-Then `bsb_note_index_finalize` checks, under the note's lock, that the stored rows are exactly the
-expected set, and sets the ready mark in the same transaction:
+Review round 1 found that this version trusted the caller too far:
+- **R1-B (blocker).** A revision that was already ready was left alone, even when its stored
+  set was incomplete. A note that the old single-request publish had marked ready with one chunk
+  would stay that way forever.
+- **R1-S1.** Two workers' batches could interleave into one mixed set.
+- **R1-S2.** A repeated finalize rewrote `ready_at`.
+- **R1-S5.** Finalize compared the stored rows with hashes the caller sent at finalize time,
+  and stage never checked a chunk's text against its hash.
+- **R1-S6.** Supersession and a failed CHECK on a staged row both came back as `23514`.
 
-Source: supabase/migrations/20261211000008_unified_rag_index_staged_publish.sql:164-175
+**Attempt-bound staging.** Migration `20261211000009` replaces that stage and finalize (they
+never shipped) with three calls bound to one attempt:
+
+1. **Declare.** `bsb_note_index_declare` takes a fresh token and the full manifest: the ordered
+   chunk hashes, which also fix the chunk count. The declaration is for one exact (source,
+   revision, version), and the manifest is stored server-side, service_role only, never served.
+   A new declaration supersedes the previous one.
+2. **Stage.** `bsb_note_index_stage` writes only for the live attempt with that token, and every
+   row carries the token.
+3. **Finalize.** `bsb_note_index_finalize` sets the ready mark only if the stored rows are exactly
+   the manifest and all carry the token.
+
+The chunker runs in TypeScript, so the manifest still comes from the service-role caller. But it
+is fixed when the attempt starts, and every staged chunk is checked against it in SQL.
+
+Declare is where R1-B is fixed. A ready revision whose stored set is exactly the manifest is
+`already_ready`. Any other ready set stops being served and is deleted, in the same transaction:
+
+Source: supabase/migrations/20261211000009_unified_rag_index_attempts.sql:198-209
 ```sql
-  -- (source, revision, chunk_index) is unique, so n rows with indexes up to n-1 are exactly
-  -- 0..n-1; the hashes then pin each slot's content.
-  SELECT count(*), max(c.chunk_index),
-         array_agg(c.content_sha256 ORDER BY c.chunk_index)
-    INTO v_count, v_max, v_stored
-    FROM public.bsb_note_chunks c
-   WHERE c.source_id = p_source_id AND c.source_revision = p_revision;
+  IF v_ready THEN
+    IF public.bsb_note_index_set_matches(p_source_id, p_revision, p_hashes) THEN
+      RETURN 'already_ready';
+    END IF;
+    -- R1-B: a ready set that is not this revision's full set. Stop serving it, then replace it.
+    DELETE FROM public.bsb_note_chunks
+     WHERE source_id = p_source_id AND source_revision = p_revision;
+    UPDATE public.bsb_note_index_state
+       SET status = 'stale', indexed_revision = NULL, indexed_version = NULL, ready_at = NULL,
+           chunk_count = 0
+     WHERE source_id = p_source_id;
+    v_result := 'repair';
+```
 
-  IF v_count <> v_n OR v_max <> v_n - 1 OR v_stored IS DISTINCT FROM p_hashes THEN
-    RAISE EXCEPTION 'bsb_note_index_finalize: the staged set is not the expected one'
-      USING ERRCODE = 'BSB02';
+That was the safe choice between two options. Readers see the old (incomplete) set until the
+declaration, then no set until the repair finalizes, and never a mix of the two. The other
+option, keeping the old set served while the new one is staged, needs two sets of the same
+revision side by side, and a reader query that picks one of them. The indexer reports the
+outcome as `repaired`.
+
+Stage hashes each chunk's text in SQL, as sha256 over its UTF-8 bytes, which is what the
+TypeScript chunker does. It refuses any chunk whose index or hash is not the manifest's:
+
+Source: supabase/migrations/20261211000009_unified_rag_index_attempts.sql:269-282
+```sql
+  IF EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(p_chunks) AS e
+    WHERE jsonb_typeof(e->'chunk_index') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(e->'chunk_text') IS DISTINCT FROM 'string'
+       OR (e->>'chunk_index')::numeric NOT BETWEEN 0 AND cardinality(v_att.hashes) - 1
+       OR (e->>'chunk_index')::numeric <> trunc((e->>'chunk_index')::numeric)
+       OR encode(sha256(convert_to(e->>'chunk_text', 'UTF8')), 'hex')
+            IS DISTINCT FROM v_att.hashes[(e->>'chunk_index')::integer + 1]
+       OR (e->>'content_sha256') IS DISTINCT FROM v_att.hashes[(e->>'chunk_index')::integer + 1]
+  ) THEN
+    RAISE EXCEPTION 'bsb_note_index_stage: chunk does not match the declared manifest'
+      USING ERRCODE = 'BSB07';
   END IF;
 ```
 
-A worker that dies between batches, or two workers that overlap, leave a set that fails this
-check (`BSB02`, a retryable `incomplete_set`). Nothing is marked ready. The next run's first batch
-clears the revision's rows and starts again. Staged rows are erased like published ones: the
-invalidation trigger and the sweep delete chunks whether or not the note is ready.
+Finalize runs the same set check as declare, with the token added. Its `bool_and` clause is what
+turns away a set mixed from two workers' batches:
+
+Source: supabase/migrations/20261211000009_unified_rag_index_attempts.sql:150-159
+```sql
+  -- coalesce: an empty set aggregates to NULL, which must read as "no match".
+  SELECT coalesce(
+    count(*) = cardinality(p_hashes)
+      AND max(c.chunk_index) = cardinality(p_hashes) - 1
+      AND array_agg(c.content_sha256 ORDER BY c.chunk_index) = p_hashes
+      AND (p_attempt IS NULL OR bool_and(c.attempt_id IS NOT DISTINCT FROM p_attempt)),
+    false
+  )
+  FROM public.bsb_note_chunks c
+  WHERE c.source_id = p_source_id AND c.source_revision = p_revision
+```
+
+Two overlapping workers no longer race. The later declaration supersedes the earlier one, so the
+earlier worker's next stage or finalize gets `BSB06` and ends as `attempt_superseded`, not as a
+failure. A repeated finalize of the same attempt returns `already_ready` under the note's lock
+and leaves `ready_at` alone. A note that is no longer eligible at that revision and version is
+`BSB04` (superseded). That code replaces `23514`, so a `23514` from staging now means what it
+says: a failed CHECK on a row, classified `invalid_chunk` with `BSB07`. Bookkeeping errors go
+through the same classifier.
+
+A stage interrupted midway leaves unserved rows. They are not cleaned up on the spot. The next
+declaration for the note deletes them, and the daily reconcile re-enqueues every note that is not
+ready. The invalidation trigger and the sweep delete them on an edit, a revocation or an expiry,
+like any chunk.
+
+**Retiring the old publish, and the deploy order.** The deployed indexer (`c52e9efd`) calls only
+`bsb_note_index_publish`. The migration keeps that function but makes it raise `BSB05` and write
+nothing. Migrations go first and the app deploys after, so in between, an index run on the old
+code fails as a retryable write failure with no partial state, and Inngest retries it on the new
+code. The reconcile picks up anything left. The `000008` stage and finalize were never deployed,
+so they are dropped.
