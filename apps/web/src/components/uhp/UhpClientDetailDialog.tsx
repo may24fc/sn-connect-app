@@ -165,8 +165,8 @@ export function UhpClientDetailDialog({
   const [appointmentType, setAppointmentType] = useState(NO_SELECTION);
   const appointmentTouched = useRef(false);
   const key = queryKeys.uhp.client(clientId ?? 'none');
-  /** What a settled change refreshes. */
-  const refreshKeys = [key, queryKeys.uhp.clientMetrics()];
+  /** What a settled change refreshes: this client and every metrics period. */
+  const refreshKeys = [key, queryKeys.uhp.clientMetricsAll()];
   const detail = useQuery({
     queryKey: key,
     enabled: open && Boolean(clientId),
