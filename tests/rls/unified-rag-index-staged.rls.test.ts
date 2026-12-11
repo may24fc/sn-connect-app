@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chunkBsbNote } from '../../apps/web/src/lib/ai/rag/bsb-chunks';
 import {
@@ -24,7 +24,8 @@ import { SqlSession } from './sql-session';
  * - R1-S4: staged rows are never served by the retrieval RPC; a retry after an interrupted
  *   stage replaces them; an edit or a revocation erases them.
  * - R1-S5: a chunk whose text or hash is not the manifest's is refused (BSB07).
- * - R1-S6: supersession is BSB04; a failed CHECK on a staged row is a plain 23514.
+ * - R1-S6: supersession is BSB04; a failed CHECK on a staged row is a plain 23514 (since
+ *   round 2, a true source slice over the chunk-length CHECK: other bad rows are BSB08 first).
  * - The old publish is retired (BSB05); the new functions and the attempts table are not
  *   reachable by anon or authenticated, and the table not even by service_role.
  *
@@ -49,7 +50,9 @@ const unitEmbed: EmbedBatchFn = async (texts, { gate }) => {
  * re-hashes each chunk's UTF-8 bytes in SQL and must agree with the TypeScript chunker.
  */
 function noteText(seed: string, length = CAP): string {
-  const sentence = `The ${seed} fixture team (café, naïve, 🚀) reviewed the fictional roster. `;
+  // Composed (U+00E9) and decomposed (e + U+0301) accents hash differently; both must agree with
+  // the TypeScript chunker byte for byte. Two astral characters shift UTF-16 offsets.
+  const sentence = `The ${seed} fixture team (caf\u00e9, cafe\u0301, naïve, 🚀, 𝄞) reviewed the fictional roster. `;
   // Whole sentences only, so no paragraph ends inside the emoji's surrogate pair.
   const paragraph = sentence.repeat(Math.floor(1_190 / sentence.length)).trim();
   return Array.from({ length: Math.ceil(length / (paragraph.length + 2)) + 1 }, () => paragraph)
@@ -409,12 +412,24 @@ describe('the database checks what is staged (R1-S5, R1-S6)', () => {
     });
     expect(stale.error?.code).toBe('BSB04');
 
-    const worker = await declare(note.id, note.text);
+    // A true slice of the note that matches its manifest but breaks the chunk-length CHECK
+    // (12,000 code points): it passes BSB07 and BSB08 and fails on the row itself (round 2).
+    let end = 13_000;
+    if (/[\uD800-\uDBFF]/.test(note.text.charAt(end - 1))) end -= 1;
+    const text = note.text.slice(0, end);
+    expect([...text].length).toBeGreaterThan(12_000);
     const [first] = rows(note.text);
     if (!first) throw new Error('no chunk');
-    // Matches the manifest, but breaks the table's offset CHECK.
-    const broken = { ...first, start_offset: 10, end_offset: 5 };
-    expect((await stage(note.id, worker.attempt, [broken])).error?.code).toBe('23514');
+    const long = { ...first, start_offset: 0, end_offset: end, chunk_text: text };
+    long.content_sha256 = createHash('sha256').update(text, 'utf8').digest('hex');
+    const attempt = randomUUID();
+    const declared = await service.rpc('bsb_note_index_declare', {
+      ...snap,
+      p_attempt: attempt,
+      p_hashes: [long.content_sha256],
+    });
+    expect(declared.error).toBeNull();
+    expect((await stage(note.id, attempt, [long])).error?.code).toBe('23514');
     expect(await storedChunks(note.id)).toHaveLength(0);
   }, 60_000);
 

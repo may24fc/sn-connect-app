@@ -13,8 +13,8 @@ import { SqlSession } from './sql-session';
  * - B2: a ready mark whose count does not match the stored chunks raises its own SQLSTATE
  *   (BSB01). The single-request publish this suite first covered is retired (20261211000009);
  *   staging, overlapping workers and interrupted runs are covered by
- *   `unified-rag-index-staged.rls.test.ts`. Follow-up R1-B: a revision left ready with one chunk
- *   is repaired to its full set, never reported `already_ready`.
+ *   `unified-rag-index-staged.rls.test.ts`; the repair of an invalid ready set (R1-B, round 2) by
+ *   `unified-rag-index-source-checks.rls.test.ts`.
  * - `bsb_note_index_record_attempt` counts attempts atomically and never downgrades ready.
  * - B3: `sweep_ineligible_bsb_content_v2` reports drained = false when a lock was skipped, and
  *   true once the work is done.
@@ -138,7 +138,6 @@ const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 beforeAll(async () => {
   expect(new URL(localEnv.url).hostname).toMatch(/^(127\.0\.0\.1|localhost)$/);
-  await insertNote('race');
   await insertNote('plain');
   await insertNote('attempts');
 }, 60_000);
@@ -176,7 +175,7 @@ describe('privileges', () => {
   });
 });
 
-describe('ready marks (B2) and the repair of an incomplete ready set (follow-up R1-B)', () => {
+describe('ready marks (B2)', () => {
   it('reports a ready mark with the wrong chunk count as BSB01, not as supersession', async () => {
     const id = ids.plain as string;
     const snap = await snapshot(id);
@@ -190,42 +189,6 @@ describe('ready marks (B2) and the repair of an incomplete ready set (follow-up 
     });
     expect(error?.code).toBe('BSB01');
   });
-
-  // 20261211000009 retired bsb_note_index_publish, so the one-chunk ready set that a stray
-  // publish could leave is fabricated here as postgres. The indexer must not call it ready.
-  it('a revision left ready with one chunk is repaired to its full set', async () => {
-    const id = ids.race as string;
-    const snap = await snapshot(id);
-    const [one] = chunkPayload(snap.text, 1);
-    if (!one) throw new Error('no chunk');
-    const vector = `[${one.embedding.join(',')}]`;
-    const session = SqlSession.open();
-    try {
-      await session.run(
-        `BEGIN; INSERT INTO public.bsb_note_chunks (source_id, source_revision, source_version, chunk_index, start_offset, end_offset, content_sha256, chunk_text, embedding) VALUES (${sqlString(id)}, ${snap.revision}, ${sqlString(snap.version)}, 0, ${one.start_offset}, ${one.end_offset}, ${sqlString(one.content_sha256)}, ${sqlString(one.chunk_text)}, ${sqlString(vector)}::vector); INSERT INTO public.bsb_note_index_state (source_id, status, indexed_revision, indexed_version, ready_at, chunk_count) VALUES (${sqlString(id)}, 'ready', ${snap.revision}, ${sqlString(snap.version)}, clock_timestamp(), 1) ON CONFLICT (source_id) DO UPDATE SET status = 'ready', indexed_revision = EXCLUDED.indexed_revision, indexed_version = EXCLUDED.indexed_version, ready_at = EXCLUDED.ready_at, chunk_count = 1; COMMIT;`
-      );
-    } finally {
-      await session.close();
-    }
-    expect(await state(id)).toMatchObject({ status: 'ready', chunk_count: 1 });
-
-    const result = await indexBsbSource({ admin: service, embed: unitEmbed }, id);
-    expect(result.outcome).toBe('repaired');
-    const full = chunkBsbNote(snap.text).length;
-    expect(full).toBeGreaterThan(1);
-    expect(result.chunks).toBe(full);
-    expect(await state(id)).toMatchObject({
-      status: 'ready',
-      indexed_revision: snap.revision,
-      chunk_count: full,
-    });
-    expect(await storedChunks(id, snap.revision)).toBe(full);
-
-    // Now the stored set is exactly the manifest: a re-run leaves it alone.
-    expect((await indexBsbSource({ admin: service, embed: unitEmbed }, id)).outcome).toBe(
-      'already_ready'
-    );
-  }, 60_000);
 });
 
 describe('attempt bookkeeping', () => {
