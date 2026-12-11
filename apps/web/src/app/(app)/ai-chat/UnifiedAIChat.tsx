@@ -3,6 +3,7 @@
 import { FilterDateInput } from '@/components/data-display/FilterControls';
 import { useAIChatSuperAdminOnly } from '@/contexts/AIChatAccessContext';
 import { useAuth } from '@/contexts/AuthContext';
+import { queryKeys } from '@/lib/query-keys';
 import {
   Badge,
   Button,
@@ -22,6 +23,7 @@ import {
   Textarea,
   useFollowLatest,
 } from '@hr-portal/ui';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
   History,
@@ -39,6 +41,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -83,6 +86,24 @@ const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
   unified: 'Mixed sources',
 };
 
+/**
+ * Local state for a turn being streamed. `base` freezes the server messages shown when the turn
+ * started, so a background refetch cannot change the screen mid-stream. `doneAt` is set once the
+ * stream finished; the entry is dropped when a refetch newer than that lands (server-confirmed).
+ */
+type PendingTurn = { base: Message[]; items: Message[]; doneAt: number | null };
+
+const NO_MESSAGES: Message[] = [];
+/** Cached messages are kept briefly for instant switch-back; every switch revalidates. */
+const MESSAGES_GC_TIME = 5 * 60 * 1000;
+
+function hasBsbContent(messages: Message[]): boolean {
+  return messages.some(
+    (item) =>
+      item.context === 'bsb' || item.citations?.some((citation) => citation.context === 'bsb')
+  );
+}
+
 function currentMonth(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -124,16 +145,15 @@ export function UnifiedAIChat() {
   const [resolvedContext, setResolvedContext] = useState<SavedContext | 'bsb' | 'combined' | null>(
     null
   );
-  const [hasEphemeralBsb, setHasEphemeralBsb] = useState(false);
+  const [streamedBsb, setStreamedBsb] = useState(false);
   const [periodKey, setPeriodKey] = useState(params.get('periodKey') ?? currentMonth());
   const [monthsBack, setMonthsBack] = useState(0);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [active, setActive] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [pending, setPending] = useState<PendingTurn | null>(null);
   const [question, setQuestion] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
-  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -141,6 +161,55 @@ export function UnifiedAIChat() {
   const [busyHistoryId, setBusyHistoryId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const { endRef, onScroll: onMessagesScroll, scrollToLatest } = useFollowLatest();
+  const queryClient = useQueryClient();
+
+  // The active conversation's saved messages are a cached read keyed by (context, id). `data` is
+  // undefined for a key that was never loaded (no placeholder), so another conversation's messages
+  // can never render under this one. staleTime 0 revalidates on every switch, so a revoked BSB
+  // note is redacted by the server on the next visit; gcTime keeps the cache short-lived.
+  const activeConversation = active;
+  const messagesQuery = useQuery({
+    queryKey: queryKeys.unifiedChat.messages(
+      activeConversation?.context ?? 'none',
+      activeConversation?.id ?? 'none'
+    ),
+    queryFn: async ({ signal }) => {
+      if (!activeConversation) return NO_MESSAGES;
+      const response = await fetch(
+        `/api/ai/unified-chat/conversations/${activeConversation.context}/${encodeURIComponent(activeConversation.id)}`,
+        { signal }
+      );
+      if (!response.ok) throw new Error('Could not load this conversation.');
+      const payload = (await response.json()) as { data?: { messages?: unknown[] } };
+      return (payload.data?.messages ?? [])
+        .map((item) => parseMessage(item, activeConversation.context))
+        .filter((value): value is Message => value !== null);
+    },
+    enabled: activeConversation !== null,
+    staleTime: 0,
+    gcTime: MESSAGES_GC_TIME,
+  });
+  const serverMessages = messagesQuery.data ?? NO_MESSAGES;
+  const messages = useMemo(
+    () => (pending ? [...pending.base, ...pending.items] : serverMessages),
+    [pending, serverMessages]
+  );
+  const isLoadingMessages = messagesQuery.isLoading && !pending;
+  const hasEphemeralBsb = streamedBsb || hasBsbContent(messages);
+  const loadError = messagesQuery.isError && !pending ? 'Could not load this conversation.' : null;
+  const messagesUpdatedAt = messagesQuery.dataUpdatedAt;
+
+  // Drop the local turn once a refetch that landed after the stream finished contains the saved
+  // turn (a question and an answer). The assistant row can be written just after `done`, so a
+  // refetch that has not grown yet keeps the local turn on screen instead of losing the answer.
+  useEffect(() => {
+    if (
+      pending?.doneAt &&
+      messagesUpdatedAt > pending.doneAt &&
+      serverMessages.length >= pending.base.length + 2
+    )
+      setPending(null);
+  }, [pending, messagesUpdatedAt, serverMessages]);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -175,46 +244,32 @@ export function UnifiedAIChat() {
   const startNew = (nextContext: ChatContext = 'auto') => {
     if (isStreaming) return;
     setActive(null);
-    setMessages([]);
+    setPending(null);
     setResolvedContext(null);
-    setHasEphemeralBsb(false);
+    setStreamedBsb(false);
     setContext(nextContext);
     setError(null);
     setHistoryOpen(false);
   };
 
-  const selectConversation = async (conversation: Conversation) => {
+  const selectConversation = (conversation: Conversation) => {
     if (isStreaming) return;
+    const isActive = active?.id === conversation.id && active.context === conversation.context;
     setActive(conversation);
+    setPending(null);
     setContext(conversation.context === 'unified' ? 'auto' : conversation.context);
     setResolvedContext(conversation.context === 'unified' ? null : conversation.context);
-    setHasEphemeralBsb(false);
+    setStreamedBsb(false);
     if (conversation.periodKey) setPeriodKey(conversation.periodKey);
     if (conversation.monthsBack !== undefined) setMonthsBack(conversation.monthsBack);
     setHistoryOpen(false);
     setError(null);
-    setIsLoadingMessages(true);
-    try {
-      const response = await fetch(
-        `/api/ai/unified-chat/conversations/${conversation.context}/${encodeURIComponent(conversation.id)}`
-      );
-      if (!response.ok) throw new Error('Could not load this conversation.');
-      const payload = (await response.json()) as { data?: { messages?: unknown[] } };
-      const loaded = (payload.data?.messages ?? [])
-        .map((item) => parseMessage(item, conversation.context))
-        .filter((value): value is Message => value !== null);
-      setMessages(loaded);
-      setHasEphemeralBsb(
-        loaded.some(
-          (item) =>
-            item.context === 'bsb' || item.citations?.some((citation) => citation.context === 'bsb')
-        )
-      );
-    } catch (cause) {
-      setMessages([]);
-      setError(cause instanceof Error ? cause.message : 'Could not load this conversation.');
-    } finally {
-      setIsLoadingMessages(false);
+    // A new key revalidates on mount; picking the open conversation again refreshes (or retries) it.
+    if (isActive) {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.unifiedChat.messages(conversation.context, conversation.id),
+        exact: true,
+      });
     }
   };
 
@@ -280,6 +335,10 @@ export function UnifiedAIChat() {
       const response = await fetch(conversationPath(conversation), { method: 'DELETE' });
       if (!response.ok) throw new Error('Could not delete the conversation.');
       if (active?.id === conversation.id && active.context === conversation.context) startNew();
+      queryClient.removeQueries({
+        queryKey: queryKeys.unifiedChat.messages(conversation.context, conversation.id),
+        exact: true,
+      });
       void loadHistory();
     } catch (cause) {
       setConversations(previous);
@@ -297,11 +356,20 @@ export function UnifiedAIChat() {
     setIsStreaming(true);
     const userId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
-    setMessages((existing) => [
-      ...existing,
-      { id: userId, role: 'user', content: message },
-      { id: assistantId, role: 'assistant', content: '' },
-    ]);
+    const turnKey = active ? queryKeys.unifiedChat.messages(active.context, active.id) : null;
+    setPending((existing) => ({
+      base: existing?.base ?? serverMessages,
+      items: [
+        ...(existing?.items ?? []),
+        { id: userId, role: 'user', content: message },
+        { id: assistantId, role: 'assistant', content: '' },
+      ],
+      doneAt: null,
+    }));
+    const updateTurn = (change: (items: Message[]) => Message[]) =>
+      setPending((existing) =>
+        existing ? { ...existing, items: change(existing.items) } : existing
+      );
     const controller = new AbortController();
     abortRef.current = controller;
     let nextContext: SavedContext | 'bsb' | 'combined' | null = null;
@@ -332,14 +400,14 @@ export function UnifiedAIChat() {
       const decoder = new TextDecoder();
       let buffer = '';
       const applyEvent = (event: StreamEvent) => {
-        if (event.ephemeralContexts?.includes('bsb')) setHasEphemeralBsb(true);
+        if (event.ephemeralContexts?.includes('bsb')) setStreamedBsb(true);
         if (event.type === 'unified_context' && event.context) {
           nextContext = event.context;
           setResolvedContext(event.context);
           if (event.context !== 'unified') {
             const answerContext = event.context;
-            setMessages((existing) =>
-              existing.map((item) =>
+            updateTurn((items) =>
+              items.map((item) =>
                 item.id === assistantId ? { ...item, context: answerContext } : item
               )
             );
@@ -362,15 +430,15 @@ export function UnifiedAIChat() {
           )
             savedContext = event.context;
         } else if (event.type === 'content' && event.text) {
-          setMessages((existing) =>
-            existing.map((item) =>
+          updateTurn((items) =>
+            items.map((item) =>
               item.id === assistantId ? { ...item, content: item.content + event.text } : item
             )
           );
         } else if (event.type === 'sources' && event.sources) {
           const citations = event.sources;
-          setMessages((existing) =>
-            existing.map((item) => (item.id === assistantId ? { ...item, citations } : item))
+          updateTurn((items) =>
+            items.map((item) => (item.id === assistantId ? { ...item, citations } : item))
           );
         } else if (event.type === 'error') {
           streamError = event.message ?? 'The AI could not answer.';
@@ -397,7 +465,12 @@ export function UnifiedAIChat() {
         (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
           ? nextContext
           : null);
+      // Server-confirmed: the partial answer is never written to the cache. Mark the local turn
+      // done, then refetch the saved conversation; the local turn is dropped when that lands.
+      setPending((existing) => (existing ? { ...existing, doneAt: Date.now() } : existing));
+      let savedKey = turnKey;
       if (nextConversationId && persistentContext) {
+        savedKey = queryKeys.unifiedChat.messages(persistentContext, nextConversationId);
         setActive({
           id: nextConversationId,
           context: persistentContext,
@@ -406,17 +479,18 @@ export function UnifiedAIChat() {
           ...(persistentContext === 'performance' ? { periodKey, monthsBack } : {}),
         });
       }
+      if (savedKey) void queryClient.invalidateQueries({ queryKey: savedKey, exact: true });
       void loadHistory();
     } catch (cause) {
       setQuestion(message);
       if (!controller.signal.aborted) {
         setError(cause instanceof Error ? cause.message : 'The AI could not answer.');
-        setMessages((existing) =>
-          existing.map((item) => (item.id === assistantId ? { ...item, status: 'error' } : item))
+        updateTurn((items) =>
+          items.map((item) => (item.id === assistantId ? { ...item, status: 'error' } : item))
         );
       } else {
-        setMessages((existing) =>
-          existing.map((item) => (item.id === assistantId ? { ...item, status: 'aborted' } : item))
+        updateTurn((items) =>
+          items.map((item) => (item.id === assistantId ? { ...item, status: 'aborted' } : item))
         );
       }
     } finally {
@@ -457,7 +531,11 @@ export function UnifiedAIChat() {
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin ? (
             <Button asChild variant="outline">
-              <Link href={user?.role === 'super_admin' ? '/super-admin/ai-knowledge' : '/admin/ai-knowledge'}>
+              <Link
+                href={
+                  user?.role === 'super_admin' ? '/super-admin/ai-knowledge' : '/admin/ai-knowledge'
+                }
+              >
                 <BookOpen aria-hidden="true" /> AI Knowledge
               </Link>
             </Button>
@@ -522,7 +600,7 @@ export function UnifiedAIChat() {
                           : 'ghost'
                       }
                       className="h-auto min-w-0 flex-1 justify-start px-3 py-2 text-left"
-                      onClick={() => void selectConversation(conversation)}
+                      onClick={() => selectConversation(conversation)}
                       disabled={isStreaming || busyHistoryId === conversation.id}
                     >
                       <span className="min-w-0 flex-1">
@@ -725,9 +803,9 @@ export function UnifiedAIChat() {
             ))}
             <div ref={endRef} />
           </div>
-          {error ? (
+          {(error ?? loadError) ? (
             <p role="alert" className="border-t px-4 py-2 text-sm text-destructive">
-              {error}
+              {error ?? loadError}
             </p>
           ) : null}
           <form onSubmit={handleSubmit} className="border-t bg-background p-3 sm:p-4">

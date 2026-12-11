@@ -389,6 +389,12 @@ export const queryKeys = {
       [...queryKeys.aiKnowledge.conversationsList(), id, 'messages'] as const,
   },
 
+  unifiedChat: {
+    all: ['unified-chat'] as const,
+    messages: (context: string, id: string) =>
+      [...queryKeys.unifiedChat.all, 'messages', context, id] as const,
+  },
+
   aiSpending: {
     all: ['ai-spending'] as const,
     access: () => [...queryKeys.aiSpending.all, 'access'] as const,

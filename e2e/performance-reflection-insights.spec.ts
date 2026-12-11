@@ -277,3 +277,159 @@ test('keeps a failed question available for retry', async ({ page }) => {
   await expect(page.getByRole('alert').filter({ hasText: 'Question limit reached' })).toBeVisible();
   await expect(composer).toHaveValue('Summarize this month');
 });
+
+/**
+ * Conversation switching: saved messages are a cached read keyed by conversation, so only the
+ * active conversation's data renders. Each test replaces the beforeEach conversation routes.
+ */
+test.describe('switching conversations', () => {
+  const alpha = { ...savedKnowledge, title: 'Alpha thread' };
+  const beta = { ...savedPerformance, title: 'Beta thread' };
+  const conversation = (item: typeof alpha | typeof beta, text: string) => ({
+    data: {
+      context: item.context,
+      conversation: item,
+      messages: [
+        { id: `${item.id}-a`, role: 'assistant', content: text, createdAt: '2026-12-01T00:00:00Z' },
+      ],
+    },
+  });
+  const skeleton = (page: import('@playwright/test').Page) =>
+    page.getByRole('region', { name: 'AI conversation' }).locator('[class*="shimmer"]');
+
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: { data: [alpha, beta] } })
+    );
+  });
+
+  test('shows a cached conversation without a skeleton and revalidates in the background', async ({
+    page,
+  }) => {
+    let alphaLoads = 0;
+    await page.route(`**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`, (route) => {
+      alphaLoads += 1;
+      return route.fulfill({
+        json: conversation(alpha, alphaLoads === 1 ? 'Alpha answer v1' : 'Alpha answer v2'),
+      });
+    });
+    await page.route(`**/api/ai/unified-chat/conversations/performance/${beta.id}`, (route) =>
+      route.fulfill({ json: conversation(beta, 'Beta answer') })
+    );
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await expect(page.getByText('Alpha answer v1')).toBeVisible();
+    await page.getByRole('button', { name: /^Beta thread/ }).click();
+    await expect(page.getByText('Beta answer')).toBeVisible();
+    await expect(page.getByText('Alpha answer v1')).toHaveCount(0);
+
+    // Hold the revalidation so the cached messages are the only thing on screen.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      `**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`,
+      async (route) => {
+        await held;
+        await route.fulfill({ json: conversation(alpha, 'Alpha answer v2') });
+      }
+    );
+    await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await expect(page.getByText('Alpha answer v1')).toBeVisible();
+    await expect(skeleton(page)).toHaveCount(0);
+    release();
+    await expect(page.getByText('Alpha answer v2')).toBeVisible();
+    await expect(page.getByText('Alpha answer v1')).toHaveCount(0);
+  });
+
+  test('an uncached conversation clears the old messages and shows only the skeleton', async ({
+    page,
+  }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(`**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`, (route) =>
+      route.fulfill({ json: conversation(alpha, 'Alpha answer') })
+    );
+    await page.route(
+      `**/api/ai/unified-chat/conversations/performance/${beta.id}`,
+      async (route) => {
+        await held;
+        await route.fulfill({ json: conversation(beta, 'Beta answer') });
+      }
+    );
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await expect(page.getByText('Alpha answer')).toBeVisible();
+    await page.getByRole('button', { name: /^Beta thread/ }).click();
+    await expect(skeleton(page).first()).toBeVisible();
+    await expect(page.getByText('Alpha answer')).toHaveCount(0);
+    release();
+    await expect(page.getByText('Beta answer')).toBeVisible();
+    await expect(skeleton(page)).toHaveCount(0);
+  });
+
+  test('a late response for the previous conversation does not replace the active one', async ({
+    page,
+  }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let served = () => {};
+    const lateServed = new Promise<void>((resolve) => {
+      served = resolve;
+    });
+    await page.route(
+      `**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`,
+      async (route) => {
+        await held;
+        // A superseded request may already be aborted; fulfilling it then throws, which is fine.
+        await route.fulfill({ json: conversation(alpha, 'Alpha late answer') }).catch(() => {});
+        served();
+      }
+    );
+    await page.route(`**/api/ai/unified-chat/conversations/performance/${beta.id}`, (route) =>
+      route.fulfill({ json: conversation(beta, 'Beta answer') })
+    );
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await page.getByRole('button', { name: /^Beta thread/ }).click();
+    await expect(page.getByText('Beta answer')).toBeVisible();
+    release();
+    await lateServed;
+    await expect(page.getByText('Alpha late answer')).toHaveCount(0);
+    await expect(page.getByText('Beta answer')).toBeVisible();
+  });
+
+  test('starting a new chat while a conversation loads shows the empty state', async ({ page }) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let served = () => {};
+    const lateServed = new Promise<void>((resolve) => {
+      served = resolve;
+    });
+    await page.route(
+      `**/api/ai/unified-chat/conversations/knowledge/${alpha.id}`,
+      async (route) => {
+        await held;
+        // A superseded request may already be aborted; fulfilling it then throws, which is fine.
+        await route.fulfill({ json: conversation(alpha, 'Alpha late answer') }).catch(() => {});
+        served();
+      }
+    );
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Alpha thread/ }).click();
+    await expect(skeleton(page).first()).toBeVisible();
+    await page.getByRole('button', { name: 'New conversation' }).click();
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+    release();
+    await lateServed;
+    await expect(page.getByText('Alpha late answer')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+  });
+});
