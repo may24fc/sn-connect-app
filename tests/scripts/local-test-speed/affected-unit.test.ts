@@ -1,6 +1,14 @@
 // @vitest-environment node
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { fileReadingTests, planAffectedRun } from '../../../scripts/test/affected-unit.mjs';
+import {
+  collectChangedFiles,
+  fileReadingTests,
+  planAffectedRun,
+} from '../../../scripts/test/affected-unit.mjs';
 
 const allExist = () => true;
 
@@ -99,4 +107,35 @@ describe('test:affected plan', () => {
     );
     expect(plan.mode).toBe('none');
   });
+});
+
+describe('test:affected git collection', () => {
+  it('keeps paths with spaces and non-ASCII characters intact (NUL-separated git output)', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'affected-git-'));
+    const git = (...args: Array<string>) =>
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+        cwd: repo,
+        stdio: 'ignore',
+      });
+    try {
+      git('init', '-q', '-b', 'main');
+      // The default: without -z, git would print these paths quoted and octal-escaped.
+      git('config', 'core.quotePath', 'true');
+      fs.writeFileSync(path.join(repo, 'base.ts'), 'export {};\n');
+      git('add', '.');
+      git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feature');
+      fs.mkdirSync(path.join(repo, 'dir with space'));
+      fs.writeFileSync(path.join(repo, 'dir with space', 'café.ts'), 'export {};\n');
+      git('add', '.');
+      git('commit', '-q', '-m', 'change');
+      fs.writeFileSync(path.join(repo, "naïve 'quoted'.ts"), 'export {};\n');
+
+      const files = collectChangedFiles(repo);
+      expect(files).toContain('dir with space/café.ts');
+      expect(files).toContain("naïve 'quoted'.ts");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -103,8 +103,8 @@ export function planAffectedRun(
   return { mode: 'related', files: related, tests, reason };
 }
 
-function git(args) {
-  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+function git(args, cwd = process.cwd()) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
 /** `git -z` output: NUL-separated, so paths with spaces, quotes or newlines pass intact. */
@@ -113,11 +113,11 @@ function nulSeparated(text) {
 }
 
 /** Changed files, or null when no merge base can be found (the caller then runs everything). */
-function collectChangedFiles() {
+export function collectChangedFiles(cwd = process.cwd()) {
   let base = null;
   for (const ref of ['origin/main', 'main']) {
     try {
-      base = git(['merge-base', ref, 'HEAD']).trim();
+      base = git(['merge-base', ref, 'HEAD'], cwd).trim();
       break;
     } catch {
       // Try the next ref.
@@ -125,9 +125,9 @@ function collectChangedFiles() {
   }
   if (!base) return null;
   return [
-    ...nulSeparated(git(['diff', '--name-only', '-z', `${base}...HEAD`])),
-    ...nulSeparated(git(['diff', '--name-only', '-z', 'HEAD'])),
-    ...nulSeparated(git(['ls-files', '-z', '--others', '--exclude-standard'])),
+    ...nulSeparated(git(['diff', '--name-only', '-z', `${base}...HEAD`], cwd)),
+    ...nulSeparated(git(['diff', '--name-only', '-z', 'HEAD'], cwd)),
+    ...nulSeparated(git(['ls-files', '-z', '--others', '--exclude-standard'], cwd)),
   ];
 }
 
