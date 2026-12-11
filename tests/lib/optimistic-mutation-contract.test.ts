@@ -41,24 +41,26 @@ const FULL_RESPONSE_INSTALL = 'installOrRefetch';
 
 /**
  * The only direct `invalidateQueries`/`refetchQueries` calls allowed in
- * apps/web/src (path relative to it, method, how many, why).
+ * apps/web/src: path relative to it, method, and each call's exact arguments
+ * (whitespace-normalized source text), so changing what an allowed call
+ * refreshes fails the test as surely as adding a call does.
  */
 const DIRECT_CALL_ALLOWLIST: ReadonlyArray<{
   file: string;
   method: 'invalidateQueries' | 'refetchQueries';
-  count: number;
+  calls: ReadonlyArray<string>;
   reason: string;
 }> = [
   {
     file: 'lib/mutation-coordinator.ts',
     method: 'invalidateQueries',
-    count: 2,
+    calls: ['{ queryKey: request.key }', '{ queryKey: request.key }, { cancelRefetch: false }'],
     reason: 'The coordinator itself: every coordinated refresh ends here.',
   },
   {
     file: 'app/(app)/ai-chat/conversationMessages.ts',
     method: 'refetchQueries',
-    count: 1,
+    calls: ['{ queryKey: key, exact: true }'],
     reason:
       'Persisted-message handoff: forces an exact refetch of one thread even when fresh; no ' +
       'mutation writes message threads optimistically.',
@@ -66,12 +68,13 @@ const DIRECT_CALL_ALLOWLIST: ReadonlyArray<{
   {
     file: 'app/(app)/ai-chat/UnifiedAIChat.tsx',
     method: 'invalidateQueries',
-    count: 1,
+    calls: ['{ queryKey: messagesKeyFor(conversation), exact: true }'],
     reason:
       'Exact invalidation of one message thread after a turn is saved; the coordinator has ' +
       'no exact-key mode and nothing writes threads optimistically.',
   },
 ];
+
 /**
  * Keys in optimistic mutations whose path can't be evaluated statically (they
  * come from mutate variables, a rollback context, a parameter or an import),
@@ -632,35 +635,69 @@ function findViolations(file: string, source: string): Array<Violation> {
   return analyze(file, source).violations;
 }
 
-/** Direct invalidateQueries/refetchQueries calls, counted per file and method. */
-function directCalls(file: string, source: string): Map<string, number> {
+/** Source text with whitespace collapsed and trailing commas dropped. */
+function normalizedText(text: string): string {
+  return text
+    .replace(/\s+/g, ' ')
+    .replace(/,\s*([}\])])/g, ' $1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** The direct-call method a callee names: `x.invalidateQueries` or `x['invalidateQueries']`. */
+function directMethod(callee: ts.Expression): string | null {
+  if (ts.isPropertyAccessExpression(callee) && DIRECT_METHODS.has(callee.name.text)) {
+    return callee.name.text;
+  }
+  if (ts.isElementAccessExpression(callee)) {
+    const argument = unwrap(callee.argumentExpression);
+    if (
+      (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument)) &&
+      DIRECT_METHODS.has(argument.text)
+    ) {
+      return argument.text;
+    }
+  }
+  return null;
+}
+
+interface DirectCall {
+  method: string;
+  /** The call's arguments as normalized source text. */
+  args: string;
+}
+
+/** Direct invalidateQueries/refetchQueries calls, property or bracket form. */
+function directCalls(file: string, source: string): Array<DirectCall> {
   const kind = file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
-  const counts = new Map<string, number>();
+  const found: Array<DirectCall> = [];
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      DIRECT_METHODS.has(node.expression.name.text)
-    ) {
-      const method = node.expression.name.text;
-      counts.set(method, (counts.get(method) ?? 0) + 1);
+    if (ts.isCallExpression(node)) {
+      const method = directMethod(node.expression);
+      if (method) {
+        const args = node.arguments.map((argument) => argument.getText()).join(', ');
+        found.push({ method, args: normalizedText(args) });
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return counts;
+  return found;
 }
 
-/** Direct calls over what the allowlist permits, as `file method xN`. */
+/** Direct calls the allowlist does not cover exactly, as `file method(args)`. */
 function directCallViolations(file: string, source: string): Array<string> {
-  const problems: Array<string> = [];
   const normalized = file.split(path.sep).join('/');
-  for (const [method, count] of directCalls(file, source)) {
-    const allowed =
-      DIRECT_CALL_ALLOWLIST.find((entry) => entry.file === normalized && entry.method === method)
-        ?.count ?? 0;
-    if (count > allowed) problems.push(`${normalized} ${method} x${count - allowed}`);
+  const remaining = DIRECT_CALL_ALLOWLIST.filter((entry) => entry.file === normalized).flatMap(
+    (entry) => entry.calls.map((args) => `${entry.method}(${args})`)
+  );
+  const problems: Array<string> = [];
+  for (const call of directCalls(file, source)) {
+    const signature = `${call.method}(${call.args})`;
+    const index = remaining.indexOf(signature);
+    if (index >= 0) remaining.splice(index, 1);
+    else problems.push(`${normalized} ${signature}`);
   }
   return problems;
 }
@@ -699,10 +736,13 @@ describe('mutation coordinator contract', () => {
       directCallViolations(path.relative(ROOT, file), readFileSync(file, 'utf8'))
     );
     expect(violations).toEqual([]);
-    // Every allowlist entry is still needed, so the list stays small and true.
+    // Every allowlisted call still exists exactly as pinned, so the list stays small and true.
     for (const entry of DIRECT_CALL_ALLOWLIST) {
       const source = readFileSync(path.join(ROOT, entry.file), 'utf8');
-      expect(directCalls(entry.file, source).get(entry.method), entry.file).toBe(entry.count);
+      const actual = directCalls(entry.file, source)
+        .filter((call) => call.method === entry.method)
+        .map((call) => call.args);
+      expect(actual, entry.file).toEqual(entry.calls);
     }
   });
 
@@ -714,16 +754,47 @@ describe('mutation coordinator contract', () => {
         requestInvalidate(queryClient, [queryKeys.tasks.all]);
       }`;
     expect(directCallViolations(path.join('hooks', 'useThing.ts'), source)).toEqual([
-      'hooks/useThing.ts invalidateQueries x1',
-      'hooks/useThing.ts refetchQueries x1',
+      'hooks/useThing.ts invalidateQueries({ queryKey: queryKeys.tasks.all })',
+      'hooks/useThing.ts refetchQueries({ queryKey: k })',
     ]);
-    // The same calls in an allowlisted file count against its allowance.
+  });
+
+  it('fails a bracket-form direct call', () => {
+    const source = `
+      void queryClient['invalidateQueries']({ queryKey: queryKeys.tasks.all });
+      await client["refetchQueries"]({ queryKey: k });
+      void client[\`invalidateQueries\`]();`;
+    expect(directCallViolations(path.join('hooks', 'useThing.ts'), source)).toEqual([
+      'hooks/useThing.ts invalidateQueries({ queryKey: queryKeys.tasks.all })',
+      'hooks/useThing.ts refetchQueries({ queryKey: k })',
+      'hooks/useThing.ts invalidateQueries()',
+    ]);
+  });
+
+  it('pins each allowlisted call by its arguments, not by a count', () => {
+    const file = path.join('app', '(app)', 'ai-chat', 'UnifiedAIChat.tsx');
+    // The pinned call, reformatted across lines with a trailing comma, still matches.
     expect(
       directCallViolations(
-        path.join('app', '(app)', 'ai-chat', 'UnifiedAIChat.tsx'),
-        'void queryClient.invalidateQueries({ queryKey: k, exact: true });'
+        file,
+        `void queryClient.invalidateQueries({
+          queryKey: messagesKeyFor(conversation),
+          exact: true,
+        });`
       )
     ).toEqual([]);
+    // Same file, same method, same count, but a broader key: fails.
+    expect(
+      directCallViolations(file, 'void queryClient.invalidateQueries({ queryKey: ["messages"] });')
+    ).toEqual([
+      'app/(app)/ai-chat/UnifiedAIChat.tsx invalidateQueries({ queryKey: ["messages"] })',
+    ]);
+    // A second copy of the pinned call exceeds the allowance.
+    const pinned =
+      'void queryClient.invalidateQueries({ queryKey: messagesKeyFor(conversation), exact: true });';
+    expect(directCallViolations(file, `${pinned}\n${pinned}`)).toEqual([
+      'app/(app)/ai-chat/UnifiedAIChat.tsx invalidateQueries({ queryKey: messagesKeyFor(conversation), exact: true })',
+    ]);
   });
 
   it('fails an empty affects, or a written family missing from affects', () => {
