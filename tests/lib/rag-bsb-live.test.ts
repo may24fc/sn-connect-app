@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { BSB_LIVE_MAX_NOTES, gateBsbNotes, isBsbRowUsable } from '@/lib/ai/rag/bsb-live';
+import {
+  BSB_LIVE_MAX_NOTES,
+  gateBsbNotes,
+  isBsbRowUsable,
+  recheckBsbSnapshot,
+} from '@/lib/ai/rag/bsb-live';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { NOTES, noteRow } from '../eval/unified-rag/fixtures';
 
@@ -101,5 +106,58 @@ describe('gateBsbNotes', () => {
       [ids[7], 'over_limit'],
     ]);
     expect(readVersion).toHaveBeenCalledTimes(BSB_LIVE_MAX_NOTES);
+  });
+});
+
+describe('B2: the DB and Drive checks approve one snapshot', () => {
+  it.each([
+    ['a withdrawal', { revoked_at: '2026-12-10T00:00:00Z' }, true, 'missing'],
+    ['a new revision', { content_revision: 4 }, true, 'stale_chunk'],
+    [
+      'a re-approval at a new version',
+      { source_modified_at: '2026-12-01T00:00:00Z' },
+      true,
+      'stale_chunk',
+    ],
+    ['the DB rule turning false', {}, false, 'db_ineligible'],
+  ] as const)(
+    'drops the note on %s while Drive is being read',
+    async (_label, patch, stillEligible, reason) => {
+      const row = { ...base };
+      let eligible = true;
+      const fake = fakeSupabase({
+        tables: { bsb_okf_sources: [row] },
+        rpcs: { bsb_source_is_eligible: () => ({ data: eligible, error: null }) },
+      });
+      const readVersion = vi.fn(async () => {
+        Object.assign(row, patch);
+        eligible = stillEligible;
+        return '2026-03-10T09:00:00.000Z';
+      });
+      const result = await gateBsbNotes({ admin: fake.client, readVersion, now }, [
+        { sourceId: id },
+      ]);
+      expect(readVersion).toHaveBeenCalledTimes(1);
+      expect(result.live.size).toBe(0);
+      expect(result.dropped.get(id)).toBe(reason);
+    }
+  );
+
+  it('re-checks an approved snapshot for later handoffs, exact revision and version', async () => {
+    const row = { ...base };
+    const fake = admin([row]);
+    const ref = { sourceId: id, version: String(base.source_modified_at), revision: 3 };
+    expect((await recheckBsbSnapshot({ admin: fake.client, now }, [ref])).eligible.has(id)).toBe(
+      true
+    );
+    row.content_revision = 4;
+    const changed = await recheckBsbSnapshot({ admin: fake.client, now }, [ref]);
+    expect(changed.eligible.size).toBe(0);
+    expect(changed.dropped.get(id)).toBe('stale_chunk');
+    row.content_revision = 3;
+    row.revoked_at = '2026-12-10T00:00:00Z';
+    expect((await recheckBsbSnapshot({ admin: fake.client, now }, [ref])).dropped.get(id)).toBe(
+      'missing'
+    );
   });
 });

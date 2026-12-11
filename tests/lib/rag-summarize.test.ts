@@ -73,6 +73,24 @@ describe('planSections', () => {
 });
 
 describe('runMapPass', () => {
+  it('stops sending sections once the source is no longer eligible (B2)', async () => {
+    const mapCall = vi.fn(async () => '- point');
+    let checks = 0;
+    const result = await runMapPass({
+      title: 'Plan',
+      text: paragraphs(70_000),
+      mapCall,
+      concurrency: 1,
+      beforeSection: async () => {
+        checks += 1;
+        return checks <= 2;
+      },
+    });
+    expect(mapCall).toHaveBeenCalledTimes(2);
+    expect(result.withdrawn).toBe(true);
+    expect(result.deadlineHit).toBe(false);
+  });
+
   it('runs at most 4 sections at once and keeps section order', async () => {
     let active = 0;
     let peak = 0;

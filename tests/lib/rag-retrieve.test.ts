@@ -197,12 +197,31 @@ describe('keepLiveChunks', () => {
     const ok = chunk({
       kind: 'bsb',
       sourceId: noteId,
+      sourceVersion: '2026-03-10T09:00:00.000Z',
+      sourceRevision: 1,
       chunkText: 'The decision was made.',
       startOffset: 8,
       endOffset: 30,
     });
     const knowledge = chunk();
     expect(keepLiveChunks([ok, knowledge], live)).toEqual([ok, knowledge]);
+  });
+
+  it('checks every chunk against the approved snapshot, not just the first per note (B2)', () => {
+    const current = chunk({
+      kind: 'bsb',
+      sourceId: noteId,
+      sourceVersion: '2026-03-10T09:00:00+00:00',
+      sourceRevision: 1,
+      chunkText: 'The decision was made.',
+      startOffset: 8,
+      endOffset: 30,
+    });
+    // Same note and identical text, but indexed from an older revision or version (a stale
+    // sibling a parallel compare search could return next to the current chunk).
+    const olderRevision = { ...current, chunkId: uuid(3001), sourceRevision: 0 };
+    const olderVersion = { ...current, chunkId: uuid(3002), sourceVersion: '2026-02-01T00:00:00Z' };
+    expect(keepLiveChunks([current, olderRevision, olderVersion], live)).toEqual([current]);
   });
 
   it('drops notes that failed the gate or whose text moved', () => {

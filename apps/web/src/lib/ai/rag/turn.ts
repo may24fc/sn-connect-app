@@ -1,7 +1,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateEmbedding } from '@hr-portal/ai';
-import { type BsbLiveDeps, type GateFailure, gateBsbNotes } from './bsb-live';
+import { type BsbLiveDeps, type GateFailure, gateBsbNotes, recheckBsbSnapshot } from './bsb-live';
 import {
   groupHitsBySource,
   loadCatalog,
@@ -299,6 +299,22 @@ async function retrieveFor(
   return selectLookupChunks(broad);
 }
 
+const NOT_AVAILABLE_REPLY =
+  'That document or note is not available to you right now, so I can’t summarize it. Ask what documents are available to see the current list.';
+
+/**
+ * B2: a long summary hands the note to the model again later (each map batch, the reduce). Each
+ * handoff first re-checks the exact snapshot; a withdrawn or re-approved note stops it.
+ */
+async function snapshotStillEligible(deps: TurnDeps, source: ContextSource): Promise<boolean> {
+  if (source.kind !== 'bsb' || source.revision === null) return true;
+  const { eligible } = await recheckBsbSnapshot(
+    { admin: deps.admin, ...(deps.gate?.now ? { now: deps.gate.now } : {}) },
+    [{ sourceId: source.sourceId, version: source.version, revision: source.revision }]
+  );
+  return eligible.has(source.sourceId);
+}
+
 async function* summarizeTurn(
   deps: TurnDeps,
   input: TurnInput,
@@ -332,14 +348,10 @@ async function* summarizeTurn(
   } else {
     loaded = await loadKnowledgeText(deps.supabase, target);
   }
-  if (!loaded) {
-    return yield* fixed(
-      outcome,
-      'That document or note is not available to you right now, so I can’t summarize it. Ask what documents are available to see the current list.'
-    );
-  }
+  if (!loaded) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
 
   const source = loaded.source;
+  const stillEligible = () => snapshotStillEligible(deps, source);
   if (!needsMapReduce(source.text)) {
     return yield* answerFromSources(
       deps,
@@ -356,9 +368,14 @@ async function* summarizeTurn(
     text: source.text,
     mapCall: deps.mapCall,
     ...(input.signal ? { signal: input.signal } : {}),
+    ...(source.kind === 'bsb' ? { beforeSection: stillEligible } : {}),
   });
   outcome.metrics.mapMissed = mapped.missed;
   outcome.metrics.deadlineHit = mapped.deadlineHit;
+  if (mapped.withdrawn || !(await stillEligible().catch(() => false))) {
+    outcome.metrics.bsbDropped.stale_chunk = (outcome.metrics.bsbDropped.stale_chunk ?? 0) + 1;
+    return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+  }
   // The reduce cites [1]; the source block itself is not resent (its sections are).
   return yield* answerFromSources(
     deps,

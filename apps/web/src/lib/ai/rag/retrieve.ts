@@ -1,6 +1,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { isSameInstant } from '@/lib/bsb/okf';
 import type { LiveNote, NoteExpectation } from './bsb-live';
 import type { RetrievalScope } from './scope';
 import type { ContextSource, RetrievedChunk } from './types';
@@ -212,9 +213,11 @@ export function bsbExpectations(chunks: ReadonlyArray<RetrievedChunk>): Array<No
 }
 
 /**
- * Keeps knowledge chunks and only those BSB chunks whose note passed the live gate and whose text
- * is still exactly the note's text at the stored offsets. A chunk that fails is dropped, never
- * repaired.
+ * Keeps knowledge chunks and only those BSB chunks whose note passed the live gate, that were
+ * indexed from the exact snapshot the gate approved (revision and version, checked per chunk:
+ * the gate checks one expectation per note, so a stale sibling chunk from a parallel search
+ * must not ride along), and whose text is still exactly the note's text at the stored offsets.
+ * A chunk that fails is dropped, never repaired.
  */
 export function keepLiveChunks(
   chunks: ReadonlyArray<RetrievedChunk>,
@@ -224,6 +227,12 @@ export function keepLiveChunks(
     if (chunk.kind === 'knowledge') return true;
     const note = live.get(chunk.sourceId);
     if (!note || chunk.startOffset === null || chunk.endOffset === null) return false;
+    if (
+      chunk.sourceRevision !== note.revision ||
+      !isSameInstant(chunk.sourceVersion, note.version)
+    ) {
+      return false;
+    }
     return note.okf.sourceText.slice(chunk.startOffset, chunk.endOffset) === chunk.chunkText;
   });
 }

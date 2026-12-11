@@ -124,6 +124,8 @@ export interface WorldOptions {
 export interface World {
   search: SearchFn;
   admin: FakeSupabase;
+  /** The live `bsb_okf_sources` rows behind `admin` (tests mutate them to withdraw a note). */
+  noteRows: Array<Record<string, unknown>>;
   rlsFor: (role: 'employee' | 'admin') => FakeSupabase;
   readVersion: (fileId: string) => Promise<string>;
   notes: Array<NoteFixture>;
@@ -279,7 +281,9 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     rpcs: {
       bsb_source_is_eligible: (args) => {
         const note = notes.find((n) => n.id === args.p_source_id);
-        return { data: Boolean(note && sqlEligible(note)), error: null };
+        const row = noteRows.find((r) => r.id === args.p_source_id);
+        const live = Boolean(row && row.revoked_at === null);
+        return { data: Boolean(note && sqlEligible(note) && live), error: null };
       },
       list_eligible_bsb_sources: () => {
         const sorted = [...eligibleNotes].sort((a, b) =>
@@ -349,5 +353,14 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     return note.driveVersion;
   };
 
-  return { search, admin, rlsFor, readVersion, notes, searches, embedCalls: () => embedCount };
+  return {
+    search,
+    admin,
+    noteRows,
+    rlsFor,
+    readVersion,
+    notes,
+    searches,
+    embedCalls: () => embedCount,
+  };
 }

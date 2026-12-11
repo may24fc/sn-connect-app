@@ -351,6 +351,11 @@ export interface MapReduceOptions {
   deadlineMs?: number;
   sectionTimeoutMs?: number;
   concurrency?: number;
+  /**
+   * B2: runs before each section's model call. Returning false (or throwing) stops the pass and
+   * marks the result `withdrawn`: the source is no longer eligible, so no more of it is sent.
+   */
+  beforeSection?: () => Promise<boolean>;
 }
 
 export interface MapReduceResult {
@@ -360,6 +365,8 @@ export interface MapReduceResult {
   /** Sections that failed or ran out of time (counts only, for spans). */
   missed: number;
   deadlineHit: boolean;
+  /** `beforeSection` reported the source no longer eligible. */
+  withdrawn: boolean;
 }
 
 function describeRange(start: number, end: number): string {
@@ -384,41 +391,58 @@ export async function runMapPass(options: MapReduceOptions): Promise<MapReduceRe
 
   const done = new Map<number, string>();
   const queue = [...plan.sections];
+  let withdrawn = false;
+
+  async function stillEligible(): Promise<boolean> {
+    if (!options.beforeSection) return true;
+    const ok = await options.beforeSection().catch(() => false);
+    if (!ok) {
+      withdrawn = true;
+      deadline.abort();
+    }
+    return ok;
+  }
+
+  /** One section's model call, bounded by its own timeout and the pass deadline. */
+  async function mapSection(section: Section): Promise<void> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), sectionMs);
+    const relay = () => controller.abort();
+    deadline.signal.addEventListener('abort', relay, { once: true });
+    try {
+      const aborted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        });
+      });
+      const summary = await Promise.race([
+        options.mapCall(
+          buildMapMessages({
+            title: options.title,
+            part: section.part,
+            of: plan.sections.length,
+            text: options.text.slice(section.start, section.end),
+          }),
+          { signal: controller.signal }
+        ),
+        aborted,
+      ]);
+      if (summary.trim()) done.set(section.part, summary.trim());
+    } catch {
+      // Missed sections are reported as not covered.
+    } finally {
+      clearTimeout(timer);
+      deadline.signal.removeEventListener('abort', relay);
+    }
+  }
 
   async function worker(): Promise<void> {
     for (;;) {
-      if (deadline.signal.aborted) return;
+      if (deadline.signal.aborted || queue.length === 0) return;
+      if (!(await stillEligible()) || deadline.signal.aborted) return;
       const section = queue.shift();
       if (!section) return;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), sectionMs);
-      const relay = () => controller.abort();
-      deadline.signal.addEventListener('abort', relay, { once: true });
-      try {
-        const aborted = new Promise<never>((_, reject) => {
-          controller.signal.addEventListener('abort', () => reject(new Error('aborted')), {
-            once: true,
-          });
-        });
-        const summary = await Promise.race([
-          options.mapCall(
-            buildMapMessages({
-              title: options.title,
-              part: section.part,
-              of: plan.sections.length,
-              text: options.text.slice(section.start, section.end),
-            }),
-            { signal: controller.signal }
-          ),
-          aborted,
-        ]);
-        if (summary.trim()) done.set(section.part, summary.trim());
-      } catch {
-        // Missed sections are reported as not covered.
-      } finally {
-        clearTimeout(timer);
-        deadline.signal.removeEventListener('abort', relay);
-      }
+      await mapSection(section);
     }
   }
 
@@ -452,7 +476,8 @@ export async function runMapPass(options: MapReduceOptions): Promise<MapReduceRe
     of: plan.sections.length,
     notCovered,
     missed: plan.sections.length - done.size,
-    deadlineHit: deadline.signal.aborted && !options.signal?.aborted,
+    deadlineHit: deadline.signal.aborted && !options.signal?.aborted && !withdrawn,
+    withdrawn,
   };
 }
 
