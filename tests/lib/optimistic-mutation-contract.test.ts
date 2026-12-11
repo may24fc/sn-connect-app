@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { queryKeys } from '@/lib/query-keys';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
@@ -70,6 +71,42 @@ const DIRECT_CALL_ALLOWLIST: ReadonlyArray<{
       'Exact invalidation of one message thread after a turn is saved; the coordinator has ' +
       'no exact-key mode and nothing writes threads optimistically.',
   },
+];
+/**
+ * Keys in optimistic mutations whose path can't be evaluated statically (they
+ * come from mutate variables, a rollback context, a parameter or an import),
+ * as `file affects|writes <expression>`. Listed so they are reviewed, not
+ * silently passed.
+ */
+const UNRESOLVED_KEYS: ReadonlyArray<string> = [
+  'app/(app)/(admin)/admin/directory/page.tsx writes queryKey x4',
+  'components/admin/OffboardingChecklistDialog.tsx writes context.queryKey',
+  'components/admin/OffboardingChecklistDialog.tsx writes queryKey x3',
+  'components/admin/OnboardingChecklistDialog.tsx writes context.queryKey x4',
+  'components/uhp/UhpClientTrackerPage.tsx writes key',
+  'components/uhp/UhpClientTrackerPage.tsx writes listKey',
+  'components/uhp/UhpVolumePointsPage.tsx writes queryKey x8',
+  'hooks/useAISources.ts writes key x2',
+  'hooks/useAnnouncementComments.ts writes context.queryKey x2',
+  'hooks/useAnnouncementStars.ts writes key x2',
+  'hooks/useConversations.ts writes key x2',
+  'hooks/useDeleteReport.ts writes key',
+  'hooks/useExpenses.ts writes key x2',
+  'hooks/useJobMutations.ts writes key x2',
+  'hooks/useMarkAnnouncementRead.ts writes key',
+  'hooks/useNotificationPreferences.ts writes context.queryKey',
+  'hooks/useNotifications.ts writes key x3',
+  'hooks/usePaTasks.ts writes key x2',
+  'hooks/useProjects.ts writes key x2',
+  'hooks/usePublishAnnouncement.ts writes key',
+  'hooks/useResources.ts writes key',
+  'hooks/useRestoreReport.ts writes key',
+  'hooks/useRevenueForecastEntries.ts writes key x3',
+  'hooks/useRevenueForecastGoals.ts writes key x2',
+  'hooks/useTaskComments.ts writes context.queryKey x2',
+  'hooks/useTickets.ts writes context.queryKey x2',
+  'hooks/useUpdateTask.ts writes key x4',
+  'lib/mutation-helpers.ts affects affectedKeys',
 ];
 const DIRECT_METHODS = new Set(['invalidateQueries', 'refetchQueries']);
 
@@ -170,22 +207,51 @@ function unwrap(node: ts.Expression): ts.Expression {
   return current;
 }
 
-/** Same-file `const name = <initializer>` (first declaration of that name). */
-function constInitializers(sourceFile: ts.SourceFile): Map<string, ts.Expression> {
-  const found = new Map<string, ts.Expression>();
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      !found.has(node.name.text)
-    ) {
-      found.set(node.name.text, node.initializer);
+function bindsName(name: ts.BindingName, text: string): boolean {
+  if (ts.isIdentifier(name)) return name.text === text;
+  return name.elements.some(
+    (element) => !ts.isOmittedExpression(element) && bindsName(element.name, text)
+  );
+}
+
+const NOT_CONST = Symbol('not-const');
+
+/**
+ * The initializer of the `const`/`let` an identifier refers to, found through
+ * enclosing scopes (so an inner `queryKey` shadows an outer one). NOT_CONST
+ * when it names a parameter or a destructured binding; undefined when it is
+ * not declared in this file (an import or a global).
+ */
+function lookupDeclaration(
+  identifier: ts.Identifier
+): ts.Expression | typeof NOT_CONST | undefined {
+  const text = identifier.text;
+  for (let scope: ts.Node | undefined = identifier.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope)) {
+      if (scope.parameters.some((parameter) => bindsName(parameter.name, text))) return NOT_CONST;
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return found;
+    if (ts.isForOfStatement(scope) || ts.isForInStatement(scope)) {
+      const initializer = scope.initializer;
+      if (
+        ts.isVariableDeclarationList(initializer) &&
+        initializer.declarations.some((declaration) => bindsName(declaration.name, text))
+      ) {
+        return NOT_CONST;
+      }
+    }
+    if (ts.isBlock(scope) || ts.isSourceFile(scope) || ts.isModuleBlock(scope)) {
+      for (const statement of scope.statements) {
+        if (!ts.isVariableStatement(statement)) continue;
+        for (const declaration of statement.declarationList.declarations) {
+          if (!bindsName(declaration.name, text)) continue;
+          return ts.isIdentifier(declaration.name) && declaration.initializer
+            ? declaration.initializer
+            : NOT_CONST;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 /** Same-file functions by name (declarations and `const f = () => ...`). */
@@ -208,56 +274,185 @@ function localFunctions(sourceFile: ts.SourceFile): Map<string, ts.Node> {
   return found;
 }
 
-/** The family a key expression is built from, or null when it can't be traced. */
-function familyOf(
-  expression: ts.Expression,
-  consts: ReadonlyMap<string, ts.Expression>,
-  depth = 0
-): string | null {
-  if (depth > 6) return null;
-  const node = unwrap(expression);
-  if (ts.isCallExpression(node)) return familyOf(node.expression, consts, depth + 1);
-  if (ts.isArrayLiteralExpression(node)) {
-    const first = node.elements[0];
-    return first && ts.isSpreadElement(first)
-      ? familyOf(first.expression, consts, depth + 1)
-      : null;
-  }
-  if (ts.isPropertyAccessExpression(node)) {
-    const path: Array<string> = [node.name.text];
-    let root: ts.Expression = node.expression;
-    while (ts.isPropertyAccessExpression(root)) {
-      path.unshift(root.name.text);
-      root = root.expression;
+// ── Key paths ───────────────────────────────────────────────────────────────
+//
+// Keys are compared by path, not by domain: each key expression is evaluated
+// against the real `queryKeys` factory (or a same-file `...Keys` object, const
+// or array literal). A value the parser can't know (a hook argument, a
+// variable from `mutate`) becomes a wildcard segment that matches anything. A
+// key whose prefix can't be known at all is unresolved and listed by the
+// "unresolved keys" test rather than silently passing.
+
+/** A segment that matches any segment (an argument the parser can't know). */
+const WILDCARD = '\u0000*';
+const UNRESOLVED = Symbol('unresolved');
+
+class LocalObject {
+  constructor(readonly node: ts.ObjectLiteralExpression) {}
+}
+class LocalFunction {
+  constructor(readonly node: ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration) {}
+}
+
+interface Scope {
+  /** Parameters of a same-file key factory being evaluated, by name. */
+  bindings: ReadonlyMap<string, unknown>;
+}
+
+/** A value usable as a key segment; anything unknowable becomes a wildcard. */
+function asSegment(value: unknown): unknown {
+  return value === UNRESOLVED || value instanceof LocalObject || value instanceof LocalFunction
+    ? WILDCARD
+    : value;
+}
+
+function callLocal(fn: LocalFunction, args: Array<unknown>, scope: Scope, depth: number): unknown {
+  const bindings = new Map(scope.bindings);
+  fn.node.parameters.forEach((parameter, index) => {
+    if (!ts.isIdentifier(parameter.name)) return;
+    let value = args[index];
+    if (value === undefined && parameter.initializer) {
+      value = asSegment(evaluate(parameter.initializer, scope, depth + 1));
     }
-    if (!ts.isIdentifier(root)) return null;
-    if (root.text === 'queryKeys') return `queryKeys.${path[0]}`;
-    return /Keys$/.test(root.text) ? root.text : null;
-  }
+    bindings.set(parameter.name.text, value);
+  });
+  const inner: Scope = { bindings };
+  const body = fn.node.body;
+  if (!body) return UNRESOLVED;
+  if (!ts.isBlock(body)) return evaluate(body, inner, depth + 1);
+  const [only] = body.statements;
+  return body.statements.length === 1 && only && ts.isReturnStatement(only) && only.expression
+    ? evaluate(only.expression, inner, depth + 1)
+    : UNRESOLVED;
+}
+
+/** Evaluates a key expression statically; UNRESOLVED when it can't. */
+function evaluate(expression: ts.Expression, scope: Scope, depth = 0): unknown {
+  if (depth > 12) return UNRESOLVED;
+  const node = unwrap(expression);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+  if (ts.isTemplateExpression(node)) return WILDCARD;
   if (ts.isIdentifier(node)) {
-    const initializer = consts.get(node.text);
-    return initializer ? familyOf(initializer, consts, depth + 1) : null;
+    if (scope.bindings.has(node.text)) return scope.bindings.get(node.text);
+    if (node.text === 'undefined') return undefined;
+    if (node.text === 'queryKeys') return queryKeys;
+    const initializer = lookupDeclaration(node);
+    return initializer && initializer !== NOT_CONST
+      ? evaluate(initializer, { bindings: new Map() }, depth + 1)
+      : UNRESOLVED;
   }
-  return null;
+  if (ts.isObjectLiteralExpression(node)) return new LocalObject(node);
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return new LocalFunction(node);
+  if (ts.isPropertyAccessExpression(node)) {
+    const target = evaluate(node.expression, scope, depth + 1);
+    const name = node.name.text;
+    if (target instanceof LocalObject) {
+      const member = findMember(target.node, name);
+      if (member && ts.isMethodDeclaration(member)) return new LocalFunction(member);
+      if (member && ts.isPropertyAssignment(member)) {
+        return evaluate(member.initializer, scope, depth + 1);
+      }
+      return UNRESOLVED;
+    }
+    if (target === null || target === undefined || target === UNRESOLVED) return UNRESOLVED;
+    if (target === WILDCARD || target instanceof LocalFunction) return UNRESOLVED;
+    if (typeof target !== 'object' && typeof target !== 'function') return UNRESOLVED;
+    const value: unknown = Reflect.get(target, name);
+    return value === undefined ? UNRESOLVED : value;
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = evaluate(node.expression, scope, depth + 1);
+    const args = node.arguments.map((argument) => asSegment(evaluate(argument, scope, depth + 1)));
+    if (callee instanceof LocalFunction) return callLocal(callee, args, scope, depth);
+    if (typeof callee !== 'function') return UNRESOLVED;
+    try {
+      return Reflect.apply(callee, undefined, args);
+    } catch {
+      return UNRESOLVED;
+    }
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    const items: Array<unknown> = [];
+    for (const element of node.elements) {
+      if (ts.isSpreadElement(element)) {
+        const spread = evaluate(element.expression, scope, depth + 1);
+        if (!Array.isArray(spread)) return UNRESOLVED;
+        items.push(...spread);
+      } else {
+        items.push(asSegment(evaluate(element, scope, depth + 1)));
+      }
+    }
+    return items;
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+      node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+  ) {
+    const left = evaluate(node.left, scope, depth + 1);
+    if (left === UNRESOLVED || left === WILDCARD) return WILDCARD;
+    const fallsThrough =
+      node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+        ? left === null || left === undefined
+        : !left;
+    return fallsThrough ? evaluate(node.right, scope, depth + 1) : left;
+  }
+  return UNRESOLVED;
+}
+
+/** The key path an expression evaluates to, or null when it can't be known. */
+function keyPath(expression: ts.Expression): ReadonlyArray<unknown> | null {
+  const value = evaluate(expression, { bindings: new Map() });
+  return Array.isArray(value) ? value : null;
+}
+
+function segmentText(segment: unknown): string {
+  return JSON.stringify(segment) ?? 'undefined';
+}
+
+function segmentsMatch(a: unknown, b: unknown): boolean {
+  const left = segmentText(a);
+  const right = segmentText(b);
+  return left.includes(WILDCARD) || right.includes(WILDCARD) || left === right;
+}
+
+function isPrefix(prefix: ReadonlyArray<unknown>, key: ReadonlyArray<unknown>): boolean {
+  return (
+    prefix.length <= key.length &&
+    prefix.every((segment, index) => segmentsMatch(segment, key[index]))
+  );
+}
+
+/** Two-way prefix, as the coordinator's `keysOverlap`. */
+function pathsOverlap(a: ReadonlyArray<unknown>, b: ReadonlyArray<unknown>): boolean {
+  return isPrefix(a, b) || isPrefix(b, a);
+}
+
+function pathText(key: ReadonlyArray<unknown>): string {
+  return `[${key.map((segment) => (segment === WILDCARD ? '*' : segmentText(segment))).join(', ')}]`;
+}
+
+function expressionText(node: ts.Node): string {
+  return node.getText().replace(/\s+/g, ' ');
 }
 
 /** The key expressions an `affects` (or key list) expression lists. */
-function keyList(
-  expression: ts.Expression,
-  consts: ReadonlyMap<string, ts.Expression>,
-  depth = 0
-): Array<ts.Expression> | null {
+function keyList(expression: ts.Expression, depth = 0): Array<ts.Expression> | null {
   if (depth > 6) return null;
   const node = unwrap(expression);
   if (ts.isIdentifier(node)) {
-    const initializer = consts.get(node.text);
-    return initializer ? keyList(initializer, consts, depth + 1) : null;
+    const initializer = lookupDeclaration(node);
+    return initializer && initializer !== NOT_CONST ? keyList(initializer, depth + 1) : null;
   }
   if (!ts.isArrayLiteralExpression(node)) return null;
   const keys: Array<ts.Expression> = [];
   for (const element of node.elements) {
     if (ts.isSpreadElement(element)) {
-      const spread = keyList(element.expression, consts, depth + 1);
+      const spread = keyList(element.expression, depth + 1);
       if (!spread) return null;
       keys.push(...spread);
     } else {
@@ -310,14 +505,19 @@ function writtenKeys(
 
 const HANDLERS = ['onMutate', 'onError', 'onSuccess', 'onSettled'];
 
-function familyProblems(
+interface KeyAnalysis {
+  problems: Array<string>;
+  unresolved: Array<string>;
+}
+
+function keyProblems(
   object: ts.ObjectLiteralExpression,
-  consts: ReadonlyMap<string, ts.Expression>,
   functions: ReadonlyMap<string, ts.Node>
-): Array<string> {
+): KeyAnalysis {
+  const result: KeyAnalysis = { problems: [], unresolved: [] };
   const meta = findMember(object, 'meta');
   if (!meta || !ts.isPropertyAssignment(meta) || !ts.isObjectLiteralExpression(meta.initializer)) {
-    return [];
+    return result;
   }
   const affectsMember = findMember(meta.initializer, 'affects');
   const affectsExpression =
@@ -326,20 +526,39 @@ function familyProblems(
       : affectsMember && ts.isShorthandPropertyAssignment(affectsMember)
         ? affectsMember.name
         : null;
-  if (!affectsExpression) return [];
-  const declared = keyList(affectsExpression, consts);
-  if (!declared) return []; // imported or computed: not traceable here
-  if (declared.length === 0) return ['non-empty meta.affects'];
-  const families = new Set(declared.map((key) => familyOf(key, consts)));
+  if (!affectsExpression) return result;
+  const declared = keyList(affectsExpression);
+  if (!declared) {
+    result.unresolved.push(`affects ${expressionText(affectsExpression)}`);
+    return result;
+  }
+  if (declared.length === 0) {
+    result.problems.push('non-empty meta.affects');
+    return result;
+  }
+  const declaredPaths: Array<ReadonlyArray<unknown>> = [];
+  for (const key of declared) {
+    const resolved = keyPath(key);
+    if (resolved) declaredPaths.push(resolved);
+    else result.unresolved.push(`affects ${expressionText(key)}`);
+  }
+  const everyDeclaredResolved = declaredPaths.length === declared.length;
   const bodies = HANDLERS.map((name) => handlerBody(findMember(object, name))).filter(
     (body): body is ts.Node => body !== null
   );
   const missing = new Set<string>();
   for (const key of writtenKeys(bodies, functions)) {
-    const family = familyOf(key, consts);
-    if (family && !families.has(family)) missing.add(family);
+    const written = keyPath(key);
+    if (!written) {
+      result.unresolved.push(`writes ${expressionText(key)}`);
+      continue;
+    }
+    if (declaredPaths.some((declaredPath) => pathsOverlap(declaredPath, written))) continue;
+    if (everyDeclaredResolved) missing.add(`${pathText(written)} in meta.affects`);
+    else result.unresolved.push(`writes ${expressionText(key)} (affects partly unresolved)`);
   }
-  return [...missing].sort().map((family) => `${family} in meta.affects`);
+  result.problems.push(...[...missing].sort());
+  return result;
 }
 
 interface Violation {
@@ -348,12 +567,22 @@ interface Violation {
   missing: Array<string>;
 }
 
-function findViolations(file: string, source: string): Array<Violation> {
+interface FileAnalysis {
+  violations: Array<Violation>;
+  /**
+   * `file affects|writes <expression>` (with ` xN` when repeated) for keys whose
+   * path can't be known statically.
+   */
+  unresolved: Array<string>;
+}
+
+function analyze(file: string, source: string): FileAnalysis {
   const kind = file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const violations: Array<Violation> = [];
+  const unresolved = new Map<string, number>();
+  const normalized = file.split(path.sep).join('/');
   const installers = installerNames(sourceFile);
-  const consts = constInitializers(sourceFile);
   const functions = localFunctions(sourceFile);
 
   const visit = (node: ts.Node): void => {
@@ -378,7 +607,12 @@ function findViolations(file: string, source: string): Array<Violation> {
           callsCoordinator(handlerBody(findMember(node, 'onSuccess'))) &&
           callsCoordinator(handlerBody(findMember(node, 'onError')));
         if (!settled && !both) missing.push(`${COORDINATOR_SETTLE} on success and failure`);
-        missing.push(...familyProblems(node, consts, functions));
+        const keys = keyProblems(node, functions);
+        missing.push(...keys.problems);
+        for (const entry of keys.unresolved) {
+          const label = `${normalized} ${entry}`;
+          unresolved.set(label, (unresolved.get(label) ?? 0) + 1);
+        }
         if (missing.length > 0) {
           const { line } = sourceFile.getLineAndCharacterOfPosition(onMutate.getStart());
           violations.push({ file, line: line + 1, missing });
@@ -388,7 +622,14 @@ function findViolations(file: string, source: string): Array<Violation> {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return violations;
+  return {
+    violations,
+    unresolved: [...unresolved].map(([label, count]) => (count > 1 ? `${label} x${count}` : label)),
+  };
+}
+
+function findViolations(file: string, source: string): Array<Violation> {
+  return analyze(file, source).violations;
 }
 
 /** Direct invalidateQueries/refetchQueries calls, counted per file and method. */
@@ -438,6 +679,18 @@ describe('mutation coordinator contract', () => {
     expect(violations.map((v) => `${v.file}:${v.line} missing ${v.missing.join(', ')}`)).toEqual(
       []
     );
+  });
+
+  it('lists every key whose path the contract cannot check', () => {
+    const files = sourceFiles(ROOT).filter((file) =>
+      /\bonMutate\b/.test(readFileSync(file, 'utf8'))
+    );
+    const unresolved = files
+      .flatMap((file) => analyze(path.relative(ROOT, file), readFileSync(file, 'utf8')).unresolved)
+      .sort();
+    // Not checked against meta.affects: these keys come from mutate variables, a
+    // rollback context, a parameter or an import. A new entry here needs a look.
+    expect(unresolved).toEqual(UNRESOLVED_KEYS);
   });
 
   it('no file calls invalidateQueries or refetchQueries outside the coordinator and allowlist', () => {
@@ -495,7 +748,45 @@ describe('mutation coordinator contract', () => {
           onMutate: () => { qc.setQueryData(queryKeys.tasks.detail(id), next); patchBoards(qc); },
           onSettled: () => requestInvalidate(qc, TASK_AFFECTS),
         });`,
-        ['queryKeys.workTracker in meta.affects'],
+        ['["work-tracker"] in meta.affects'],
+      ],
+      [
+        'same domain, different prefix',
+        `const CLIENT_DETAIL_AFFECTS = [queryKeys.uhp.clientDetails()];
+        useMutation({
+          meta: { affects: CLIENT_DETAIL_AFFECTS },
+          onMutate: () => qc.setQueriesData({ queryKey: queryKeys.uhp.clientsAll() }, patch),
+          onSettled: () => requestInvalidate(qc, CLIENT_DETAIL_AFFECTS),
+        });`,
+        ['["uhp", "clients"] in meta.affects'],
+      ],
+      [
+        'a parameterised key under its declared family prefix',
+        `const CLIENTS_FAMILY = queryKeys.uhp.clientsAll();
+        const ROW_AFFECTS = [CLIENTS_FAMILY, queryKeys.uhp.clientDetails()];
+        useMutation({
+          meta: { affects: ROW_AFFECTS },
+          onMutate: () => {
+            qc.setQueriesData({ queryKey: CLIENTS_FAMILY }, patch);
+            qc.setQueryData(queryKeys.uhp.clients(filters), next);
+            qc.setQueryData(queryKeys.uhp.client(id), next);
+          },
+          onSettled: () => requestInvalidate(qc, ROW_AFFECTS),
+        });`,
+        [],
+      ],
+      [
+        'an inner key shadows an outer one of the same name',
+        `const queryKey = queryKeys.onboarding.checklist(employeeId);
+        useMutation({
+          meta: { affects: [queryKeys.onboarding.templates()] },
+          onMutate: () => {
+            const queryKey = queryKeys.onboarding.template(scope);
+            qc.setQueryData(queryKey, next);
+          },
+          onSettled: () => requestInvalidate(qc, [queryKeys.onboarding.templates()]),
+        });`,
+        [],
       ],
       [
         'declares every written family (spread and local key)',
@@ -529,7 +820,7 @@ describe('mutation coordinator contract', () => {
       (declaration ?? '').replace('queryKeys.workTracker.all,', '')
     );
     expect(findViolations(file, broken).flatMap((v) => v.missing)).toContain(
-      'queryKeys.workTracker in meta.affects'
+      '["work-tracker"] in meta.affects'
     );
   });
 
