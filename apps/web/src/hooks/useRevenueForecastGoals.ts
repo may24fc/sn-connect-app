@@ -17,16 +17,23 @@ export interface RevenueForecastGoal {
   updatedAt: string;
 }
 
+interface RevenueForecastGoalRow {
+  id: string;
+  year: number;
+  goal_amount_aud: number;
+  label: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
 interface RevenueForecastGoalsResponse {
-  data: Array<{
-    id: string;
-    year: number;
-    goal_amount_aud: number;
-    label: string | null;
-    sort_order: number;
-    created_at: string;
-    updated_at: string;
-  }>;
+  data: Array<RevenueForecastGoalRow>;
+}
+
+/** `POST /api/revenue-forecast/goals` answers with exactly the inserted goal. */
+interface RevenueForecastGoalCreatedResponse {
+  data: RevenueForecastGoalRow;
 }
 
 interface CreateGoalPayload {
@@ -45,8 +52,8 @@ async function readJson<T>(response: Response, fallbackMessage: string): Promise
   return response.json() as Promise<T>;
 }
 
-function mapGoals(payload: RevenueForecastGoalsResponse): Array<RevenueForecastGoal> {
-  return payload.data.map((goal) => ({
+function mapGoal(goal: RevenueForecastGoalRow): RevenueForecastGoal {
+  return {
     id: goal.id,
     year: goal.year,
     goalAmountAud: Number(goal.goal_amount_aud ?? 0),
@@ -54,7 +61,11 @@ function mapGoals(payload: RevenueForecastGoalsResponse): Array<RevenueForecastG
     sortOrder: goal.sort_order,
     createdAt: goal.created_at,
     updatedAt: goal.updated_at,
-  }));
+  };
+}
+
+function mapGoals(payload: RevenueForecastGoalsResponse): Array<RevenueForecastGoal> {
+  return payload.data.map(mapGoal);
 }
 
 const OPTIMISTIC_GOAL_PREFIX = 'optimistic-goal-';
@@ -62,28 +73,6 @@ const OPTIMISTIC_GOAL_PREFIX = 'optimistic-goal-';
 /** A goal still waiting for its create to return a server id; it cannot be deleted yet. */
 export function isOptimisticGoalId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_GOAL_PREFIX);
-}
-
-/**
- * The server row for a created goal. The create route answers with the whole year's
- * list, so the new goal is the newest row not already in the cached list that matches
- * what was submitted.
- */
-function createdGoalIn(
-  goals: ReadonlyArray<RevenueForecastGoal>,
-  optimistic: RevenueForecastGoal,
-  cachedIds: ReadonlySet<string>
-): RevenueForecastGoal | undefined {
-  return goals
-    .filter(
-      (goal) =>
-        !cachedIds.has(goal.id) &&
-        goal.year === optimistic.year &&
-        goal.goalAmountAud === optimistic.goalAmountAud &&
-        goal.label === optimistic.label &&
-        goal.sortOrder === optimistic.sortOrder
-    )
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 }
 
 /** Matches the goals queries whose list can contain `year`: that year's and the unfiltered one. */
@@ -115,18 +104,18 @@ export function useCreateRevenueForecastGoal() {
 
   return useMutation({
     meta: { affects: REVENUE_FORECAST_AFFECTS },
-    mutationFn: async (payload: CreateGoalPayload): Promise<Array<RevenueForecastGoal>> => {
+    mutationFn: async (payload: CreateGoalPayload): Promise<RevenueForecastGoal> => {
       const response = await fetch('/api/revenue-forecast/goals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
-      const data = await readJson<RevenueForecastGoalsResponse>(
+      const data = await readJson<RevenueForecastGoalCreatedResponse>(
         response,
         'Failed to create Revenue Forecast goal'
       );
-      return mapGoals(data);
+      return mapGoal(data.data);
     },
     onMutate: async (payload) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goalsAll() });
@@ -148,19 +137,13 @@ export function useCreateRevenueForecastGoal() {
       );
       return { previousGoals, optimisticGoal };
     },
-    // Swap the temporary row for the server row, so it has a real id before the refetch.
-    onSuccess: (goals, payload, context) => {
+    // Swap this create's temporary row for exactly the goal the server inserted, by id.
+    onSuccess: (created, _payload, context) => {
       if (!context) return;
-      const { optimisticGoal } = context;
+      const temporaryId = context.optimisticGoal.id;
       queryClient.setQueriesData<Array<RevenueForecastGoal>>(
-        { queryKey: queryKeys.revenueForecast.goalsAll(), predicate: listsYear(payload.year) },
-        (old) => {
-          if (!old) return old;
-          const created = createdGoalIn(goals, optimisticGoal, new Set(old.map((goal) => goal.id)));
-          return created
-            ? old.map((goal) => (goal.id === optimisticGoal.id ? created : goal))
-            : old;
-        }
+        { queryKey: queryKeys.revenueForecast.goalsAll() },
+        (old) => old?.map((goal) => (goal.id === temporaryId ? created : goal))
       );
     },
     onError: (_error, _payload, context) => {
