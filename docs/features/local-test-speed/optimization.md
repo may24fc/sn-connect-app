@@ -205,6 +205,28 @@ second printed `Waiting for one of 1 lane(s). Held by: lane 1: pid …, worktree
 took 50 s and the second 87 s end to end. Only one dev server ran at any moment, and the lane directory
 was empty afterwards.
 
+### Re-check after review round 2 (2026-12-12)
+
+A solo run of the round-2 code took 162 s against the earlier 47 s warm median, so it was repeated
+and then compared with `main` under the same conditions: one run at a time, no `test:rls` or other
+Playwright run active, 3.5–4.1 GB free.
+
+| Run | Code | Dist dir | Result | Wall time |
+| --- | --- | --- | --- | --- |
+| Solo 1 | Branch, round 2 (`ef5fa513`) | Reused cache | Passed | 161.9 s |
+| Solo 2, immediately after | Branch, round 2 | Reused cache (warm) | Passed | 185.6 s |
+| A/B | `main` (`c52e9efd`), throwaway worktree, `pnpm install --offline` | Fresh (cold) | Failed: web server not ready within 180 s | 187.2 s |
+| Earlier medians (quiet machine) | Branch, lane on | Warm / cold | Passed | 47.2 s / 57.8 s |
+
+**Outcome: environmental.** The warm repeat did not come back to about 47 s, so the first run was
+not just a cold recompile. `main` was slower still: its cold server never answered within 180 s,
+where the earlier cold first response took 25 s. The A/B is not perfectly matched (`main` ran cold
+in a fresh worktree, the branch ran warm), but the branch's runs passed where `main` could not even
+start, so the slowdown is not caused by the branch. The machine is slower than during the original
+measurements for a reason this check does not identify. The earlier numbers still stand as the
+quiet-machine comparison; none of the branch's claims depend on absolute spec times (the lane's
+per-run cost was compared within the same rounds, and `test:affected` is a ratio).
+
 ## Visual Guide
 
 ```mermaid
@@ -248,4 +270,7 @@ flowchart LR
   valid: a synchronous bind costs less than the earlier child-process spawn.
 - 2026-12-11 (narrow re-check): the harness stops its own server and memory sampler only while they
   are provably alive (no `exit` seen); a self-exited server is logged and left alone.
+- 2026-12-12: a slow solo run (162 s) was checked: a warm repeat took 186 s and `main` failed to
+  start its server within 180 s under the same conditions, so the slowdown is environmental, not
+  the branch.
 

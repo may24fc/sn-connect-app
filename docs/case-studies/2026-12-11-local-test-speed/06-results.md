@@ -65,6 +65,12 @@ Medians of 3, raw samples in `docs/features/local-test-speed/optimization.md`.
 | Supabase services the lean start skips | about 582 MiB (`docker stats`) |
 | Leftover server found by the first `dev:cleanup` run | 1,721 MB, 37 min after its runner exited |
 
+**A later slowdown, checked (2026-12-12).** After round 2, solo runs of the same spec took 162 s
+and then 186 s (warm), well above the 47 s warm median. Under the same conditions, `main` in a
+throwaway worktree could not even start its server within 180 s. The slowdown is environmental, not
+the branch; details are in `docs/features/local-test-speed/optimization.md` ("Re-check after review
+round 2"). The medians above come from the quiet-machine rounds and still compare like with like.
+
 What these numbers support, and what they don't:
 
 - **The lane is free for a single run.** It was never meant to make one run faster. Its value is
