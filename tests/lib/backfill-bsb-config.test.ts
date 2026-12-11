@@ -43,6 +43,7 @@ describe('parseArgs (S4: fixed messages)', () => {
         '--apply',
         '--confirm-prod',
         '--json',
+        '--verify',
         '--limit=25',
         '--env-file=.env.local.prodops',
         `--project-ref=${REF}`,
@@ -51,11 +52,16 @@ describe('parseArgs (S4: fixed messages)', () => {
       apply: true,
       confirmProd: true,
       json: true,
+      verify: true,
       limit: 25,
       envFile: '.env.local.prodops',
       projectRef: REF,
       sourceIds: null,
     });
+  });
+
+  it('is a stale-note run unless --verify is given', () => {
+    expect(parseArgs([]).verify).toBe(false);
   });
 
   it('parses --source-ids, lowercased and de-duplicated', () => {

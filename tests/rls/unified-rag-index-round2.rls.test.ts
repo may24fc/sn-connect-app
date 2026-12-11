@@ -183,7 +183,7 @@ describe('pgvector schema (R2-B1)', () => {
       const names = rows.map((row) => row.name);
       expect(names).toEqual(
         expect.arrayContaining([
-          'bsb_note_index_publish',
+          'bsb_note_index_stage',
           'match_unified_chunks',
           'unified_rag_match_chunks_core',
         ])

@@ -1,14 +1,21 @@
 // @vitest-environment node
 
-import { type EmbedBatchFn, IndexError, indexBsbSource } from '@/lib/ai/rag/bsb-index';
+import {
+  type EmbedBatchFn,
+  IndexError,
+  STAGE_BATCH,
+  classifyWriteError,
+  indexBsbSource,
+} from '@/lib/ai/rag/bsb-index';
 import { EmbedGateClosedError } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { describe, expect, it, vi } from 'vitest';
 
 /**
  * PR2 (D3), review round 1: the indexer counts the attempt, re-checks the exact snapshot before
- * every embedding request (B1), and publishes chunks plus the ready mark in one RPC (B2). A
- * refusal (23514) or a closed gate is "superseded, skip"; a count mismatch (BSB01) is a failure.
+ * every embedding request (B1), stages the revision's chunks in batches and then checks the set
+ * and sets the ready mark in one finalize RPC (B2, PR2 follow-up). A refusal (23514) or a closed
+ * gate is "superseded, skip"; a write failure is a fixed class, never the database's message.
  * The database is a recording fake: each call is one operation, answered by a handler.
  */
 
@@ -49,14 +56,22 @@ function noteRow(overrides: Record<string, unknown> = {}): Record<string, unknow
 }
 
 type Op = { name: string; payload?: unknown };
-type Reply = { data?: unknown; error?: { code?: string } | null };
+type Reply = {
+  data?: unknown;
+  error?: { code?: string; message?: string } | null;
+  status?: number;
+};
 
 function fakeAdmin(handle: (op: Op) => Reply) {
   const ops: Array<Op> = [];
   const answer = (op: Op) => {
     ops.push(op);
     const reply = handle(op);
-    return { data: reply.data ?? null, error: reply.error ?? null };
+    return {
+      data: reply.data ?? null,
+      error: reply.error ?? null,
+      status: reply.status ?? (reply.error ? 400 : 200),
+    };
   };
   const client = {
     from: (table: string) => {
@@ -88,14 +103,18 @@ function batchedEmbed(calls: { sent: number } = { sent: 0 }) {
 interface World {
   note?: Record<string, unknown> | null;
   eligible?: boolean;
-  state?: Record<string, unknown> | null;
+  /** The declare reply; defaults to 'declared'. */
+  declare?: Reply;
   /** Snapshot verdicts, one per gate call; the last repeats. 'error' and 'throw' fail the check. */
   gate?: Array<boolean | 'error' | 'throw'>;
-  publishError?: { code: string } | null;
+  /** Replies for the stage calls by call number (0-based); unlisted calls succeed. */
+  stage?: Record<number, Reply>;
+  finalize?: Reply;
 }
 
 function handlerFor(world: World) {
   const verdicts = [...(world.gate ?? [true])];
+  let stageCalls = 0;
   return (op: Op): Reply => {
     switch (op.name) {
       case 'bsb_source_is_eligible':
@@ -108,12 +127,18 @@ function handlerFor(world: World) {
       }
       case 'select:bsb_okf_sources':
         return { data: world.note === undefined ? noteRow() : world.note };
-      case 'select:bsb_note_index_state':
-        return { data: world.state ?? null };
-      case 'bsb_note_index_publish':
-        return world.publishError
-          ? { error: world.publishError }
-          : { data: (op.payload as { p_chunks: Array<unknown> }).p_chunks.length };
+      case 'bsb_note_index_declare':
+        return world.declare ?? { data: 'declared' };
+      case 'bsb_note_index_stage': {
+        const call = stageCalls++;
+        return (
+          world.stage?.[call] ?? {
+            data: (op.payload as { p_chunks: Array<unknown> }).p_chunks.length,
+          }
+        );
+      }
+      case 'bsb_note_index_finalize':
+        return world.finalize ?? { data: 'indexed' };
       default:
         return {};
     }
@@ -125,35 +150,62 @@ function run(world: World, embed: EmbedBatchFn = batchedEmbed()) {
   return { fake, result: indexBsbSource({ admin: fake.client, embed, now: NOW }, SOURCE_ID) };
 }
 
-const writes = (ops: Array<Op>) =>
-  ops.filter(
-    (op) => op.name === 'bsb_note_index_record_attempt' || op.name === 'bsb_note_index_publish'
-  );
+const WRITES = [
+  'bsb_note_index_declare',
+  'bsb_note_index_record_attempt',
+  'bsb_note_index_stage',
+  'bsb_note_index_finalize',
+];
+const writes = (ops: Array<Op>) => ops.filter((op) => WRITES.includes(op.name));
+const published = (ops: Array<Op>) =>
+  ops.some((op) => op.name === 'bsb_note_index_stage' || op.name === 'bsb_note_index_finalize');
+
+type StagePayload = {
+  p_source_id: string;
+  p_revision: number;
+  p_version: string;
+  p_attempt: string;
+  p_chunks: Array<Record<string, unknown>>;
+};
 
 describe('indexBsbSource', () => {
-  it('counts the attempt, then publishes chunks and the ready mark in one RPC', async () => {
-    const { fake, result } = run({ state: { status: 'stale', indexed_revision: null } });
+  it('declares the attempt and its manifest, counts it, stages with the token, then finalizes', async () => {
+    const { fake, result } = run({});
     const outcome = await result;
     expect(outcome).toMatchObject({ outcome: 'indexed', revision: 3 });
     expect(outcome.chunks).toBeGreaterThan(1);
+    expect(outcome.chunks).toBeLessThanOrEqual(STAGE_BATCH);
 
     expect(writes(fake.ops).map((op) => op.name)).toEqual([
+      'bsb_note_index_declare',
       'bsb_note_index_record_attempt',
-      'bsb_note_index_publish',
+      'bsb_note_index_stage',
+      'bsb_note_index_finalize',
     ]);
-    expect(writes(fake.ops)[0]?.payload).toEqual({
+    const declare = writes(fake.ops)[0]?.payload as { p_attempt: string; p_hashes: Array<string> };
+    expect(declare).toMatchObject({ p_source_id: SOURCE_ID, p_revision: 3, p_version: VERSION });
+    expect(declare.p_attempt).toMatch(/^[0-9a-f-]{36}$/);
+    expect(writes(fake.ops)[1]?.payload).toEqual({
       p_source_id: SOURCE_ID,
       p_status: 'pending',
       p_error_code: null,
       p_count_attempt: true,
     });
-    const publish = writes(fake.ops)[1]?.payload as {
-      p_revision: number;
-      p_version: string;
-      p_chunks: Array<Record<string, unknown>>;
-    };
-    expect(publish).toMatchObject({ p_source_id: SOURCE_ID, p_revision: 3, p_version: VERSION });
+    const publish = writes(fake.ops)[2]?.payload as StagePayload;
+    expect(publish).toMatchObject({
+      p_source_id: SOURCE_ID,
+      p_revision: 3,
+      p_version: VERSION,
+      p_attempt: declare.p_attempt,
+    });
     expect(publish.p_chunks).toHaveLength(outcome.chunks);
+    expect(declare.p_hashes).toEqual(publish.p_chunks.map((chunk) => chunk.content_sha256));
+    expect(writes(fake.ops)[3]?.payload).toEqual({
+      p_source_id: SOURCE_ID,
+      p_revision: 3,
+      p_version: VERSION,
+      p_attempt: declare.p_attempt,
+    });
     for (const chunk of publish.p_chunks) {
       expect(longText.slice(Number(chunk.start_offset), Number(chunk.end_offset))).toBe(
         chunk.chunk_text
@@ -179,7 +231,7 @@ describe('indexBsbSource', () => {
     const { fake, result } = run({ gate: [false] }, batchedEmbed(calls));
     expect((await result).outcome).toBe('superseded');
     expect(calls.sent).toBe(0);
-    expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
+    expect(published(fake.ops)).toBe(false);
   });
 
   it('B1: a note withdrawn between batches stops the next batch and publishes nothing', async () => {
@@ -187,7 +239,7 @@ describe('indexBsbSource', () => {
     const { fake, result } = run({ gate: [true, false] }, batchedEmbed(calls));
     expect((await result).outcome).toBe('superseded');
     expect(calls.sent).toBe(1);
-    expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
+    expect(published(fake.ops)).toBe(false);
   });
 
   it.each([
@@ -201,7 +253,7 @@ describe('indexBsbSource', () => {
       const { fake, result } = run({ gate: [...gate] }, batchedEmbed(calls));
       await expect(result).rejects.toEqual(new IndexError('gate_check_failed'));
       expect(calls.sent).toBe(sentBatches);
-      expect(fake.ops.some((op) => op.name === 'bsb_note_index_publish')).toBe(false);
+      expect(published(fake.ops)).toBe(false);
       expect(writes(fake.ops).at(-1)?.payload).toMatchObject({
         p_status: 'failed',
         p_error_code: 'gate_check_failed',
@@ -210,17 +262,54 @@ describe('indexBsbSource', () => {
     }
   );
 
-  it('does nothing when this revision is already ready (a re-run is a no-op)', async () => {
+  it('does nothing when the database finds this exact set ready (a re-run is a no-op)', async () => {
     const embed = batchedEmbed();
-    const { fake, result } = run({ state: { status: 'ready', indexed_revision: 3 } }, embed);
+    const { fake, result } = run({ declare: { data: 'already_ready' } }, embed);
     expect(await result).toMatchObject({ outcome: 'already_ready', chunks: 0 });
     expect(embed).not.toHaveBeenCalled();
-    expect(writes(fake.ops)).toHaveLength(0);
+    expect(writes(fake.ops).map((op) => op.name)).toEqual(['bsb_note_index_declare']);
   });
 
-  it('re-indexes when the ready mark is for an older revision', async () => {
-    const { result } = run({ state: { status: 'ready', indexed_revision: 2 } });
-    expect((await result).outcome).toBe('indexed');
+  it('R1-B: a ready set that differs from the manifest is repaired, not reported ready', async () => {
+    const { result } = run({ declare: { data: 'repair' } });
+    const outcome = await result;
+    expect(outcome.outcome).toBe('repaired');
+    expect(outcome.chunks).toBeGreaterThan(1);
+  });
+
+  it.each([
+    ['declare', { declare: { error: { code: 'BSB04' } } }, 'superseded'],
+    ['stage', { stage: { 0: { error: { code: 'BSB04' } } } }, 'superseded'],
+    ['finalize', { finalize: { error: { code: 'BSB04' } } }, 'superseded'],
+    ['stage', { stage: { 0: { error: { code: 'BSB06' } } } }, 'attempt_superseded'],
+    ['finalize', { finalize: { error: { code: 'BSB06' } } }, 'attempt_superseded'],
+    ['finalize', { finalize: { data: 'already_ready' } }, 'already_ready'],
+  ] as const)(
+    'a %s answer of %o ends the run as %s, with no failure recorded',
+    async (_step, world, outcome) => {
+      const { fake, result } = run(world as World);
+      expect((await result).outcome).toBe(outcome);
+      const failed = fake.ops.filter(
+        (op) =>
+          op.name === 'bsb_note_index_record_attempt' &&
+          (op.payload as { p_status: string }).p_status === 'failed'
+      );
+      expect(failed).toHaveLength(0);
+    }
+  );
+
+  it('R1-S3: a failed attempt record is classified like the writes', async () => {
+    const fake = fakeAdmin((op) => {
+      if (op.name === 'bsb_note_index_record_attempt') {
+        return { error: { code: '57014' }, status: 500 };
+      }
+      return handlerFor({})(op);
+    });
+    const result = indexBsbSource(
+      { admin: fake.client, embed: batchedEmbed(), now: NOW },
+      SOURCE_ID
+    );
+    await expect(result).rejects.toEqual(new IndexError('statement_timeout'));
   });
 
   it.each([
@@ -237,27 +326,103 @@ describe('indexBsbSource', () => {
     expect(writes(fake.ops)).toHaveLength(0);
   });
 
-  it('treats a refused publish (23514) as superseded, with no failure recorded', async () => {
-    const { fake, result } = run({ publishError: { code: '23514' } });
-    expect((await result).outcome).toBe('superseded');
-    expect(
-      writes(fake.ops).filter((op) => op.name === 'bsb_note_index_record_attempt')
-    ).toHaveLength(1);
-  });
+  it.each([
+    [
+      'stage',
+      'HTTP 413',
+      { status: 413, error: { message: 'Request Entity Too Large' } },
+      'payload_too_large',
+    ],
+    ['stage', 'statement timeout', { error: { code: '57014' }, status: 500 }, 'statement_timeout'],
+    ['stage', 'lock timeout', { error: { code: '55P03' }, status: 500 }, 'lock_timeout'],
+    ['stage', 'gateway 544', { error: { message: 'timeout' }, status: 544 }, 'gateway_timeout'],
+    ['stage', 'no connection', { error: { code: 'PGRST003' }, status: 504 }, 'gateway_timeout'],
+    [
+      'stage',
+      'fetch failure',
+      { error: { code: '', message: 'TypeError: fetch failed' }, status: 0 },
+      'network',
+    ],
+    ['stage', 'another error', { error: { code: '22023' }, status: 400 }, 'write_failed'],
+    ['finalize', 'incomplete set', { error: { code: 'BSB02' }, status: 400 }, 'incomplete_set'],
+    ['stage', 'manifest mismatch', { error: { code: 'BSB07' }, status: 400 }, 'invalid_chunk'],
+    ['stage', 'failed CHECK', { error: { code: '23514' }, status: 400 }, 'invalid_chunk'],
+    ['stage', 'not the source text', { error: { code: 'BSB08' }, status: 400 }, 'invalid_chunk'],
+    ['finalize', 'count mismatch', { error: { code: 'BSB01' }, status: 400 }, 'count_mismatch'],
+    [
+      'finalize',
+      'statement timeout',
+      { error: { code: '57014' }, status: 500 },
+      'statement_timeout',
+    ],
+  ] as const)(
+    'a %s failure (%s) is recorded and thrown as its fixed class',
+    async (step, _label, reply, code) => {
+      const world: World = step === 'stage' ? { stage: { 0: reply } } : { finalize: reply };
+      const { fake, result } = run(world);
+      await expect(result).rejects.toEqual(new IndexError(code));
+      // Exactly the fixed fields: no status text or database message is stored.
+      expect(writes(fake.ops).at(-1)?.payload).toEqual({
+        p_source_id: SOURCE_ID,
+        p_status: 'failed',
+        p_error_code: code,
+        p_count_attempt: false,
+      });
+    }
+  );
 
-  it('B2: a chunk-count mismatch (BSB01) is a failure with its own code, not supersession', async () => {
-    const { fake, result } = run({ publishError: { code: 'BSB01' } });
-    await expect(result).rejects.toEqual(new IndexError('count_mismatch'));
-    expect(writes(fake.ops).at(-1)?.payload).toMatchObject({
-      p_status: 'failed',
-      p_error_code: 'count_mismatch',
-      p_count_attempt: false,
-    });
-  });
-
-  it('fails any other publish error with write_failed (retryable)', async () => {
-    const { result } = run({ publishError: { code: '55P03' } });
+  it('an unexpected finalize answer is a write failure', async () => {
+    const { result } = run({ finalize: { data: 7 } });
     await expect(result).rejects.toEqual(new IndexError('write_failed'));
+  });
+
+  it('PR2 follow-up: a note at the 200,000-character cap is staged in bounded batches', async () => {
+    const unit =
+      'Fictional roster point: the team agreed on the next step after a long discussion. ';
+    const capText = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+    const okf = {
+      version: '0.2',
+      sourceText: capText,
+      facts: [{ id: 'f1', exactQuote: 'Fictional roster point' }],
+    };
+    const { fake, result } = run({ note: noteRow({ okf }) });
+    const outcome = await result;
+    expect(outcome.outcome).toBe('indexed');
+
+    const stages = fake.ops
+      .filter((op) => op.name === 'bsb_note_index_stage')
+      .map((op) => op.payload as StagePayload);
+    expect(stages.length).toBe(Math.ceil(outcome.chunks / STAGE_BATCH));
+    expect(stages.length).toBeGreaterThan(1);
+    expect(new Set(stages.map((stage) => stage.p_attempt)).size).toBe(1);
+    const staged = stages.flatMap((stage) => stage.p_chunks);
+    expect(staged.map((chunk) => chunk.chunk_index)).toEqual(staged.map((_, i) => i));
+    for (const stage of stages) {
+      expect(stage.p_chunks.length).toBeLessThanOrEqual(STAGE_BATCH);
+      // Each request stays far below every documented limit (the old single request was ~2.5 MB).
+      expect(JSON.stringify(stage).length).toBeLessThan(1_000_000);
+    }
+    const declare = fake.ops.find((op) => op.name === 'bsb_note_index_declare');
+    expect((declare?.payload as { p_hashes: Array<string> }).p_hashes).toEqual(
+      staged.map((chunk) => chunk.content_sha256)
+    );
+    expect(fake.ops.at(-1)?.name).toBe('bsb_note_index_finalize');
+  });
+
+  it('a failure in a later stage batch publishes nothing and never finalizes', async () => {
+    const unit =
+      'Fictional roster point: the team agreed on the next step after a long discussion. ';
+    const okf = {
+      version: '0.2',
+      sourceText: unit.repeat(1_500).slice(0, 120_000),
+      facts: [{ id: 'f1', exactQuote: 'Fictional roster point' }],
+    };
+    const { fake, result } = run({
+      note: noteRow({ okf }),
+      stage: { 1: { error: { code: '57014' }, status: 500 } },
+    });
+    await expect(result).rejects.toEqual(new IndexError('statement_timeout'));
+    expect(fake.ops.some((op) => op.name === 'bsb_note_index_finalize')).toBe(false);
   });
 
   it('records a fixed error code and throws for an embedding failure, with no provider text', async () => {
@@ -301,5 +466,15 @@ describe('indexBsbSource', () => {
     for (const input of inputs) {
       expect(input.startsWith('Fictional Roster Meeting — 2026-03-10\n\n')).toBe(true);
     }
+  });
+});
+
+describe('classifyWriteError', () => {
+  it('uses the status and code only, and treats no status as a network failure', () => {
+    expect(classifyWriteError({ code: '57014' }, 500)).toBe('statement_timeout');
+    expect(classifyWriteError(null, 413)).toBe('payload_too_large');
+    expect(classifyWriteError({ code: '' }, 0)).toBe('network');
+    expect(classifyWriteError({ code: '' })).toBe('network');
+    expect(classifyWriteError({ code: 'XX000' }, 500)).toBe('write_failed');
   });
 });

@@ -274,6 +274,80 @@ Results:
 - **Static checks:** `tsc --noEmit` is clean for `apps/web` and `packages/ai`. Biome is clean on
   the added test file. `pnpm precheck` passed.
 
+### PR2 follow-up (staged publish)
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/lib/rag-bsb-index.test.ts` (+14) | unit | 34 | The indexer stages and then finalizes with the hashes in order. A note at the 200,000-character cap is staged in batches of 16, each under 1 MB, with a reset only on the first batch. A failure in a later batch never finalizes. 23514 at stage or finalize is superseded, and `BSB03` is `already_ready`. Each failure class: 413, `57014`, `55P03`, 544, `PGRST003`/504, no status, `BSB02`, `BSB01` and any other error. Each is recorded with exactly the fixed fields, never the message |
+| `tests/lib/rag-bsb-backfill-failures.test.ts` (new) | unit | 1 | The backfill counts failures by class (`statement_timeout: 2`, `payload_too_large: 1`, `unexpected: 1`). The audit metadata carries the same counts. No note id or text appears in the report or the audit metadata |
+| `tests/rls/unified-rag-index-publish.rls.test.ts` (1 test changed) | rls (local) | 15 | The overlap test now expects the later worker to find the revision already published and leave it alone (`already_ready`, the earlier set and count intact). Before, it expected the later worker to replace that set; with staging, rows that may be served are never rewritten |
+| `tests/rls/unified-rag-index-staged.rls.test.ts` (new) | rls and real-stack (local) | 6 | A cap-size note through the real indexer and through the real backfill CLI (`--fake-embeddings`): every chunk is stored verbatim with a matching ready mark. A partial set and a full set with two hashes swapped are refused (`BSB02`) with nothing marked, then the right set finalizes. Staging a ready revision is refused (`BSB03`) and its chunks are unchanged. A stale revision is refused (23514), and so is bad input (22023). Effective `EXECUTE` is checked for `anon`, `authenticated` and `service_role` |
+
+Mutation checks (each reverted afterwards):
+- Without the `57014` branch in `classifyWriteError`, exactly the four statement-timeout cases fail.
+- With everything staged in one request, exactly the cap-size batching test and the later-batch
+  failure test fail.
+
+Results:
+- **Unit:** `rag-bsb-index`, `rag-bsb-backfill-failures` and `inngest-bsb-index`, 46 tests.
+- **Local RLS and real-stack:** `pnpm db:migrate:local` applied `20261211000008`. The new staged
+  suite passed 6 of 6. The first run failed 3 tests on the fixture, not the code: OKF counts a
+  paragraph as `ceil(length / 1200)` passages with a limit of 300, so the cap-size text now uses
+  paragraphs just under 1,200 characters. The full `pnpm test:rls` passed 24 files and 316 tests,
+  including the real-stack backfill suite. No `rls-` fixture rows or backfill audit rows are left.
+- **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
+
+### PR2 follow-up review round 1 (attempt-bound staging)
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/lib/rag-bsb-index.test.ts` | unit | 40 | Declare, then `record_attempt`, stage and finalize, all with one attempt token, and the declared hashes equal the staged ones. An `already_ready` declare embeds nothing. A `repair` declare ends as `repaired`. `BSB04` at declare, stage or finalize is `superseded`. `BSB06` at stage or finalize is `attempt_superseded`, and a finalize `already_ready` is an outcome; none of these records a failure. A `57014` from `record_attempt` is `statement_timeout` (R1-S3). `BSB07` and a plain `23514` are `invalid_chunk`. An unexpected finalize answer is `write_failed` |
+| `tests/rls/unified-rag-index-staged.rls.test.ts` (rewritten) | rls and real-stack (local) | 13 | A cap-size note through the indexer (one token on every row, served, a re-run is `already_ready`) and through the backfill CLI. R1-S1: two workers interleave batches with distinct vectors; the older gets `BSB06` at stage and finalize, and the stored set is entirely the newer worker's (tokens and vectors checked). R1-S2: a repeated finalize is `already_ready` and `ready_at` does not change. R1-S4: `match_unified_chunks` returns nothing for a staged, unfinalized note; a fresh run replaces an interrupted stage; an edit or a revocation after a committed stage erases the rows, and a finalize with the old snapshot gets `BSB04`. R1-S5/S6: `BSB07` for edited text, an undeclared chunk and an out-of-range index; `BSB02` for a partial set; `BSB04` for a stale declare; a plain `23514` for a failed CHECK; the retired publish raises `BSB05` and writes nothing. Effective privileges on the three calls, the helpers and the attempts table |
+| `tests/rls/unified-rag-index-publish.rls.test.ts` | rls (local) | 11 | The single-request publish tests went with the retired publish. R1-B regression: a revision fabricated as ready with one chunk is `repaired` to its full set with a matching count, and the next run is `already_ready`. The bookkeeping test now indexes its note itself |
+| `tests/rls/unified-rag-index-round2.rls.test.ts` | rls (local) | 1 changed | The pgvector search-path detector now looks at `bsb_note_index_stage`, which casts to `vector` |
+
+SQL mutation checks, each applied with `CREATE OR REPLACE` on the local stack and restored from
+the migration text. The staged suite passed 13 of 13 before and after, and the live bodies were
+compared with the migration at the end:
+- Without the token check in stage, exactly the interleaved-workers test fails (no `BSB06`).
+- Without the token check in finalize, exactly the same test fails (`BSB02` instead of `BSB06`).
+- Without the SQL hash recompute in stage, exactly the `BSB07` test fails (edited text accepted).
+
+Results:
+- **Unit:** `rag-bsb-index`, `rag-bsb-backfill-failures` and `inngest-bsb-index`, 52 tests.
+- **Local RLS and real-stack:** `pnpm db:migrate:local` applied `20261211000009`. The full
+  `pnpm test:rls` passed 24 files and 319 tests, after one fix: the bookkeeping test had relied on
+  the removed publish tests to make its note ready.
+- **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
+
+### PR2 follow-up review round 2 (the server checks sets against the source)
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/rls/unified-rag-index-source-checks.rls.test.ts` (new) | rls and real-stack (local) | 7 | **Source check.** Edited text whose hash is declared honestly is refused against the source (`BSB08`), as are the real text shifted by one unit and the real text at code-point offsets. The chunker's UTF-16 offsets are accepted, with astral characters both before and inside the chunk. The SQL slice check agrees with `String.prototype.slice` on astral, composed, decomposed and mid-pair cases. **Validity.** A declaration with another manifest (a one-chunk prefix, or reversed hashes) on a valid ready set returns `already_ready`, and the set and `ready_at` are unchanged. A redeclare with the same token and another manifest is `BSB09`. **Repair discovery.** A legacy set with matching hashes but wrong offsets is missed by the cheap selector, found by `--verify` (dry run: counts only, nothing written), repaired by `--verify --apply`, and then verifies clean. A ready set left with one of its chunks is picked by the shared selector and repaired by the backfill CLI. Neither run prints the note id. **Privileges.** The helpers are internal, and `verify_ready` is service_role only |
+| `tests/rls/unified-rag-index-staged.rls.test.ts` | rls (local) | 13 | The fixture carries a composed `é`, a decomposed `e` plus U+0301, and two astral characters. The plain-`23514` case now uses a true source slice over the 12,000-code-point chunk CHECK: inverted offsets are refused first, as `BSB08` |
+| `tests/rls/unified-rag-index.rls.test.ts` | rls (local) | 5 changed | The write guards' refusals (wrong revision or version, a draft note, a lost race with a content change) are `BSB04`, no longer `23514` |
+| `tests/rls/unified-rag-index-publish.rls.test.ts` | rls (local) | 10 | The round-1 R1-B fixture (a true one-chunk slice with a recorded count of 1) is valid under the server's rule, so that regression moved to the new suite as a drifted count |
+| `tests/lib/rag-bsb-index.test.ts`, `tests/lib/backfill-bsb-config.test.ts` | unit | +1 row, +1 test | `BSB08` is `invalid_chunk`. `--verify` parses, and is off by default |
+
+SQL mutation checks, each applied with `CREATE OR REPLACE` on the local stack and restored from
+the migration text. The new suite passed 7 of 7 before and after, and the live bodies were
+compared with the migration at the end:
+- Without the source-slice check in stage, exactly the `BSB08` test fails (the edited text is
+  staged).
+- Without the slice clause in `bsb_index_set_is_valid`, exactly the `--verify` test fails (the
+  wrong-offset set counts as valid).
+- Without the numbering and count clauses, exactly the one-chunk test fails (declare calls the
+  set `already_ready`).
+
+Results:
+- **Unit:** `rag-bsb-index`, `rag-bsb-backfill-failures`, `inngest-bsb-index`,
+  `backfill-bsb-config` and `rag-bsb-reconcile`, 98 tests.
+- **Local RLS and real-stack:** `pnpm db:migrate:local` applied `20261211000010`, on the second
+  try (the first failed on `max(uuid)` and applied nothing). The full `pnpm test:rls` passed 25
+  files and 325 tests.
+- **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
+
 ### How to run
 
 ```bash

@@ -52,6 +52,8 @@ export interface BackfillArgs {
   confirmProd: boolean;
   fakeEmbeddings: boolean;
   json: boolean;
+  /** Check ready sets with the server's validity rule instead of selecting stale notes. */
+  verify: boolean;
   limit: number;
   envFile: string;
   sourceIds: Array<string> | null;
@@ -60,7 +62,7 @@ export interface BackfillArgs {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PROJECT_REF = /^[a-z0-9]{20}$/;
-const FLAGS = new Set(['--apply', '--confirm-prod', '--fake-embeddings', '--json']);
+const FLAGS = new Set(['--apply', '--confirm-prod', '--fake-embeddings', '--json', '--verify']);
 
 export function parseArgs(argv: ReadonlyArray<string>): BackfillArgs {
   const args: BackfillArgs = {
@@ -68,6 +70,7 @@ export function parseArgs(argv: ReadonlyArray<string>): BackfillArgs {
     confirmProd: false,
     fakeEmbeddings: false,
     json: false,
+    verify: false,
     limit: BACKFILL_MAX_LIMIT,
     envFile: '.env.local',
     sourceIds: null,
@@ -81,6 +84,7 @@ export function parseArgs(argv: ReadonlyArray<string>): BackfillArgs {
       if (arg === '--confirm-prod') args.confirmProd = true;
       if (arg === '--fake-embeddings') args.fakeEmbeddings = true;
       if (arg === '--json') args.json = true;
+      if (arg === '--verify') args.verify = true;
       continue;
     }
     const [flag, value, ...rest] = arg.split('=');

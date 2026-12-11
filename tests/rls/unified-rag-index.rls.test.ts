@@ -748,25 +748,27 @@ describe('match_unified_chunks', () => {
   });
 });
 
+// 20261211000010: the guards raise BSB04 (not eligible at this revision and version), so a 23514
+// is only ever a CHECK constraint on the row itself.
 describe('write guards', () => {
   it('refuses chunks at a revision or version other than the current one', async () => {
     const n = note('live');
     const wrongRevision = await insertChunk({ ...n, revision: n.revision + 5 }, 'x', NEAR, 9);
-    expect(wrongRevision.error?.code).toBe('23514');
+    expect(wrongRevision.error?.code).toBe('BSB04');
     const wrongVersion = await insertChunk({ ...n, version: at(-500) }, 'x', NEAR, 9);
-    expect(wrongVersion.error?.code).toBe('23514');
+    expect(wrongVersion.error?.code).toBe('BSB04');
   });
 
   it('refuses chunks for a note that is not approved', async () => {
     const draft = await insertNote('draftOnly', { decision: 'draft', decided_at: null });
     const { error } = await insertChunk(draft, 'Draft text.');
-    expect(error?.code).toBe('23514');
+    expect(error?.code).toBe('BSB04');
   });
 
   it('refuses a ready mark at the wrong revision or with a wrong chunk count', async () => {
     const n = note('live');
     const wrongRevision = await markReady({ ...n, revision: n.revision + 5 });
-    expect(wrongRevision.error?.code).toBe('23514');
+    expect(wrongRevision.error?.code).toBe('BSB04');
     const wrongCount = await markReady(n, 3);
     // 20261211000006: a count mismatch has its own SQLSTATE, distinct from supersession.
     expect(wrongCount.error?.code).toBe('BSB01');
@@ -783,7 +785,7 @@ describe('write guards', () => {
       await session.waitForLockWaiter('bsb_note_chunks', pending);
       await session.run('COMMIT;');
       const { error } = await pending;
-      expect(error?.code).toBe('23514');
+      expect(error?.code).toBe('BSB04');
       const after = await readNote(target.id);
       expect(after.version).toBe(target.version);
       expect(after.revision).toBe(target.revision + 1);
