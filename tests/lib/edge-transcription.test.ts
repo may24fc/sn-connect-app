@@ -10,7 +10,7 @@ import {
 
 // Stands in for transcript text, a provider body or a parser excerpt: it must never be logged,
 // thrown, summarized or stored.
-const SECRET = 'SECRET-transcript-excerpt-4f9a';
+const CANARY = 'canary-transcript-excerpt-4f9a';
 
 function fetchReturning(response: Response | Error) {
   return vi.fn(async () => {
@@ -62,28 +62,28 @@ describe('requestTranscription', () => {
 
   it('fails on malformed JSON with a fixed code and no parser message', async () => {
     const error = await failureOf(
-      request(fetchReturning(new Response(`{"text": "${SECRET}`, { status: 200 })))
+      request(fetchReturning(new Response(`{"text": "${CANARY}`, { status: 200 })))
     );
     expect(error.code).toBe('invalid_json');
     expect(error.message).toBe('transcription_invalid_json_200');
-    expect(JSON.stringify(failureFields(error))).not.toContain(SECRET);
+    expect(JSON.stringify(failureFields(error))).not.toContain(CANARY);
   });
 
   it.each([
-    ['a missing text field', { transcript: SECRET }],
-    ['a non-string text field', { text: { value: SECRET } }],
+    ['a missing text field', { transcript: CANARY }],
+    ['a non-string text field', { text: { value: CANARY } }],
     ['a null body', null],
-    ['an array body', [SECRET]],
+    ['an array body', [CANARY]],
   ])('fails on %s', async (_label, body) => {
     const error = await failureOf(
       request(fetchReturning(new Response(JSON.stringify(body), { status: 200 })))
     );
     expect(error.code).toBe('invalid_response');
-    expect(error.message).not.toContain(SECRET);
+    expect(error.message).not.toContain(CANARY);
   });
 
   it('fails on a non-2xx response without reading its body', async () => {
-    const response = new Response(`provider said: ${SECRET}`, { status: 429 });
+    const response = new Response(`provider said: ${CANARY}`, { status: 429 });
     const text = vi.spyOn(response, 'text');
     const json = vi.spyOn(response, 'json');
 
@@ -97,9 +97,9 @@ describe('requestTranscription', () => {
   });
 
   it('fails on a transport error without its message', async () => {
-    const error = await failureOf(request(fetchReturning(new Error(`socket closed ${SECRET}`))));
+    const error = await failureOf(request(fetchReturning(new Error(`socket closed ${CANARY}`))));
     expect(error.code).toBe('request_failed');
-    expect(error.message).not.toContain(SECRET);
+    expect(error.message).not.toContain(CANARY);
   });
 
   it('fails without calling the provider when no API key is configured', async () => {
@@ -130,7 +130,7 @@ describe('failureFields', () => {
       error_code: 'invalid_json',
       http_status: 200,
     });
-    expect(failureFields(new RangeError(`bad ${SECRET}`))).toEqual({ error_type: 'RangeError' });
+    expect(failureFields(new RangeError(`bad ${CANARY}`))).toEqual({ error_type: 'RangeError' });
     expect(failureFields('plain string')).toEqual({ error_type: 'unknown' });
   });
 });
@@ -185,17 +185,17 @@ describe('runTranscriptionPipeline', () => {
   it.each([
     [
       'malformed JSON',
-      new Response(`{"text": "${SECRET}`, { status: 200 }),
+      new Response(`{"text": "${CANARY}`, { status: 200 }),
       'transcription_invalid_json_200',
     ],
     [
       'a missing text field',
-      new Response(JSON.stringify({ other: SECRET }), { status: 200 }),
+      new Response(JSON.stringify({ other: CANARY }), { status: 200 }),
       'transcription_invalid_response',
     ],
     [
       'a non-2xx response with a body',
-      new Response(`provider body ${SECRET}`, { status: 500 }),
+      new Response(`provider body ${CANARY}`, { status: 500 }),
       'transcription_http_error_500',
     ],
   ])(
@@ -210,8 +210,8 @@ describe('runTranscriptionPipeline', () => {
       expect(steps.recordFailure).toHaveBeenCalledTimes(1);
       const recorded = vi.mocked(steps.recordFailure).mock.calls[0]?.[0];
       expect(recorded).toBeInstanceOf(TranscriptionError);
-      expect(JSON.stringify(failureFields(recorded))).not.toContain(SECRET);
-      expect(logged.join('\n')).not.toContain(SECRET);
+      expect(JSON.stringify(failureFields(recorded))).not.toContain(CANARY);
+      expect(logged.join('\n')).not.toContain(CANARY);
     }
   );
 
