@@ -319,3 +319,55 @@ The trade-offs are deliberate. A full URL to this app opens as an external link 
 of navigating in place. A path containing `%` (an accented name, an encoded space), a bare `/`, and a
 `#fragment` link all render as text. Answers rarely need any of these, and a rule that ignores the
 host leaves no same-origin edge to get wrong.
+
+## Conversation switching
+
+Opening a saved conversation is a cached read, and the cache is keyed by the signed-in user. Every
+key starts with the user id, and the screen remounts when the account changes, so one account's
+titles and messages are never shown to another in the same tab.
+
+Sending stays server-confirmed. The streamed turn lives in local state, and a counter orders reads
+against saves. Each finished turn bumps it; each read records the value it started under; the local
+turn goes only when data from a read that started at or after the save arrives. The counter is one
+module-scoped instance because cached reads keep their generation for five minutes. A counter that
+restarts on remount lets an old cached generation cover a new turn.
+
+Source: apps/web/src/app/(app)/ai-chat/conversationMessages.ts:28-38
+```ts
+/**
+ * The one counter for the whole app session. It must outlive the chat screen: cached reads keep the
+ * generation they started under for up to the garbage-collection time, so a counter that restarted
+ * at 0 on remount could be "covered" by an older cached generation and drop a brand-new turn.
+ */
+export const messageGenerations = new FetchGeneration();
+
+/** A local turn may be dropped only by data from a read that started at or after its save. */
+export function coversTurn(turnGeneration: number | null, dataGeneration: number | null): boolean {
+  return turnGeneration !== null && dataGeneration !== null && dataGeneration >= turnGeneration;
+}
+```
+
+A request carries whichever session the browser holds when it is sent, so the profile id in the key
+can disagree with it. The list and message routes therefore return `ownerId`, the id the server
+authenticated for that request, and the client refuses data whose owner is not the user in the key.
+
+Source: apps/web/src/app/(app)/ai-chat/sessionGuard.ts:47-59
+```ts
+export function createSessionGuard(
+  expectedUserId: string,
+  read: SessionReader = readBrowserSessionUserId
+): SessionGuard {
+  return async (run) => {
+    const current = await read();
+    if (current !== undefined && current !== expectedUserId) throw new SessionChangedError();
+    const { ownerId, value } = await run();
+    // A missing or different owner means the answer was computed for another account.
+    if (ownerId !== expectedUserId) throw new SessionChangedError();
+    return value;
+  };
+}
+```
+
+Meeting-note threads are permission-sensitive. A thread that holds any note content is removed from
+the cache when it is left, on unmount, and when the open thread is picked again, so its excerpt is
+re-read, and re-redacted by the server, behind the skeleton.

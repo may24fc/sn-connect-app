@@ -7,6 +7,7 @@ import {
   DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger,
   SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea,
 } from '@hr-portal/ui';
+import { ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 interface SourceRow {
@@ -40,6 +41,8 @@ export function BsbApprovalRegister() {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
+  // The source whose imported passages are expanded; picking another source collapses them.
+  const [passagesOpenFor, setPassagesOpenFor] = useState<string | null>(null);
   const [detail, setDetail] = useState<SourceDetail | null>(null);
   const [detailPending, setDetailPending] = useState(false);
   const [detailError, setDetailError] = useState('');
@@ -177,9 +180,17 @@ export function BsbApprovalRegister() {
       {detailPending && !detail && <p role="status" className="mt-3 text-sm">Checking Google Doc access...</p>}
       {detailError && <p role="alert" className="mt-3 text-sm">{detailError}</p>}
       {detail?.id === row.id && <>
-      <details className="my-3 max-h-64 overflow-auto text-sm"><summary className="cursor-pointer">Read {detail.facts.length} imported passages</summary>
-        {detail.facts.map((fact) => <p key={fact.id} className="my-2 whitespace-pre-wrap border-b pb-2"><strong>{fact.id}</strong> {fact.exactQuote}</p>)}
-      </details>
+      <div className="my-3 text-sm">
+        <Button type="button" variant="ghost" size="sm" className="h-auto gap-1.5 px-1 py-1"
+          aria-expanded={passagesOpenFor === row.id} aria-controls={`bsb-passages-${row.id}`}
+          onClick={() => setPassagesOpenFor(passagesOpenFor === row.id ? null : row.id)}>
+          <ChevronRight className={`h-4 w-4 transition-transform ${passagesOpenFor === row.id ? 'rotate-90' : ''}`} aria-hidden="true" />
+          Read {detail.facts.length} imported passages
+        </Button>
+        <section id={`bsb-passages-${row.id}`} aria-label="Imported passages" hidden={passagesOpenFor !== row.id} className="max-h-64 overflow-auto">
+          {detail.facts.map((fact) => <p key={fact.id} className="my-2 whitespace-pre-wrap border-b pb-2"><strong>{fact.id}</strong> {fact.exactQuote}</p>)}
+        </section>
+      </div>
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-1"><Label htmlFor="bsb-retention-rule">Retention rule</Label>
           <Select value={form.retentionRule ?? 'pending'} onValueChange={(value) => setForm({ ...form, retentionRule: value })}>

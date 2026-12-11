@@ -4,7 +4,7 @@ test.use({ allowedResponses: [/^502 POST \/api\/bsb\/sources$/] });
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
-    route.fulfill({ json: { data: [] } })
+    route.fulfill({ json: { data: [], ownerId: 'admin-1' } })
   );
   await page.addInitScript(() =>
     localStorage.setItem(

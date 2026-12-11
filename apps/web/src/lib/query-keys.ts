@@ -389,6 +389,20 @@ export const queryKeys = {
       [...queryKeys.aiKnowledge.conversationsList(), id, 'messages'] as const,
   },
 
+  // Every unified-chat key starts with the signed-in user's id, so one account's cached titles and
+  // transcripts can never be read under another account in the same browser tab.
+  unifiedChat: {
+    all: ['unified-chat'] as const,
+    user: (userId: string) => [...queryKeys.unifiedChat.all, userId] as const,
+    conversations: (userId: string) =>
+      [...queryKeys.unifiedChat.user(userId), 'conversations'] as const,
+    conversationMutations: (userId: string) =>
+      [...queryKeys.unifiedChat.user(userId), 'conversation-mutations'] as const,
+    messagesFamily: (userId: string) => [...queryKeys.unifiedChat.user(userId), 'messages'] as const,
+    messages: (userId: string, context: string, id: string) =>
+      [...queryKeys.unifiedChat.messagesFamily(userId), context, id] as const,
+  },
+
   aiSpending: {
     all: ['ai-spending'] as const,
     access: () => [...queryKeys.aiSpending.all, 'access'] as const,

@@ -2,6 +2,7 @@
 
 import type * as React from 'react';
 import { Label } from '../../primitives/label';
+import { Switch } from '../../primitives/switch';
 import { cn } from '../../utils/cn';
 import { ChatInterface, type ChatInterfaceMessage } from './ChatInterface';
 
@@ -45,23 +46,7 @@ export function PlaygroundPanel({
             <Label htmlFor="debug-mode" className="text-sm text-muted-foreground cursor-pointer">
               Debug Mode
             </Label>
-            <button
-              id="debug-mode"
-              role="switch"
-              aria-checked={debugMode}
-              onClick={() => onDebugModeChange(!debugMode)}
-              className={cn(
-                'relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                debugMode ? 'bg-primary' : 'bg-muted'
-              )}
-            >
-              <span
-                className={cn(
-                  'inline-block h-4 w-4 transform rounded-full bg-white transition-transform shadow-sm',
-                  debugMode ? 'translate-x-6' : 'translate-x-1'
-                )}
-              />
-            </button>
+            <Switch id="debug-mode" checked={debugMode} onCheckedChange={onDebugModeChange} />
           </div>
         </div>
 
