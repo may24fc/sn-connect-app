@@ -1,158 +1,17 @@
-import {
-  type QueryClient,
-  type QueryKey,
-  hashKey,
-  partialMatchKey,
-  useIsMutating,
-} from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { requestInvalidate, rollbackOrRefetch } from './mutation-coordinator';
 
-// ──────────────────────────────────────────────────────────────
-// Concurrent optimistic mutations
-// ──────────────────────────────────────────────────────────────
-//
-// Every optimistic mutation belongs to a *family*: the root query key of the
-// list it changes (for example `queryKeys.notifications.all`). The family key
-// is used verbatim as the mutation's `mutationKey`.
-//
-// Three rules keep concurrent mutations in one family from flickering:
-//
-// 1. Reconcile only when idle. `settleOptimistic` invalidates only when the
-//    settling mutation is the last pending one in its family. TanStack calls
-//    `onSettled` before it marks the mutation settled, so the settling
-//    mutation still counts: `isMutating({ mutationKey }) === 1` means idle.
-//    Invalidations requested by earlier settlers are queued and run then.
-// 2. Roll back only when safe. A snapshot taken in `onMutate` is restored only
-//    when no later mutation in the family has started since; otherwise the
-//    restore would undo that mutation's optimistic change. When it is not
-//    safe, the idle reconcile restores server truth instead.
-// 3. No background refetch while the family is mutating. See
-//    `isQueryFamilyMutating` (QueryClient defaults) and `useFamilyIdle`
-//    (polling queries).
-
-/** Opaque token returned by `beginOptimistic`; keep it in the mutation context. */
-export type OptimisticToken = number;
-
-type Reconcile = ReadonlyArray<QueryKey> | (() => unknown);
-
-interface FamilyState {
-  mutationKey: QueryKey;
-  lastStarted: OptimisticToken;
-  pendingReconcile: Array<Reconcile>;
-}
-
-let tokenSequence = 0;
-const familiesByClient = new WeakMap<QueryClient, Map<string, FamilyState>>();
-
-function familiesFor(queryClient: QueryClient): Map<string, FamilyState> {
-  let families = familiesByClient.get(queryClient);
-  if (!families) {
-    families = new Map();
-    familiesByClient.set(queryClient, families);
-  }
-  return families;
-}
-
-function familyState(queryClient: QueryClient, mutationKey: QueryKey): FamilyState {
-  const families = familiesFor(queryClient);
-  const hash = hashKey(mutationKey);
-  let state = families.get(hash);
-  if (!state) {
-    state = { mutationKey, lastStarted: 0, pendingReconcile: [] };
-    families.set(hash, state);
-  }
-  return state;
-}
-
-/**
- * Call at the start of `onMutate`, before the snapshot is taken. Returns a
- * token for `canRollback`.
- */
-export function beginOptimistic(queryClient: QueryClient, mutationKey: QueryKey): OptimisticToken {
-  tokenSequence += 1;
-  familyState(queryClient, mutationKey).lastStarted = tokenSequence;
-  return tokenSequence;
-}
-
-/**
- * Whether `onError` may restore the snapshot taken by the mutation that holds
- * `token`. False when a later mutation in the same family has started since
- * the snapshot, because restoring would erase that mutation's optimistic
- * change; the idle reconcile in `settleOptimistic` corrects the cache instead.
- */
-export function canRollback(
-  queryClient: QueryClient,
-  mutationKey: QueryKey,
-  token: OptimisticToken | undefined
-): boolean {
-  if (token === undefined) return false;
-  return familyState(queryClient, mutationKey).lastStarted === token;
-}
-
-/**
- * Call from `onSettled`. Queues `reconcile` (query keys to invalidate, or a
- * callback that invalidates) and runs every queued reconcile for the family
- * only when the settling mutation is the last pending one in it.
- */
-export function settleOptimistic(
-  queryClient: QueryClient,
-  mutationKey: QueryKey,
-  reconcile: Reconcile
-): Promise<void> {
-  familyState(queryClient, mutationKey).pendingReconcile.push(reconcile);
-
-  // `isMutating` matches mutation keys by prefix, so families can nest (for
-  // example ['uhp'] and ['uhp', 'volume-points']). Drain every family with
-  // queued work that is idle apart from the settling mutation itself, which
-  // still counts as pending while `onSettled` runs.
-  const queued: Array<Reconcile> = [];
-  for (const family of familiesFor(queryClient).values()) {
-    if (family.pendingReconcile.length === 0) continue;
-    const self = partialMatchKey(mutationKey, family.mutationKey) ? 1 : 0;
-    if (queryClient.isMutating({ mutationKey: family.mutationKey }) - self > 0) continue;
-    queued.push(...family.pendingReconcile.splice(0));
-  }
-
-  const keys = new Map<string, QueryKey>();
-  const work: Array<unknown> = [];
-  for (const item of queued) {
-    if (typeof item === 'function') {
-      work.push(item());
-    } else {
-      for (const key of item) keys.set(hashKey(key), key);
-    }
-  }
-  for (const key of keys.values()) {
-    work.push(queryClient.invalidateQueries({ queryKey: key }));
-  }
-  return Promise.all(work).then(() => undefined);
-}
-
-/**
- * True while any mutation whose `mutationKey` is a prefix of `queryKey` is
- * pending. Used by the QueryClient defaults to skip mount, focus, and
- * reconnect refetches that would overwrite optimistic state with a server
- * response that predates the pending mutation.
- */
-export function isQueryFamilyMutating(queryClient: QueryClient, queryKey: QueryKey): boolean {
-  return (
-    queryClient.isMutating({
-      predicate: (mutation) => {
-        const key = mutation.options.mutationKey;
-        return key !== undefined && partialMatchKey(queryKey, key);
-      },
-    }) > 0
-  );
-}
-
-/**
- * React hook: true when no mutation in the family is pending. Polling queries
- * use it to pause `refetchInterval` while the family is mutating:
- * `refetchInterval: familyIdle ? 30_000 : false`. The hook re-renders when the
- * pending count changes, so TanStack re-arms or clears the interval timer.
- */
-export function useFamilyIdle(mutationKey: QueryKey): boolean {
-  return useIsMutating({ mutationKey }) === 0;
-}
+// Concurrency rules for optimistic mutations live in ./mutation-coordinator.
+export {
+  attachMutationCoordinator,
+  installOrRefetch,
+  isQueryKeyBusy,
+  keysOverlap,
+  requestInvalidate,
+  rollbackOrRefetch,
+  useKeysIdle,
+} from './mutation-coordinator';
+export type { MutationMeta } from './mutation-coordinator';
 
 // ──────────────────────────────────────────────────────────────
 // Optimistic Mutation Helpers
@@ -165,13 +24,13 @@ export function useFamilyIdle(mutationKey: QueryKey): boolean {
 export interface OptimisticMutationConfig<TData, TVariables> {
   /** The async function that performs the actual mutation (API call). */
   mutationFn: (variables: TVariables) => Promise<TData>;
-  /**
-   * Family key shared by every mutation that changes the same list, built
-   * from `queryKeys` (usually the family's `all` key).
-   */
-  mutationKey: QueryKey;
-  /** Query key(s) to invalidate after the family settles. */
+  /** Query key(s) to update optimistically and reconcile after settling. */
   queryKey: QueryKey | QueryKey[];
+  /**
+   * Every cache key the mutation touches (`meta.affects`). Defaults to
+   * `queryKey` plus `additionalCancelKeys`; add keys other mutations patch.
+   */
+  affects?: QueryKey[];
   /**
    * Optional function to compute optimistic data from the current cache and the
    * variables being sent. Return the new cache value, or `undefined` to skip
@@ -188,24 +47,23 @@ export interface OptimisticMutationConfig<TData, TVariables> {
 
 export interface OptimisticMutationContext {
   previousData: Map<string, unknown>;
-  token: OptimisticToken;
 }
 
 /**
  * Builds a TanStack Query `useMutation` options object that implements the
- * Optimistic UI pattern with the concurrency rules above:
+ * Optimistic UI pattern under the mutation coordinator:
  *
  * 1. **onMutate** — cancels in-flight queries, snapshots the cache, applies
  *    the optimistic update.
- * 2. **onError** — rolls back the cache to the snapshot when safe.
- * 3. **onSettled** — invalidates the affected queries once the family is idle.
+ * 2. **onError** — restores the snapshot, or refetches once idle when another
+ *    overlapping mutation is pending (`rollbackOrRefetch`).
+ * 3. **onSettled** — requests reconciliation through the coordinator.
  *
  * Usage:
  * ```ts
  * const mutation = useMutation(
  *   createOptimisticMutation<MyData, MyVars>(queryClient, {
  *     mutationFn: (vars) => api.update(vars),
- *     mutationKey: queryKeys.items.all,
  *     queryKey: queryKeys.items.all,
  *     optimisticUpdate: (old, vars) => ({ ...old, ...vars }),
  *   })
@@ -218,8 +76,8 @@ export function createOptimisticMutation<TData, TVariables>(
 ) {
   const {
     mutationFn,
-    mutationKey,
     queryKey,
+    affects,
     optimisticUpdate,
     additionalCancelKeys,
     onSuccessCallback,
@@ -228,14 +86,13 @@ export function createOptimisticMutation<TData, TVariables>(
 
   // Normalise queryKey to an array of keys
   const queryKeys: QueryKey[] = Array.isArray(queryKey[0]) ? (queryKey as QueryKey[]) : [queryKey];
+  const affectedKeys: QueryKey[] = affects ?? [...queryKeys, ...(additionalCancelKeys ?? [])];
 
   return {
     mutationFn,
-    mutationKey,
+    meta: { affects: affectedKeys },
 
     onMutate: async (variables: TVariables): Promise<OptimisticMutationContext> => {
-      const token = beginOptimistic(queryClient, mutationKey);
-
       // 1. Cancel any in-flight queries for the affected keys
       const cancelPromises = queryKeys.map((key) => queryClient.cancelQueries({ queryKey: key }));
       if (additionalCancelKeys) {
@@ -262,7 +119,7 @@ export function createOptimisticMutation<TData, TVariables>(
         }
       }
 
-      return { previousData, token };
+      return { previousData };
     },
 
     onError: (
@@ -270,12 +127,15 @@ export function createOptimisticMutation<TData, TVariables>(
       _variables: TVariables,
       context: OptimisticMutationContext | undefined
     ) => {
-      // Rollback to snapshots unless a later family mutation has started
-      if (context && canRollback(queryClient, mutationKey, context.token)) {
-        for (const [keyStr, data] of context.previousData) {
-          const key = JSON.parse(keyStr) as QueryKey;
-          queryClient.setQueryData(key, data);
-        }
+      // Restore the snapshots, or refetch once idle if another overlapping
+      // mutation is pending (its optimistic change is not in the snapshot).
+      if (context) {
+        rollbackOrRefetch(queryClient, affectedKeys, () => {
+          for (const [keyStr, data] of context.previousData) {
+            const key = JSON.parse(keyStr) as QueryKey;
+            queryClient.setQueryData(key, data);
+          }
+        });
       }
       if (onErrorCallback) {
         onErrorCallback(_error, _variables);
@@ -289,7 +149,7 @@ export function createOptimisticMutation<TData, TVariables>(
     },
 
     onSettled: () => {
-      void settleOptimistic(queryClient, mutationKey, queryKeys);
+      requestInvalidate(queryClient, queryKeys);
     },
   };
 }

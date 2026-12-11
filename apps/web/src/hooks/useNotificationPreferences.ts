@@ -1,10 +1,10 @@
 'use client';
 
 import {
-  beginOptimistic,
-  canRollback,
-  settleOptimistic,
-  useFamilyIdle,
+  installOrRefetch,
+  requestInvalidate,
+  rollbackOrRefetch,
+  useKeysIdle,
 } from '@/lib/mutation-helpers';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -25,11 +25,11 @@ export const notificationPreferenceKeys = {
   user: (userId: string) => [...notificationPreferenceKeys.all, userId] as const,
 };
 
-/** Mutation family shared by every notification-preference mutation. */
-const NOTIFICATION_PREFERENCES_FAMILY = notificationPreferenceKeys.all;
+/** Cache keys touched (`meta.affects`) by every notification-preference mutation. */
+const NOTIFICATION_PREFERENCES_AFFECTS = [notificationPreferenceKeys.all];
 
 export function useNotificationPreferences(userId: string | undefined) {
-  const familyIdle = useFamilyIdle(NOTIFICATION_PREFERENCES_FAMILY);
+  const familyIdle = useKeysIdle(NOTIFICATION_PREFERENCES_AFFECTS);
   return useQuery({
     queryKey: notificationPreferenceKeys.user(userId ?? ''),
     queryFn: async (): Promise<NotificationPreferences> => {
@@ -58,7 +58,7 @@ export function useUpdateNotificationPreferences(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: NOTIFICATION_PREFERENCES_FAMILY,
+    meta: { affects: NOTIFICATION_PREFERENCES_AFFECTS },
     mutationFn: async (payload: NotificationPreferences): Promise<NotificationPreferences> => {
       const response = await fetch(`/api/users/${userId}/notification-preferences`, {
         method: 'PUT',
@@ -79,34 +79,27 @@ export function useUpdateNotificationPreferences(userId: string | undefined) {
     onMutate: async (payload) => {
       if (!userId) return undefined;
 
-      const token = beginOptimistic(queryClient, NOTIFICATION_PREFERENCES_FAMILY);
       const queryKey = notificationPreferenceKeys.user(userId);
       await queryClient.cancelQueries({ queryKey });
       const previousPreferences = queryClient.getQueryData<NotificationPreferences>(queryKey);
       queryClient.setQueryData(queryKey, payload);
 
-      return { queryKey, previousPreferences, token };
+      return { queryKey, previousPreferences };
     },
     onError: (_error, _payload, context) => {
-      if (context && canRollback(queryClient, NOTIFICATION_PREFERENCES_FAMILY, context.token)) {
-        queryClient.setQueryData(context.queryKey, context.previousPreferences);
+      if (context) {
+        rollbackOrRefetch(queryClient, NOTIFICATION_PREFERENCES_AFFECTS, () => {
+          queryClient.setQueryData(context.queryKey, context.previousPreferences);
+        });
       }
     },
     onSuccess: (data) => {
       // A later pending save already shows its own optimistic state; writing this
-      // older response would briefly revert it. The idle reconcile covers it.
-      if (!userId || queryClient.isMutating({ mutationKey: NOTIFICATION_PREFERENCES_FAMILY }) > 1) {
-        return;
-      }
-
-      queryClient.setQueryData(notificationPreferenceKeys.user(userId), data);
+      // older response would briefly revert it, so it refetches once idle instead.
+      if (userId) installOrRefetch(queryClient, notificationPreferenceKeys.user(userId), data);
     },
     onSettled: () => {
-      void settleOptimistic(
-        queryClient,
-        NOTIFICATION_PREFERENCES_FAMILY,
-        userId ? [notificationPreferenceKeys.user(userId)] : []
-      );
+      requestInvalidate(queryClient, userId ? [notificationPreferenceKeys.user(userId)] : []);
     },
   });
 }
@@ -115,6 +108,7 @@ export function useCreateTelegramLink(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: NOTIFICATION_PREFERENCES_AFFECTS },
     mutationFn: async (): Promise<CreateTelegramLinkResponse> => {
       const response = await fetch(`/api/users/${userId}/notification-preferences/telegram-link`, {
         method: 'POST',
@@ -139,7 +133,7 @@ export function useCreateTelegramLink(userId: string | undefined) {
         return;
       }
 
-      queryClient.setQueryData(notificationPreferenceKeys.user(userId), data.preferences);
+      installOrRefetch(queryClient, notificationPreferenceKeys.user(userId), data.preferences);
     },
   });
 }
@@ -148,7 +142,7 @@ export function useDisconnectTelegram(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: NOTIFICATION_PREFERENCES_FAMILY,
+    meta: { affects: NOTIFICATION_PREFERENCES_AFFECTS },
     mutationFn: async (): Promise<NotificationPreferences> => {
       const response = await fetch(`/api/users/${userId}/notification-preferences/telegram-link`, {
         method: 'DELETE',
@@ -163,16 +157,10 @@ export function useDisconnectTelegram(userId: string | undefined) {
       return normalizeNotificationPreferences(json.data);
     },
     onSuccess: (data) => {
-      if (userId) {
-        queryClient.setQueryData(notificationPreferenceKeys.user(userId), data);
-      }
+      if (userId) installOrRefetch(queryClient, notificationPreferenceKeys.user(userId), data);
     },
     onSettled: () => {
-      void settleOptimistic(
-        queryClient,
-        NOTIFICATION_PREFERENCES_FAMILY,
-        userId ? [notificationPreferenceKeys.user(userId)] : []
-      );
+      requestInvalidate(queryClient, userId ? [notificationPreferenceKeys.user(userId)] : []);
     },
   });
 }

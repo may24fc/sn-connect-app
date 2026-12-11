@@ -1,4 +1,4 @@
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -29,11 +29,11 @@ export function useTaskProofs(taskId: string | null | undefined) {
 
 export function useCreateTaskProof(taskId: string) {
   const queryClient = useQueryClient();
-  // Mutation family: this task's proof list.
-  const family = queryKeys.tasks.proofs(taskId);
+  // Cache keys this mutation touches: this task's proof list.
+  const affects = [queryKeys.tasks.proofs(taskId)];
 
   return useMutation({
-    mutationKey: family,
+    meta: { affects },
     mutationFn: async (payload: {
       proofType: 'link' | 'note';
       content: string;
@@ -51,10 +51,8 @@ export function useCreateTaskProof(taskId: string) {
       return response.json();
     },
     onMutate: async (payload) => {
-      const token = beginOptimistic(queryClient, family);
       const queryKey = queryKeys.tasks.proofs(taskId);
       await queryClient.cancelQueries({ queryKey });
-      const previousProofs = queryClient.getQueryData<{ data: Array<TaskProof> }>(queryKey);
       const optimisticId = `optimistic-proof-${crypto.randomUUID()}`;
       queryClient.setQueryData<{ data: Array<TaskProof> }>(queryKey, (old) =>
         old
@@ -77,36 +75,45 @@ export function useCreateTaskProof(taskId: string) {
             }
           : old
       );
-      return { previousProofs, optimisticId, token };
+      return { optimisticId };
     },
     onSuccess: (response, _payload, context) => {
       queryClient.setQueryData<{ data: Array<TaskProof> }>(queryKeys.tasks.proofs(taskId), (old) =>
         old && context
           ? {
               ...old,
-              data: old.data.map((proof) => (proof.id === context.optimisticId ? response.data : proof)),
+              data: old.data.map((proof) =>
+                proof.id === context.optimisticId ? response.data : proof
+              ),
             }
           : old
       );
     },
     onError: (_error, _payload, context) => {
-      if (context && canRollback(queryClient, family, context.token)) {
-        queryClient.setQueryData(queryKeys.tasks.proofs(taskId), context.previousProofs);
+      // A failed create removes only its own temporary proof.
+      if (context) {
+        queryClient.setQueryData<{ data: Array<TaskProof> }>(
+          queryKeys.tasks.proofs(taskId),
+          (old) =>
+            old
+              ? { ...old, data: old.data.filter((proof) => proof.id !== context.optimisticId) }
+              : old
+        );
       }
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, family, [queryKeys.tasks.proofs(taskId)]);
+      requestInvalidate(queryClient, [queryKeys.tasks.proofs(taskId)]);
     },
   });
 }
 
 export function useDeleteTaskProof(taskId: string) {
   const queryClient = useQueryClient();
-  // Mutation family: this task's proof list.
-  const family = queryKeys.tasks.proofs(taskId);
+  // Cache keys this mutation touches: this task's proof list.
+  const affects = [queryKeys.tasks.proofs(taskId)];
 
   return useMutation({
-    mutationKey: family,
+    meta: { affects },
     mutationFn: async (proofId: string): Promise<void> => {
       const response = await fetch(`/api/tasks/${taskId}/proofs/${proofId}`, {
         method: 'DELETE',
@@ -117,22 +124,22 @@ export function useDeleteTaskProof(taskId: string) {
       }
     },
     onMutate: async (proofId) => {
-      const token = beginOptimistic(queryClient, family);
       const queryKey = queryKeys.tasks.proofs(taskId);
       await queryClient.cancelQueries({ queryKey });
       const previousProofs = queryClient.getQueryData<{ data: Array<TaskProof> }>(queryKey);
       queryClient.setQueryData<{ data: Array<TaskProof> }>(queryKey, (old) =>
         old ? { ...old, data: old.data.filter((proof) => proof.id !== proofId) } : old
       );
-      return { previousProofs, token };
+      return { previousProofs };
     },
     onError: (_error, _proofId, context) => {
-      if (context && canRollback(queryClient, family, context.token)) {
+      if (!context) return;
+      rollbackOrRefetch(queryClient, affects, () => {
         queryClient.setQueryData(queryKeys.tasks.proofs(taskId), context.previousProofs);
-      }
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, family, [queryKeys.tasks.proofs(taskId)]);
+      requestInvalidate(queryClient, [queryKeys.tasks.proofs(taskId)]);
     },
   });
 }

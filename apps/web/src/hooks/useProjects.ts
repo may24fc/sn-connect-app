@@ -1,4 +1,4 @@
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { type ProjectFilters, queryKeys } from '@/lib/query-keys';
 import { stageFormDataFiles } from '@/lib/storage/stage-form-data';
@@ -238,17 +238,20 @@ export interface CreateProjectInput {
 }
 
 /**
- * Mutation family for project, milestone, and checklist lists. Optimistic
- * checklist changes and the server-confirmed project mutations that refetch
- * the same lists share it, so no refetch lands while a checklist change is
- * pending.
+ * Cache keys project, milestone, and checklist mutations patch or refetch.
+ * Optimistic checklist changes patch the Work Tracker too, so it is listed
+ * here and in the task mutations' affects, keeping both families coordinated.
  */
-const PROJECTS_FAMILY = queryKeys.projects.all;
+const PROJECTS_AFFECTS = [
+  queryKeys.projects.all,
+  queryKeys.workTracker.all,
+  queryKeys.adminProjects.all,
+];
 
 export function useCreateProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: CreateProjectInput) =>
       jsonFetch<{ data: ProjectRecord; pendingInvitationCount: number; pendingPrimary: boolean }>(
         '/api/projects',
@@ -258,8 +261,8 @@ export function useCreateProject() {
           body: JSON.stringify(input),
         }
       ),
-    onSuccess: () => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: () => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.lists(),
         queryKeys.workTracker.all,
         queryKeys.adminProjects.overview(),
@@ -333,7 +336,7 @@ export function usePendingProjectInvitations(projectId: string, enabled = true) 
 export function useRespondProjectInvitation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: [...PROJECTS_AFFECTS, queryKeys.notifications.all] },
     mutationFn: ({
       invitationId,
       action,
@@ -349,10 +352,10 @@ export function useRespondProjectInvitation() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
       }),
-    onSuccess: (result) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (result) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.invitations(),
-        queryKeys.projects.detail(result.projectId),
+        ...(result ? [queryKeys.projects.detail(result.projectId)] : []),
         queryKeys.projects.lists(),
         queryKeys.workTracker.all,
         queryKeys.adminProjects.overview(),
@@ -365,18 +368,17 @@ export function useRespondProjectInvitation() {
 export function useCancelProjectInvitation() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { affects: [queryKeys.projects.all] },
     mutationFn: ({ projectId, invitationId }: { projectId: string; invitationId: string }) =>
       jsonFetch<{ ok: true }>(
         `/api/projects/${projectId}/invitations?invitationId=${encodeURIComponent(invitationId)}`,
         { method: 'DELETE' }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.projectInvitations(vars.projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.contributorCandidatesFor(vars.projectId),
-      });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
+        queryKeys.projects.projectInvitations(vars.projectId),
+        queryKeys.projects.contributorCandidatesFor(vars.projectId),
+      ]);
     },
   });
 }
@@ -397,15 +399,15 @@ export interface UpdateProjectInput {
 export function useUpdateProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ projectId, ...input }: UpdateProjectInput) =>
       jsonFetch<{ data: ProjectDetail }>(`/api/projects/${projectId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       }),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
         queryKeys.workTracker.all,
@@ -418,11 +420,11 @@ export function useUpdateProject() {
 export function useDeleteProject() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: { projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/${input.projectId}`, { method: 'DELETE' }),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
         queryKeys.workTracker.all,
@@ -436,6 +438,7 @@ export function useCreateProjectDocumentation() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: [queryKeys.projects.all] },
     mutationFn: async (input: {
       projectId: string;
       documentationType: 'link' | 'file';
@@ -480,10 +483,8 @@ export function useCreateProjectDocumentation() {
         }
       );
     },
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.documentation(vars.projectId),
-      });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [queryKeys.projects.documentation(vars.projectId)]);
     },
   });
 }
@@ -492,15 +493,14 @@ export function useDeleteProjectDocumentation() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { affects: [queryKeys.projects.all] },
     mutationFn: async (input: { projectId: string; documentationId: string }) =>
       jsonFetch<{ success: true }>(
         `/api/projects/${input.projectId}/documentation?documentationId=${input.documentationId}`,
         { method: 'DELETE' }
       ),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projects.documentation(vars.projectId),
-      });
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [queryKeys.projects.documentation(vars.projectId)]);
     },
   });
 }
@@ -523,15 +523,15 @@ export interface CreateMilestoneInput {
 export function useCreateMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: CreateMilestoneInput) =>
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/${input.projectId}/milestones`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       }),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.milestones(vars.projectId),
         queryKeys.projects.detail(vars.projectId),
       ]);
@@ -556,15 +556,15 @@ export interface UpdateMilestoneInput {
 export function useUpdateMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ milestoneId, ...input }: UpdateMilestoneInput) =>
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/milestones/${milestoneId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       }),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.milestones(vars.projectId),
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
@@ -576,13 +576,13 @@ export function useUpdateMilestone() {
 export function useDeleteMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: { milestoneId: string; projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/milestones/${input.milestoneId}`, {
         method: 'DELETE',
       }),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.milestones(vars.projectId),
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
@@ -595,13 +595,13 @@ export function useDeleteMilestone() {
 export function useCompleteMilestone() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: [...PROJECTS_AFFECTS, queryKeys.gamification.all] },
     mutationFn: (input: { milestoneId: string; projectId: string }) =>
       jsonFetch<{ data: MilestoneRecord }>(`/api/projects/milestones/${input.milestoneId}/submit`, {
         method: 'POST',
       }),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.milestones(vars.projectId),
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
@@ -623,7 +623,7 @@ export interface CreateChecklistItemInput {
 export function useCreateChecklistItem() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: CreateChecklistItemInput) =>
       jsonFetch<{ data: ChecklistItemRecord }>(
         `/api/projects/milestones/${input.milestoneId}/checklist`,
@@ -633,8 +633,8 @@ export function useCreateChecklistItem() {
           body: JSON.stringify(input),
         }
       ),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.checklist(vars.milestoneId),
         queryKeys.projects.milestones(vars.projectId),
         queryKeys.projects.detail(vars.projectId),
@@ -655,7 +655,7 @@ export interface UpdateChecklistItemInput {
 export function useUpdateChecklistItem() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ itemId, ...input }: UpdateChecklistItemInput) =>
       jsonFetch<{ data: ChecklistItemRecord }>(`/api/projects/checklist/${itemId}`, {
         method: 'PATCH',
@@ -667,7 +667,6 @@ export function useUpdateChecklistItem() {
         }),
       }),
     onMutate: async (vars) => {
-      const token = beginOptimistic(queryClient, PROJECTS_FAMILY);
       const checklistKey = queryKeys.projects.checklist(vars.milestoneId);
       await queryClient.cancelQueries({ queryKey: checklistKey });
       await queryClient.cancelQueries({ queryKey: queryKeys.projects.milestones(vars.projectId) });
@@ -790,7 +789,6 @@ export function useUpdateChecklistItem() {
       }
 
       return {
-        token,
         previousChecklist,
         previousMilestones,
         previousProject,
@@ -799,25 +797,30 @@ export function useUpdateChecklistItem() {
       };
     },
     onError: (_error, vars, context) => {
-      if (!context || !canRollback(queryClient, PROJECTS_FAMILY, context.token)) return;
-      queryClient.setQueryData(
-        queryKeys.projects.checklist(vars.milestoneId),
-        context.previousChecklist
-      );
-      queryClient.setQueryData(
-        queryKeys.projects.milestones(vars.projectId),
-        context.previousMilestones
-      );
-      queryClient.setQueryData(queryKeys.projects.detail(vars.projectId), context.previousProject);
-      for (const [key, data] of context.previousProjectLists) {
-        queryClient.setQueryData(key, data);
-      }
-      for (const [key, data] of context.previousWorkTracker) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PROJECTS_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.projects.checklist(vars.milestoneId),
+          context.previousChecklist
+        );
+        queryClient.setQueryData(
+          queryKeys.projects.milestones(vars.projectId),
+          context.previousMilestones
+        );
+        queryClient.setQueryData(
+          queryKeys.projects.detail(vars.projectId),
+          context.previousProject
+        );
+        for (const [key, data] of context.previousProjectLists) {
+          queryClient.setQueryData(key, data);
+        }
+        for (const [key, data] of context.previousWorkTracker) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_data, _error, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+      requestInvalidate(queryClient, [
         queryKeys.projects.checklist(vars.milestoneId),
         queryKeys.projects.milestones(vars.projectId),
         queryKeys.projects.detail(vars.projectId),
@@ -831,11 +834,10 @@ export function useUpdateChecklistItem() {
 export function useDeleteChecklistItem() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: (input: { itemId: string; milestoneId: string; projectId: string }) =>
       jsonFetch<{ ok: true }>(`/api/projects/checklist/${input.itemId}`, { method: 'DELETE' }),
     onMutate: async (vars) => {
-      const token = beginOptimistic(queryClient, PROJECTS_FAMILY);
       const checklistKey = queryKeys.projects.checklist(vars.milestoneId);
       await queryClient.cancelQueries({ queryKey: checklistKey });
       const previousChecklist = queryClient.getQueryData<{ data: ChecklistItemRecord[] }>(
@@ -844,17 +846,19 @@ export function useDeleteChecklistItem() {
       queryClient.setQueryData<{ data: ChecklistItemRecord[] }>(checklistKey, (old) =>
         old ? { ...old, data: old.data.filter((item) => item.id !== vars.itemId) } : old
       );
-      return { previousChecklist, token };
+      return { previousChecklist };
     },
     onError: (_error, vars, context) => {
-      if (!context || !canRollback(queryClient, PROJECTS_FAMILY, context.token)) return;
-      queryClient.setQueryData(
-        queryKeys.projects.checklist(vars.milestoneId),
-        context.previousChecklist
-      );
+      if (!context) return;
+      rollbackOrRefetch(queryClient, PROJECTS_AFFECTS, () => {
+        queryClient.setQueryData(
+          queryKeys.projects.checklist(vars.milestoneId),
+          context.previousChecklist
+        );
+      });
     },
     onSettled: (_data, _error, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+      requestInvalidate(queryClient, [
         queryKeys.projects.checklist(vars.milestoneId),
         queryKeys.projects.milestones(vars.projectId),
       ]);
@@ -879,7 +883,7 @@ export interface RemoveProjectContributorInput {
 export function useAddProjectContributor() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ projectId, userId, role = 'contributor' }: AddProjectContributorInput) =>
       jsonFetch<{ ok: true; outcome: 'assigned' | 'invited' }>(
         `/api/projects/${projectId}/contributors`,
@@ -889,8 +893,8 @@ export function useAddProjectContributor() {
           body: JSON.stringify({ userId, role }),
         }
       ),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
         queryKeys.projects.contributorCandidatesFor(vars.projectId),
@@ -906,14 +910,14 @@ export function useAddProjectContributor() {
 export function useRemoveProjectContributor() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: PROJECTS_FAMILY,
+    meta: { affects: PROJECTS_AFFECTS },
     mutationFn: ({ projectId, userId }: RemoveProjectContributorInput) =>
       jsonFetch<{ ok: true }>(
         `/api/projects/${projectId}/contributors?userId=${encodeURIComponent(userId)}`,
         { method: 'DELETE' }
       ),
-    onSuccess: (_data, vars) => {
-      void settleOptimistic(queryClient, PROJECTS_FAMILY, [
+    onSettled: (_data, _error, vars) => {
+      requestInvalidate(queryClient, [
         queryKeys.projects.detail(vars.projectId),
         queryKeys.projects.lists(),
         queryKeys.projects.contributorCandidatesFor(vars.projectId),

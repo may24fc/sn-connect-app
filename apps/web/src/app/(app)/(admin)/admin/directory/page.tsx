@@ -19,7 +19,7 @@ import type { DirectoryEntry, DirectoryFilters, DirectoryResponse } from '@/hook
 import { useCreateDivision, useDivisions } from '@/hooks/useDivisions';
 import { useEmployee } from '@/hooks/useEmployees';
 import { getErrorMessage } from '@/lib/api-error';
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { PREFERRED_NAME_MAX_LENGTH, buildPreferredDisplayName } from '@/lib/user-display';
 import {
@@ -104,9 +104,8 @@ const DIRECTORY_EMPLOYMENT_TYPE_OPTIONS = [
   { value: 'project_based', label: 'Project Based' },
 ];
 
-/** Mutation family shared by every directory-list mutation on this page. */
-const DIRECTORY_FAMILY = queryKeys.directory.all;
-const DIRECTORY_RECONCILE = [queryKeys.directory.all, queryKeys.employees.all];
+/** Cache keys every directory-list mutation on this page touches (`meta.affects`). */
+const DIRECTORY_AFFECTS = [queryKeys.directory.all, queryKeys.employees.all];
 
 function getInitials(name: string): string {
   return name
@@ -245,7 +244,7 @@ export default function AdminDirectoryPage(): ReactNode {
   };
 
   const terminateEmployeeMutation = useMutation({
-    mutationKey: DIRECTORY_FAMILY,
+    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async ({ entry, reason }: { entry: DirectoryEntry; reason: string }) => {
       const trimmedReason = reason.trim();
       const response = await fetch(`/api/users/${entry.user_id}`, {
@@ -273,12 +272,12 @@ export default function AdminDirectoryPage(): ReactNode {
       addToast({ title: 'Failed to terminate account', variant: 'error' });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, DIRECTORY_FAMILY, DIRECTORY_RECONCILE);
+      requestInvalidate(queryClient, DIRECTORY_AFFECTS);
     },
   });
 
   const restoreEmployeeMutation = useMutation({
-    mutationKey: DIRECTORY_FAMILY,
+    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async (entry: DirectoryEntry) => {
       const response = await fetch(`/api/users/${entry.user_id}`, {
         method: 'PATCH',
@@ -292,7 +291,6 @@ export default function AdminDirectoryPage(): ReactNode {
       return response.json();
     },
     onMutate: async (entry) => {
-      const token = beginOptimistic(queryClient, DIRECTORY_FAMILY);
       await queryClient.cancelQueries({ queryKey: ['directory'] });
       const previousDirectory = queryClient.getQueriesData<DirectoryResponse>({
         queryKey: ['directory'],
@@ -300,7 +298,7 @@ export default function AdminDirectoryPage(): ReactNode {
       updateDirectoryEntries((current) =>
         current.user_id === entry.user_id ? { ...current, status: 'active' } : current
       );
-      return { previousDirectory, token };
+      return { previousDirectory };
     },
     onSuccess: () => {
       setRestoreDialogOpen(false);
@@ -308,21 +306,23 @@ export default function AdminDirectoryPage(): ReactNode {
       addToast({ title: 'Employee restored to active', variant: 'success' });
     },
     onError: (_error, _entry, context) => {
-      if (context && canRollback(queryClient, DIRECTORY_FAMILY, context.token)) {
-        for (const [queryKey, data] of context.previousDirectory) {
-          queryClient.setQueryData(queryKey, data);
-        }
+      if (context) {
+        rollbackOrRefetch(queryClient, DIRECTORY_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousDirectory) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
       }
       addToast({ title: 'Failed to restore account', variant: 'error' });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, DIRECTORY_FAMILY, DIRECTORY_RECONCILE);
+      requestInvalidate(queryClient, DIRECTORY_AFFECTS);
     },
   });
 
   // Server-validated inline edit of an already-terminated record: optimistic with rollback.
   const updateTerminationDetailsMutation = useMutation({
-    mutationKey: DIRECTORY_FAMILY,
+    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async ({
       entry,
       date,
@@ -349,7 +349,6 @@ export default function AdminDirectoryPage(): ReactNode {
       return response.json();
     },
     onMutate: async ({ entry, date, reason }) => {
-      const token = beginOptimistic(queryClient, DIRECTORY_FAMILY);
       await queryClient.cancelQueries({ queryKey: ['directory'] });
       const previousDirectory = queryClient.getQueriesData<DirectoryResponse>({
         queryKey: ['directory'],
@@ -364,16 +363,18 @@ export default function AdminDirectoryPage(): ReactNode {
           : current
       );
       closeTerminationDateDialog();
-      return { previousDirectory, token };
+      return { previousDirectory };
     },
     onSuccess: () => {
       addToast({ title: 'Termination details updated', variant: 'success' });
     },
     onError: (error, _variables, context) => {
-      if (context && canRollback(queryClient, DIRECTORY_FAMILY, context.token)) {
-        for (const [queryKey, data] of context.previousDirectory) {
-          queryClient.setQueryData(queryKey, data);
-        }
+      if (context) {
+        rollbackOrRefetch(queryClient, DIRECTORY_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousDirectory) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
       }
       addToast({
         title: 'Failed to update termination details',
@@ -382,13 +383,13 @@ export default function AdminDirectoryPage(): ReactNode {
       });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, DIRECTORY_FAMILY, DIRECTORY_RECONCILE);
+      requestInvalidate(queryClient, DIRECTORY_AFFECTS);
     },
   });
 
   // Irreversible and the database may reject it, so this stays server-confirmed.
   const permanentDeleteMutation = useMutation({
-    mutationKey: DIRECTORY_FAMILY,
+    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async (entry: DirectoryEntry) => {
       const response = await fetch(`/api/users/${entry.user_id}/permanent`, {
         method: 'DELETE',
@@ -411,12 +412,12 @@ export default function AdminDirectoryPage(): ReactNode {
       });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, DIRECTORY_FAMILY, DIRECTORY_RECONCILE);
+      requestInvalidate(queryClient, DIRECTORY_AFFECTS);
     },
   });
 
   const deactivateEmployeeMutation = useMutation({
-    mutationKey: DIRECTORY_FAMILY,
+    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async (entry: DirectoryEntry) => {
       const response = await fetch(`/api/users/${entry.user_id}`, {
         method: 'PATCH',
@@ -434,7 +435,6 @@ export default function AdminDirectoryPage(): ReactNode {
       return response.json();
     },
     onMutate: async (entry) => {
-      const token = beginOptimistic(queryClient, DIRECTORY_FAMILY);
       await queryClient.cancelQueries({ queryKey: ['directory'] });
       const previousDirectory = queryClient.getQueriesData<DirectoryResponse>({
         queryKey: ['directory'],
@@ -442,7 +442,7 @@ export default function AdminDirectoryPage(): ReactNode {
       updateDirectoryEntries((current) =>
         current.user_id === entry.user_id ? { ...current, status: 'inactive' } : current
       );
-      return { previousDirectory, token };
+      return { previousDirectory };
     },
     onSuccess: () => {
       setDeactivateDialogOpen(false);
@@ -450,20 +450,22 @@ export default function AdminDirectoryPage(): ReactNode {
       addToast({ title: 'Account deactivated', variant: 'success' });
     },
     onError: (_error, _entry, context) => {
-      if (context && canRollback(queryClient, DIRECTORY_FAMILY, context.token)) {
-        for (const [queryKey, data] of context.previousDirectory) {
-          queryClient.setQueryData(queryKey, data);
-        }
+      if (context) {
+        rollbackOrRefetch(queryClient, DIRECTORY_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousDirectory) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
       }
       addToast({ title: 'Failed to deactivate account', variant: 'error' });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, DIRECTORY_FAMILY, DIRECTORY_RECONCILE);
+      requestInvalidate(queryClient, DIRECTORY_AFFECTS);
     },
   });
 
   const updateEmployeeMutation = useMutation({
-    mutationKey: DIRECTORY_FAMILY,
+    meta: { affects: DIRECTORY_AFFECTS },
     mutationFn: async ({
       employeeId,
       data,
@@ -492,7 +494,6 @@ export default function AdminDirectoryPage(): ReactNode {
       return response.json();
     },
     onMutate: async ({ employeeId, data }) => {
-      const token = beginOptimistic(queryClient, DIRECTORY_FAMILY);
       await queryClient.cancelQueries({ queryKey: ['directory'] });
       const previousDirectory = queryClient.getQueriesData<DirectoryResponse>({
         queryKey: ['directory'],
@@ -518,7 +519,7 @@ export default function AdminDirectoryPage(): ReactNode {
               ...(data.date_hired !== undefined ? { start_date: data.date_hired } : {}),
             }
       );
-      return { previousDirectory, token };
+      return { previousDirectory };
     },
     onSuccess: () => {
       setEditDialogOpen(false);
@@ -526,10 +527,12 @@ export default function AdminDirectoryPage(): ReactNode {
       addToast({ title: 'Employee updated', variant: 'success' });
     },
     onError: (error, _variables, context) => {
-      if (context && canRollback(queryClient, DIRECTORY_FAMILY, context.token)) {
-        for (const [queryKey, data] of context.previousDirectory) {
-          queryClient.setQueryData(queryKey, data);
-        }
+      if (context) {
+        rollbackOrRefetch(queryClient, DIRECTORY_AFFECTS, () => {
+          for (const [queryKey, data] of context.previousDirectory) {
+            queryClient.setQueryData(queryKey, data);
+          }
+        });
       }
       addToast({
         title: 'Failed to update employee',
@@ -538,7 +541,7 @@ export default function AdminDirectoryPage(): ReactNode {
       });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, DIRECTORY_FAMILY, DIRECTORY_RECONCILE);
+      requestInvalidate(queryClient, DIRECTORY_AFFECTS);
     },
   });
 

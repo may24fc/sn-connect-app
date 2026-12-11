@@ -6,7 +6,7 @@ import {
   calendarQuarterMonthRange,
   calendarQuarterOptions,
 } from '@/lib/metrics-period';
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { UHP_VP_CATEGORY_LABELS } from '@/lib/uhp';
 import {
@@ -186,8 +186,14 @@ type SaveTargetsVariables = {
   reportingMonth: string;
 };
 
-/** Mutation family: every Volume Points change reconciles the loaded periods. */
-const VOLUME_POINTS_FAMILY = queryKeys.uhp.volumePoints();
+/** Every Volume Points change touches, and reconciles, all loaded periods. */
+const VOLUME_POINTS_AFFECTS = [queryKeys.uhp.volumePoints()];
+const OPTIMISTIC_ID_PREFIX = 'optimistic-vp-';
+
+/** A row created optimistically has no server id until its POST returns. */
+function hasServerId(entry: Entry): boolean {
+  return !entry.id.startsWith(OPTIMISTIC_ID_PREFIX);
+}
 
 async function readPayload(response: Response): Promise<{ data?: unknown; error?: string }> {
   return (await response.json()) as { data?: unknown; error?: string };
@@ -259,8 +265,8 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
   }, [addToast, errorUpdateCount, loadErrorMessage, loadFailed]);
 
   const saveEntryMutation = useMutation({
-    mutationKey: VOLUME_POINTS_FAMILY,
-    mutationFn: async ({ editing, entry }: SaveEntryVariables) => {
+    meta: { affects: VOLUME_POINTS_AFFECTS },
+    mutationFn: async ({ editing, entry }: SaveEntryVariables): Promise<Entry> => {
       const response = await fetch(
         editing ? `/api/uhp/volume-points/entries/${editing.id}` : '/api/uhp/volume-points/entries',
         {
@@ -280,10 +286,10 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
       );
       const payload = await readPayload(response);
       if (!response.ok) throw new Error(payload.error ?? 'Failed to add entry');
+      return payload.data as Entry;
     },
     onMutate: async ({ queryKey, editing, entry }) => {
-      const token = beginOptimistic(queryClient, VOLUME_POINTS_FAMILY);
-      await queryClient.cancelQueries({ queryKey: VOLUME_POINTS_FAMILY });
+      await queryClient.cancelQueries({ queryKey: queryKeys.uhp.volumePoints() });
       const previous = queryClient.getQueryData<PeriodData>(queryKey);
       queryClient.setQueryData<PeriodData>(queryKey, (current) =>
         current
@@ -295,18 +301,46 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
             }
           : current
       );
-      return { previous, token };
+      return { previous };
     },
-    onError: (_error, { queryKey }, context) => {
-      if (context && canRollback(queryClient, VOLUME_POINTS_FAMILY, context.token)) {
-        queryClient.setQueryData(queryKey, context.previous);
+    onSuccess: (saved, { queryKey, entry }) => {
+      // Swap the optimistic row (or the pre-edit values) for the server record,
+      // so the row gets its real id and its row actions unlock.
+      queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+        current
+          ? {
+              ...current,
+              entries: current.entries.map((item) => (item.id === entry.id ? saved : item)),
+            }
+          : current
+      );
+    },
+    onError: (_error, { queryKey, editing, entry }, context) => {
+      if (!editing) {
+        // A failed create removes only its own temporary row and VP delta;
+        // that inverse is exact even while other mutations are in flight.
+        queryClient.setQueryData<PeriodData>(queryKey, (current) =>
+          current
+            ? {
+                summary: updateSummaryEntries(current.summary, entry, null) ?? current.summary,
+                entries: current.entries.filter((item) => item.id !== entry.id),
+              }
+            : current
+        );
+        return;
       }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, VOLUME_POINTS_AFFECTS, () =>
+        queryClient.setQueryData(queryKey, context.previous)
+      );
     },
-    onSettled: () => settleOptimistic(queryClient, VOLUME_POINTS_FAMILY, [VOLUME_POINTS_FAMILY]),
+    onSettled: () => {
+      requestInvalidate(queryClient, VOLUME_POINTS_AFFECTS);
+    },
   });
 
   const deleteEntryMutation = useMutation({
-    mutationKey: VOLUME_POINTS_FAMILY,
+    meta: { affects: VOLUME_POINTS_AFFECTS },
     mutationFn: async ({ entry }: DeleteEntryVariables) => {
       const response = await fetch(`/api/uhp/volume-points/entries/${entry.id}`, {
         method: 'DELETE',
@@ -315,8 +349,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
       if (!response.ok) throw new Error(payload.error ?? 'Failed to delete entry');
     },
     onMutate: async ({ queryKey, entry }) => {
-      const token = beginOptimistic(queryClient, VOLUME_POINTS_FAMILY);
-      await queryClient.cancelQueries({ queryKey: VOLUME_POINTS_FAMILY });
+      await queryClient.cancelQueries({ queryKey: queryKeys.uhp.volumePoints() });
       const previous = queryClient.getQueryData<PeriodData>(queryKey);
       queryClient.setQueryData<PeriodData>(queryKey, (current) =>
         current
@@ -326,20 +359,27 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
             }
           : current
       );
-      return { previous, token };
+      return { previous };
     },
-    onError: (_error, { queryKey }, context) => {
-      if (context && canRollback(queryClient, VOLUME_POINTS_FAMILY, context.token)) {
-        queryClient.setQueryData(queryKey, context.previous);
-      }
+    onSuccess: () => addToast({ variant: 'success', title: 'Volume-point entry removed' }),
+    onError: (error, { queryKey }, context) => {
+      addToast({
+        variant: 'error',
+        title: 'Could not remove entry',
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+      if (!context) return;
+      rollbackOrRefetch(queryClient, VOLUME_POINTS_AFFECTS, () =>
+        queryClient.setQueryData(queryKey, context.previous)
+      );
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, VOLUME_POINTS_FAMILY, [VOLUME_POINTS_FAMILY]);
+      requestInvalidate(queryClient, VOLUME_POINTS_AFFECTS);
     },
   });
 
   const saveTargetsMutation = useMutation({
-    mutationKey: VOLUME_POINTS_FAMILY,
+    meta: { affects: VOLUME_POINTS_AFFECTS },
     mutationFn: async ({ drafts, scope, reset, reportingMonth }: SaveTargetsVariables) => {
       const response = await fetch('/api/uhp/volume-points/targets', {
         method: reset ? 'DELETE' : 'PUT',
@@ -357,8 +397,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
       if (!response.ok) throw new Error(payload.error ?? 'Failed to save targets');
     },
     onMutate: async ({ queryKey, drafts, scope, reset }) => {
-      const token = beginOptimistic(queryClient, VOLUME_POINTS_FAMILY);
-      await queryClient.cancelQueries({ queryKey: VOLUME_POINTS_FAMILY });
+      await queryClient.cancelQueries({ queryKey: queryKeys.uhp.volumePoints() });
       const previous = queryClient.getQueryData<PeriodData>(queryKey);
       queryClient.setQueryData<PeriodData>(queryKey, (current) =>
         current
@@ -368,14 +407,17 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
             }
           : current
       );
-      return { previous, token };
+      return { previous };
     },
     onError: (_error, { queryKey }, context) => {
-      if (context && canRollback(queryClient, VOLUME_POINTS_FAMILY, context.token)) {
-        queryClient.setQueryData(queryKey, context.previous);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, VOLUME_POINTS_AFFECTS, () =>
+        queryClient.setQueryData(queryKey, context.previous)
+      );
     },
-    onSettled: () => settleOptimistic(queryClient, VOLUME_POINTS_FAMILY, [VOLUME_POINTS_FAMILY]),
+    onSettled: () => {
+      requestInvalidate(queryClient, VOLUME_POINTS_AFFECTS);
+    },
   });
 
   const saving = saveEntryMutation.isPending;
@@ -390,7 +432,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
     const amount = form.get('amount') ? Number(form.get('amount')) : null;
     const editing = editingEntry;
     const entry: Entry = {
-      id: editing?.id ?? `optimistic-vp-${crypto.randomUUID()}`,
+      id: editing?.id ?? `${OPTIMISTIC_ID_PREFIX}${crypto.randomUUID()}`,
       member_name: String(form.get('memberName')),
       category: String(form.get('category')),
       order_date: String(form.get('orderDate')),
@@ -418,18 +460,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
   }
 
   function deleteEntry(entry: Entry) {
-    deleteEntryMutation.mutate(
-      { queryKey: periodQueryKey, entry },
-      {
-        onSuccess: () => addToast({ variant: 'success', title: 'Volume-point entry removed' }),
-        onError: (error) =>
-          addToast({
-            variant: 'error',
-            title: 'Could not remove entry',
-            description: error instanceof Error ? error.message : 'Please try again.',
-          }),
-      }
-    );
+    deleteEntryMutation.mutate({ queryKey: periodQueryKey, entry });
   }
 
   async function sendTelegramUpdate() {
@@ -972,6 +1003,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
                             <Button
                               size="sm"
                               variant="ghost"
+                              disabled={!hasServerId(entry)}
                               onClick={() => {
                                 setEditingEntry(entry);
                                 setShowForm(true);
@@ -983,6 +1015,7 @@ export function UhpVolumePointsPage({ isAdmin = false }: { isAdmin?: boolean }) 
                             <Button
                               size="sm"
                               variant="ghost"
+                              disabled={!hasServerId(entry)}
                               onClick={() => deleteEntry(entry)}
                               aria-label={`Delete ${entry.member_name}`}
                             >

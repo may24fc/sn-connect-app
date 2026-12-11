@@ -1,4 +1,4 @@
-import { useFamilyIdle } from '@/lib/mutation-helpers';
+import { useKeysIdle } from '@/lib/mutation-helpers';
 import { type ApplicationFiltersQuery, queryKeys } from '@/lib/query-keys';
 import { useQuery } from '@tanstack/react-query';
 
@@ -74,8 +74,8 @@ export function useApplications(
   filters: ApplicationFiltersQuery = {},
   options: UseApplicationsOptions = {},
 ) {
-  // Polling pauses while an application mutation is pending (see APPLICATIONS_FAMILY).
-  const familyIdle = useFamilyIdle(queryKeys.applications.all);
+  // Polling pauses while a mutation affecting applications is pending (see APPLICATIONS_AFFECTS).
+  const familyIdle = useKeysIdle([queryKeys.applications.all]);
   return useQuery<ApplicationListResponse>({
     queryKey: queryKeys.applications.list(filters),
     queryFn: async (): Promise<ApplicationListResponse> => {
@@ -102,7 +102,7 @@ export function useApplications(
 }
 
 export function useApplication(id: string | null, options: UseApplicationsOptions = {}) {
-  const familyIdle = useFamilyIdle(queryKeys.applications.all);
+  const familyIdle = useKeysIdle([queryKeys.applications.all]);
   return useQuery<{ data: ApplicationRecord }>({
     queryKey: queryKeys.applications.detail(id ?? ''),
     queryFn: async (): Promise<{ data: ApplicationRecord }> => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { installOrRefetch, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import type { UhpModule } from '@/lib/uhp';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -60,10 +60,10 @@ export function useUhpAccessGrants(module: UhpModule, enabled = true) {
 
 export function useGrantUhpAccess(module: UhpModule) {
   const client = useQueryClient();
-  // Each module's grant list is its own mutation family.
-  const family = queryKeys.uhp.accessGrants(module);
+  // Every cache key a grant change touches (`meta.affects`).
+  const affects = [queryKeys.uhp.accessGrants(module), queryKeys.uhp.access()];
   return useMutation({
-    mutationKey: family,
+    meta: { affects },
     mutationFn: async (userId: string) => {
       const response = await fetch('/api/uhp/access-grants', {
         method: 'POST',
@@ -73,36 +73,34 @@ export function useGrantUhpAccess(module: UhpModule) {
       return readJson<{ data: UhpAccessGrant[] }>(response, 'Failed to grant UHP access');
     },
     onMutate: async (userId) => {
-      const token = beginOptimistic(client, family);
       const key = queryKeys.uhp.accessGrants(module);
       await client.cancelQueries({ queryKey: key });
       const previous = client.getQueryData<{ data: UhpAccessGrant[] }>(key);
-      return { previous, userId, token };
+      return { previous, userId };
     },
     onSuccess: (payload) => {
-      // The response predates any other grant change still pending in this module; the
-      // last one to settle reconciles instead.
-      if (client.isMutating({ mutationKey: family }) === 1) {
-        client.setQueryData(queryKeys.uhp.accessGrants(module), payload);
-      }
+      // Written only when no other grant change is pending; otherwise refetched once idle.
+      installOrRefetch(client, queryKeys.uhp.accessGrants(module), payload);
     },
     onError: (_error, _userId, context) => {
-      if (context?.previous && canRollback(client, family, context.token)) {
-        client.setQueryData(queryKeys.uhp.accessGrants(module), context.previous);
-      }
+      const previous = context?.previous;
+      if (!previous) return;
+      rollbackOrRefetch(client, affects, () => {
+        client.setQueryData(queryKeys.uhp.accessGrants(module), previous);
+      });
     },
     onSettled: () => {
-      void settleOptimistic(client, family, [family, queryKeys.uhp.access()]);
+      requestInvalidate(client, affects);
     },
   });
 }
 
 export function useRevokeUhpAccess(module: UhpModule) {
   const client = useQueryClient();
-  // Each module's grant list is its own mutation family.
-  const family = queryKeys.uhp.accessGrants(module);
+  // Every cache key a grant change touches (`meta.affects`).
+  const affects = [queryKeys.uhp.accessGrants(module), queryKeys.uhp.access()];
   return useMutation({
-    mutationKey: family,
+    meta: { affects },
     mutationFn: async (userId: string) => {
       const response = await fetch('/api/uhp/access-grants', {
         method: 'DELETE',
@@ -112,29 +110,27 @@ export function useRevokeUhpAccess(module: UhpModule) {
       return readJson<{ data: UhpAccessGrant[] }>(response, 'Failed to revoke UHP access');
     },
     onMutate: async (userId) => {
-      const token = beginOptimistic(client, family);
       const key = queryKeys.uhp.accessGrants(module);
       await client.cancelQueries({ queryKey: key });
       const previous = client.getQueryData<{ data: UhpAccessGrant[] }>(key);
       client.setQueryData<{ data: UhpAccessGrant[] }>(key, (current) => ({
         data: (current?.data ?? []).filter((grant) => grant.userId !== userId),
       }));
-      return { previous, token };
+      return { previous };
     },
     onSuccess: (payload) => {
-      // The response predates any other grant change still pending in this module; the
-      // last one to settle reconciles instead.
-      if (client.isMutating({ mutationKey: family }) === 1) {
-        client.setQueryData(queryKeys.uhp.accessGrants(module), payload);
-      }
+      // Written only when no other grant change is pending; otherwise refetched once idle.
+      installOrRefetch(client, queryKeys.uhp.accessGrants(module), payload);
     },
     onError: (_error, _userId, context) => {
-      if (context?.previous && canRollback(client, family, context.token)) {
-        client.setQueryData(queryKeys.uhp.accessGrants(module), context.previous);
-      }
+      const previous = context?.previous;
+      if (!previous) return;
+      rollbackOrRefetch(client, affects, () => {
+        client.setQueryData(queryKeys.uhp.accessGrants(module), previous);
+      });
     },
     onSettled: () => {
-      void settleOptimistic(client, family, [family, queryKeys.uhp.access()]);
+      requestInvalidate(client, affects);
     },
   });
 }

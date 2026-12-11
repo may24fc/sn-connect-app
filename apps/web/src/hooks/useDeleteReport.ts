@@ -1,15 +1,15 @@
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-/** Mutation family shared by report delete, restore, and list transitions. */
-const REPORTS_FAMILY = queryKeys.reports.all;
+/** Cache keys touched (`meta.affects`) by report delete, restore, and list transitions. */
+const REPORTS_AFFECTS = [queryKeys.reports.all];
 
 export function useDeleteReport() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: REPORTS_FAMILY,
+    meta: { affects: REPORTS_AFFECTS },
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/reports/${id}`, {
         method: 'DELETE',
@@ -23,7 +23,6 @@ export function useDeleteReport() {
       return response.json();
     },
     onMutate: async (id) => {
-      const token = beginOptimistic(queryClient, REPORTS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.reports.all });
       const previousReports = queryClient.getQueriesData<unknown>({ queryKey: queryKeys.reports.all });
       queryClient.setQueriesData<{ data: Array<{ id: string }>; pagination?: { total: number } }>(
@@ -39,17 +38,19 @@ export function useDeleteReport() {
               }
             : old
       );
-      return { previousReports, token };
+      return { previousReports };
     },
     onError: (_error, _id, context) => {
-      if (!context || !canRollback(queryClient, REPORTS_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousReports) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REPORTS_AFFECTS, () => {
+        for (const [key, data] of context.previousReports) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_data, _error, id) => {
       queryClient.removeQueries({ queryKey: queryKeys.reports.detail(id) });
-      void settleOptimistic(queryClient, REPORTS_FAMILY, [queryKeys.reports.all]);
+      requestInvalidate(queryClient, [queryKeys.reports.all]);
     },
   });
 }

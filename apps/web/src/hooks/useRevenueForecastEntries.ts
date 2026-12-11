@@ -1,11 +1,11 @@
 'use client';
 
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-/** Mutation family shared by Revenue Forecast entry and goal mutations. */
-const REVENUE_FORECAST_FAMILY = queryKeys.revenueForecast.all;
+/** Cache keys touched (`meta.affects`) by Revenue Forecast entry and goal mutations. */
+const REVENUE_FORECAST_AFFECTS = [queryKeys.revenueForecast.all];
 
 export interface RevenueForecastEntry {
   id: string;
@@ -83,7 +83,7 @@ export function useUpsertRevenueForecastEntry() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: REVENUE_FORECAST_FAMILY,
+    meta: { affects: REVENUE_FORECAST_AFFECTS },
     mutationFn: async (payload: UpsertEntryPayload): Promise<Array<RevenueForecastEntry>> => {
       const response = await fetch('/api/revenue-forecast/entries', {
         method: 'POST',
@@ -98,7 +98,6 @@ export function useUpsertRevenueForecastEntry() {
       return mapEntries(data);
     },
     onMutate: async (payload) => {
-      const token = beginOptimistic(queryClient, REVENUE_FORECAST_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entries() });
       const previousEntries = queryClient.getQueriesData<Array<RevenueForecastEntry>>({
         queryKey: queryKeys.revenueForecast.entries(),
@@ -125,16 +124,18 @@ export function useUpsertRevenueForecastEntry() {
             : old.map((entry, index) => (index === existingIndex ? { ...entry, ...optimisticEntry } : entry));
         }
       );
-      return { previousEntries, token };
+      return { previousEntries };
     },
     onError: (_error, _payload, context) => {
-      if (!context || !canRollback(queryClient, REVENUE_FORECAST_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousEntries) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REVENUE_FORECAST_AFFECTS, () => {
+        for (const [key, data] of context.previousEntries) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_data, _error, payload) => {
-      void settleOptimistic(queryClient, REVENUE_FORECAST_FAMILY, [
+      requestInvalidate(queryClient, [
         queryKeys.revenueForecast.entries(payload.year),
         queryKeys.revenueForecast.entries(),
       ]);
@@ -146,7 +147,7 @@ export function useUpdateRevenueForecastEntry() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: REVENUE_FORECAST_FAMILY,
+    meta: { affects: REVENUE_FORECAST_AFFECTS },
     mutationFn: async (payload: UpdateEntryPayload): Promise<void> => {
       const response = await fetch(`/api/revenue-forecast/entries/${payload.id}`, {
         method: 'PATCH',
@@ -162,7 +163,6 @@ export function useUpdateRevenueForecastEntry() {
       await readJson<{ success: boolean }>(response, 'Failed to update Revenue Forecast entry');
     },
     onMutate: async (payload) => {
-      const token = beginOptimistic(queryClient, REVENUE_FORECAST_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entries() });
       const previousEntries = queryClient.getQueriesData<Array<RevenueForecastEntry>>({
         queryKey: queryKeys.revenueForecast.entries(),
@@ -185,18 +185,18 @@ export function useUpdateRevenueForecastEntry() {
               )
             : old
       );
-      return { previousEntries, token };
+      return { previousEntries };
     },
     onError: (_error, _payload, context) => {
-      if (!context || !canRollback(queryClient, REVENUE_FORECAST_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousEntries) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REVENUE_FORECAST_AFFECTS, () => {
+        for (const [key, data] of context.previousEntries) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, REVENUE_FORECAST_FAMILY, [
-        queryKeys.revenueForecast.entries(),
-      ]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.entries()]);
     },
   });
 }
@@ -205,7 +205,7 @@ export function useDeleteRevenueForecastEntry() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: REVENUE_FORECAST_FAMILY,
+    meta: { affects: REVENUE_FORECAST_AFFECTS },
     mutationFn: async (id: string): Promise<void> => {
       const response = await fetch(`/api/revenue-forecast/entries/${id}`, {
         method: 'DELETE',
@@ -214,7 +214,6 @@ export function useDeleteRevenueForecastEntry() {
       await readJson<{ success: boolean }>(response, 'Failed to delete Revenue Forecast entry');
     },
     onMutate: async (id) => {
-      const token = beginOptimistic(queryClient, REVENUE_FORECAST_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.entries() });
       const previousEntries = queryClient.getQueriesData<Array<RevenueForecastEntry>>({
         queryKey: queryKeys.revenueForecast.entries(),
@@ -223,18 +222,18 @@ export function useDeleteRevenueForecastEntry() {
         { queryKey: queryKeys.revenueForecast.entries() },
         (old) => old?.filter((entry) => entry.id !== id)
       );
-      return { previousEntries, token };
+      return { previousEntries };
     },
     onError: (_error, _id, context) => {
-      if (!context || !canRollback(queryClient, REVENUE_FORECAST_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousEntries) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REVENUE_FORECAST_AFFECTS, () => {
+        for (const [key, data] of context.previousEntries) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, REVENUE_FORECAST_FAMILY, [
-        queryKeys.revenueForecast.entries(),
-      ]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.entries()]);
     },
   });
 }

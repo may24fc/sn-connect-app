@@ -63,7 +63,6 @@ export function useUpdateFivePercentCommitment() {
           const payload = (await response.json()) as { data: { items: Array<CommitmentItem> } };
           return payload.data;
         },
-        mutationKey: queryKeys.performance.fivePercentCommitments(),
         queryKey: queryKeys.performance.fivePercentCommitments(),
         optimisticUpdate: (current, variables) => {
           const data = current as MyCommitments | undefined;

@@ -87,7 +87,6 @@ export function useRenameInsightConversation(evaluationKind: InsightEvaluationKi
         const payload = (await response.json()) as { data: InsightConversation };
         return payload.data;
       },
-      mutationKey: queryKeys.performance.insights.conversations(evaluationKind),
       queryKey: queryKeys.performance.insights.conversations(evaluationKind),
       optimisticUpdate: (current, { id, title }) =>
         updateList(current, (conversations) =>
@@ -112,7 +111,6 @@ export function useDeleteInsightConversation(evaluationKind: InsightEvaluationKi
         });
         await ensureOk(response, 'Failed to delete conversation');
       },
-      mutationKey: queryKeys.performance.insights.conversations(evaluationKind),
       queryKey: queryKeys.performance.insights.conversations(evaluationKind),
       optimisticUpdate: (current, { id }) =>
         updateList(current, (conversations) =>

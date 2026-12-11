@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -49,26 +50,25 @@ export function usePerformanceRealtime({
     // Invalidate all performance-related queries so that both the
     // top-level dashboard and the granular OKR/KPI lists refresh.
     const invalidateOkrQueries = (): void => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+      requestInvalidate(queryClient, [queryKeys.performance.okrs(), queryKeys.performance.all]);
     };
 
     const invalidateKpiQueries = (): void => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.kpis() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+      requestInvalidate(queryClient, [queryKeys.performance.kpis(), queryKeys.performance.all]);
     };
 
     const invalidateTargetQueries = (): void => {
-      // okrTargets(undefined) invalidates all okr_targets queries
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrTargets() });
-      // Also invalidate OKRs since their progress depends on targets
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.okrs() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+      // okrTargets(undefined) invalidates all okr_targets queries; OKRs are
+      // included because their progress depends on targets.
+      requestInvalidate(queryClient, [
+        queryKeys.performance.okrTargets(),
+        queryKeys.performance.okrs(),
+        queryKeys.performance.all,
+      ]);
     };
 
     const invalidateReviewQueries = (): void => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.reviews() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.performance.all });
+      requestInvalidate(queryClient, [queryKeys.performance.reviews(), queryKeys.performance.all]);
     };
 
     const channel = supabase

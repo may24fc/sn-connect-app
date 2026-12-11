@@ -1,7 +1,7 @@
 'use client';
 
 import { AttachmentDeleteButton } from '@/components/attachments/AttachmentDeleteButton';
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { installOrRefetch, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import {
   UHP_ACTIVITY_APPOINTMENT_TYPES,
@@ -158,8 +158,9 @@ export function UhpClientDetailDialog({
   const [prospectOutcome, setProspectOutcome] = useState(NO_SELECTION);
   const [appointmentType, setAppointmentType] = useState(NO_SELECTION);
   const appointmentTouched = useRef(false);
-  // The client detail is the mutation family: every optimistic change in this dialog edits it.
+  // Every optimistic change in this dialog edits the client detail (`meta.affects`).
   const key = queryKeys.uhp.client(clientId ?? 'none');
+  const affects = [key, queryKeys.uhp.clientMetrics()];
   const detail = useQuery({
     queryKey: key,
     enabled: open && Boolean(clientId),
@@ -167,7 +168,7 @@ export function UhpClientDetailDialog({
   });
 
   const updateClient = useMutation({
-    mutationKey: key,
+    meta: { affects },
     mutationFn: async (updates: Record<string, unknown>) =>
       json<{ data: ClientDetail['client'] }>(
         await fetch(`/api/uhp/clients/${clientId}`, {
@@ -177,7 +178,6 @@ export function UhpClientDetailDialog({
         })
       ),
     onMutate: async (updates) => {
-      const token = beginOptimistic(queryClient, key);
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<{ data: ClientDetail }>(key);
       queryClient.setQueryData<{ data: ClientDetail }>(key, (current) =>
@@ -208,12 +208,12 @@ export function UhpClientDetailDialog({
             }
           : current
       );
-      return { previous, token };
+      return { previous };
     },
     onError: (error, _updates, context) => {
-      if (context?.previous && canRollback(queryClient, key, context.token)) {
-        queryClient.setQueryData(key, context.previous);
-      }
+      const previous = context?.previous;
+      if (previous)
+        rollbackOrRefetch(queryClient, affects, () => queryClient.setQueryData(key, previous));
       addToast({
         variant: 'error',
         title: 'Could not update client',
@@ -221,18 +221,18 @@ export function UhpClientDetailDialog({
       });
     },
     onSuccess: ({ data }) => {
-      queryClient.setQueryData<{ data: ClientDetail }>(key, (current) =>
-        current ? { data: { ...current.data, client: data } } : current
-      );
+      const current = queryClient.getQueryData<{ data: ClientDetail }>(key);
+      // Merged only when no other change to this client is pending; otherwise refetched once idle.
+      if (current) installOrRefetch(queryClient, key, { data: { ...current.data, client: data } });
       onChanged();
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, key, [key, queryKeys.uhp.clientMetrics()]);
+      requestInvalidate(queryClient, affects);
     },
   });
 
   const addActivity = useMutation({
-    mutationKey: key,
+    meta: { affects },
     mutationFn: async ({ fields, screenshot }: ActivityInput) => {
       const created = await json<{ data: ClientDetail['activities'][number] }>(
         await fetch(`/api/uhp/clients/${clientId}/activities`, {
@@ -249,9 +249,7 @@ export function UhpClientDetailDialog({
       return { screenshotFailed: !uploaded };
     },
     onMutate: async ({ fields: input }) => {
-      const token = beginOptimistic(queryClient, key);
       await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<{ data: ClientDetail }>(key);
       const optimistic = {
         id: `optimistic-activity-${crypto.randomUUID()}`,
         title: String(input.title),
@@ -268,12 +266,22 @@ export function UhpClientDetailDialog({
           ? { data: { ...current.data, activities: [optimistic, ...current.data.activities] } }
           : current
       );
-      return { previous, token };
+      const optimisticId = optimistic.id;
+      return { optimisticId };
     },
     onError: (error, _input, context) => {
-      if (context?.previous && canRollback(queryClient, key, context.token)) {
-        queryClient.setQueryData(key, context.previous);
-      }
+      // A failed create removes only its own temporary row.
+      const optimisticId = context?.optimisticId;
+      queryClient.setQueryData<{ data: ClientDetail }>(key, (current) =>
+        current && optimisticId
+          ? {
+              data: {
+                ...current.data,
+                activities: current.data.activities.filter((item) => item.id !== optimisticId),
+              },
+            }
+          : current
+      );
       addToast({
         variant: 'error',
         title: 'Could not log activity',
@@ -296,14 +304,14 @@ export function UhpClientDetailDialog({
       onChanged();
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, key, [key, queryKeys.uhp.clientMetrics()]);
+      requestInvalidate(queryClient, affects);
     },
   });
 
   // Optimistic after confirmation: the thumbnail disappears at once and comes back if the
   // server rejects the delete.
   const deleteScreenshot = useMutation({
-    mutationKey: key,
+    meta: { affects },
     mutationFn: async (attachmentId: string) =>
       json<{ data: { id: string } }>(
         await fetch(`/api/uhp/clients/${clientId}/attachments/${attachmentId}`, {
@@ -311,7 +319,6 @@ export function UhpClientDetailDialog({
         })
       ),
     onMutate: async (attachmentId) => {
-      const token = beginOptimistic(queryClient, key);
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<{ data: ClientDetail }>(key);
       queryClient.setQueryData<{ data: ClientDetail }>(key, (current) =>
@@ -324,12 +331,12 @@ export function UhpClientDetailDialog({
             }
           : current
       );
-      return { previous, token };
+      return { previous };
     },
     onError: (error, _attachmentId, context) => {
-      if (context?.previous && canRollback(queryClient, key, context.token)) {
-        queryClient.setQueryData(key, context.previous);
-      }
+      const previous = context?.previous;
+      if (previous)
+        rollbackOrRefetch(queryClient, affects, () => queryClient.setQueryData(key, previous));
       addToast({
         variant: 'error',
         title: 'Could not delete screenshot',
@@ -338,12 +345,12 @@ export function UhpClientDetailDialog({
     },
     onSuccess: () => addToast({ variant: 'success', title: 'Screenshot deleted' }),
     onSettled: () => {
-      void settleOptimistic(queryClient, key, [key]);
+      requestInvalidate(queryClient, [key]);
     },
   });
 
   const addNote = useMutation({
-    mutationKey: key,
+    meta: { affects },
     mutationFn: async (input: { title: string; body?: string }) =>
       json<{ data: ClientDetail['notes'][number] }>(
         await fetch(`/api/uhp/clients/${clientId}/notes`, {
@@ -353,9 +360,7 @@ export function UhpClientDetailDialog({
         })
       ),
     onMutate: async (input) => {
-      const token = beginOptimistic(queryClient, key);
       await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<{ data: ClientDetail }>(key);
       const optimistic = {
         id: `optimistic-note-${crypto.randomUUID()}`,
         title: input.title,
@@ -367,12 +372,22 @@ export function UhpClientDetailDialog({
           ? { data: { ...current.data, notes: [optimistic, ...current.data.notes] } }
           : current
       );
-      return { previous, token };
+      const optimisticId = optimistic.id;
+      return { optimisticId };
     },
     onError: (error, _input, context) => {
-      if (context?.previous && canRollback(queryClient, key, context.token)) {
-        queryClient.setQueryData(key, context.previous);
-      }
+      // A failed create removes only its own temporary row.
+      const optimisticId = context?.optimisticId;
+      queryClient.setQueryData<{ data: ClientDetail }>(key, (current) =>
+        current && optimisticId
+          ? {
+              data: {
+                ...current.data,
+                notes: current.data.notes.filter((item) => item.id !== optimisticId),
+              },
+            }
+          : current
+      );
       addToast({
         variant: 'error',
         title: 'Could not add note',
@@ -384,7 +399,7 @@ export function UhpClientDetailDialog({
       addToast({ variant: 'success', title: 'Note added' });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, key, [key]);
+      requestInvalidate(queryClient, [key]);
     },
   });
 

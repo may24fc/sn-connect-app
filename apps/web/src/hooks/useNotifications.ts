@@ -1,10 +1,9 @@
 'use client';
 
 import {
-  beginOptimistic,
-  canRollback,
-  settleOptimistic,
-  useFamilyIdle,
+  requestInvalidate,
+  rollbackOrRefetch,
+  useKeysIdle,
 } from '@/lib/mutation-helpers';
 import type { NotificationType } from '@/lib/notifications/presentation';
 import { type NotificationFilters, queryKeys } from '@/lib/query-keys';
@@ -39,8 +38,8 @@ export interface NotificationListResponse {
 
 // --- Hooks ---
 
-/** Mutation family shared by every optimistic notification mutation. */
-const NOTIFICATIONS_FAMILY = queryKeys.notifications.all;
+/** Cache keys every notification mutation touches (`meta.affects`). */
+const NOTIFICATIONS_AFFECTS = [queryKeys.notifications.all];
 
 /** Fetch paginated notifications for the current user */
 export function useNotifications(filters: NotificationFilters = {}) {
@@ -62,7 +61,7 @@ export function useNotifications(filters: NotificationFilters = {}) {
 
 /** Poll unread notification count every 30s */
 export function useUnreadCount() {
-  const familyIdle = useFamilyIdle(NOTIFICATIONS_FAMILY);
+  const familyIdle = useKeysIdle(NOTIFICATIONS_AFFECTS);
   return useQuery({
     queryKey: queryKeys.notifications.unreadCount(),
     queryFn: async (): Promise<number> => {
@@ -82,7 +81,7 @@ export function useUnreadCount() {
 export function useMarkNotificationRead() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: NOTIFICATIONS_FAMILY,
+    meta: { affects: NOTIFICATIONS_AFFECTS },
     mutationFn: async (id: string): Promise<{ data: NotificationRecord }> => {
       const response = await fetch('/api/notifications', {
         method: 'PATCH',
@@ -93,7 +92,6 @@ export function useMarkNotificationRead() {
       return response.json();
     },
     onMutate: async (id) => {
-      const token = beginOptimistic(queryClient, NOTIFICATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.notifications.all });
       const previousLists = queryClient.getQueriesData<NotificationListResponse>({
         queryKey: queryKeys.notifications.lists(),
@@ -119,15 +117,17 @@ export function useMarkNotificationRead() {
         count === undefined ? count : Math.max(0, count - 1)
       );
 
-      return { previousLists, previousUnreadCount, token };
+      return { previousLists, previousUnreadCount };
     },
     onError: (_error, _id, context) => {
-      if (!context || !canRollback(queryClient, NOTIFICATIONS_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
-      queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, NOTIFICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
+        queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, NOTIFICATIONS_FAMILY, [queryKeys.notifications.all]);
+      requestInvalidate(queryClient, [queryKeys.notifications.all]);
     },
   });
 }
@@ -136,7 +136,7 @@ export function useMarkNotificationRead() {
 export function useMarkAllRead() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: NOTIFICATIONS_FAMILY,
+    meta: { affects: NOTIFICATIONS_AFFECTS },
     mutationFn: async (): Promise<{ success: boolean }> => {
       const response = await fetch('/api/notifications', {
         method: 'POST',
@@ -145,7 +145,6 @@ export function useMarkAllRead() {
       return response.json();
     },
     onMutate: async () => {
-      const token = beginOptimistic(queryClient, NOTIFICATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.notifications.all });
       const previousLists = queryClient.getQueriesData<NotificationListResponse>({
         queryKey: queryKeys.notifications.lists(),
@@ -166,15 +165,17 @@ export function useMarkAllRead() {
       );
       queryClient.setQueryData(queryKeys.notifications.unreadCount(), 0);
 
-      return { previousLists, previousUnreadCount, token };
+      return { previousLists, previousUnreadCount };
     },
     onError: (_error, _variables, context) => {
-      if (!context || !canRollback(queryClient, NOTIFICATIONS_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
-      queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, NOTIFICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
+        queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, NOTIFICATIONS_FAMILY, [queryKeys.notifications.all]);
+      requestInvalidate(queryClient, [queryKeys.notifications.all]);
     },
   });
 }
@@ -183,7 +184,7 @@ export function useMarkAllRead() {
 export function useDeleteNotification() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: NOTIFICATIONS_FAMILY,
+    meta: { affects: NOTIFICATIONS_AFFECTS },
     mutationFn: async (id: string): Promise<{ success: boolean }> => {
       const response = await fetch(`/api/notifications?id=${id}`, {
         method: 'DELETE',
@@ -192,7 +193,6 @@ export function useDeleteNotification() {
       return response.json();
     },
     onMutate: async (id) => {
-      const token = beginOptimistic(queryClient, NOTIFICATIONS_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.notifications.all });
       const previousLists = queryClient.getQueriesData<NotificationListResponse>({
         queryKey: queryKeys.notifications.lists(),
@@ -223,15 +223,17 @@ export function useDeleteNotification() {
         );
       }
 
-      return { previousLists, previousUnreadCount, token };
+      return { previousLists, previousUnreadCount };
     },
     onError: (_error, _id, context) => {
-      if (!context || !canRollback(queryClient, NOTIFICATIONS_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
-      queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, NOTIFICATIONS_AFFECTS, () => {
+        for (const [key, data] of context.previousLists) queryClient.setQueryData(key, data);
+        queryClient.setQueryData(queryKeys.notifications.unreadCount(), context.previousUnreadCount);
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, NOTIFICATIONS_FAMILY, [queryKeys.notifications.all]);
+      requestInvalidate(queryClient, [queryKeys.notifications.all]);
     },
   });
 }

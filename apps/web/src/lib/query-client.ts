@@ -1,5 +1,5 @@
 import { type Query, QueryClient } from '@tanstack/react-query';
-import { isQueryFamilyMutating } from './mutation-helpers';
+import { attachMutationCoordinator, isQueryKeyBusy } from './mutation-coordinator';
 
 /**
  * Creates a configured QueryClient instance for TanStack Query.
@@ -10,17 +10,17 @@ import { isQueryFamilyMutating } from './mutation-helpers';
  * - gcTime: 10 minutes — unused data garbage collected after this duration
  * - retry: 1 — single retry on failure for queries
  * - refetchOnWindowFocus: false — prevents refetch on tab focus (reduce API calls)
- * - refetchOnReconnect / refetchOnMount: true, except while a mutation in the
- *   query's family is pending (see "Standard mutation contract" in
+ * - refetchOnReconnect / refetchOnMount: true, except while a pending mutation
+ *   declares an overlapping `meta.affects` key (see "Concurrent mutations" in
  *   docs/apps/web/architecture/optimistic-ui.md). A background refetch that
  *   starts during a pending optimistic mutation returns server state that
- *   predates it, and would briefly undo the optimistic change. The last
- *   mutation in the family to settle reconciles instead.
+ *   predates it, and would briefly undo the optimistic change. The mutation
+ *   coordinator, attached here, reconciles once the key is idle.
  */
 export function createQueryClient(): QueryClient {
   // `client` is read only when a default runs, which is after construction.
-  const unlessFamilyMutating = (query: Query): boolean =>
-    !isQueryFamilyMutating(client, query.queryKey);
+  const unlessKeyBusy = (query: Query): boolean =>
+    !isQueryKeyBusy(client, query.queryKey);
 
   const client: QueryClient = new QueryClient({
     defaultOptions: {
@@ -29,14 +29,15 @@ export function createQueryClient(): QueryClient {
         gcTime: 10 * 60 * 1000, // 10 minutes (formerly cacheTime)
         retry: 1,
         refetchOnWindowFocus: false,
-        refetchOnReconnect: unlessFamilyMutating,
-        refetchOnMount: unlessFamilyMutating,
+        refetchOnReconnect: unlessKeyBusy,
+        refetchOnMount: unlessKeyBusy,
       },
       mutations: {
         retry: 0,
       },
     },
   });
+  attachMutationCoordinator(client);
   return client;
 }
 

@@ -3,13 +3,13 @@ import type {
   BingoPartnerOption,
   WellnessBingoSnapshot,
 } from '@/app/api/wellness-bingo/_lib';
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { installOrRefetch, requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-/** Mutation family shared by every optimistic Wellness Bingo mutation. */
-const BINGO_FAMILY = queryKeys.bingo.all;
+/** Cache keys every Wellness Bingo mutation touches (`meta.affects`). */
+const BINGO_AFFECTS = [queryKeys.bingo.all];
 
 async function fetchJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
@@ -62,7 +62,7 @@ export function useUpdateBingoBoard() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: BINGO_FAMILY,
+    meta: { affects: BINGO_AFFECTS },
     mutationFn: async (payload: {
       tileId?: string;
       checked?: boolean;
@@ -82,7 +82,6 @@ export function useUpdateBingoBoard() {
       return (await response.json()) as { data: WellnessBingoSnapshot };
     },
     onMutate: async (payload) => {
-      const token = beginOptimistic(queryClient, BINGO_FAMILY);
       const queryKey = queryKeys.bingo.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<{ data: WellnessBingoSnapshot }>(queryKey);
@@ -109,21 +108,20 @@ export function useUpdateBingoBoard() {
           },
         };
       });
-      return { previousSnapshot, token };
+      return { previousSnapshot };
     },
     onError: (_error, _payload, context) => {
-      if (context && canRollback(queryClient, BINGO_FAMILY, context.token)) {
+      if (!context) return;
+      rollbackOrRefetch(queryClient, BINGO_AFFECTS, () => {
         queryClient.setQueryData(queryKeys.bingo.current(), context.previousSnapshot);
-      }
+      });
     },
     onSuccess: (response) => {
       // A response that settles while another Bingo change is pending predates it.
-      if (queryClient.isMutating({ mutationKey: BINGO_FAMILY }) === 1) {
-        queryClient.setQueryData(queryKeys.bingo.current(), response);
-      }
+      installOrRefetch(queryClient, queryKeys.bingo.current(), response);
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, BINGO_FAMILY, [queryKeys.bingo.all]);
+      requestInvalidate(queryClient, BINGO_AFFECTS);
     },
   });
 }
@@ -132,7 +130,7 @@ export function useUpdateBingoPartner() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: BINGO_FAMILY,
+    meta: { affects: BINGO_AFFECTS },
     mutationFn: async (partnerUserId: string | null) => {
       const response = await fetch('/api/wellness-bingo/partner', {
         method: 'PUT',
@@ -148,7 +146,6 @@ export function useUpdateBingoPartner() {
       return (await response.json()) as { data: WellnessBingoSnapshot };
     },
     onMutate: async (partnerUserId) => {
-      const token = beginOptimistic(queryClient, BINGO_FAMILY);
       const queryKey = queryKeys.bingo.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<{ data: WellnessBingoSnapshot }>(queryKey);
@@ -159,21 +156,20 @@ export function useUpdateBingoPartner() {
       queryClient.setQueryData<{ data: WellnessBingoSnapshot }>(queryKey, (old) =>
         old ? { ...old, data: { ...old.data, partner } } : old
       );
-      return { previousSnapshot, token };
+      return { previousSnapshot };
     },
     onError: (_error, _partnerUserId, context) => {
-      if (context && canRollback(queryClient, BINGO_FAMILY, context.token)) {
+      if (!context) return;
+      rollbackOrRefetch(queryClient, BINGO_AFFECTS, () => {
         queryClient.setQueryData(queryKeys.bingo.current(), context.previousSnapshot);
-      }
+      });
     },
     onSuccess: (response) => {
       // A response that settles while another Bingo change is pending predates it.
-      if (queryClient.isMutating({ mutationKey: BINGO_FAMILY }) === 1) {
-        queryClient.setQueryData(queryKeys.bingo.current(), response);
-      }
+      installOrRefetch(queryClient, queryKeys.bingo.current(), response);
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, BINGO_FAMILY, [queryKeys.bingo.all]);
+      requestInvalidate(queryClient, BINGO_AFFECTS);
     },
   });
 }
@@ -182,7 +178,7 @@ export function useUpdateBingoWeeklyRecording() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: BINGO_FAMILY,
+    meta: { affects: BINGO_AFFECTS },
     mutationFn: async (recordingUrl: string | null) => {
       const response = await fetch('/api/wellness-bingo/recording', {
         method: 'PUT',
@@ -198,7 +194,6 @@ export function useUpdateBingoWeeklyRecording() {
       return (await response.json()) as { data: WellnessBingoSnapshot };
     },
     onMutate: async (recordingUrl) => {
-      const token = beginOptimistic(queryClient, BINGO_FAMILY);
       const queryKey = queryKeys.bingo.current();
       await queryClient.cancelQueries({ queryKey });
       const previousSnapshot = queryClient.getQueryData<{ data: WellnessBingoSnapshot }>(queryKey);
@@ -216,21 +211,20 @@ export function useUpdateBingoWeeklyRecording() {
             }
           : old
       );
-      return { previousSnapshot, token };
+      return { previousSnapshot };
     },
     onError: (_error, _recordingUrl, context) => {
-      if (context && canRollback(queryClient, BINGO_FAMILY, context.token)) {
+      if (!context) return;
+      rollbackOrRefetch(queryClient, BINGO_AFFECTS, () => {
         queryClient.setQueryData(queryKeys.bingo.current(), context.previousSnapshot);
-      }
+      });
     },
     onSuccess: (response) => {
       // A response that settles while another Bingo change is pending predates it.
-      if (queryClient.isMutating({ mutationKey: BINGO_FAMILY }) === 1) {
-        queryClient.setQueryData(queryKeys.bingo.current(), response);
-      }
+      installOrRefetch(queryClient, queryKeys.bingo.current(), response);
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, BINGO_FAMILY, [queryKeys.bingo.all]);
+      requestInvalidate(queryClient, BINGO_AFFECTS);
     },
   });
 }

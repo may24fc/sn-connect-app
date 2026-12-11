@@ -1,11 +1,11 @@
 'use client';
 
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-/** Mutation family shared by Revenue Forecast entry and goal mutations. */
-const REVENUE_FORECAST_FAMILY = queryKeys.revenueForecast.all;
+/** Cache keys touched (`meta.affects`) by Revenue Forecast entry and goal mutations. */
+const REVENUE_FORECAST_AFFECTS = [queryKeys.revenueForecast.all];
 
 export interface RevenueForecastGoal {
   id: string;
@@ -77,7 +77,7 @@ export function useCreateRevenueForecastGoal() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: REVENUE_FORECAST_FAMILY,
+    meta: { affects: REVENUE_FORECAST_AFFECTS },
     mutationFn: async (payload: CreateGoalPayload): Promise<Array<RevenueForecastGoal>> => {
       const response = await fetch('/api/revenue-forecast/goals', {
         method: 'POST',
@@ -92,7 +92,6 @@ export function useCreateRevenueForecastGoal() {
       return mapGoals(data);
     },
     onMutate: async (payload) => {
-      const token = beginOptimistic(queryClient, REVENUE_FORECAST_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goals() });
       const previousGoals = queryClient.getQueriesData<Array<RevenueForecastGoal>>({
         queryKey: queryKeys.revenueForecast.goals(),
@@ -110,16 +109,18 @@ export function useCreateRevenueForecastGoal() {
         { queryKey: queryKeys.revenueForecast.goals() },
         (old) => (old ? [...old, optimisticGoal] : old)
       );
-      return { previousGoals, token };
+      return { previousGoals };
     },
     onError: (_error, _payload, context) => {
-      if (!context || !canRollback(queryClient, REVENUE_FORECAST_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousGoals) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REVENUE_FORECAST_AFFECTS, () => {
+        for (const [key, data] of context.previousGoals) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: (_goals, _error, payload) => {
-      void settleOptimistic(queryClient, REVENUE_FORECAST_FAMILY, [
+      requestInvalidate(queryClient, [
         queryKeys.revenueForecast.goals(payload.year),
         queryKeys.revenueForecast.goals(),
       ]);
@@ -131,7 +132,7 @@ export function useDeleteRevenueForecastGoal() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: REVENUE_FORECAST_FAMILY,
+    meta: { affects: REVENUE_FORECAST_AFFECTS },
     mutationFn: async (id: string): Promise<void> => {
       const response = await fetch(`/api/revenue-forecast/goals/${id}`, {
         method: 'DELETE',
@@ -140,7 +141,6 @@ export function useDeleteRevenueForecastGoal() {
       await readJson<{ success: boolean }>(response, 'Failed to delete Revenue Forecast goal');
     },
     onMutate: async (id) => {
-      const token = beginOptimistic(queryClient, REVENUE_FORECAST_FAMILY);
       await queryClient.cancelQueries({ queryKey: queryKeys.revenueForecast.goals() });
       const previousGoals = queryClient.getQueriesData<Array<RevenueForecastGoal>>({
         queryKey: queryKeys.revenueForecast.goals(),
@@ -149,18 +149,18 @@ export function useDeleteRevenueForecastGoal() {
         { queryKey: queryKeys.revenueForecast.goals() },
         (old) => old?.filter((goal) => goal.id !== id)
       );
-      return { previousGoals, token };
+      return { previousGoals };
     },
     onError: (_error, _id, context) => {
-      if (!context || !canRollback(queryClient, REVENUE_FORECAST_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousGoals) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, REVENUE_FORECAST_AFFECTS, () => {
+        for (const [key, data] of context.previousGoals) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, REVENUE_FORECAST_FAMILY, [
-        queryKeys.revenueForecast.goals(),
-      ]);
+      requestInvalidate(queryClient, [queryKeys.revenueForecast.goals()]);
     },
   });
 }

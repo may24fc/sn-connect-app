@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -30,7 +31,7 @@ export function useTasksRealtime({ scope, userId, enabled = true }: UseTasksReal
     }
 
     const invalidateTaskQueries = () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
+      requestInvalidate(queryClient, [queryKeys.tasks.all]);
     };
 
     const channel = supabase

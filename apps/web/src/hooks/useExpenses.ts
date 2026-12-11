@@ -1,4 +1,4 @@
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate, rollbackOrRefetch } from '@/lib/mutation-helpers';
 import type {
   ExpenseLogRequestInput,
   ExpenseMatchInput,
@@ -88,8 +88,8 @@ export const expenseKeys = {
     [...expenseKeys.all, 'fx-rate-to-aud', sourceCurrency] as const,
 };
 
-/** Mutation family shared by every expense mutation (lists and details). */
-const EXPENSES_FAMILY = expenseKeys.all;
+/** Cache keys touched (`meta.affects`) by every expense mutation (lists and details). */
+const EXPENSES_AFFECTS = [expenseKeys.all];
 
 type ExchangeRateToAudResponse = {
   data: {
@@ -204,7 +204,7 @@ export function useUploadAndExtractExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       file: File;
       businessJustification?: string | undefined;
@@ -228,7 +228,7 @@ export function useUploadAndExtractExpense() {
       return res.json();
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [expenseKeys.all]);
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -244,7 +244,7 @@ export function useQueueExpenseIngestion() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       files: File[];
       businessJustification?: string | undefined;
@@ -348,7 +348,7 @@ export function useQueueExpenseIngestion() {
       };
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [expenseKeys.all]);
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -360,7 +360,7 @@ export function useVerifyExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: { id: string; verification: ExpenseVerifyInput }) => {
       const res = await fetch(`/api/expenses/${params.id}/verify`, {
         method: 'POST',
@@ -378,7 +378,6 @@ export function useVerifyExpense() {
       return res.json();
     },
     onMutate: async ({ id, verification }) => {
-      const token = beginOptimistic(queryClient, EXPENSES_FAMILY);
       await queryClient.cancelQueries({ queryKey: expenseKeys.all });
       const previousExpenses = queryClient.getQueriesData<{ data: ExpenseEntry[] }>({
         queryKey: expenseKeys.lists(),
@@ -418,17 +417,19 @@ export function useVerifyExpense() {
       queryClient.setQueryData<{ data: ExpenseEntry }>(expenseKeys.detail(id), (old) =>
         old ? { ...old, data: applyVerification(old.data) } : old
       );
-      return { previousExpenses, previousExpense, token };
+      return { previousExpenses, previousExpense };
     },
     onError: (_error, { id }, context) => {
-      if (!context || !canRollback(queryClient, EXPENSES_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousExpenses) {
-        queryClient.setQueryData(key, data);
-      }
-      queryClient.setQueryData(expenseKeys.detail(id), context.previousExpense);
+      if (!context) return;
+      rollbackOrRefetch(queryClient, EXPENSES_AFFECTS, () => {
+        for (const [key, data] of context.previousExpenses) {
+          queryClient.setQueryData(key, data);
+        }
+        queryClient.setQueryData(expenseKeys.detail(id), context.previousExpense);
+      });
     },
     onSettled: (_, _error, variables) => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [
+      requestInvalidate(queryClient, [
         expenseKeys.all,
         expenseKeys.detail(variables.id),
       ]);
@@ -443,7 +444,7 @@ export function useLogExpenseRequest() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: ExpenseLogRequestInput) => {
       const res = await fetch('/api/expenses/log', {
         method: 'POST',
@@ -459,7 +460,7 @@ export function useLogExpenseRequest() {
       return res.json() as Promise<{ data: { expenseEntry: ExpenseEntry } }>;
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [expenseKeys.all]);
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -472,7 +473,7 @@ export function useMatchExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: { id: string; match: ExpenseMatchInput }) => {
       const res = await fetch(`/api/expenses/${params.id}/verify`, {
         method: 'POST',
@@ -490,7 +491,7 @@ export function useMatchExpense() {
       return res.json();
     },
     onSettled: (_, _error, variables) => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [
+      requestInvalidate(queryClient, [
         expenseKeys.all,
         expenseKeys.detail(variables.id),
       ]);
@@ -505,7 +506,7 @@ export function useLeadershipDecision() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       id: string;
       action: 'approve' | 'reject';
@@ -527,7 +528,7 @@ export function useLeadershipDecision() {
       return res.json();
     },
     onSettled: (_, _error, variables) => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [
+      requestInvalidate(queryClient, [
         expenseKeys.all,
         expenseKeys.detail(variables.id),
       ]);
@@ -544,7 +545,7 @@ export function useUpdateOwnExpenseDetails() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (params: {
       id: string;
       categoryCode: string;
@@ -564,7 +565,7 @@ export function useUpdateOwnExpenseDetails() {
       return res.json();
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [expenseKeys.all]);
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }
@@ -573,7 +574,7 @@ export function useDeleteExpense() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: EXPENSES_FAMILY,
+    meta: { affects: EXPENSES_AFFECTS },
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/expenses/${id}`, {
         method: 'DELETE',
@@ -587,7 +588,6 @@ export function useDeleteExpense() {
       return res.json() as Promise<{ success: boolean }>;
     },
     onMutate: async (id) => {
-      const token = beginOptimistic(queryClient, EXPENSES_FAMILY);
       await queryClient.cancelQueries({ queryKey: expenseKeys.all });
       const previousExpenses = queryClient.getQueriesData<{ data: ExpenseEntry[] }>({
         queryKey: expenseKeys.lists(),
@@ -596,16 +596,18 @@ export function useDeleteExpense() {
         { queryKey: expenseKeys.lists() },
         (old) => (old ? { ...old, data: old.data.filter((expense) => expense.id !== id) } : old)
       );
-      return { previousExpenses, token };
+      return { previousExpenses };
     },
     onError: (_error, _id, context) => {
-      if (!context || !canRollback(queryClient, EXPENSES_FAMILY, context.token)) return;
-      for (const [key, data] of context.previousExpenses) {
-        queryClient.setQueryData(key, data);
-      }
+      if (!context) return;
+      rollbackOrRefetch(queryClient, EXPENSES_AFFECTS, () => {
+        for (const [key, data] of context.previousExpenses) {
+          queryClient.setQueryData(key, data);
+        }
+      });
     },
     onSettled: () => {
-      void settleOptimistic(queryClient, EXPENSES_FAMILY, [expenseKeys.all]);
+      requestInvalidate(queryClient, [expenseKeys.all]);
     },
   });
 }

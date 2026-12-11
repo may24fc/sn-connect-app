@@ -1,5 +1,6 @@
 'use client';
 
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -37,20 +38,14 @@ export function useRealtimeApplications({
     }
 
     const invalidateApplicationQueries = (payload?: ApplicationChangePayload): void => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.applications.lists() });
-
       const affectedId = payload?.new.id ?? payload?.old.id ?? null;
-      if (affectedId) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.applications.detail(affectedId),
-        });
-      }
-
-      if (applicationId && applicationId !== affectedId) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.applications.detail(applicationId),
-        });
-      }
+      requestInvalidate(queryClient, [
+        queryKeys.applications.lists(),
+        ...(affectedId ? [queryKeys.applications.detail(affectedId)] : []),
+        ...(applicationId && applicationId !== affectedId
+          ? [queryKeys.applications.detail(applicationId)]
+          : []),
+      ]);
     };
 
     const channel = supabase

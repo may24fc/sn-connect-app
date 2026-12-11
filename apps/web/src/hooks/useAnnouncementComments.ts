@@ -1,5 +1,5 @@
 import { ensureOk } from '@/lib/api-error';
-import { beginOptimistic, canRollback, settleOptimistic } from '@/lib/mutation-helpers';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { STALE_TIMES } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,8 +19,8 @@ export interface AnnouncementCommentsResponse {
   meta: { allowComments: boolean };
 }
 
-/** Mutation family shared by every announcement mutation. */
-const ANNOUNCEMENTS_FAMILY = queryKeys.announcements.all;
+/** Cache keys touched (`meta.affects`) by every announcement mutation. */
+const ANNOUNCEMENTS_AFFECTS = [queryKeys.announcements.all];
 
 export function useAnnouncementComments(
   announcementId?: string | null,
@@ -46,7 +46,7 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationKey: ANNOUNCEMENTS_FAMILY,
+    meta: { affects: ANNOUNCEMENTS_AFFECTS },
     mutationFn: async (payload: { content: string }): Promise<{ data: AnnouncementComment }> => {
       if (!announcementId) {
         throw new Error('Announcement ID is required to add a comment');
@@ -63,10 +63,8 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
     },
     onMutate: async ({ content }) => {
       if (!announcementId) return undefined;
-      const token = beginOptimistic(queryClient, ANNOUNCEMENTS_FAMILY);
       const queryKey = queryKeys.announcements.comments(announcementId);
       await queryClient.cancelQueries({ queryKey });
-      const previousComments = queryClient.getQueryData<AnnouncementCommentsResponse>(queryKey);
       const optimisticId = `optimistic-comment-${crypto.randomUUID()}`;
       queryClient.setQueryData<AnnouncementCommentsResponse>(queryKey, (old) =>
         old
@@ -86,7 +84,7 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
             }
           : old
       );
-      return { queryKey, previousComments, optimisticId, token };
+      return { queryKey, optimisticId };
     },
     onSuccess: (response, _payload, context) => {
       if (context) {
@@ -103,14 +101,18 @@ export function useCreateAnnouncementComment(announcementId?: string | null) {
       }
     },
     onError: (_error, _payload, context) => {
-      if (context && canRollback(queryClient, ANNOUNCEMENTS_FAMILY, context.token)) {
-        queryClient.setQueryData(context.queryKey, context.previousComments);
-      }
+      // Remove only this create's temporary row; a snapshot restore would also
+      // drop comments other pending mutations added meanwhile.
+      if (!context) return;
+      queryClient.setQueryData<AnnouncementCommentsResponse>(context.queryKey, (old) =>
+        old
+          ? { ...old, data: old.data.filter((comment) => comment.id !== context.optimisticId) }
+          : old
+      );
     },
     onSettled: () => {
-      void settleOptimistic(
+      requestInvalidate(
         queryClient,
-        ANNOUNCEMENTS_FAMILY,
         announcementId ? [queryKeys.announcements.comments(announcementId)] : []
       );
     },
