@@ -674,3 +674,45 @@ describe('B3 (round 2): a cancel during a handoff check stops everything after i
     expect(snapshotCalls).toHaveLength(2); // the gate's, and the post-quota recheck
   });
 });
+
+describe('#7 (round 2): the topic view lists only sources that meet the evidence line', () => {
+  /** One strong note hit and one weak document hit (cosine 0.26, no full-text hit). */
+  const strongNoteWeakDoc: World['search'] = async (request) => {
+    const note = (await world.search(request)).find((chunk) => chunk.kind === 'bsb');
+    const other = 'How often should sunscreen be reapplied?';
+    const doc = (
+      await world.search({ ...request, embedding: await fakeEmbed(other), queryText: other })
+    ).find((chunk) => chunk.kind === 'knowledge');
+    if (!note || !doc) throw new Error('fixture hits missing');
+    return [
+      { ...note, ftsRank: 0.5, similarity: 0.6, rrfScore: 0.05 },
+      { ...doc, ftsRank: null, similarity: 0.26, rrfScore: 0.04 },
+    ];
+  };
+  const question = 'What do you know about the nap routine?';
+
+  it.each([
+    [
+      'the note fails the live gate',
+      { gate: { readVersion: async () => '2027-01-01T00:00:00.000Z' } },
+    ],
+    ['the quota is denied', { consumeBsbLimit: async () => false }],
+  ] as const)('renders no weak document when %s', async (_label, overrides) => {
+    const { outcome } = await drainTurn(
+      await depsFor('admin', { search: strongNoteWeakDoc, ...overrides }),
+      { question, history: [] }
+    );
+    expect(outcome.text).toContain("I couldn't find anything about");
+    expect(outcome.bsbRefs).toEqual([]);
+    expect(outcome.metrics.selected).toBe(0);
+  });
+
+  it('still lists the strong note when it passes', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin', { search: strongNoteWeakDoc }), {
+      question,
+      history: [],
+    });
+    expect(outcome.metrics.selected).toBe(1);
+    expect(outcome.bsbRefs).toHaveLength(1);
+  });
+});

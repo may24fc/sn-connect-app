@@ -709,8 +709,11 @@ async function* topicCatalogTurn(
   });
   throwIfAborted(input.signal);
   outcome.metrics.candidates = hits.length;
-  // #7: the D5 threshold applies here too, before any Drive check.
-  const relevant = shouldAbstain(hits) ? [] : dropWeakNoteChunks(hits.slice(0, 24));
+  // #7 (round 2): each rendered group is presented as a match, so every chunk must meet the D5
+  // evidence line itself, documents included. Filtering before the gate means whatever survives
+  // the gate, a quota denial or the recheck still meets it: dropping a strong note can't leave a
+  // weak document rendered as a match.
+  const relevant = hits.slice(0, 24).filter(meetsEvidenceThreshold);
   const shown = groupHitsBySource(
     relevant.some((chunk) => chunk.kind === 'bsb')
       ? await gateChunks(deps, input, outcome, relevant)
