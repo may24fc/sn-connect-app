@@ -100,7 +100,10 @@ function coordinatorFor(queryClient: QueryClient): CoordinatorState {
  * cancel and restart the first refetch). Merged requests cancel an in-flight
  * refetch unless every caller asked not to.
  */
-function invalidateOnce(queryClient: QueryClient, requests: ReadonlyArray<InvalidateRequest>): void {
+function invalidateOnce(
+  queryClient: QueryClient,
+  requests: ReadonlyArray<InvalidateRequest>
+): void {
   const unique = new Map<string, InvalidateRequest>();
   for (const request of requests) {
     const hash = hashKey(request.key);
@@ -115,10 +118,10 @@ function invalidateOnce(queryClient: QueryClient, requests: ReadonlyArray<Invali
       ([otherHash, other]) => otherHash !== hash && partialMatchKey(request.key, other.key)
     );
     if (covered) continue;
-    void queryClient.invalidateQueries(
-      { queryKey: request.key },
-      { cancelRefetch: request.cancelRefetch }
-    );
+    // Options only when they differ from TanStack's default, so the call shape stays plain.
+    void (request.cancelRefetch
+      ? queryClient.invalidateQueries({ queryKey: request.key })
+      : queryClient.invalidateQueries({ queryKey: request.key }, { cancelRefetch: false }));
   }
 }
 

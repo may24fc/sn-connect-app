@@ -9,8 +9,8 @@ import { createQueryClient } from '@/lib/query-client';
 import {
   MutationObserver,
   type QueryClient,
-  QueryObserver,
   type QueryKey,
+  QueryObserver,
   onlineManager,
 } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -264,7 +264,7 @@ describe('coordinator: concurrent optimistic deletes', () => {
     requestInvalidate(h.queryClient, [LIST_KEY, ROOT, LIST_KEY]);
     await flush();
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ROOT }, { cancelRefetch: true });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ROOT });
     expect(h.fetches()).toBe(before + 1);
   });
 

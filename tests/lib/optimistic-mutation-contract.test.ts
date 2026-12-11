@@ -260,7 +260,10 @@ describe('mutation coordinator contract', () => {
     ];
     for (const [label, source, missing] of cases) {
       const found = findViolations(`${label}.ts`, source);
-      expect(found.flatMap((v) => v.missing), label).toEqual(missing);
+      expect(
+        found.flatMap((v) => v.missing),
+        label
+      ).toEqual(missing);
     }
   });
 });
