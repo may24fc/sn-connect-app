@@ -5,15 +5,21 @@ import {
   MAX_SECTIONS,
   SECTION_CHARS,
   type TitleCandidate,
+  SummaryLookupError,
   decideTarget,
   loadBsbText,
+  loadKnowledgeText,
   planSections,
+  resolveSummaryTarget,
   runMapPass,
   stitchChunks,
   titleScore,
 } from '@/lib/ai/rag/summarize';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { HEADER_TOKENS, NOTES, noteRow } from '../eval/unified-rag/fixtures';
+import { scopeFor } from '../eval/unified-rag/scope-for';
+import type { LiveNote } from '@/lib/ai/rag/bsb-live';
+import type { RetrievedChunk } from '@/lib/ai/rag/types';
 
 function paragraphs(totalChars: number): string {
   const parts: Array<string> = [];
@@ -239,5 +245,131 @@ describe('loadBsbText', () => {
       target
     );
     expect(loaded).toBeNull();
+  });
+});
+
+describe('#9 and S5: resolving a summary target', () => {
+  const docId = (n: number) => `0e1a3c51-7777-4f77-9f77-${String(n).padStart(12, '0')}`;
+  const noteId = (n: number) => `0e1a3c51-8888-4f88-9f88-${String(n).padStart(12, '0')}`;
+  const doc = (n: number, title: string, extra: Record<string, unknown> = {}) => ({
+    id: docId(n),
+    title,
+    content: `Fictional content of ${title}.`,
+    access_level: 'all',
+    updated_at: '2026-10-01T00:00:00+00:00',
+    is_active: true,
+    deleted_at: null,
+    ...extra,
+  });
+
+  async function deps(options: {
+    docs?: Array<Record<string, unknown>>;
+    notes?: Array<{ source_id: string; title: string }>;
+    failDocs?: boolean;
+    failNotes?: boolean;
+    hybrid?: Array<Partial<RetrievedChunk>>;
+    live?: Array<string>;
+  }) {
+    const liveCheck = vi.fn(async (ids: ReadonlyArray<string>) => {
+      const live = new Map<string, LiveNote>();
+      for (const id of ids) {
+        if (options.live?.includes(id)) {
+          live.set(id, {
+            sourceId: id,
+            title: 'x',
+            version: '2026-05-01T00:00:00Z',
+            revision: 2,
+            okf: { version: '0.2', sourceText: 'x', facts: [] },
+          });
+        }
+      }
+      return live;
+    });
+    return {
+      liveCheck,
+      deps: {
+        supabase: fakeSupabase({
+          tables: { knowledge_sources: options.docs ?? [] },
+          ...(options.failDocs ? { failingTables: ['knowledge_sources'] } : {}),
+        }).client,
+        admin: fakeSupabase({
+          tables: {},
+          rpcs: {
+            resolve_bsb_source_titles: () =>
+              options.failNotes
+                ? { data: null, error: { code: 'XX000' } }
+                : { data: options.notes ?? [], error: null },
+          },
+        }).client,
+        scope: await scopeFor('admin'),
+        hybrid: async () =>
+          (options.hybrid ?? []).map(
+            (hit, i) =>
+              ({ kind: 'knowledge', rrfScore: 1 - i / 10, ...hit }) as unknown as RetrievedChunk
+          ),
+        liveCheck,
+      },
+    };
+  }
+
+  it('throws on a failed title lookup instead of reporting no match', async () => {
+    const failingDocs = await deps({ failDocs: true });
+    await expect(resolveSummaryTarget(failingDocs.deps, 'Leave')).rejects.toThrow(
+      SummaryLookupError
+    );
+    const failingNotes = await deps({ failNotes: true });
+    await expect(resolveSummaryTarget(failingNotes.deps, 'Leave')).rejects.toThrow(
+      SummaryLookupError
+    );
+  });
+
+  it('never resolves or loads an inactive or soft-deleted document', async () => {
+    const { deps: d } = await deps({
+      docs: [
+        doc(1, 'Staff Leave Policy', { is_active: false }),
+        doc(2, 'Staff Leave Policy Archive', { deleted_at: '2026-11-01T00:00:00Z' }),
+      ],
+    });
+    expect(await resolveSummaryTarget(d, 'Staff Leave Policy')).toEqual({ type: 'not_found' });
+    const target = { kind: 'knowledge' as const, sourceId: docId(1), title: 'x', score: 1 };
+    expect(await loadKnowledgeText(d.supabase, target)).toBeNull();
+  });
+
+  it('adds hybrid candidates by content, offered but never resolved on content alone', async () => {
+    const { deps: d } = await deps({
+      hybrid: [
+        { sourceId: docId(5), sourceTitle: 'Outdoor Play Procedure' },
+        { sourceId: docId(6), sourceTitle: 'Excursion Checklist' },
+      ],
+    });
+    const result = await resolveSummaryTarget(d, 'the hat rules');
+    expect(result.type).toBe('ambiguous');
+    expect(result.type === 'ambiguous' && result.options.map((o) => o.title)).toEqual([
+      'Excursion Checklist',
+      'Outdoor Play Procedure',
+    ]);
+  });
+
+  it('shows a meeting-note option only after its note passes the live gate, with its ref', async () => {
+    const { deps: d, liveCheck } = await deps({
+      notes: [
+        { source_id: noteId(1), title: 'Fee Review Meeting March' },
+        { source_id: noteId(2), title: 'Fee Review Meeting April' },
+      ],
+      docs: [doc(3, 'Fee Review Policy')],
+      live: [noteId(2)],
+    });
+    const result = await resolveSummaryTarget(d, 'Fee Review');
+    expect(liveCheck).toHaveBeenCalledTimes(1);
+    expect(result.type).toBe('ambiguous');
+    if (result.type !== 'ambiguous') return;
+    const titles = result.options.map((o) => o.title);
+    expect(titles).not.toContain('Fee Review Meeting March');
+    expect(titles).toContain('Fee Review Meeting April');
+    expect(result.options.find((o) => o.kind === 'bsb')?.ref).toEqual({
+      sourceId: noteId(2),
+      version: '2026-05-01T00:00:00Z',
+      revision: 2,
+    });
   });
 });

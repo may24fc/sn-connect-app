@@ -220,6 +220,8 @@ describe('catalog', () => {
       tags: [],
       updated_at: '2026-10-01T00:00:00+00:00',
       access_level: 'all',
+      is_active: true,
+      deleted_at: null,
     },
     {
       title: 'Bands',
@@ -227,6 +229,8 @@ describe('catalog', () => {
       tags: null,
       updated_at: '2026-11-01T00:00:00+00:00',
       access_level: 'admin',
+      is_active: true,
+      deleted_at: null,
     },
   ];
 

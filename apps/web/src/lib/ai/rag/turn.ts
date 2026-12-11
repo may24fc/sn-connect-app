@@ -28,6 +28,7 @@ import {
   type SearchFn,
   bsbExpectations,
   dropWeakNoteChunks,
+  meetsEvidenceThreshold,
   keepLiveChunks,
   locatorFor,
   selectCompareChunks,
@@ -39,6 +40,7 @@ import type { RetrievalScope } from './scope';
 import { type StreamEvent, type StreamSource, streamErrorEvent } from './stream-events';
 import {
   MAP_FAILED_REPLY,
+  type SummarizeDeps,
   type SummaryText,
   type TextCall,
   type TitleCandidate,
@@ -432,6 +434,33 @@ async function snapshotStillEligible(deps: TurnDeps, source: ContextSource): Pro
   return eligible.has(source.sourceId);
 }
 
+/** D7 resolution inputs: hybrid hits over the title, and the live gate for note options. */
+function summarizeDeps(deps: TurnDeps, input: TurnInput): SummarizeDeps {
+  return {
+    supabase: deps.supabase,
+    admin: deps.admin,
+    scope: deps.scope,
+    hybrid: async (query) => {
+      const embedding = await deps.embed(query, input.signal);
+      throwIfAborted(input.signal);
+      const hits = await deps.search({
+        embedding,
+        queryText: query,
+        scope: deps.scope,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+      return hits.filter(meetsEvidenceThreshold);
+    },
+    liveCheck: async (sourceIds) =>
+      (
+        await gateBsbNotes(
+          gateDeps(deps, input),
+          sourceIds.map((sourceId) => ({ sourceId }))
+        )
+      ).live,
+  };
+}
+
 /** Loads the target's text (BSB: through the gate, then the BSB limit). */
 async function loadSummaryText(
   deps: TurnDeps,
@@ -499,12 +528,12 @@ async function* summarizeTurn(
   const title = intent.targetTitle;
   if (!title) return null;
   throwIfAborted(input.signal);
-  const resolution = await resolveSummaryTarget(
-    { supabase: deps.supabase, admin: deps.admin, scope: deps.scope },
-    title
-  );
+  const resolution = await resolveSummaryTarget(summarizeDeps(deps, input), title);
+  throwIfAborted(input.signal);
   if (resolution.type === 'not_found') return null;
   if (resolution.type === 'ambiguous') {
+    // B1/S5: note titles shown here passed the live gate and record their refs.
+    outcome.bsbRefs = resolution.options.flatMap((option) => (option.ref ? [option.ref] : []));
     return yield* fixed(outcome, renderTargetOptions(resolution.options, escapeInlineMarkdown));
   }
 

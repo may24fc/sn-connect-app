@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
+import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
 import { idOf } from '../eval/unified-rag/fixtures';
 import { mockMap, mockStream } from '../eval/unified-rag/harness';
 import { scopeFor } from '../eval/unified-rag/scope-for';
@@ -452,6 +453,20 @@ describe('#6: map-reduce failures', () => {
     expect(stream).toHaveBeenCalledTimes(1);
     expect(outcome.status).toBe('error');
     expect(outcome.text).toBe('');
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
+  });
+});
+
+describe('#9: a failed summary lookup is an error, not a fallback', () => {
+  it('reports an error when the title lookup fails', async () => {
+    const stream = vi.fn(mockStream);
+    const broken = fakeSupabase({ tables: {}, failingTables: ['knowledge_sources'] });
+    const { events, outcome } = await drainTurn(
+      await depsFor('admin', { supabase: broken.client, stream }),
+      { question: 'Summarize the Staff Leave Policy', history: [] }
+    );
+    expect(outcome.status).toBe('error');
+    expect(stream).not.toHaveBeenCalled();
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
   });
 });

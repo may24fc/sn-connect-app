@@ -333,6 +333,8 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     access_level: doc.accessLevel,
     source_type: doc.sourceType,
     updated_at: doc.updatedAt,
+    is_active: true,
+    deleted_at: null,
   }));
 
   const rlsFor = (role: 'employee' | 'admin') => {

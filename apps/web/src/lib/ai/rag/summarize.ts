@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { keptText, stripBoilerplate } from './boilerplate';
-import { type BsbLiveDeps, gateBsbNotes } from './bsb-live';
+import { type BsbLiveDeps, type LiveNote, gateBsbNotes } from './bsb-live';
 import {
   type ChatMessages,
   buildAnswerMessages,
@@ -11,7 +11,7 @@ import {
   buildReduceMessages,
 } from './prompt';
 import type { RetrievalScope } from './scope';
-import type { ContextSource, RagSourceKind } from './types';
+import type { ContextSource, RagSourceKind, RetrievedChunk } from './types';
 
 /**
  * D7: summarize one named document or note.
@@ -42,6 +42,16 @@ export interface TitleCandidate {
   sourceId: string;
   title: string;
   score: number;
+  /** BSB options that passed the live check: the snapshot whose title is shown (B1, S5). */
+  ref?: { sourceId: string; version: string; revision: number };
+}
+
+/** A title lookup failed (as opposed to finding nothing): the turn reports an error. */
+export class SummaryLookupError extends Error {
+  constructor() {
+    super('Summary target lookup failed');
+    this.name = 'SummaryLookupError';
+  }
 }
 
 export type TargetResolution =
@@ -112,52 +122,146 @@ export interface SummarizeDeps {
   supabase: SupabaseClient;
   admin: SupabaseClient;
   scope: RetrievalScope;
+  /**
+   * D7: hybrid hits for the requested title, already limited to the caller's scope and the D5
+   * evidence threshold. Grouped by source, they add candidates the title lookups miss.
+   */
+  hybrid?: (query: string) => Promise<ReadonlyArray<RetrievedChunk>>;
+  /**
+   * S5: the live gate for meeting-note options. A note title is shown in a disambiguation list
+   * only after its note passes; the returned snapshot is recorded as a ref (B1).
+   */
+  liveCheck?: (sourceIds: ReadonlyArray<string>) => Promise<ReadonlyMap<string, LiveNote>>;
+}
+
+/** Hybrid groups that can be offered (top 3) but never resolve on content alone. */
+const HYBRID_GROUPS = 3;
+
+/**
+ * Knowledge titles through the caller's RLS client, with the retrieval RPC's lifecycle filters
+ * (active, not soft-deleted) applied here as well rather than relying on RLS.
+ */
+async function knowledgeTitleCandidates(
+  deps: SummarizeDeps,
+  title: string
+): Promise<Array<TitleCandidate>> {
+  const docs = await deps.supabase
+    .from('knowledge_sources')
+    .select('id, title')
+    .in('access_level', [...deps.scope.allowedAccessLevels])
+    .eq('is_active', true)
+    .is('deleted_at', null)
+    .order('updated_at', { ascending: false })
+    .limit(KNOWLEDGE_TITLE_SCAN);
+  if (docs.error) throw new SummaryLookupError();
+  return (docs.data ?? [])
+    .map((row) => knowledgeTitleRowSchema.safeParse(row))
+    .flatMap((parsed) =>
+      parsed.success
+        ? [
+            {
+              kind: 'knowledge' as const,
+              sourceId: parsed.data.id.toLowerCase(),
+              title: parsed.data.title,
+              score: titleScore(title, parsed.data.title),
+            },
+          ]
+        : []
+    );
+}
+
+async function noteTitleCandidates(
+  deps: SummarizeDeps,
+  title: string
+): Promise<Array<TitleCandidate>> {
+  if (!deps.scope.includeBsb) return [];
+  const notes = await deps.admin.rpc('resolve_bsb_source_titles', {
+    p_query: title.slice(0, 200),
+    p_limit: 5,
+  });
+  if (notes.error || !Array.isArray(notes.data)) throw new SummaryLookupError();
+  return notes.data
+    .map((row) => bsbTitleRowSchema.safeParse(row))
+    .flatMap((parsed) =>
+      parsed.success
+        ? [
+            {
+              kind: 'bsb' as const,
+              sourceId: parsed.data.source_id.toLowerCase(),
+              title: parsed.data.title,
+              score: titleScore(title, parsed.data.title),
+            },
+          ]
+        : []
+    );
+}
+
+/** D7: hybrid hits grouped by source; content matches can be suggested, not resolved. */
+async function hybridCandidates(
+  deps: SummarizeDeps,
+  title: string
+): Promise<Array<TitleCandidate>> {
+  if (!deps.hybrid) return [];
+  const hits = [...(await deps.hybrid(title))].sort((a, b) => b.rrfScore - a.rrfScore);
+  const groups = new Map<string, RetrievedChunk>();
+  for (const hit of hits) if (!groups.has(hit.sourceId)) groups.set(hit.sourceId, hit);
+  return [...groups.values()].slice(0, HYBRID_GROUPS).map((hit) => ({
+    kind: hit.kind,
+    sourceId: hit.sourceId.toLowerCase(),
+    title: hit.sourceTitle,
+    score: Math.max(titleScore(title, hit.sourceTitle), SUGGEST_MIN_SCORE),
+  }));
+}
+
+/** One candidate per source, keeping the best score. */
+function mergeCandidates(candidates: ReadonlyArray<TitleCandidate>): Array<TitleCandidate> {
+  const best = new Map<string, TitleCandidate>();
+  for (const candidate of candidates) {
+    const seen = best.get(candidate.sourceId);
+    if (!seen || candidate.score > seen.score) best.set(candidate.sourceId, candidate);
+  }
+  return [...best.values()];
+}
+
+/**
+ * S5: before a disambiguation list names a meeting note, the note passes the live gate (as the
+ * text of a resolved note does). Notes that fail are dropped and the choice is re-decided.
+ */
+async function liveCheckOptions(
+  deps: SummarizeDeps,
+  candidates: Array<TitleCandidate>,
+  options: ReadonlyArray<TitleCandidate>
+): Promise<TargetResolution> {
+  const noteIds = options.filter((o) => o.kind === 'bsb').map((o) => o.sourceId);
+  if (noteIds.length === 0) return { type: 'ambiguous', options: [...options] };
+  const live = deps.liveCheck ? await deps.liveCheck(noteIds) : new Map<string, LiveNote>();
+  const kept = candidates.flatMap((candidate) => {
+    if (candidate.kind !== 'bsb') return [candidate];
+    const note = live.get(candidate.sourceId);
+    if (!(note && noteIds.includes(candidate.sourceId))) return [];
+    return [
+      {
+        ...candidate,
+        ref: { sourceId: note.sourceId, version: note.version, revision: note.revision },
+      },
+    ];
+  });
+  return decideTarget(kept);
 }
 
 export async function resolveSummaryTarget(
   deps: SummarizeDeps,
   title: string
 ): Promise<TargetResolution> {
-  const [notes, docs] = await Promise.all([
-    deps.scope.includeBsb
-      ? deps.admin.rpc('resolve_bsb_source_titles', { p_query: title.slice(0, 200), p_limit: 5 })
-      : null,
-    deps.supabase
-      .from('knowledge_sources')
-      .select('id, title')
-      .in('access_level', [...deps.scope.allowedAccessLevels])
-      .order('updated_at', { ascending: false })
-      .limit(KNOWLEDGE_TITLE_SCAN),
+  const [notes, docs, hybrid] = await Promise.all([
+    noteTitleCandidates(deps, title),
+    knowledgeTitleCandidates(deps, title),
+    hybridCandidates(deps, title),
   ]);
-
-  const candidates: Array<TitleCandidate> = [];
-  if (notes && !notes.error && Array.isArray(notes.data)) {
-    for (const row of notes.data) {
-      const parsed = bsbTitleRowSchema.safeParse(row);
-      if (parsed.success) {
-        candidates.push({
-          kind: 'bsb',
-          sourceId: parsed.data.source_id.toLowerCase(),
-          title: parsed.data.title,
-          score: titleScore(title, parsed.data.title),
-        });
-      }
-    }
-  }
-  if (!docs.error) {
-    for (const row of docs.data ?? []) {
-      const parsed = knowledgeTitleRowSchema.safeParse(row);
-      if (parsed.success) {
-        candidates.push({
-          kind: 'knowledge',
-          sourceId: parsed.data.id.toLowerCase(),
-          title: parsed.data.title,
-          score: titleScore(title, parsed.data.title),
-        });
-      }
-    }
-  }
-  return decideTarget(candidates);
+  const candidates = mergeCandidates([...notes, ...docs, ...hybrid]);
+  const decision = decideTarget(candidates);
+  if (decision.type !== 'ambiguous') return decision;
+  return liveCheckOptions(deps, candidates, decision.options);
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +325,8 @@ export async function loadKnowledgeText(
     .from('knowledge_sources')
     .select('id, title, content, updated_at')
     .eq('id', target.sourceId)
+    .eq('is_active', true)
+    .is('deleted_at', null)
     .maybeSingle();
   if (error || !data) return null;
   const row = data as { title?: unknown; content?: unknown; updated_at?: unknown };

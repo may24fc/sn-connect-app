@@ -151,6 +151,36 @@ export class CatalogError extends Error {
   }
 }
 
+function parseDocuments(data: unknown): Array<CatalogDocument> {
+  return (Array.isArray(data) ? data : [])
+    .map((row) => knowledgeRowSchema.safeParse(row))
+    .flatMap((parsed) =>
+      parsed.success
+        ? [
+            {
+              title: parsed.data.title,
+              description: parsed.data.description,
+              tags: parsed.data.tags ?? [],
+              updatedAt: parsed.data.updated_at,
+            },
+          ]
+        : []
+    );
+}
+
+async function summarizeNotes(admin: SupabaseClient, data: unknown): Promise<Catalog['notes']> {
+  const rows = (Array.isArray(data) ? data : [])
+    .map((row) => noteRowSchema.safeParse(row))
+    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
+  const first = rows[0];
+  return {
+    total: first ? Number(first.total_count) : 0,
+    oldest: first?.oldest_modified_at ?? null,
+    newest: first?.newest_modified_at ?? null,
+    recent: await resolveNoteRefs(admin, rows),
+  };
+}
+
 export async function loadCatalog(deps: {
   supabase: SupabaseClient;
   admin: SupabaseClient;
@@ -160,6 +190,9 @@ export async function loadCatalog(deps: {
     .from('knowledge_sources')
     .select('title, description, tags, updated_at', { count: 'exact' })
     .in('access_level', [...deps.scope.allowedAccessLevels])
+    // The retrieval RPC's lifecycle filters, applied here too (not left to RLS).
+    .eq('is_active', true)
+    .is('deleted_at', null)
     .order('updated_at', { ascending: false })
     .limit(CATALOG_DOC_LIMIT);
 
@@ -170,31 +203,11 @@ export async function loadCatalog(deps: {
   const [docs, notes] = await Promise.all([docsQuery, notesQuery]);
   if (docs.error) throw new CatalogError();
 
-  const items: Array<CatalogDocument> = [];
-  for (const row of docs.data ?? []) {
-    const parsed = knowledgeRowSchema.safeParse(row);
-    if (!parsed.success) continue;
-    items.push({
-      title: parsed.data.title,
-      description: parsed.data.description,
-      tags: parsed.data.tags ?? [],
-      updatedAt: parsed.data.updated_at,
-    });
-  }
-
+  const items = parseDocuments(docs.data);
   let noteSummary: Catalog['notes'] = null;
   if (notes) {
     if (notes.error) throw new CatalogError();
-    const rows = (Array.isArray(notes.data) ? notes.data : [])
-      .map((row) => noteRowSchema.safeParse(row))
-      .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
-    const first = rows[0];
-    noteSummary = {
-      total: first ? Number(first.total_count) : 0,
-      oldest: first?.oldest_modified_at ?? null,
-      newest: first?.newest_modified_at ?? null,
-      recent: await resolveNoteRefs(deps.admin, rows),
-    };
+    noteSummary = await summarizeNotes(deps.admin, notes.data);
   }
 
   return { documents: { total: docs.count ?? items.length, items }, notes: noteSummary };
