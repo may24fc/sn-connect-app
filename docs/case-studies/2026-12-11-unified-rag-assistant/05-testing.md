@@ -477,3 +477,51 @@ The code mutations were restored with `git checkout` and checked against `HEAD`.
 - `pnpm typecheck` passes, as does `next build` (separate dist dir; `next-env.d.ts` restored after).
 - Biome is clean on every changed file. `--write` ran on the new file only, and suggested fixes
   in existing files were applied by hand.
+
+### PR4 review round 2
+
+| File | Layer | Added or changed | What it pins down |
+|---|---|---|---|
+| `tests/api/unified-ai-chat-v2-route.test.ts` | unit (route) | 3 added, 3 rewritten (31) | The persist is one service-role call with `p_user_id` first and no caller-session call (R2-1). Note refs are never sent for a caller outside the BSB scope; the turn ends with `internal` (R2-1). `p_knowledge_access` is the turn's own stamp, with no `knowledge_sources` read after generation (R2-5). A client that leaves after the last frame gets a stored `aborted` (S). A reflection request that loses to a closing thread soft-deletes its conversation, streams nothing and stores nothing, and the link update carries `closing_at IS NULL` and `deleted_at IS NULL` (R2-4) |
+| `tests/lib/rag-turn.test.ts` | unit (turn, eval world) | 4 added (53) | `all` when every source was retrieved as `all`. A source retrieved as `admin` stays `admin` even though the table now says `all` (reclassified mid-turn). `null`, `undefined` and an unknown level are all `admin` (R2-5) |
+| `tests/lib/rag-reload.test.ts` | unit | 3 added, 2 removed (14) | One `bsb_snapshot_set_verdicts` call after every gate, with one set per answer: a note revoked while another note's Drive read is held redacts only its answer. More than 50 snapshots (3 answers × 20) go in the same one call, with a revocation while the last batch is held. A failed verdict redacts every answer with notes and logs the code only (R2-3) |
+| `tests/api/unified-ai-chat-route.test.ts` | unit (route) | 5 added, 2 rewritten (26) | A mixed v2 and legacy page with one verdict call over both keys: a v2 note revoked while the legacy check is held, a legacy note revoked while a v2 check is held, and a failed verdict that redacts both (R2-3). Someone else's thread is `404` with the limiter denying, and the limiter is never called (R2-6). Delete calls `close_unified_thread` first, soft-deletes what it returned without re-reading turns, and deletes nothing when the close fails (R2-4) |
+| `tests/lib/rag-retrieve.test.ts`, `tests/eval/unified-rag/world.ts` | unit | renamed RPC | `match_unified_chunks_v2`; the eval world returns each knowledge chunk's level as the RPC does |
+| `tests/rls/unified-rag-route-v2.rls.test.ts` | real-stack (local only) | 8 added, 2 rewritten (24) | See below |
+
+The real-stack additions run against the local stack with migration `20261212000003` applied:
+- **R2-1 grant:** a signed-in user's direct call is `42501`, as is the anon role's; the service
+  role with another user's id on this thread gets `P0002`; a reused turn id in another thread is
+  `23505`.
+- **R2-1 replay:** the same payload replays; a different answer, access level or status under the
+  same turn id is `UTR01`, the error doesn't echo the text, and the first answer is kept.
+- **R2-1 BSB gate:** note refs for an employee, and for an admin whose account was set inactive,
+  are `42501`; an active, confirmed admin succeeds.
+- **R2-2:** five rounds of two concurrent turns with different ids in one thread all commit.
+- **R2-3:** 60 notes over three answers, with the first note revoked while the last Drive read is
+  held: one answer is redacted and two are shown. A legacy excerpt and a v2 answer on one page,
+  with the legacy note revoked while the v2 Drive read is held: the excerpt is withheld and the
+  v2 answer is shown.
+- **R2-4:** a closed thread refuses a link and a persist, and `closing_at` can't be cleared; a link
+  made before the close is returned by it; five rounds of a link racing the close end with the
+  link either refused or returned; another user's close returns `null` and changes nothing.
+
+#### Mutation checks (round 2)
+
+| Change | Caught by |
+|---|---|
+| M1: `GRANT EXECUTE ON persist_unified_turn TO authenticated` on the local database | the real-stack grant test (`expected undefined to be '42501'`). Revoked; `has_function_privilege` false again |
+| M2: the replay hash comparison disabled (`IF false THEN`) through `CREATE OR REPLACE` on the local database | the real-stack replay test (`expected undefined to be 'UTR01'`). Restored from `pg_get_functiondef`; md5 identical before and after |
+| M3: `finalNoteVerdicts` ignores `eligible: false` | 4 unit tests (2 reload, 2 mixed-page route) and 3 real-stack tests (held-Drive B2, more than 50 snapshots, mixed page) |
+
+The code mutation was restored from a copy and checked with `grep` and `git diff`.
+
+#### Results (round 2)
+
+- Full unit suite (`vitest run`): 282 files passed, 1 skipped; 2,788 tests passed, 1 skipped, 0
+  failed.
+- `pnpm test:rls` (local): 26 files, 349 tests passed, including the real-stack suite (24).
+- `pnpm typecheck`, `pnpm precheck` and `next build` (separate dist dir; `next-env.d.ts`
+  restored afterwards) all pass.
+- Biome has no errors on the changed files. The new migration isn't a Biome file. In existing
+  files, Biome's suggested diffs were applied by hand, and only to lines this round wrote.

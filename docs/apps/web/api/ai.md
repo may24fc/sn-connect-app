@@ -176,7 +176,8 @@ Each frame is `data: <json>`; the schema is `lib/ai/rag/stream-events.ts`.
 | `done` | `{threadId, turnId, usesBsb}`, only after the turn and answer were committed; `turnId` is the `meta` one; `usesBsb` is true when meeting-note content reached the answer, cited or not (catalog titles included) |
 | `error` | `{code, message}`; codes `rate_limited`, `unavailable`, `timeout`, `aborted`, `internal`, each with a fixed message |
 
-A client abort cancels the model call and stores the turn as `aborted`. A turn still generating
+A client abort cancels the model call and stores the turn as `aborted`; so does a client that
+leaves after the last frame but before the write. A turn still generating
 52 s after the request started (the route's `maxDuration` is 60 s) is stopped, stored as
 `aborted`, and ends with one `timeout` error frame. Reflection questions run
 through the performance insights library (admins only; pseudonymized; the answer is stored in the
@@ -184,11 +185,16 @@ insight tables and the unified turn keeps a pointer, `performance_message_id`).
 
 ### Storage, audit and traces
 
-The turn and its answer are stored together by one call, `persist_unified_turn`, made with the
-caller's own session: the database takes the owner from `auth.uid()` and requires the caller's
-live thread. The call is idempotent on the turn id announced in `meta`, so a response lost in
-transit is retried and the database returns the first write's result; any failure rolls back both
-rows and the stream ends with `internal`. Nothing is deleted on failure. Errors are logged by class
+The turn and its answer are stored together by one call, `persist_unified_turn`, which only the
+service role can execute. The route makes it after every gate (session, role, meeting-note gate,
+kill switch, thread ownership) and passes the user id it authenticated; the database re-checks that
+the thread is that user's live, open thread and, before storing meeting-note references, that the
+user is still an active, email-confirmed admin. The call is idempotent on the turn id announced in
+`meta`: a response lost in transit is retried with the same payload and the database returns the
+first write's result, while the same turn id with a different payload is refused (`UTR01`). Any
+failure rolls back both rows and the stream ends with `internal`. The answer's knowledge access
+level is taken from the levels its sources had when they were retrieved (unknown counts as
+admin-only). Nothing is deleted on failure. Errors are logged by class
 plus SQLSTATE or HTTP status only, never message text, even with trace content capture on; span
 exceptions carry the same fields. If the request limiter fails, the turn is allowed and the span
 counts it (`rag.rate_limit_failed_open`). Each turn writes one
@@ -209,26 +215,32 @@ of the pipeline flag and stays after PR6 removes v1.
 `GET /api/ai/unified-chat/conversations/unified/[id]?limit=50&before=<cursor>` pages through the
 thread's turns, newest page first (`limit` 1-100, default 50). `data.nextCursor` is the `before`
 value for the next, older page, or `null` on the oldest page; pre-unified messages come with the
-oldest page only. A malformed `limit` or `before` returns `400`. Reloads have their own budget,
-`unifiedChatReload` (300 / hour, `429` when spent); live note checks run at most 6 at a time and
-stop when the client disconnects.
+oldest page only. A malformed `limit` or `before` returns `400`; a thread that isn't the caller's
+returns `404` before the budget is spent. Reloads have their own budget, `unifiedChatReload`
+(300 / hour, `429` when spent); live note checks run at most 6 at a time and stop when the client
+disconnects.
 
 The response holds v2 answers with `answerVersion: 2` (and `version: 2` until PR6), `sources` in
 exactly the stream's `{n, kind, sourceId, title, locator}` shape (no URL), `validCitations` (the
 citation numbers still shown), `usesBsb`,
 `status`, and citations as `{n, kind, sourceId, title, locator}`. A v2 answer that used meeting
 notes is read only for an active, email-confirmed AI admin (with the kill switch off), and only if
-every note it used still passes the live Google Doc check and, as the last step before the
-response, one statement re-checks the exact note snapshots together; otherwise the whole answer is
-replaced by the redaction notice. An answer built from admin-only knowledge documents is replaced
+every note it used still passes the live Google Doc check and the final verdict allows it;
+otherwise the whole answer is replaced by the redaction notice. The final verdict is one database
+statement, made after every other check of the response, that judges each answer showing note
+content (v2 answers and pre-v2 note excerpts alike) against its exact note snapshots; if it fails,
+every such answer is redacted. An answer built from admin-only knowledge documents is replaced
 by "This answer used sources that are no longer available to you." for a reader who is no longer
 an admin. Knowledge citations the caller can no longer read are dropped. A reflection answer is
 read through RLS by its pointer; after the insight conversation's 30-day erase the reload says it
 is no longer available. While the kill switch is on, note excerpts in pre-v2 turns are withheld
 too.
 
-`DELETE` on a unified thread soft-deletes every reflection conversation its turns point at, not
-only the linked one, so the 30-day erase covers all of them.
+`DELETE` on a unified thread first closes it (`close_unified_thread`): from then on it takes no new
+reflection link and no new turn, and the same transaction returns every reflection conversation
+linked to it or pointed at by its turns. Each is soft-deleted, so the 30-day erase covers all of
+them, and then the thread. A reflection question still in flight ends with an error and deletes the
+conversation it had created.
 
 ---
 

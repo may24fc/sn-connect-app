@@ -1071,3 +1071,96 @@ Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:541-555
 - S4: a trigger marks turns whose reflection answer was erased (`performance_purged_at`), so the
   reload can say so.
 - S5: limiter failures still fail open, but they are now counted.
+
+### PR4 review round 2: what changed and why
+
+Round 2 found that two round-1 fixes still trusted something they shouldn't, and that three
+others left a gap between two steps. Migration `20261212000003` and three commits close them.
+
+**Only the server writes answers (R2-1).** Round 1 let a signed-in user call
+`persist_unified_turn` directly and accepted that they could store their own wording as an
+"answer" in their own thread. Reviewers didn't accept that: a stored assistant answer that a user
+can author is a trust problem in its own right. The function now runs for `service_role` only.
+The route calls it after every gate and passes the user id it authenticated. The function
+re-checks the thread owner and, for meeting-note refs, the full admin gate (role, active account,
+confirmed email). A replay also has to be the same write. The first call stores a sha256 of the
+canonical payload, and a retry with a different payload is refused:
+
+Source: supabase/migrations/20261212000003_unified_rag_turn_persist_hardening.sql:130-137
+```sql
+    IF v_existing.user_id <> p_user_id OR v_existing.thread_id <> p_thread_id OR NOT v_existing.has_answer THEN
+      RAISE EXCEPTION 'persist_unified_turn: turn id already used' USING ERRCODE = 'unique_violation';
+    END IF;
+    IF v_existing.hash IS DISTINCT FROM v_hash THEN
+      RAISE EXCEPTION 'persist_unified_turn: replay payload differs' USING ERRCODE = 'UTR01';
+    END IF;
+    -- A retry of a write that already committed: report it, change nothing.
+    RETURN QUERY SELECT v_existing.kept, v_existing.reason, true;
+```
+
+`jsonb`'s text form is canonical (fixed key order and spacing), so hashing
+`jsonb_build_object(...)::text` gives equal payloads an equal hash without a hand-written
+serializer.
+
+**Lock what you will update (R2-2).** The persist took `FOR SHARE` on the thread and then updated
+the same row. Two turns in one thread could each hold the shared lock and wait for the other's to
+upgrade: a deadlock. The function now takes `FOR UPDATE` up front.
+
+**One final verdict, for the whole page (R2-3).** Round 1's last check asked about the union of
+snapshots and, if that failed, checked each answer in more batches. Those later batches were
+awaited after earlier answers' verdicts were already final, and legacy note excerpts weren't
+checked at all. Reload now prepares v2 answers and legacy excerpts in parallel and then makes one
+statement that returns a verdict per answer:
+
+Source: apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts:303-316
+```ts
+  const [prepared, legacyNotes] = await Promise.all([
+    prepareV2(),
+    legacyNoteChecks(auth, turnRows),
+  ]);
+
+  // R2-3: the last async step of the response. One statement judges every answer on the page
+  // that shows meeting-note content, v2 and legacy, at the same moment; a failure redacts them all.
+  const checks: Array<NoteCheck> = [...prepared.checks];
+  for (const [key, note] of legacyNotes) {
+    if (note) checks.push({ key: legacyCheckKey(key), refs: [note.snapshot] });
+  }
+  const redact = await finalNoteVerdicts(getAdminClient(), checks, signal);
+  if (signal.aborted) throw new Error('Unable to load conversation');
+  const v2Answers = applyNoteVerdicts(prepared, redact);
+```
+
+`finalNoteVerdicts` returns every key when the call errors, is refused or is cancelled, so a
+failure redacts instead of showing.
+
+**Close, then collect (R2-4).** Thread delete used to read the linked conversations and then
+delete them, so a reflection request could link a new one in between. `close_unified_thread` now
+sets `closing_at` and returns the conversations in one transaction. The link's compare-and-set
+requires `closing_at IS NULL`, and the persist refuses a closing thread. Postgres re-evaluates an
+`UPDATE ... WHERE` against the row a concurrent transaction committed, so the race has only two
+outcomes. Either the link commits first and the close returns it, or the close commits first and
+the link matches no row. The real-stack test runs that race five times and checks the invariant
+each time.
+
+**Stamp what was retrieved (R2-5).** Round 1 looked up the knowledge sources' access levels after
+generation. A document reclassified in between would be stamped with its new level. Retrieval now
+carries the level (`match_unified_chunks_v2` joins it in), and the turn takes the maximum over
+everything it shows the model. An unknown level counts as `admin`:
+
+Source: apps/web/src/lib/ai/rag/turn.ts:212-218
+```ts
+function drawsOn(
+  outcome: TurnOutcome,
+  items: ReadonlyArray<{ kind: string; accessLevel?: string | null | undefined }>
+): void {
+  const levels = items.filter((item) => item.kind === 'knowledge').map((item) => item.accessLevel);
+  outcome.knowledgeAccess = maxKnowledgeAccess(outcome.knowledgeAccess, knowledgeLevelOf(levels));
+}
+```
+
+This also removed the last await between generation and the write, which made the remaining
+code-level fix (S) simple: a finished answer whose client has already gone is stored as
+`aborted`, like one cut off by the deadline.
+
+**404 before 429 (R2-6).** The reload read the rate limit before it checked the thread, so
+someone else's thread id could get a `429` instead of a `404`. Ownership is now checked first.

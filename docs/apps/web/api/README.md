@@ -379,6 +379,7 @@ All API routes live under `apps/web/src/app/api/`. Every endpoint requires authe
 | `POST` | `/api/ai/sources/[id]/versions` | admin, super_admin | Restore a specific source version |
 | `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant; v1 (buffered) by default, v2 (streamed events) when `UNIFIED_RAG_PIPELINE=v2` |
 | `GET` | `/api/ai/unified-chat/conversations/unified/[id]` | Owner | Reload a unified thread, paged (`limit`, `before`); v2 answers are read through `read_unified_turn_answers_v2` |
+| `DELETE` | `/api/ai/unified-chat/conversations/unified/[id]` | Owner | Close the thread (`close_unified_thread`), soft-delete every reflection conversation it referenced, then the thread |
 | `GET` | `/api/ai/suggestions` | Any authenticated | Get AI-generated suggestions for the chatbot |
 | `POST` | `/api/ai/suggestions/click` | Any authenticated | Track a suggestion click |
 | `GET` | `/api/ai/conversations` | Any authenticated | List user's saved AI conversations |
