@@ -181,6 +181,15 @@ async function streamDraft(page: Page, stream: StreamHandle) {
   await expect(chat(page).getByText('another site')).toBeVisible();
 }
 
+/** Resolves after the page has rendered two more frames, so work queued by a handler has run. */
+const settle = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  );
+
 test.describe.configure({ timeout: 120_000 });
 
 test.describe('unified chat, v2 stream', () => {
@@ -394,7 +403,7 @@ test.describe('unified chat, v2 stream', () => {
       // The validated answer stays exactly as shown, and nothing was read that could replace it.
       await expect(chips(page)).toHaveCount(2);
       await expect(chat(page).getByText('Employees get ten days of leave')).toBeVisible();
-      await page.waitForTimeout(500);
+      await settle(page);
       expect(seen.length).toBe(before);
 
       // The thread was not selected: the next question does not name it.
@@ -503,7 +512,7 @@ test.describe('unified chat, v2 stream', () => {
     await page.getByRole('button', { name: 'Stop answering' }).click();
     await expect(chat(page).getByText('Stopped', { exact: true })).toBeVisible();
     await page.evaluate(() => (window as unknown as { __rafRelease: () => void }).__rafRelease());
-    await page.waitForTimeout(300);
+    await settle(page);
     await expect(chat(page).getByText('Shown before Stop.')).toBeVisible();
     await expect(chat(page)).not.toContainText('Queued after');
   });
