@@ -75,12 +75,16 @@ export function traceErrorName(error: unknown): string {
  * model provider or the database often echo the prompt, the answer or a row, and LangWatch's
  * `withActiveSpan` copies `error.message` into the span status and records the exception
  * (type, message and stack) as an event. This carries a fixed message and, at most, an
- * allow-listed class name. Callers log the original error themselves.
+ * allow-listed class name. The original stays reachable through `original` for the route's own
+ * logging (`safeErrorFields` reads it), and is never read by the tracer.
  */
 export class TraceSanitizedError extends Error {
+  readonly original: unknown;
+
   constructor(original: unknown) {
     super('Error message withheld from traces (LANGWATCH_CAPTURE_CONTENT is off)');
     this.name = traceErrorName(original);
+    this.original = original;
   }
 }
 

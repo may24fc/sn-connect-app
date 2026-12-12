@@ -27,6 +27,7 @@ import {
 } from '@/lib/ai/rag/stream-events';
 import { type TurnOutcome, openAiEmbed, runRagTurn, turnSpanAttributes } from '@/lib/ai/rag/turn';
 import type { CitationRecord } from '@/lib/ai/rag/types';
+import { TURN_DEADLINE_MS } from '@/lib/ai/rag/deadline';
 import { RATE_LIMITS, consumeRateLimit, tooManyRequestsResponse } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
 import { logSafeError, safeErrorForSpan } from '@/lib/observability/safe-error';
