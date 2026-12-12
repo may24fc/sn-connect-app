@@ -896,7 +896,19 @@ test('screenshot: the reflection period popover and the stopped state, 390', asy
   await stubConversationReads(page, 'x', { value: false });
   await page.goto('/ai-chat');
   await page.getByRole('button', { name: /^Reflection period/ }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  const popover = page.getByRole('dialog');
+  await expect(popover).toBeVisible();
+  await popover.getByLabel('Reflection month').fill('2026-12');
+  // The month input (with the browser's own picker button) stays inside its bordered field, and
+  // the field stays inside the popover: a fixed-width input used to push past both.
+  const [inputRight, fieldRight, dialogRight] = await popover
+    .getByLabel('Reflection month')
+    .evaluate((input) => {
+      const right = (el: Element | null) => el?.getBoundingClientRect().right ?? Number.NaN;
+      return [right(input), right(input.closest('label')), right(input.closest('[role="dialog"]'))];
+    });
+  expect(inputRight).toBeLessThanOrEqual(fieldRight);
+  expect(fieldRight).toBeLessThanOrEqual(dialogRight);
   await page.screenshot({ path: testInfo.outputPath('period-popover-390.png') });
   await page.keyboard.press('Escape');
   await ask(page);

@@ -83,8 +83,11 @@ export function FilterDateInput({
   isScope = false,
   inputRef,
   onInputClick,
+  ariaLabel,
 }: {
   label: string;
+  /** Accessible name when the visible label relies on surrounding context (defaults to `label`). */
+  ariaLabel?: string;
   value: string;
   onChange: (value: string) => void;
   type?: 'date' | 'month';
@@ -104,11 +107,11 @@ export function FilterDateInput({
       <input
         ref={inputRef}
         type={type}
-        aria-label={label}
+        aria-label={ariaLabel ?? label}
         onClick={onInputClick}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="bg-transparent text-foreground tabular-nums outline-none"
+        className="min-w-0 flex-1 bg-transparent text-foreground tabular-nums outline-none"
       />
     </label>
   );
