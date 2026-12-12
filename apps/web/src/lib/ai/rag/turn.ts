@@ -992,14 +992,14 @@ async function* lookupTurn(
  * Item 4 (review round 1): a picked document is used only if the caller's own RLS client can read
  * it right now, with the scope's access levels and the lifecycle filters (as `loadKnowledgeText`).
  */
-async function callerCanReadDocument(
+async function readCallerDocument(
   deps: TurnDeps,
   input: TurnInput,
   sourceId: string
-): Promise<boolean> {
+): Promise<{ title: string; accessLevel: string | null } | null> {
   let query = deps.supabase
     .from('knowledge_sources')
-    .select('id')
+    .select('id, title, access_level')
     .eq('id', sourceId)
     .in('access_level', [...deps.scope.allowedAccessLevels])
     .eq('is_active', true)
@@ -1007,7 +1007,39 @@ async function callerCanReadDocument(
   if (input.signal) query = query.abortSignal(input.signal);
   const { data, error } = await query.maybeSingle();
   throwIfAborted(input.signal);
-  return !error && Boolean(data);
+  if (error || !data) return null;
+  const row = data as { title?: unknown; access_level?: unknown };
+  return {
+    title: typeof row.title === 'string' ? row.title : 'Untitled',
+    accessLevel: typeof row.access_level === 'string' ? row.access_level : null,
+  };
+}
+
+async function callerCanReadDocument(
+  deps: TurnDeps,
+  input: TurnInput,
+  sourceId: string
+): Promise<boolean> {
+  return (await readCallerDocument(deps, input, sourceId)) !== null;
+}
+
+/**
+ * Review r3: an abstention on a document pick names the document only with a title the caller's
+ * RLS returns now (never a search-result title); if it can't be read, the title-free reply.
+ */
+function documentPickAbstention(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  sourceId: string
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  return (async function* () {
+    outcome.abstained = true;
+    const doc = await readCallerDocument(deps, input, sourceId);
+    if (!doc) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+    drawsOn(outcome, [{ kind: 'knowledge', accessLevel: doc.accessLevel }]);
+    return yield* fixed(outcome, abstentionAnswer([doc.title]));
+  })();
 }
 
 const rlsChunkSchema = z.object({
@@ -1162,6 +1194,10 @@ async function* scopedLookup(
     return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
   }
   if (chunks.length === 0 || shouldAbstain(chunks)) {
+    // Every title on a document pick comes from a caller-RLS read (review r3).
+    if (ref.kind === 'knowledge') {
+      return yield* documentPickAbstention(deps, input, outcome, ref.sourceId);
+    }
     outcome.abstained = true;
     drawsOn(outcome, documentChunks(retrieved));
     return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));

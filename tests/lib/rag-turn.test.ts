@@ -1434,6 +1434,50 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
       expect(outcome.text).not.toContain('Staff Leave Policy');
     });
 
+    it('review r3: weak hits while access changes: no search-derived title in the reply', async () => {
+      const row = world.knowledgeRows.find((r) => r.id === idOf('K1'));
+      const adminScope = await scopeFor('admin');
+      const SEARCH_TITLE = 'SEARCH-ONLY-TITLE-7731';
+      // Weak evidence only (no full-text hit, low similarity), so the RLS text re-read is skipped;
+      // the document becomes admin-only during the search.
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+        const hits = await world.search({ ...request, scope: adminScope });
+        if (row) row.access_level = 'admin';
+        return hits.map((hit) => ({
+          ...hit,
+          sourceTitle: SEARCH_TITLE,
+          ftsRank: null,
+          similarity: 0.05,
+        }));
+      });
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(outcome.abstained).toBe(true);
+      expect(outcome.text).toContain('not available to you right now');
+      expect(outcome.text).not.toContain(SEARCH_TITLE);
+      expect(outcome.text).not.toContain('Staff Leave Policy');
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
+
+    it('review r3: a weak result names the document by its RLS-read title only', async () => {
+      const SEARCH_TITLE = 'SEARCH-ONLY-TITLE-7731';
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) =>
+        (await world.search(request)).map((hit) => ({
+          ...hit,
+          sourceTitle: SEARCH_TITLE,
+          ftsRank: null,
+          similarity: 0.05,
+        }))
+      );
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(outcome.abstained).toBe(true);
+      expect(outcome.text).toContain('Staff Leave Policy');
+      expect(outcome.text).not.toContain(SEARCH_TITLE);
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
+
     it('review r2: the model gets the RLS-read text, never the search result text', async () => {
       const MARKER = 'SEARCH-ONLY-TEXT-8812';
       const search = vi.fn(async (request: Parameters<World['search']>[0]) =>
