@@ -62,9 +62,9 @@ export const maxDuration = 60;
  *
  * After the gates the response is an SSE stream of events (`lib/ai/rag/stream-events.ts`): `meta`
  * first, then what `runRagTurn` yields, then `done`. The turn and its answer are stored in
- * one transaction through `persist_unified_turn`, called with the caller's own session (ownership
- * comes from `auth.uid()`, D15). Spans, audit rows and logs carry metadata only. The BSB kill
- * switch (`AI_BSB_GENERATION_DISABLED`) is applied inside `resolveRetrievalScope`.
+ * one transaction through `persist_unified_turn` (service role only; the admin client calls it
+ * after the gates and the function re-checks thread ownership). Spans, audit rows and logs carry
+ * metadata only. The BSB kill switch (`AI_BSB_GENERATION_DISABLED`) lives in `resolveRetrievalScope`.
  */
 
 const ROUTE = '/api/ai/unified-chat';
