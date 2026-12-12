@@ -4,20 +4,29 @@ import { type Conversation, type Message, hasBsbContent, parseMessage } from './
 import { type SessionGuard, noSessionGuard } from './sessionGuard';
 
 /**
- * Server messages tagged with the fetch generation that started the read. `hasEarlier` is set when
- * the thread has more history than one read loads (see `MAX_HISTORY_PAGES`).
+ * The period a thread was created with (`null` fields: not set yet, it is set by the first
+ * reflection question). Absent on a read means the server did not say.
  */
-export type FetchedMessages = { messages: Message[]; generation: number; hasEarlier?: true };
+export type ThreadPeriod = { periodKey: string | null; monthsBack: number | null };
 
 /**
- * A unified thread is read in pages, newest first (`nextCursor`, ordered by `(created_at, id)`).
- * One read follows the cursor until the oldest page, so the screen and the cache always hold the
- * whole thread from a single generation: a revalidation re-reads every page (redactions included),
- * a thread with meeting notes is dropped as a whole, and a turn saved during a read is ordered by
- * the same generation rule as before. The cap keeps a runaway cursor, or a huge thread, from
- * spending the reload budget; past it the screen says earlier messages are not shown.
+ * Server messages tagged with the fetch generation that started the read. `hasEarlier` is set when
+ * the server says the thread has more history than one reload returns (`nextCursor`, see
+ * `HISTORY_LIMIT`). `period` is the thread's stored reflection period when the server sent one.
  */
-export const MAX_HISTORY_PAGES = 10;
+export type FetchedMessages = {
+  messages: Message[];
+  generation: number;
+  hasEarlier?: true;
+  period?: ThreadPeriod;
+};
+
+/**
+ * A unified thread is read in one call with the largest page the server allows, so the screen and
+ * the cache always hold the thread from one response (one final access verdict, one generation, no
+ * partial thread). A thread longer than this keeps only its most recent turns and says so.
+ */
+export const HISTORY_LIMIT = 500;
 
 /** Messages are kept briefly for an instant switch back; every switch revalidates. */
 export const MESSAGES_GC_TIME = 5 * 60 * 1000;
@@ -50,6 +59,17 @@ export function coversTurn(turnGeneration: number | null, dataGeneration: number
   return turnGeneration !== null && dataGeneration !== null && dataGeneration >= turnGeneration;
 }
 
+function parsePeriod(conversation: unknown): ThreadPeriod | undefined {
+  if (!conversation || typeof conversation !== 'object' || !('periodKey' in conversation)) {
+    return undefined;
+  }
+  const { periodKey, monthsBack } = conversation as { periodKey?: unknown; monthsBack?: unknown };
+  return {
+    periodKey: typeof periodKey === 'string' ? periodKey : null,
+    monthsBack: typeof monthsBack === 'number' ? monthsBack : null,
+  };
+}
+
 export function messagesQueryFn(
   conversation: Conversation,
   generations: FetchGeneration,
@@ -57,48 +77,34 @@ export function messagesQueryFn(
   guard: SessionGuard = noSessionGuard
 ) {
   const base = `/api/ai/unified-chat/conversations/${conversation.context}/${encodeURIComponent(conversation.id)}`;
+  // Only a unified thread is paged; the older routes return the whole conversation.
+  const url = conversation.context === 'unified' ? `${base}?limit=${HISTORY_LIMIT}` : base;
   return async ({ signal }: { signal: AbortSignal }): Promise<FetchedMessages> => {
     const generation = generations.current();
     return guard(async () => {
-      // Newest page first; each older page goes in front. The server's order inside a page is kept
-      // as is (it breaks timestamp ties by id), so nothing is re-sorted by time here.
-      let ordered: Message[] = [];
-      let ownerId: unknown;
-      let before: string | null = null;
-      let hasEarlier = false;
-      for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
-        const response = await fetchImpl(
-          before ? `${base}?before=${encodeURIComponent(before)}` : base,
-          { signal }
-        );
-        if (!response.ok) throw new Error('Could not load this conversation.');
-        const payload = (await response.json()) as {
-          data?: { messages?: unknown[]; nextCursor?: unknown };
-          ownerId?: unknown;
-        };
-        // Every page must come from the same account; any other owner fails the whole read.
-        if (page === 0) ownerId = payload.ownerId;
-        else if (payload.ownerId !== ownerId) return { ownerId: undefined, value: EMPTY_READ };
-        const messages = (payload.data?.messages ?? [])
-          .map((item) => parseMessage(item, conversation.context))
-          .filter((value): value is Message => value !== null);
-        ordered = [...messages, ...ordered];
-        const next = payload.data?.nextCursor;
-        if (typeof next !== 'string' || next === '' || next === before) break;
-        before = next;
-        hasEarlier = page === MAX_HISTORY_PAGES - 1;
-      }
-      const seen = new Set<string>();
-      const messages = ordered.filter((item) => !seen.has(item.id) && seen.add(item.id));
+      const response = await fetchImpl(url, { signal });
+      if (!response.ok) throw new Error('Could not load this conversation.');
+      const payload = (await response.json()) as {
+        data?: { messages?: unknown[]; nextCursor?: unknown; conversation?: unknown };
+        ownerId?: unknown;
+      };
+      const messages = (payload.data?.messages ?? [])
+        .map((item) => parseMessage(item, conversation.context))
+        .filter((value): value is Message => value !== null);
+      const next = payload.data?.nextCursor;
+      const period = parsePeriod(payload.data?.conversation);
       return {
-        ownerId,
-        value: { messages, generation, ...(hasEarlier ? { hasEarlier: true as const } : {}) },
+        ownerId: payload.ownerId,
+        value: {
+          messages,
+          generation,
+          ...(typeof next === 'string' && next !== '' ? { hasEarlier: true as const } : {}),
+          ...(period ? { period } : {}),
+        },
       };
     });
   };
 }
-
-const EMPTY_READ: FetchedMessages = { messages: [], generation: 0 };
 
 /**
  * After a turn is saved: bump the generation, cancel any read already in flight (a first load that

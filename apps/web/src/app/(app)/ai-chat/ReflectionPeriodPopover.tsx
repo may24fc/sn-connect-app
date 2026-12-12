@@ -32,7 +32,7 @@ export function ReflectionPeriodPopover({
   onMonthsBackChange,
   disabled,
   existingThread = false,
-  storedPeriod = null,
+  storedPeriod,
 }: {
   periodKey: string;
   monthsBack: number;
@@ -45,8 +45,11 @@ export function ReflectionPeriodPopover({
    * would have no effect.
    */
   existingThread?: boolean;
-  /** The period on record for the open conversation, when it has one (a summary like `2026-12 +2`). */
-  storedPeriod?: string | null;
+  /**
+   * The period on record for the open conversation: a summary (`2026-12 +2`), `null` when the
+   * thread has none yet (its first reflection question sets it), `undefined` when unknown.
+   */
+  storedPeriod?: string | null | undefined;
 }) {
   const summary = periodSummary(periodKey, monthsBack);
   return (
@@ -58,7 +61,9 @@ export function ReflectionPeriodPopover({
           className="shrink-0 px-3"
           aria-label={
             existingThread
-              ? `Reflection period: ${storedPeriod ?? 'fixed'} for this conversation`
+              ? storedPeriod
+                ? `Reflection period: ${storedPeriod} for this conversation`
+                : 'Reflection period: fixed for this conversation'
               : `Reflection period: ${summary}`
           }
           disabled={disabled}
@@ -79,6 +84,11 @@ export function ReflectionPeriodPopover({
             {storedPeriod ? (
               <p>
                 Period for this conversation: <span className="font-semibold">{storedPeriod}</span>
+              </p>
+            ) : storedPeriod === null ? (
+              <p data-testid="period-unset">
+                No period yet. It is set by the first question about 5% Reflections in this
+                conversation.
               </p>
             ) : null}
             <p className="text-xs text-muted-foreground">

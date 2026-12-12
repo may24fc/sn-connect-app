@@ -8,8 +8,9 @@ export type Conversation = {
   context: SavedContext;
   title: string;
   updatedAt: string;
-  periodKey?: string;
-  monthsBack?: number;
+  /** The reflection period on record: `null` = not set yet; absent = the server did not say. */
+  periodKey?: string | null;
+  monthsBack?: number | null;
 };
 export type Citation = { id: number; sourceName: string; exactQuote: string; context?: string };
 export type Message = {

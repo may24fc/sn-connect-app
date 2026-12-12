@@ -86,6 +86,13 @@ const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
 /** Shown when the connection ends before the server finished validating the answer. */
 const DROPPED_STREAM_MESSAGE = 'The connection was interrupted. Please try again.';
 
+/** Shown when the server refuses a follow-up in an earlier-version conversation. */
+const READ_ONLY_MESSAGE =
+  'This conversation is read-only. Continue it in a new chat to ask a follow-up.';
+
+/** The stable error code the server returns for a follow-up in a pre-unified conversation. */
+const LEGACY_READ_ONLY_CODE = 'legacy_conversation_read_only';
+
 /** Shown when a validated answer arrived but the server never confirmed it saved the turn. */
 const NOT_SAVED_MESSAGE =
   "The answer is shown but couldn't be saved. It will be gone when you leave this conversation.";
@@ -141,6 +148,8 @@ function UnifiedAIChatForUser() {
   // The period is only sent once it matters: a reflection thread or hint, or a choice by the user.
   const [periodChosen, setPeriodChosen] = useState(params.get('periodKey') !== null);
   const [active, setActive] = useState<Conversation | null>(null);
+  // A thread the server refused a follow-up in (`legacy_conversation_read_only`): read-only too.
+  const [readOnlyKey, setReadOnlyKey] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingTurn | null>(null);
   const [question, setQuestion] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -223,6 +232,25 @@ function UnifiedAIChatForUser() {
     [pending, serverMessages]
   );
   const messagesSessionChanged = isSessionChangedError(messagesQuery.error);
+  // Conversations from before the unified assistant open read-only: the server only takes a
+  // follow-up in a unified thread. `readOnlyKey` covers a thread the server refused (stable code).
+  const activeReadOnly =
+    active !== null && (active.context !== 'unified' || conversationKey(active) === readOnlyKey);
+  // The period on record for the open thread: a summary, `null` when it is not set yet, and
+  // `undefined` when the server did not say.
+  const threadPeriod =
+    active === null
+      ? undefined
+      : (messagesQuery.data?.period ??
+        (active.periodKey === undefined
+          ? undefined
+          : { periodKey: active.periodKey, monthsBack: active.monthsBack ?? null }));
+  const storedPeriod =
+    threadPeriod === undefined
+      ? undefined
+      : threadPeriod.periodKey === null
+        ? null
+        : periodSummary(threadPeriod.periodKey, threadPeriod.monthsBack ?? 0);
   const isLoadingMessages = (messagesQuery.isLoading || messagesSessionChanged) && !pending;
   const hasEphemeralBsb = streamedBsb || hasBsbContent(messages);
   const loadError =
@@ -291,6 +319,24 @@ function UnifiedAIChatForUser() {
     setHistoryOpen(false);
   };
 
+  // A read-only conversation stays as it is; the follow-up starts a new unified thread, carrying the
+  // source hint (and the reflection period) of the conversation it continues.
+  const continueInNewChat = () => {
+    if (isStreaming) return;
+    const previous = activeRef.current;
+    resetToNewChat();
+    if (previous?.context === 'knowledge') setScopeHint('knowledge');
+    if (previous?.context === 'performance') {
+      setScopeHint('performance');
+      if (previous.periodKey) {
+        setPeriodKey(previous.periodKey);
+        setMonthsBack(previous.monthsBack ?? 0);
+        setPeriodChosen(true);
+      }
+    }
+    setError(null);
+  };
+
   const startNew = () => {
     if (isStreaming) return;
     resetToNewChat();
@@ -311,7 +357,7 @@ function UnifiedAIChatForUser() {
     setScopeHint(null);
     setStreamedBsb(false);
     if (conversation.periodKey) setPeriodKey(conversation.periodKey);
-    if (conversation.monthsBack !== undefined) setMonthsBack(conversation.monthsBack);
+    if (typeof conversation.monthsBack === 'number') setMonthsBack(conversation.monthsBack);
     setHistoryOpen(false);
     setError(null);
     // A new key revalidates on mount; picking the open conversation again refreshes (or retries) it.
@@ -440,6 +486,32 @@ function UnifiedAIChatForUser() {
     // the turn is saved).
     let turn = null as { threadId: string; turnId: string } | null;
     let confirmed = false;
+    // The save outcome depends only on a matching receipt. Server-confirmed: the partial answer is
+    // never written to the cache; the generation of this save is recorded, and the local turn is
+    // dropped only by data from a read that starts at or after it.
+    const finishSaved = () => {
+      const persistentContext =
+        savedContext ??
+        (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
+          ? nextContext
+          : null);
+      const generation = generations.bump();
+      setPending((existing) => (existing ? { ...existing, generation } : existing));
+      let savedKey = turnKey;
+      if (nextConversationId && persistentContext) {
+        savedKey = queryKeys.unifiedChat.messages(userId, persistentContext, nextConversationId);
+        setActive({
+          id: nextConversationId,
+          context: persistentContext,
+          title: message.slice(0, 60),
+          updatedAt: new Date().toISOString(),
+          ...(persistentContext === 'performance' ? { periodKey, monthsBack } : {}),
+        });
+      }
+      // Cancel any read already in flight (even a first load with no data yet) and start a fresh one.
+      if (savedKey) void refetchAfterSave(queryClient, savedKey, generations);
+      refreshConversationList(queryClient, userId);
+    };
     // v1 frames (until PR6): one `content` frame, `unified_context`, citations with excerpts.
     const applyLegacyFrame = (frame: LegacyFrame) => {
       // A finished answer is frozen: late text or sources cannot change it.
@@ -488,24 +560,29 @@ function UnifiedAIChatForUser() {
         body: JSON.stringify({
           message,
           // v1 reads `context`; v2 reads `scopeHint`. Auto routing picks the source either way.
-          context: active && active.context !== 'unified' ? active.context : (scopeHint ?? 'auto'),
+          context: scopeHint ?? 'auto',
           ...(scopeHint ? { scopeHint } : {}),
-          ...(active?.context === 'unified'
-            ? { threadId: active.id }
-            : active
-              ? { conversationId: active.id }
-              : {}),
+          // Only a unified thread takes a follow-up. A pre-unified conversation is read-only (the
+          // composer is replaced), so a bare `conversationId` is never sent.
+          ...(active ? { threadId: active.id } : {}),
           // A new thread takes the period; an open thread keeps the one it started with (the server
-          // ignores a new one), so only a saved reflection conversation repeats its own.
-          ...(isAdmin &&
-          (active ? active.context === 'performance' : periodChosen || scopeHint === 'performance')
+          // ignores a new one).
+          ...(isAdmin && !active && (periodChosen || scopeHint === 'performance')
             ? { periodKey, monthsBack }
             : {}),
         }),
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {
-        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+        };
+        if (payload.code === LEGACY_READ_ONLY_CODE || payload.error === LEGACY_READ_ONLY_CODE) {
+          const open = activeRef.current;
+          if (open) setReadOnlyKey(conversationKey(open));
+          throw new Error(READ_ONLY_MESSAGE);
+        }
         throw new Error(payload.error ?? `AI request failed (${response.status}).`);
       }
       for await (const frame of readChatFrames(response.body)) {
@@ -527,20 +604,25 @@ function UnifiedAIChatForUser() {
         }
         // Any other frame must see the text that came before it.
         batcher.flush();
-        if (event.type === 'meta' || event.type === 'done') {
-          if (frame.usesBsb) setStreamedBsb(true);
-          updateAnswer((answer) => applyUsesBsb(answer, frame.usesBsb));
-          if (event.type === 'meta') {
-            turn = { threadId: event.threadId, turnId: event.turnId };
-            nextConversationId = event.threadId;
-            savedContext = 'unified';
-          } else if (
+        if (event.type === 'meta') {
+          turn = { threadId: event.threadId, turnId: event.turnId };
+          nextConversationId = event.threadId;
+          savedContext = 'unified';
+          continue;
+        }
+        if (event.type === 'done') {
+          // The save receipt: the turn counts as saved only for this turn, after `citations-final`.
+          if (event.usesBsb) setStreamedBsb(true);
+          updateAnswer((answer) => applyUsesBsb(answer, event.usesBsb));
+          if (
             sawFinal &&
             turn &&
             event.threadId === turn.threadId &&
             event.turnId === turn.turnId
           ) {
+            // A matching receipt is terminal: later frames or a transport failure change nothing.
             confirmed = true;
+            break;
           }
           continue;
         }
@@ -548,47 +630,43 @@ function UnifiedAIChatForUser() {
           setStreamedBsb(true);
         }
         if (event.type === 'citations-final') sawFinal = true;
-        if (event.type === 'error') streamError = event.message;
+        if (event.type === 'error') {
+          // After `citations-final` the answer is validated and only the save failed: that is
+          // handled as "not saved" below, not as a failed answer.
+          if (!sawFinal) {
+            streamError = event.message;
+            updateAnswer((answer) => applyStreamEvent(answer, event));
+          }
+          break;
+        }
         updateAnswer((answer) => applyStreamEvent(answer, event));
       }
       batcher.flush();
+      if (confirmed) {
+        finishSaved();
+        return;
+      }
       if (streamError) throw new Error(streamError);
       // A stream with no answer frames, or a v2 stream that ends before `citations-final`, was cut
       // off: the draft is not an answer.
       if (protocol === null || (protocol === 2 && !sawFinal))
         throw new Error(DROPPED_STREAM_MESSAGE);
       // Persistence happens between `citations-final` and `done`. Without a `done` for this turn
-      // the answer was validated but may not be saved: keep it on screen, say so, and do not select
-      // the thread or refetch (a read could replace the local exchange with a history without it).
-      if (protocol === 2 && !confirmed) {
+      // (or with an `error` frame instead) the answer was validated but may not be saved: keep it on
+      // screen, say so, and do not select the thread or refetch (a read could replace the local
+      // exchange with a history without it).
+      if (protocol === 2) {
         updateAnswer(markUnsaved);
         setError(NOT_SAVED_MESSAGE);
         return;
       }
-      const persistentContext =
-        savedContext ??
-        (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
-          ? nextContext
-          : null);
-      // Server-confirmed: the partial answer is never written to the cache. Record the generation
-      // of this save; the local turn is dropped only by data from a read that starts at or after it.
-      const generation = generations.bump();
-      setPending((existing) => (existing ? { ...existing, generation } : existing));
-      let savedKey = turnKey;
-      if (nextConversationId && persistentContext) {
-        savedKey = queryKeys.unifiedChat.messages(userId, persistentContext, nextConversationId);
-        setActive({
-          id: nextConversationId,
-          context: persistentContext,
-          title: message.slice(0, 60),
-          updatedAt: new Date().toISOString(),
-          ...(persistentContext === 'performance' ? { periodKey, monthsBack } : {}),
-        });
-      }
-      // Cancel any read already in flight (even a first load with no data yet) and start a fresh one.
-      if (savedKey) void refetchAfterSave(queryClient, savedKey, generations);
-      refreshConversationList(queryClient, userId);
+      finishSaved();
     } catch (cause) {
+      // A matching receipt already said the turn is saved; a transport failure after it is moot.
+      if (confirmed) {
+        finishSaved();
+        return;
+      }
       setQuestion(message);
       if (!controller.signal.aborted) {
         // A TypeError is the browser's own network failure; its text is not for the user.
@@ -603,17 +681,6 @@ function UnifiedAIChatForUser() {
         updateAnswer((answer) => failDraft(answer, failure));
       } else {
         updateAnswer(stopAnswer);
-      }
-      // The server persisted the stopped or failed turn in its thread (v2): continue in that thread
-      // rather than starting a second one, and show it in the history.
-      if (nextConversationId && savedContext === 'unified' && !activeRef.current) {
-        setActive({
-          id: nextConversationId,
-          context: 'unified',
-          title: message.slice(0, 60),
-          updatedAt: new Date().toISOString(),
-        });
-        refreshConversationList(queryClient, userId);
       }
     } finally {
       batcher.cancel();
@@ -867,18 +934,32 @@ function UnifiedAIChatForUser() {
               {error ?? loadError ?? historyError}
             </p>
           ) : null}
-          <form onSubmit={handleSubmit} className="border-t bg-background p-3 sm:p-4">
+          {activeReadOnly ? (
+            <div className="border-t bg-background p-3 sm:p-4" data-testid="read-only-notice">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3">
+                <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+                  This conversation was started in an earlier version of the assistant and is
+                  read-only.
+                </p>
+                <Button type="button" onClick={continueInNewChat} disabled={isStreaming}>
+                  <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> Continue in a new
+                  chat
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          <form
+            onSubmit={handleSubmit}
+            className="border-t bg-background p-3 sm:p-4"
+            hidden={activeReadOnly}
+          >
             <div className="mx-auto flex max-w-3xl items-end gap-2">
               {isAdmin ? (
                 <ReflectionPeriodPopover
                   periodKey={periodKey}
                   monthsBack={monthsBack}
                   existingThread={active !== null}
-                  storedPeriod={
-                    active?.periodKey
-                      ? periodSummary(active.periodKey, active.monthsBack ?? 0)
-                      : null
-                  }
+                  storedPeriod={storedPeriod}
                   onPeriodKeyChange={(value) => {
                     setPeriodKey(value);
                     setPeriodChosen(true);

@@ -79,34 +79,22 @@ const legacyFrameSchema = z.discriminatedUnion('type', [
 export type LegacyFrame = z.infer<typeof legacyFrameSchema>;
 
 /**
- * - `protocol: 2`: a v2 event. `usesBsb` is the server's flag, sent on `meta` and `done`, that the
- *   turn drew on meeting notes (it can be true when no note is cited, as in a catalog reply);
+ * - `protocol: 2`: a v2 event, parsed intact by the shared schema (`lib/ai/rag/stream-events.ts`).
+ *   `done` carries the server's `usesBsb` flag, so no field is stripped before validation;
  * - `protocol: 1`: a v1 frame;
  * - `protocol: null`: a frame that is valid in both protocols and says nothing yet (a `sources`
  *   frame with an empty list). It must not decide which protocol a response speaks.
  */
 export type ChatFrame =
-  | { protocol: 2; event: StreamEvent; usesBsb?: boolean }
+  | { protocol: 2; event: StreamEvent }
   | { protocol: 1; frame: LegacyFrame }
   | { protocol: null };
 
-/** Splits the `usesBsb` flag off a `meta` or `done` frame, so the strict event schema still applies. */
-function splitUsesBsb(raw: unknown): { value: unknown; usesBsb?: boolean } {
-  if (typeof raw !== 'object' || raw === null || !('usesBsb' in raw)) return { value: raw };
-  const { usesBsb, ...rest } = raw as Record<string, unknown>;
-  const type = rest.type;
-  if ((type === 'meta' || type === 'done') && typeof usesBsb === 'boolean') {
-    return { value: rest, usesBsb };
-  }
-  return { value: raw };
-}
-
 export function parseChatFrame(raw: unknown): ChatFrame | null {
-  const { value, usesBsb } = splitUsesBsb(raw);
-  const event = streamEventSchema.safeParse(value);
+  const event = streamEventSchema.safeParse(raw);
   if (event.success) {
     if (event.data.type === 'sources' && event.data.sources.length === 0) return { protocol: null };
-    return { protocol: 2, event: event.data, ...(usesBsb === undefined ? {} : { usesBsb }) };
+    return { protocol: 2, event: event.data };
   }
   const legacy = legacyFrameSchema.safeParse(raw);
   return legacy.success ? { protocol: 1, frame: legacy.data } : null;

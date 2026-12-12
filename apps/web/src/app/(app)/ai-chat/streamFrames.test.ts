@@ -1,3 +1,4 @@
+import { type StreamEvent, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
 import { describe, expect, it } from 'vitest';
 import { type ChatFrame, readChatFrames } from './streamFrames';
 
@@ -5,7 +6,10 @@ const THREAD = '11111111-1111-4111-8111-111111111111';
 const TURN = '22222222-2222-4222-8222-222222222222';
 const SOURCE = '33333333-3333-4333-8333-333333333333';
 
+/** A hand-built frame: v1 frames and deliberately invalid ones. */
 const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+/** A v2 frame from the server's own encoder, so a contract change fails these tests. */
+const v2 = (event: StreamEvent) => encodeStreamEvent(event);
 
 /** A body that delivers `chunks` one by one, like a network that splits frames anywhere. */
 function bodyOf(chunks: Array<string | Uint8Array>): ReadableStream<Uint8Array> {
@@ -27,19 +31,19 @@ async function collect(chunks: Array<string | Uint8Array>): Promise<ChatFrame[]>
 }
 
 describe('readChatFrames', () => {
-  it('reads every v2 event, tagged as protocol 2', async () => {
+  it('reads every v2 event the server encodes, including a done with its usesBsb flag', async () => {
     const frames = await collect([
-      frame({ type: 'meta', threadId: THREAD, turnId: TURN, intent: 'lookup' }),
-      frame({ type: 'status', phase: 'searching', label: 'Searching 3 sources…' }),
-      frame({
+      v2({ type: 'meta', threadId: THREAD, turnId: TURN, intent: 'lookup' }),
+      v2({ type: 'status', phase: 'searching', label: 'Searching 3 sources…' }),
+      v2({
         type: 'sources',
         sources: [
           { n: 1, kind: 'knowledge', sourceId: SOURCE, title: 'Leave policy', locator: 'p. 2' },
         ],
       }),
-      frame({ type: 'delta', text: 'Ten days [1].' }),
-      frame({ type: 'citations-final', valid: [1], removed: [] }),
-      frame({ type: 'done', threadId: THREAD, turnId: TURN }),
+      v2({ type: 'delta', text: 'Ten days [1].' }),
+      v2({ type: 'citations-final', valid: [1], removed: [] }),
+      v2({ type: 'done', threadId: THREAD, turnId: TURN, usesBsb: true }),
     ]);
     expect(frames.map((item) => item.protocol)).toEqual([2, 2, 2, 2, 2, 2]);
     expect(frames.map((item) => (item.protocol === 2 ? item.event.type : null))).toEqual([
@@ -50,6 +54,20 @@ describe('readChatFrames', () => {
       'citations-final',
       'done',
     ]);
+    const receipt = frames[5];
+    expect(receipt?.protocol === 2 && receipt.event).toEqual({
+      type: 'done',
+      threadId: THREAD,
+      turnId: TURN,
+      usesBsb: true,
+    });
+  });
+
+  it('does not accept a done without usesBsb as a save receipt (the schema requires it)', async () => {
+    const frames = await collect([frame({ type: 'done', threadId: THREAD, turnId: TURN })]);
+    // Not a v2 event, so it can never be a save receipt (at most a v1 frame, which the client
+    // ignores once a response speaks v2).
+    expect(frames.some((item) => item.protocol === 2)).toBe(false);
   });
 
   it('reads v1 frames, including the ones that share a type with a v2 event', async () => {
@@ -81,13 +99,13 @@ describe('readChatFrames', () => {
   it('reads a stream that mixes both protocols (a client in the middle of the rollout)', async () => {
     const frames = await collect([
       frame({ type: 'content', text: 'Old.' }),
-      frame({ type: 'delta', text: 'New.' }),
+      v2({ type: 'delta', text: 'New.' }),
     ]);
     expect(frames.map((item) => item.protocol)).toEqual([1, 2]);
   });
 
   it('reassembles frames split at any byte, including inside a multi-byte character', async () => {
-    const encoded = new TextEncoder().encode(frame({ type: 'delta', text: 'café ☕ ready' }));
+    const encoded = new TextEncoder().encode(v2({ type: 'delta', text: 'café ☕ ready' }));
     const chunks: Uint8Array[] = [];
     for (let index = 0; index < encoded.length; index += 3) {
       chunks.push(encoded.slice(index, index + 3));
@@ -102,7 +120,7 @@ describe('readChatFrames', () => {
 
   it('reads two frames that arrive in one chunk', async () => {
     const frames = await collect([
-      `${frame({ type: 'delta', text: 'a' })}${frame({ type: 'delta', text: 'b' })}`,
+      `${v2({ type: 'delta', text: 'a' })}${v2({ type: 'delta', text: 'b' })}`,
     ]);
     expect(frames).toHaveLength(2);
   });
@@ -116,7 +134,7 @@ describe('readChatFrames', () => {
       frame({ no: 'type' }),
       // a delta whose text is not a string is neither a v2 event nor a valid v1 frame
       frame({ type: 'delta', text: 42 }),
-      frame({ type: 'delta', text: 'ok' }),
+      v2({ type: 'delta', text: 'ok' }),
     ]);
     expect(frames.map((item) => item.protocol)).toEqual([2]);
   });
@@ -145,18 +163,6 @@ describe('readChatFrames', () => {
     expect(frames).toEqual([{ protocol: null }]);
   });
 
-  it('carries the usesBsb flag on meta and done without loosening the event schema', async () => {
-    const frames = await collect([
-      frame({ type: 'meta', threadId: THREAD, turnId: TURN, usesBsb: true }),
-      frame({ type: 'done', threadId: THREAD, turnId: TURN, usesBsb: false }),
-      frame({ type: 'meta', threadId: THREAD, turnId: TURN, usesBsb: 'yes' }),
-      frame({ type: 'delta', text: 'x', usesBsb: true }),
-    ]);
-    expect(frames).toHaveLength(2);
-    expect(frames[0]?.protocol === 2 && frames[0].usesBsb).toBe(true);
-    expect(frames[1]?.protocol === 2 && frames[1].usesBsb).toBe(false);
-  });
-
   it('keeps a trailing frame that has no blank line after it', async () => {
     const frames = await collect([`data: ${JSON.stringify({ type: 'delta', text: 'last' })}`]);
     expect(frames).toHaveLength(1);
@@ -165,7 +171,7 @@ describe('readChatFrames', () => {
   it('stops reading when the stream errors (an aborted request)', async () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new TextEncoder().encode(frame({ type: 'delta', text: 'a' })));
+        controller.enqueue(new TextEncoder().encode(v2({ type: 'delta', text: 'a' })));
         controller.error(new DOMException('The operation was aborted.', 'AbortError'));
       },
     });
