@@ -848,50 +848,52 @@ The plan fixes the order: parse, auth, role, thread ownership, API key, rate lim
 comes before the key and the limits, so a foreign thread id gets the same `404` whatever the
 server's state, and probing someone else's thread can't spend or reveal a budget:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:420-433
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:475-486
 ```ts
-    if (error || !data) {
-      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
-    }
-    thread = data as Thread;
-  }
-
   if (!process.env.OPENAI_API_KEY) {
     return NextResponse.json({ error: 'AI is not configured' }, { status: 503 });
   }
 
-  const limited =
-    (await enforceRateLimit(RATE_LIMITS.unifiedChat, caller.user.id)) ??
-    (await enforceRateLimit(RATE_LIMITS.unifiedChatDaily, caller.user.id));
-  if (limited) return limited;
+  // S5: the limiter fails open (an outage must not take the assistant down); each failure is
+  // logged by code and counted on the turn span.
+  let limiterFailedOpen = 0;
+  for (const policy of [RATE_LIMITS.unifiedChat, RATE_LIMITS.unifiedChatDaily]) {
+    const result = await consumeRateLimit(policy, caller.user.id);
+    if (result.failedOpen) limiterFailedOpen += 1;
+    if (!result.allowed) return tooManyRequestsResponse(result.retryAfterSeconds);
+  }
 ```
 
 A new thread is created only after the limits pass. The scope is resolved next, and the
 service-role client is created after it, the order PR3's security review asked for.
 
-### 2. The turn row proves ownership; the RPC stores the answer
+### 2. One transaction stores the turn and its answer
 
-The turn id is generated before streaming, so `meta` can announce it at once, but the row is
-written at the end. The insert goes through the caller's RLS client, which is what proves the
-thread is theirs. Only then does the service-role RPC store the answer. If the RPC refuses, the
-row is removed so a reload never shows a question with a silently missing answer. After the
-RLS insert succeeds:
+The turn id is generated before streaming, so `meta` can announce it at once, but nothing is
+written until the end. Then one call to `persist_unified_turn` stores the question, the answer,
+the citations and the meeting-note refs in a single transaction. Only the service role can call
+it, so the route uses the admin client, after every gate has passed, and the function itself
+re-checks that the thread is the caller's and that the full meeting-note gate still holds. A
+refusal rolls the whole transaction back, so a reload never shows a question with a missing
+answer and there is no cleanup to forget. The route only decides whether it may ask:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:210-219
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:205-215
 ```ts
-  const persisted = await persistTurnAnswer(admin, record);
-  if (!persisted.ok) {
-    const { error: cleanupError } = await admin
-      .from('unified_ai_turns')
-      .delete()
-      .eq('id', record.turnId)
-      .eq('user_id', caller.user.id);
-    if (cleanupError) logDbError('delete_unpersisted_turn', cleanupError);
-    return { ok: false, stored: false };
+  question: string,
+  record: TurnRecord
+): Promise<{ ok: boolean; stored: boolean; replayed: boolean }> {
+  if (record.bsbRefs.length > 0 && !scope.includeBsb) {
+    return { ok: false, stored: false, replayed: false };
   }
+  const result = await persistTurn(admin, caller.user.id, { ...record, threadId, question });
+  return result.ok
+    ? { ok: true, stored: result.stored, replayed: result.replayed }
+    : { ok: false, stored: false, replayed: false };
+}
 ```
 
-`logDbError` logs an operation name and the PostgreSQL error code, nothing else. A constraint
+`persistTurn` retries only a lost response (a database answer is final) and logs an operation
+name and the PostgreSQL error code, nothing else. A constraint
 error's `details` can quote the failing row, which here would be answer prose.
 
 ### 3. A reload re-asks every question the original turn asked
@@ -992,31 +994,21 @@ A caller can now call the function directly. The ADR records why that is accepta
 only write into their own thread, which v1's insert policy already allowed, and the meeting-note
 and reflection-pointer guarantees are still enforced inside.
 
-**The last check is one statement (B2).** The reload checked each note on its own, in parallel.
-Note A could pass, then be revoked while note B's Google Doc read was still pending, and the
-answer would still be shown. After every other await, the reload now asks
-`bsb_sources_snapshot_eligible` once about the exact snapshots it is about to show:
-
-Source: apps/web/src/lib/ai/rag/reload.ts:255-261
-```ts
-  // B2: last, with nothing awaited after it. Answers whose notes already failed are redacted
-  // anyway; the rest are re-checked together.
-  const revoked = await recheckSnapshots(
-    deps,
-    usable.filter((answer) => answer.bsbRefs.every((ref) => notes.get(refKey(ref)) != null))
-  );
-  if (deps.signal?.aborted) throw new ReloadError();
-```
-
-If the union check fails, each answer's own set is checked, so one revoked note hides only the
-answers that used it.
+**The last check is one statement (B2, then R2-3).** The reload checked each note on its own, in
+parallel. Note A could pass, then be revoked while note B's Google Doc read was still pending, and
+the answer would still be shown. After every other await, the reload now makes one call to
+`bsb_snapshot_set_verdicts` with the exact snapshots of every answer it is about to show, and
+nothing is awaited after it. A refused set, a failed call or a cancelled request redacts the
+answers involved, so one revoked note hides only the answers that used it. The legacy reader's
+meeting-note excerpts are added to the same call, so there is still only one:
 
 **Compare-and-set for the reflection link (B3).** Two first reflection questions in one thread
 each created an Insights conversation, and the second link overwrote the first. The link is now
 conditional on the pointer the request loaded, and the loser adopts the winner's conversation:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:256-268
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:267-283
 ```ts
+  const mine = await create();
   let update = caller.supabase
     .from('unified_ai_threads')
     .update({
@@ -1029,7 +1021,10 @@ Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:256-268
   update = thread.performance_conversation_id
     ? update.eq('performance_conversation_id', thread.performance_conversation_id)
     : update.is('performance_conversation_id', null);
-  const { data, error } = await update.select('id');
+  // R2-4: a thread being deleted takes no new links.
+  const { data, error } = await update.is('closing_at', null).is('deleted_at', null).select('id');
+  if (Array.isArray(data) && data.length > 0 && !error)
+    return { conversation: mine, created: true };
 ```
 
 The insights library offers this as an optional `acquireConversation` hook on
@@ -1378,13 +1373,16 @@ Source: apps/web/src/lib/ai/unified-answer.ts:10-14
 
 The v1 route could continue a pre-unified conversation: the client sent `conversationId`, and the
 route imported it into a new thread. v2 never supported that, and with no v1 there is nothing to
-fall back to, so the route now rejects `conversationId` with `400` before it authenticates:
+fall back to. The route accepts the field only so that a client that still sends it next to a
+`threadId` keeps working (it is ignored then). Alone, with no thread, it is rejected with `400`
+before the route authenticates:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:398-400
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:446-449
 ```ts
   const input = parsed.data;
-  // Legacy (pre-unified) conversations can't be continued; they stay readable.
-  if (input.conversationId) return invalid();
+  // Legacy (pre-unified) conversations can't be continued (they stay readable); with a thread id
+  // the field is ignored.
+  if (input.conversationId && !input.threadId) return invalid();
 ```
 
 Those conversations stay readable and listed. Sending a new message into one is the PR5 client's

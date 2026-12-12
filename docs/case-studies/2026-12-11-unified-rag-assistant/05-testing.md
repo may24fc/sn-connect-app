@@ -627,7 +627,7 @@ against `POST /api/ai/unified-chat` (layer `real-stack`, local Supabase, no API 
 
 | Spec | Now checks |
 |---|---|
-| `ai-knowledge-chat.spec.ts` | 401 anonymous; 403 for employee, associate and admin by the super-admin gate; 400 for an empty body and for the retired `conversationId`; a streamed turn (`meta` first, `sources` before `delta`, `citations-final` after the last `delta`, `done` last) that is then reloaded as a question and a non-empty answer. The streaming test needs `OPENAI_API_KEY` and skips on a 503 |
+| `ai-knowledge-chat.spec.ts` | 401 anonymous; 403 for employee, associate and admin by the super-admin gate; 400 for an empty body and for `conversationId` sent without a `threadId`; a streamed turn (`meta` first, `sources` before `delta`, `citations-final` after the last `delta`, `done` last) that is then reloaded as a question and a non-empty answer. The streaming test needs `OPENAI_API_KEY` and skips on a 503 |
 | `unified-ai-chat.spec.ts` | Thread ownership with fixtures inserted by the service role: other roles get 403/404, another user's thread and an own soft-deleted thread get 404, and no turn row is added. The v1 history describe is unchanged: it proves old threads still list, reload and delete |
 | `bsb-intake.spec.ts` | The step that posted to `/api/bsb/chat` now posts to unified chat as an employee: 403, and the refusal text names no meeting notes; an anonymous post gets 401 |
 
@@ -636,8 +636,9 @@ browser and never touch the deleted routes, so they are PR5's to run.
 
 A trap the rewrite found: the old ownership spec sent a legacy `conversationId` as another role
 and expected 403 or 404. The unified route validates the body first and answers 400 for that
-field, so the test would have failed for a reason unrelated to ownership. The new test sends a
-real `threadId` instead.
+field when no `threadId` comes with it, so the test would have failed for a reason unrelated to
+ownership. The new test sends a real `threadId` instead (with a `threadId`, PR4's contract
+ignores `conversationId`).
 
 ### Results
 

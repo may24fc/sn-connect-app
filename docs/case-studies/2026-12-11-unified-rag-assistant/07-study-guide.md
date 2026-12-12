@@ -151,7 +151,7 @@ with another consumer.
 
 ### 7. Reason about a deliberate regression
 
-PR6 made `POST /api/ai/unified-chat` answer `400` when a request carries `conversationId`. Write
+PR6 made `POST /api/ai/unified-chat` answer `400` when a request carries `conversationId` and no `threadId` (with a `threadId` the field is ignored). Write
 the paragraph for the PR report: who is affected, what they see, who fixes it and when, and why
 failing visibly is better than routing to old code.
 
