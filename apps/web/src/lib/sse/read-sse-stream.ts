@@ -3,10 +3,11 @@ import type { z } from 'zod';
 /**
  * Reads a `text/event-stream` body of `data: {json}\n\n` frames, validating
  * each payload against `schema`. Frames that fail validation are skipped.
+ * The schema's input is `unknown` (the parsed JSON), so it may transform its output.
  */
 export async function* readSseStream<T>(
   body: ReadableStream<Uint8Array>,
-  schema: z.ZodType<T>
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>
 ): AsyncGenerator<T> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
