@@ -552,6 +552,30 @@ export type Database = {
           },
         ]
       }
+      api_rate_limit_buckets: {
+        Row: {
+          expires_at: string
+          identifier_hash: string
+          last_refill_at: string
+          scope: string
+          tokens: number
+        }
+        Insert: {
+          expires_at: string
+          identifier_hash: string
+          last_refill_at: string
+          scope: string
+          tokens: number
+        }
+        Update: {
+          expires_at?: string
+          identifier_hash?: string
+          last_refill_at?: string
+          scope?: string
+          tokens?: number
+        }
+        Relationships: []
+      }
       associate_evaluations: {
         Row: {
           areas_for_continued_growth: string
@@ -820,6 +844,303 @@ export type Database = {
         }
         Relationships: []
       }
+      bsb_chat_rate_limits: {
+        Row: {
+          request_count: number
+          user_id: string
+          window_started_at: string
+        }
+        Insert: {
+          request_count: number
+          user_id: string
+          window_started_at: string
+        }
+        Update: {
+          request_count?: number
+          user_id?: string
+          window_started_at?: string
+        }
+        Relationships: []
+      }
+      bsb_intake_failures: {
+        Row: {
+          drive_file_id: string
+          error_code: string
+          error_detail: string | null
+          folder_root_id: string
+          last_seen_at: string
+        }
+        Insert: {
+          drive_file_id: string
+          error_code: string
+          error_detail?: string | null
+          folder_root_id: string
+          last_seen_at?: string
+        }
+        Update: {
+          drive_file_id?: string
+          error_code?: string
+          error_detail?: string | null
+          folder_root_id?: string
+          last_seen_at?: string
+        }
+        Relationships: []
+      }
+      bsb_note_chunks: {
+        Row: {
+          attempt_id: string | null
+          chunk_index: number
+          chunk_text: string
+          content_sha256: string
+          created_at: string
+          embedding: string
+          end_offset: number
+          fts: unknown | null
+          id: string
+          source_id: string
+          source_revision: number
+          source_version: string
+          start_offset: number
+        }
+        Insert: {
+          attempt_id?: string | null
+          chunk_index: number
+          chunk_text: string
+          content_sha256: string
+          created_at?: string
+          embedding: string
+          end_offset: number
+          fts?: unknown | null
+          id?: string
+          source_id: string
+          source_revision: number
+          source_version: string
+          start_offset: number
+        }
+        Update: {
+          attempt_id?: string | null
+          chunk_index?: number
+          chunk_text?: string
+          content_sha256?: string
+          created_at?: string
+          embedding?: string
+          end_offset?: number
+          fts?: unknown | null
+          id?: string
+          source_id?: string
+          source_revision?: number
+          source_version?: string
+          start_offset?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bsb_note_chunks_source_id_fkey"
+            columns: ["source_id"]
+            isOneToOne: false
+            referencedRelation: "bsb_okf_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      bsb_note_index_attempts: {
+        Row: {
+          attempt_id: string
+          declared_at: string
+          finalized_at: string | null
+          hashes: string[]
+          revision: number
+          source_id: string
+          version: string
+        }
+        Insert: {
+          attempt_id: string
+          declared_at?: string
+          finalized_at?: string | null
+          hashes: string[]
+          revision: number
+          source_id: string
+          version: string
+        }
+        Update: {
+          attempt_id?: string
+          declared_at?: string
+          finalized_at?: string | null
+          hashes?: string[]
+          revision?: number
+          source_id?: string
+          version?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bsb_note_index_attempts_source_id_fkey"
+            columns: ["source_id"]
+            isOneToOne: true
+            referencedRelation: "bsb_okf_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      bsb_note_index_state: {
+        Row: {
+          attempt_count: number
+          chunk_count: number
+          created_at: string
+          indexed_revision: number | null
+          indexed_version: string | null
+          last_attempt_at: string | null
+          last_error_code: string | null
+          ready_at: string | null
+          source_id: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          attempt_count?: number
+          chunk_count?: number
+          created_at?: string
+          indexed_revision?: number | null
+          indexed_version?: string | null
+          last_attempt_at?: string | null
+          last_error_code?: string | null
+          ready_at?: string | null
+          source_id: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          attempt_count?: number
+          chunk_count?: number
+          created_at?: string
+          indexed_revision?: number | null
+          indexed_version?: string | null
+          last_attempt_at?: string | null
+          last_error_code?: string | null
+          ready_at?: string | null
+          source_id?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bsb_note_index_state_source_id_fkey"
+            columns: ["source_id"]
+            isOneToOne: true
+            referencedRelation: "bsb_okf_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      bsb_okf_sources: {
+        Row: {
+          acl_checked_at: string | null
+          acl_evidence_ref: string | null
+          allowed_principals: string[]
+          approval_origin: string
+          business_approval_ref: string | null
+          classification: string | null
+          content_revision: number
+          created_at: string
+          decided_at: string | null
+          decision: string
+          drive_file_id: string
+          expires_at: string | null
+          id: string
+          import_source: string
+          imported_by: string | null
+          independent_review_ref: string | null
+          notice_ref: string | null
+          okf: Json
+          organizer_approval_ref: string | null
+          ownership_evidence_ref: string | null
+          processor: string | null
+          processor_approval_ref: string | null
+          retention_evidence_ref: string | null
+          retention_rule: string
+          retention_until: string | null
+          reviewer_id: string | null
+          revocation_reason: string | null
+          revoked_at: string | null
+          revoked_by: string | null
+          source_modified_at: string
+          source_owner_email: string | null
+          tenant_key: string
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          acl_checked_at?: string | null
+          acl_evidence_ref?: string | null
+          allowed_principals?: string[]
+          approval_origin?: string
+          business_approval_ref?: string | null
+          classification?: string | null
+          content_revision?: number
+          created_at?: string
+          decided_at?: string | null
+          decision?: string
+          drive_file_id: string
+          expires_at?: string | null
+          id?: string
+          import_source?: string
+          imported_by?: string | null
+          independent_review_ref?: string | null
+          notice_ref?: string | null
+          okf: Json
+          organizer_approval_ref?: string | null
+          ownership_evidence_ref?: string | null
+          processor?: string | null
+          processor_approval_ref?: string | null
+          retention_evidence_ref?: string | null
+          retention_rule?: string
+          retention_until?: string | null
+          reviewer_id?: string | null
+          revocation_reason?: string | null
+          revoked_at?: string | null
+          revoked_by?: string | null
+          source_modified_at: string
+          source_owner_email?: string | null
+          tenant_key?: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          acl_checked_at?: string | null
+          acl_evidence_ref?: string | null
+          allowed_principals?: string[]
+          approval_origin?: string
+          business_approval_ref?: string | null
+          classification?: string | null
+          content_revision?: number
+          created_at?: string
+          decided_at?: string | null
+          decision?: string
+          drive_file_id?: string
+          expires_at?: string | null
+          id?: string
+          import_source?: string
+          imported_by?: string | null
+          independent_review_ref?: string | null
+          notice_ref?: string | null
+          okf?: Json
+          organizer_approval_ref?: string | null
+          ownership_evidence_ref?: string | null
+          processor?: string | null
+          processor_approval_ref?: string | null
+          retention_evidence_ref?: string | null
+          retention_rule?: string
+          retention_until?: string | null
+          reviewer_id?: string | null
+          revocation_reason?: string | null
+          revoked_at?: string | null
+          revoked_by?: string | null
+          source_modified_at?: string
+          source_owner_email?: string | null
+          tenant_key?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       business_units: {
         Row: {
           address: string | null
@@ -1047,6 +1368,20 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "christmas_tree_events"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "christmas_exchange_gift_delivery_addresses_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "employee_directory"
+            referencedColumns: ["user_id"]
+          },
+          {
+            foreignKeyName: "christmas_exchange_gift_delivery_addresses_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "individual_performance_summary"
+            referencedColumns: ["user_id"]
           },
           {
             foreignKeyName: "christmas_exchange_gift_delivery_addresses_user_id_fkey"
@@ -8059,42 +8394,6 @@ export type Database = {
           },
         ]
       }
-      query_cache: {
-        Row: {
-          created_at: string
-          expires_at: string
-          hit_count: number
-          id: string
-          query_embedding: string
-          query_text: string
-          response_text: string
-          source_citations: Json | null
-          updated_at: string
-        }
-        Insert: {
-          created_at?: string
-          expires_at?: string
-          hit_count?: number
-          id?: string
-          query_embedding: string
-          query_text: string
-          response_text: string
-          source_citations?: Json | null
-          updated_at?: string
-        }
-        Update: {
-          created_at?: string
-          expires_at?: string
-          hit_count?: number
-          id?: string
-          query_embedding?: string
-          query_text?: string
-          response_text?: string
-          source_citations?: Json | null
-          updated_at?: string
-        }
-        Relationships: []
-      }
       recognition_nominations: {
         Row: {
           category: string
@@ -9432,6 +9731,400 @@ export type Database = {
           year?: number
         }
         Relationships: []
+      }
+      sfo_xero_contacts: {
+        Row: {
+          contact_id: string
+          contact_number: string | null
+          name: string
+          source_status: string | null
+          source_updated_at: string | null
+          tenant_id: string
+        }
+        Insert: {
+          contact_id: string
+          contact_number?: string | null
+          name: string
+          source_status?: string | null
+          source_updated_at?: string | null
+          tenant_id: string
+        }
+        Update: {
+          contact_id?: string
+          contact_number?: string | null
+          name?: string
+          source_status?: string | null
+          source_updated_at?: string | null
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_contacts_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_sources"
+            referencedColumns: ["tenant_id"]
+          },
+        ]
+      }
+      sfo_xero_credit_effects: {
+        Row: {
+          amount: number | null
+          credit_id: string
+          currency_code: string | null
+          invoice_id: string
+          issue_date: string | null
+          source_updated_at: string | null
+          status: string
+          tenant_id: string
+        }
+        Insert: {
+          amount?: number | null
+          credit_id: string
+          currency_code?: string | null
+          invoice_id: string
+          issue_date?: string | null
+          source_updated_at?: string | null
+          status: string
+          tenant_id: string
+        }
+        Update: {
+          amount?: number | null
+          credit_id?: string
+          currency_code?: string | null
+          invoice_id?: string
+          issue_date?: string | null
+          source_updated_at?: string | null
+          status?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_credit_effects_tenant_id_invoice_id_fkey"
+            columns: ["tenant_id", "invoice_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_invoices"
+            referencedColumns: ["tenant_id", "invoice_id"]
+          },
+        ]
+      }
+      sfo_xero_invoice_lines: {
+        Row: {
+          description: string | null
+          discount_amount: number | null
+          discount_rate: number | null
+          invoice_id: string
+          item_code: string | null
+          item_id: string | null
+          line_amount: number | null
+          line_item_id: string
+          quantity: number | null
+          source_updated_at: string | null
+          tax_amount: number | null
+          tax_type: string | null
+          tenant_id: string
+          unit_amount: number | null
+        }
+        Insert: {
+          description?: string | null
+          discount_amount?: number | null
+          discount_rate?: number | null
+          invoice_id: string
+          item_code?: string | null
+          item_id?: string | null
+          line_amount?: number | null
+          line_item_id: string
+          quantity?: number | null
+          source_updated_at?: string | null
+          tax_amount?: number | null
+          tax_type?: string | null
+          tenant_id: string
+          unit_amount?: number | null
+        }
+        Update: {
+          description?: string | null
+          discount_amount?: number | null
+          discount_rate?: number | null
+          invoice_id?: string
+          item_code?: string | null
+          item_id?: string | null
+          line_amount?: number | null
+          line_item_id?: string
+          quantity?: number | null
+          source_updated_at?: string | null
+          tax_amount?: number | null
+          tax_type?: string | null
+          tenant_id?: string
+          unit_amount?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_invoice_lines_tenant_id_invoice_id_fkey"
+            columns: ["tenant_id", "invoice_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_invoices"
+            referencedColumns: ["tenant_id", "invoice_id"]
+          },
+        ]
+      }
+      sfo_xero_invoices: {
+        Row: {
+          contact_id: string
+          currency_code: string
+          invoice_id: string
+          invoice_number: string | null
+          invoice_type: string
+          issue_date: string
+          line_amount_type: string | null
+          source_updated_at: string | null
+          status: string
+          tenant_id: string
+        }
+        Insert: {
+          contact_id: string
+          currency_code: string
+          invoice_id: string
+          invoice_number?: string | null
+          invoice_type: string
+          issue_date: string
+          line_amount_type?: string | null
+          source_updated_at?: string | null
+          status: string
+          tenant_id: string
+        }
+        Update: {
+          contact_id?: string
+          currency_code?: string
+          invoice_id?: string
+          invoice_number?: string | null
+          invoice_type?: string
+          issue_date?: string
+          line_amount_type?: string | null
+          source_updated_at?: string | null
+          status?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_invoices_tenant_id_contact_id_fkey"
+            columns: ["tenant_id", "contact_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_contacts"
+            referencedColumns: ["tenant_id", "contact_id"]
+          },
+          {
+            foreignKeyName: "sfo_xero_invoices_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_sources"
+            referencedColumns: ["tenant_id"]
+          },
+        ]
+      }
+      sfo_xero_items: {
+        Row: {
+          code: string
+          description: string | null
+          item_id: string
+          name: string | null
+          source_status: string | null
+          source_updated_at: string | null
+          tenant_id: string
+        }
+        Insert: {
+          code: string
+          description?: string | null
+          item_id: string
+          name?: string | null
+          source_status?: string | null
+          source_updated_at?: string | null
+          tenant_id: string
+        }
+        Update: {
+          code?: string
+          description?: string | null
+          item_id?: string
+          name?: string | null
+          source_status?: string | null
+          source_updated_at?: string | null
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_items_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_sources"
+            referencedColumns: ["tenant_id"]
+          },
+        ]
+      }
+      sfo_xero_oauth_grants: {
+        Row: {
+          access_token_expires_at: string
+          connected_at: string
+          connected_by: string | null
+          encrypted_access_token: string
+          encrypted_refresh_token: string
+          id: string
+          reconnect_required_at: string | null
+          refreshed_at: string | null
+          scopes: string
+          token_version: number
+        }
+        Insert: {
+          access_token_expires_at: string
+          connected_at?: string
+          connected_by?: string | null
+          encrypted_access_token: string
+          encrypted_refresh_token: string
+          id?: string
+          reconnect_required_at?: string | null
+          refreshed_at?: string | null
+          scopes: string
+          token_version?: number
+        }
+        Update: {
+          access_token_expires_at?: string
+          connected_at?: string
+          connected_by?: string | null
+          encrypted_access_token?: string
+          encrypted_refresh_token?: string
+          id?: string
+          reconnect_required_at?: string | null
+          refreshed_at?: string | null
+          scopes?: string
+          token_version?: number
+        }
+        Relationships: []
+      }
+      sfo_xero_sources: {
+        Row: {
+          coverage_end: string | null
+          coverage_start: string | null
+          created_at: string
+          display_name: string
+          enabled: boolean
+          fixture_loaded_at: string | null
+          last_attempted_sync_at: string | null
+          last_error_code: string | null
+          last_successful_sync_at: string | null
+          source_kind: string
+          tenant_id: string
+        }
+        Insert: {
+          coverage_end?: string | null
+          coverage_start?: string | null
+          created_at?: string
+          display_name: string
+          enabled?: boolean
+          fixture_loaded_at?: string | null
+          last_attempted_sync_at?: string | null
+          last_error_code?: string | null
+          last_successful_sync_at?: string | null
+          source_kind: string
+          tenant_id: string
+        }
+        Update: {
+          coverage_end?: string | null
+          coverage_start?: string | null
+          created_at?: string
+          display_name?: string
+          enabled?: boolean
+          fixture_loaded_at?: string | null
+          last_attempted_sync_at?: string | null
+          last_error_code?: string | null
+          last_successful_sync_at?: string | null
+          source_kind?: string
+          tenant_id?: string
+        }
+        Relationships: []
+      }
+      sfo_xero_sync_runs: {
+        Row: {
+          cursor_value: string | null
+          error_code: string | null
+          finished_at: string | null
+          id: string
+          pages_completed: number
+          phase: string
+          records_written: number
+          started_at: string
+          status: string
+          tenant_id: string
+        }
+        Insert: {
+          cursor_value?: string | null
+          error_code?: string | null
+          finished_at?: string | null
+          id?: string
+          pages_completed?: number
+          phase: string
+          records_written?: number
+          started_at?: string
+          status: string
+          tenant_id: string
+        }
+        Update: {
+          cursor_value?: string | null
+          error_code?: string | null
+          finished_at?: string | null
+          id?: string
+          pages_completed?: number
+          phase?: string
+          records_written?: number
+          started_at?: string
+          status?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_sync_runs_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_sources"
+            referencedColumns: ["tenant_id"]
+          },
+        ]
+      }
+      sfo_xero_tenant_connections: {
+        Row: {
+          connected_at: string
+          grant_id: string
+          tenant_id: string
+          tenant_type: string
+          xero_connection_id: string
+        }
+        Insert: {
+          connected_at?: string
+          grant_id: string
+          tenant_id: string
+          tenant_type: string
+          xero_connection_id: string
+        }
+        Update: {
+          connected_at?: string
+          grant_id?: string
+          tenant_id?: string
+          tenant_type?: string
+          xero_connection_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sfo_xero_tenant_connections_grant_id_fkey"
+            columns: ["grant_id"]
+            isOneToOne: false
+            referencedRelation: "sfo_xero_oauth_grants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sfo_xero_tenant_connections_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: true
+            referencedRelation: "sfo_xero_sources"
+            referencedColumns: ["tenant_id"]
+          },
+        ]
       }
       standup_recordings: {
         Row: {
@@ -11224,6 +11917,285 @@ export type Database = {
           },
         ]
       }
+      unified_ai_threads: {
+        Row: {
+          closing_at: string | null
+          created_at: string
+          deleted_at: string | null
+          id: string
+          knowledge_conversation_id: string | null
+          legacy_knowledge_cutoff_at: string | null
+          legacy_performance_cutoff_at: string | null
+          months_back: number | null
+          performance_conversation_id: string | null
+          period_key: string | null
+          title: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          closing_at?: string | null
+          created_at?: string
+          deleted_at?: string | null
+          id?: string
+          knowledge_conversation_id?: string | null
+          legacy_knowledge_cutoff_at?: string | null
+          legacy_performance_cutoff_at?: string | null
+          months_back?: number | null
+          performance_conversation_id?: string | null
+          period_key?: string | null
+          title?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          closing_at?: string | null
+          created_at?: string
+          deleted_at?: string | null
+          id?: string
+          knowledge_conversation_id?: string | null
+          legacy_knowledge_cutoff_at?: string | null
+          legacy_performance_cutoff_at?: string | null
+          months_back?: number | null
+          performance_conversation_id?: string | null
+          period_key?: string | null
+          title?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "unified_ai_threads_knowledge_conversation_id_fkey"
+            columns: ["knowledge_conversation_id"]
+            isOneToOne: true
+            referencedRelation: "ai_conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "unified_ai_threads_performance_conversation_id_fkey"
+            columns: ["performance_conversation_id"]
+            isOneToOne: true
+            referencedRelation: "performance_insight_conversations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "unified_ai_threads_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "employee_directory"
+            referencedColumns: ["user_id"]
+          },
+          {
+            foreignKeyName: "unified_ai_threads_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "individual_performance_summary"
+            referencedColumns: ["user_id"]
+          },
+          {
+            foreignKeyName: "unified_ai_threads_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      unified_ai_turn_answer_bsb_sources: {
+        Row: {
+          bsb_source_id: string
+          source_revision: number
+          source_version: string
+          turn_id: string
+        }
+        Insert: {
+          bsb_source_id: string
+          source_revision: number
+          source_version: string
+          turn_id: string
+        }
+        Update: {
+          bsb_source_id?: string
+          source_revision?: number
+          source_version?: string
+          turn_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "unified_ai_turn_answer_bsb_sources_bsb_source_id_fkey"
+            columns: ["bsb_source_id"]
+            isOneToOne: false
+            referencedRelation: "bsb_okf_sources"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "unified_ai_turn_answer_bsb_sources_turn_id_fkey"
+            columns: ["turn_id"]
+            isOneToOne: false
+            referencedRelation: "unified_ai_turns"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      unified_ai_turn_answers: {
+        Row: {
+          answer: string | null
+          citations: Json
+          completion_tokens: number | null
+          created_at: string
+          knowledge_access: string | null
+          model: string
+          payload_sha256: string | null
+          prompt_tokens: number | null
+          purge_reason: string | null
+          purged_at: string | null
+          turn_id: string
+          turn_state: Json | null
+        }
+        Insert: {
+          answer?: string | null
+          citations?: Json
+          completion_tokens?: number | null
+          created_at?: string
+          knowledge_access?: string | null
+          model: string
+          payload_sha256?: string | null
+          prompt_tokens?: number | null
+          purge_reason?: string | null
+          purged_at?: string | null
+          turn_id: string
+          turn_state?: Json | null
+        }
+        Update: {
+          answer?: string | null
+          citations?: Json
+          completion_tokens?: number | null
+          created_at?: string
+          knowledge_access?: string | null
+          model?: string
+          payload_sha256?: string | null
+          prompt_tokens?: number | null
+          purge_reason?: string | null
+          purged_at?: string | null
+          turn_id?: string
+          turn_state?: Json | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "unified_ai_turn_answers_turn_id_fkey"
+            columns: ["turn_id"]
+            isOneToOne: true
+            referencedRelation: "unified_ai_turns"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      unified_ai_turns: {
+        Row: {
+          answer_version: number
+          bsb_citation_number: number | null
+          bsb_fact_id: string | null
+          bsb_source_id: string | null
+          context_used: string
+          created_at: string
+          id: string
+          intent: string | null
+          knowledge_answer: string | null
+          knowledge_sources: Json | null
+          performance_answer: string | null
+          performance_message_id: string | null
+          performance_purged_at: string | null
+          question: string
+          status: string
+          thread_id: string
+          user_id: string
+          uses_bsb: boolean
+        }
+        Insert: {
+          answer_version?: number
+          bsb_citation_number?: number | null
+          bsb_fact_id?: string | null
+          bsb_source_id?: string | null
+          context_used: string
+          created_at?: string
+          id?: string
+          intent?: string | null
+          knowledge_answer?: string | null
+          knowledge_sources?: Json | null
+          performance_answer?: string | null
+          performance_message_id?: string | null
+          performance_purged_at?: string | null
+          question: string
+          status?: string
+          thread_id: string
+          user_id: string
+          uses_bsb?: boolean
+        }
+        Update: {
+          answer_version?: number
+          bsb_citation_number?: number | null
+          bsb_fact_id?: string | null
+          bsb_source_id?: string | null
+          context_used?: string
+          created_at?: string
+          id?: string
+          intent?: string | null
+          knowledge_answer?: string | null
+          knowledge_sources?: Json | null
+          performance_answer?: string | null
+          performance_message_id?: string | null
+          performance_purged_at?: string | null
+          question?: string
+          status?: string
+          thread_id?: string
+          user_id?: string
+          uses_bsb?: boolean
+        }
+        Relationships: [
+          {
+            foreignKeyName: "unified_ai_turns_bsb_source_id_fkey"
+            columns: ["bsb_source_id"]
+            isOneToOne: false
+            referencedRelation: "bsb_okf_sources"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "unified_ai_turns_performance_message_id_fkey"
+            columns: ["performance_message_id"]
+            isOneToOne: false
+            referencedRelation: "performance_insight_messages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "unified_ai_turns_thread_id_fkey"
+            columns: ["thread_id"]
+            isOneToOne: false
+            referencedRelation: "unified_ai_threads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "unified_ai_turns_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "employee_directory"
+            referencedColumns: ["user_id"]
+          },
+          {
+            foreignKeyName: "unified_ai_turns_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "individual_performance_summary"
+            referencedColumns: ["user_id"]
+          },
+          {
+            foreignKeyName: "unified_ai_turns_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       user_badges: {
         Row: {
           badge_id: string
@@ -12516,7 +13488,7 @@ export type Database = {
         Args: {
           p_project_id: string
           p_actor: string
-          p_target: string | null
+          p_target: string
           p_role: Database["public"]["Enums"]["project_contributor_role"]
         }
         Returns: Json
@@ -12534,6 +13506,153 @@ export type Database = {
             }
             Returns: unknown
           }
+      bsb_chunk_is_source_slice: {
+        Args: {
+          p_units: string
+          p_start: number
+          p_end: number
+          p_text: string
+        }
+        Returns: boolean
+      }
+      bsb_index_candidates: {
+        Args: {
+          p_limit?: number
+          p_source_ids?: string[]
+        }
+        Returns: Json
+      }
+      bsb_index_set_is_valid: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+        }
+        Returns: boolean
+      }
+      bsb_note_index_declare: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+          p_attempt: string
+          p_hashes: string[]
+        }
+        Returns: string
+      }
+      bsb_note_index_finalize: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+          p_attempt: string
+        }
+        Returns: string
+      }
+      bsb_note_index_lock_snapshot: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+        }
+        Returns: undefined
+      }
+      bsb_note_index_publish: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+          p_chunks: Json
+        }
+        Returns: number
+      }
+      bsb_note_index_record_attempt: {
+        Args: {
+          p_source_id: string
+          p_status: string
+          p_error_code?: string
+          p_count_attempt?: boolean
+        }
+        Returns: undefined
+      }
+      bsb_note_index_set_matches: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_hashes: string[]
+          p_attempt?: string
+        }
+        Returns: boolean
+      }
+      bsb_note_index_stage: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+          p_attempt: string
+          p_chunks: Json
+        }
+        Returns: number
+      }
+      bsb_note_index_verify_ready: {
+        Args: {
+          p_after?: string
+          p_limit?: number
+          p_source_ids?: string[]
+        }
+        Returns: Json
+      }
+      bsb_okf_eligibility: {
+        Args: {
+          p_tenant_key: string
+          p_decision: string
+          p_revoked_at: string
+          p_source_owner_email: string
+          p_classification: string
+          p_processor: string
+          p_acl_checked_at: string
+          p_retention_rule: string
+          p_retention_until: string
+          p_expires_at: string
+          p_at: string
+        }
+        Returns: boolean
+      }
+      bsb_snapshot_set_verdicts: {
+        Args: {
+          p_sets: Json
+        }
+        Returns: {
+          set_key: string
+          eligible: boolean
+        }[]
+      }
+      bsb_source_is_eligible: {
+        Args: {
+          p_source_id: string
+        }
+        Returns: boolean
+      }
+      bsb_source_snapshot_is_eligible: {
+        Args: {
+          p_source_id: string
+          p_revision: number
+          p_version: string
+        }
+        Returns: boolean
+      }
+      bsb_sources_snapshot_eligible: {
+        Args: {
+          p_snapshots: Json
+        }
+        Returns: boolean
+      }
+      bsb_utf16_units: {
+        Args: {
+          p_text: string
+        }
+        Returns: string
+      }
       calculate_milestone_progress: {
         Args: {
           p_milestone_id: string
@@ -12598,6 +13717,12 @@ export type Database = {
         }
         Returns: boolean
       }
+      close_unified_thread: {
+        Args: {
+          p_thread_id: string
+        }
+        Returns: string[]
+      }
       compute_mastery_level: {
         Args: {
           p_points: number
@@ -12614,6 +13739,24 @@ export type Database = {
         Args: {
           item_id: string
           transfer_id: string
+        }
+        Returns: boolean
+      }
+      consume_api_rate_limit: {
+        Args: {
+          p_scope: string
+          p_identifier_hash: string
+          p_capacity: number
+          p_window_seconds: number
+        }
+        Returns: {
+          allowed: boolean
+          retry_after_seconds: number
+        }[]
+      }
+      consume_bsb_chat_limit: {
+        Args: {
+          p_user_id: string
         }
         Returns: boolean
       }
@@ -13008,12 +14151,6 @@ export type Database = {
         }
         Returns: unknown
       }
-      increment_cache_hit_count: {
-        Args: {
-          cache_id: string
-        }
-        Returns: undefined
-      }
       increment_resource_download_count: {
         Args: {
           resource_uuid: string
@@ -13059,6 +14196,23 @@ export type Database = {
           period_start: string
           period_end: string
         }
+        Returns: boolean
+      }
+      is_record_storage_key: {
+        Args: {
+          p_key: string
+          p_prefix: string[]
+        }
+        Returns: boolean
+      }
+      is_safe_storage_key_segment: {
+        Args: {
+          p_segment: string
+        }
+        Returns: boolean
+      }
+      is_user_session_write: {
+        Args: Record<PropertyKey, never>
         Returns: boolean
       }
       is_workforce_account: {
@@ -13117,36 +14271,89 @@ export type Database = {
             }
             Returns: unknown
           }
-      match_knowledge_embeddings:
-        | {
-            Args: {
-              query_embedding: string
-              match_threshold?: number
-              match_count?: number
-              allowed_access_levels?: string[]
-            }
-            Returns: {
-              id: string
-              source_id: string
-              chunk_index: number
-              chunk_text: string
-              metadata: Json
-              similarity: number
-              source_title: string
-            }[]
-          }
-      match_query_cache: {
+      list_eligible_bsb_sources: {
+        Args: {
+          p_query?: string
+          p_limit?: number
+        }
+        Returns: {
+          title: string
+          source_modified_at: string
+          total_count: number
+          oldest_modified_at: string
+          newest_modified_at: string
+        }[]
+      }
+      match_knowledge_embeddings: {
         Args: {
           query_embedding: string
-          similarity_threshold?: number
-          max_results?: number
+          match_threshold?: number
+          match_count?: number
+          allowed_access_levels?: string[]
         }
         Returns: {
           id: string
-          query_text: string
-          response_text: string
-          source_citations: Json
+          source_id: string
+          chunk_index: number
+          chunk_text: string
+          metadata: Json
           similarity: number
+          source_title: string
+        }[]
+      }
+      match_unified_chunks: {
+        Args: {
+          query_embedding: string
+          query_text: string
+          allowed_access_levels: string[]
+          include_bsb?: boolean
+          source_ids?: string[]
+        }
+        Returns: {
+          kind: string
+          chunk_id: string
+          source_id: string
+          source_title: string
+          source_version: string
+          source_revision: number
+          chunk_index: number
+          chunk_text: string
+          metadata: Json
+          start_offset: number
+          end_offset: number
+          content_sha256: string
+          similarity: number
+          vector_rank: number
+          fts_rank: number
+          rrf_score: number
+        }[]
+      }
+      match_unified_chunks_v2: {
+        Args: {
+          query_embedding: string
+          query_text: string
+          allowed_access_levels: string[]
+          include_bsb?: boolean
+          source_ids?: string[]
+        }
+        Returns: {
+          kind: string
+          chunk_id: string
+          source_id: string
+          source_title: string
+          source_version: string
+          source_revision: number
+          chunk_index: number
+          chunk_text: string
+          metadata: Json
+          start_offset: number
+          end_offset: number
+          content_sha256: string
+          similarity: number
+          vector_rank: number
+          fts_rank: number
+          rrf_score: number
+          source_access_level: string
         }[]
       }
       normalize_intern_log_project_entries: {
@@ -13156,11 +14363,93 @@ export type Database = {
         }
         Returns: Json
       }
+      persist_unified_turn: {
+        Args: {
+          p_user_id: string
+          p_turn_id: string
+          p_thread_id: string
+          p_question: string
+          p_context_used: string
+          p_performance_message_id: string
+          p_intent: string
+          p_status: string
+          p_answer: string
+          p_citations: Json
+          p_model: string
+          p_prompt_tokens: number
+          p_completion_tokens: number
+          p_bsb_refs: Json
+          p_knowledge_access: string
+        }
+        Returns: {
+          stored: boolean
+          purge_reason: string
+          replayed: boolean
+        }[]
+      }
+      persist_unified_turn_answer: {
+        Args: {
+          p_turn_id: string
+          p_intent: string
+          p_status: string
+          p_answer: string
+          p_citations: Json
+          p_model: string
+          p_prompt_tokens?: number
+          p_completion_tokens?: number
+          p_bsb_refs?: Json
+        }
+        Returns: {
+          stored: boolean
+          purge_reason: string
+        }[]
+      }
+      persist_unified_turn_v2: {
+        Args: {
+          p_user_id: string
+          p_turn_id: string
+          p_thread_id: string
+          p_question: string
+          p_context_used: string
+          p_performance_message_id: string
+          p_intent: string
+          p_status: string
+          p_answer: string
+          p_citations: Json
+          p_model: string
+          p_prompt_tokens: number
+          p_completion_tokens: number
+          p_bsb_refs: Json
+          p_knowledge_access: string
+          p_turn_state: Json
+        }
+        Returns: {
+          stored: boolean
+          purge_reason: string
+          replayed: boolean
+        }[]
+      }
       purge_deleted_performance_insight_conversations: {
         Args: {
           p_retention?: unknown
         }
         Returns: number
+      }
+      purge_deleted_thread_answers: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: number
+      }
+      purge_deleted_thread_answers_v2: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: {
+          purged: number
+          drained: boolean
+          busy: boolean
+        }[]
       }
       purge_directory_user: {
         Args: {
@@ -13174,6 +14463,52 @@ export type Database = {
         }
         Returns: {
           user_id: string
+        }[]
+      }
+      read_unified_turn_answers: {
+        Args: {
+          p_turn_ids: string[]
+        }
+        Returns: {
+          turn_id: string
+          answer: string
+          citations: Json
+          model: string
+          created_at: string
+          redacted: boolean
+          redaction_reason: string
+          bsb_refs: Json
+        }[]
+      }
+      read_unified_turn_answers_v2: {
+        Args: {
+          p_turn_ids: string[]
+        }
+        Returns: {
+          turn_id: string
+          answer: string
+          citations: Json
+          model: string
+          created_at: string
+          redacted: boolean
+          redaction_reason: string
+          bsb_refs: Json
+          knowledge_access: string
+        }[]
+      }
+      read_unified_turn_state: {
+        Args: {
+          p_user_id: string
+          p_turn_ids: string[]
+        }
+        Returns: {
+          turn_id: string
+          redacted: boolean
+          citations: Json
+          bsb_refs: Json
+          knowledge_access: string
+          turn_state: Json
+          answer: string
         }[]
       }
       recompute_user_domain_mastery: {
@@ -13229,6 +14564,19 @@ export type Database = {
           p_target: string
         }
         Returns: Json
+      }
+      resolve_bsb_source_titles: {
+        Args: {
+          p_query: string
+          p_limit?: number
+        }
+        Returns: {
+          source_id: string
+          title: string
+          source_modified_at: string
+          content_revision: number
+          title_rank: number
+        }[]
       }
       resources_search_vector: {
         Args: {
@@ -13309,6 +14657,62 @@ export type Database = {
         }
         Returns: Json
       }
+      sfo_xero_begin_sync: {
+        Args: {
+          p_tenant_id: string
+          p_history_start: string
+        }
+        Returns: Json
+      }
+      sfo_xero_finish_sync: {
+        Args: {
+          p_run_id: string
+          p_succeeded: boolean
+          p_error_code: string
+          p_pages: number
+          p_records: number
+        }
+        Returns: undefined
+      }
+      sfo_xero_import_invoice_page: {
+        Args: {
+          p_tenant_id: string
+          p_invoices: Json
+        }
+        Returns: number
+      }
+      sfo_xero_save_oauth_grant: {
+        Args: {
+          p_encrypted_access_token: string
+          p_encrypted_refresh_token: string
+          p_access_token_expires_at: string
+          p_scopes: string
+          p_connected_by: string
+          p_tenants: Json
+        }
+        Returns: string
+      }
+      sfo_xero_set_lookup_source: {
+        Args: {
+          p_tenant_id: string
+          p_enabled: boolean
+        }
+        Returns: undefined
+      }
+      sfo_xero_upsert_contacts: {
+        Args: {
+          p_tenant_id: string
+          p_contacts: Json
+        }
+        Returns: number
+      }
+      sfo_xero_upsert_items: {
+        Args: {
+          p_tenant_id: string
+          p_items: Json
+        }
+        Returns: number
+      }
       soft_delete: {
         Args: {
           table_name: string
@@ -13334,6 +14738,44 @@ export type Database = {
         }
         Returns: number
       }
+      sweep_ineligible_bsb_content: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: {
+          sources_swept: number
+          sources_skipped: number
+          chunks_deleted: number
+          answers_purged: number
+        }[]
+      }
+      sweep_ineligible_bsb_content_v2: {
+        Args: {
+          p_limit?: number
+        }
+        Returns: {
+          sources_swept: number
+          sources_skipped: number
+          chunks_deleted: number
+          answers_purged: number
+          drained: boolean
+        }[]
+      }
+      sweep_ineligible_bsb_content_v3: {
+        Args: {
+          p_limit?: number
+          p_after?: string
+        }
+        Returns: {
+          sources_swept: number
+          sources_skipped: number
+          chunks_deleted: number
+          answers_purged: number
+          drained: boolean
+          busy: boolean
+          next_after: string
+        }[]
+      }
       uhp_undo_client_import: {
         Args: {
           p_batch_id: string
@@ -13349,6 +14791,69 @@ export type Database = {
           volume_points: number
           source: string
         }[]
+      }
+      unified_rag_checked_query_vector: {
+        Args: {
+          p_embedding: string
+        }
+        Returns: string
+      }
+      unified_rag_citations_are_valid: {
+        Args: {
+          p_citations: Json
+        }
+        Returns: boolean
+      }
+      unified_rag_deleted_thread_retention: {
+        Args: Record<PropertyKey, never>
+        Returns: unknown
+      }
+      unified_rag_match_chunks_core: {
+        Args: {
+          query_embedding: string
+          query_text: string
+          allowed_access_levels: string[]
+          include_bsb?: boolean
+          source_ids?: string[]
+        }
+        Returns: {
+          kind: string
+          chunk_id: string
+          source_id: string
+          source_title: string
+          source_version: string
+          source_revision: number
+          chunk_index: number
+          chunk_text: string
+          metadata: Json
+          start_offset: number
+          end_offset: number
+          content_sha256: string
+          similarity: number
+          vector_rank: number
+          fts_rank: number
+          rrf_score: number
+        }[]
+      }
+      unified_rag_or_tsquery: {
+        Args: {
+          p_text: string
+        }
+        Returns: unknown
+      }
+      unified_rag_purge_answers_for_source: {
+        Args: {
+          p_source_id: string
+          p_reason: string
+          p_max_revision: number
+        }
+        Returns: number
+      }
+      unified_rag_turn_state_is_valid: {
+        Args: {
+          p_state: Json
+        }
+        Returns: boolean
       }
       update_finance_maintenance_status: {
         Args: {
@@ -13880,3 +15385,4 @@ export type CompositeTypes<
   : PublicCompositeTypeNameOrOptions extends keyof PublicSchema["CompositeTypes"]
     ? PublicSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
     : never
+
