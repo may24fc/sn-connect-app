@@ -78,3 +78,52 @@ timeout each); that path wasn't sampled.
 bundle the PR3 library, and webpack rejected `export { escapeInlineMarkdown };` placed before
 its `import` in `rag/catalog.ts` ("has no internal name"). tsc and vitest accept that form, so no
 earlier check caught it. It is now `export { escapeInlineMarkdown } from './markdown-escape';`.
+
+### 2. Meeting-note search skipped its vector index (production incident, migration `20261212000005`)
+- **Status:** Fixed locally and measured at production scale; production re-timing recorded below once the migration is pushed.
+- **Incident (2026-12-12):** right after the v2 switch, every chat answer that searched meeting
+  notes ended with *The assistant is unavailable right now*. The failure logging added in #96
+  showed `[unified_rag] turn summarize failed { name: 'RetrievalError', code: '57014' }`:
+  Postgres cancelled `match_unified_chunks_v2` at the statement timeout.
+- **Evidence (production, read-only, owner-approved: counts, sizes and timings only, no content):**
+  582 notes, 7,817 note chunks (119 MB table, 59 MB HNSW index), 1 knowledge chunk. One call per
+  case with a random unit vector:
+
+  | Case | ms | Result |
+  |---|---:|---|
+  | meeting notes + question text | 9,610 | `57014` timeout |
+  | meeting notes, no text | 9,420 | `57014` timeout |
+  | knowledge only + question text | 834–1,015 | rows returned |
+
+  Cache hit rate on production is 99.99% (tables and indexes), so the time is work done, not disk.
+- **Cause:** in `unified_rag_match_chunks_core`, `b_vec` and `b_fts` joined `b_live` (the
+  eligible, current notes) *before* ordering by distance or rank. The planner estimated `b_live`
+  at ~8 rows (it is ~580), so it chose to fetch every chunk of every eligible note through the
+  `(source_id, revision)` index and compute a 1,536-dimension distance for each. The HNSW index
+  was never used. With PR1's 2 local test notes this was invisible.
+- **Reproduction:** the local stack was filled with synthetic notes and chunks at production
+  counts (random vectors, no real content), then `EXPLAIN (ANALYZE, BUFFERS)` ran on the
+  function body before and after the change. The synthetic rows were deleted afterwards.
+
+  | Measure (local, production-scale synthetic data) | Before | After |
+  |---|---:|---:|
+  | Buffer pages per search | ~48,200 | ~3,450 (14× fewer) |
+  | Plan for `b_vec` | index scan of every eligible chunk | HNSW top 100, then eligibility join |
+  | Wall time | (fast only because local data fits in RAM) | 17–25 ms |
+
+- **Solution:** rank first, filter second. The HNSW index (vector) and the GIN index on the
+  stored `fts` column (full text) each pick the top 100 chunks; only those are joined to
+  `b_live`, which is now `MATERIALIZED` so it is computed once. Same signature, columns and grants.
+  Exact-match probes return the same rows as before.
+- **Trade-off:** a chunk can be returned only if it is among the 100 nearest *before* the
+  eligibility filter. The erasure sweep (every 6 h) deletes chunks of ineligible notes and
+  publish replaces stale revisions, so nearly all chunks are live and 100 leaves a 2.5× margin
+  over the 40 kept. Scoped searches (`source_ids` set) still scan their few notes exactly.
+- **Not changed:** the knowledge branch (`k_vec`) has the same join-before-order shape. It holds
+  one chunk today, so it is harmless; rewrite it the same way before the knowledge corpus grows.
+- **Compute:** not the cause. A larger Supabase compute tier would have shortened the 9 s but kept
+  a plan that grows with every note; the fix makes the search cost depend on the index, not the
+  corpus size.
+
+#### Production re-timing (after `20261212000005`)
+Pending: filled in after the migration is pushed.
