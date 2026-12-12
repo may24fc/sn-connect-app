@@ -1,3 +1,4 @@
+import { logSafeError } from '@/lib/observability/safe-error';
 import {
   AI_MODELS,
   type ChatMessage,
@@ -223,6 +224,21 @@ function reportableRemoved(removed: ReadonlyArray<number>): Array<number> {
   return removed.filter(Number.isSafeInteger).slice(0, MAX_REPORTED_REMOVED);
 }
 
+/**
+ * A failed or cut-off provider stream, carrying only the provider's HTTP status and code (or the
+ * finish reason) so production logs say why an answer failed without any prompt or answer text.
+ */
+export class ProviderStreamError extends Error {
+  readonly code: string | undefined;
+  readonly status: number | undefined;
+  constructor(code: string | undefined, status?: number) {
+    super('Provider stream failed');
+    this.name = 'ProviderStreamError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
 interface ProviderRead {
   raw: string;
   usage: { inputTokens: number; outputTokens: number };
@@ -276,8 +292,22 @@ async function* readProviderStream(
       // Only a normal stop is a complete answer: `length` (truncated) or `content_filter` is
       // an error. The production adapter always reports the reason (#5, round 2).
       read.finished = event.finishReason === undefined || event.finishReason === 'stop';
+      if (!read.finished) {
+        logSafeError(
+          'unified_rag',
+          `generate ${model}`,
+          new ProviderStreamError(event.finishReason)
+        );
+      }
     } else if (event.type === 'error') {
       read.failed = true;
+      if (options.signal?.aborted !== true) {
+        logSafeError(
+          'unified_rag',
+          `generate ${model}`,
+          new ProviderStreamError(event.code, event.status)
+        );
+      }
       break;
     }
   }

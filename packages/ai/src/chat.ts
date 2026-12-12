@@ -1,11 +1,11 @@
 import type OpenAI from 'openai';
-import { createOpenAIClient } from './openai-client';
 import {
+  type ReasoningEffortSetting,
   createChatCompletion,
   modelRequestParams,
-  type ReasoningEffortSetting,
 } from './completions';
 import { AI_MODELS } from './models';
+import { createOpenAIClient } from './openai-client';
 
 /**
  * Role of a participant in a chat conversation.
@@ -111,7 +111,27 @@ export type ChatStreamEvent =
       /** The provider's finish reason (`stop`, `length`, ...), when the adapter knows it. */
       finishReason?: string;
     }
-  | { type: 'error'; error: string };
+  | {
+      type: 'error';
+      error: string;
+      /** The provider's HTTP status, when the request reached it (safe to log). */
+      status?: number;
+      /** The provider's error code (`model_not_found`, ...) or `stream_incomplete` (safe to log). */
+      code?: string;
+    };
+
+/**
+ * The provider error's HTTP status and code only. The message is never copied here: provider
+ * messages can quote the prompt.
+ */
+function providerErrorFields(error: unknown): { status?: number; code?: string } {
+  if (typeof error !== 'object' || error === null) return {};
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  return {
+    ...(typeof status === 'number' && Number.isInteger(status) ? { status } : {}),
+    ...(typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code) ? { code } : {}),
+  };
+}
 
 /** Fixed error text for a stream that ended without the provider's finish reason. */
 export const STREAM_INCOMPLETE_ERROR = 'The response stream ended before it was complete.';
@@ -379,6 +399,7 @@ export async function* chatStream(
     yield {
       type: 'error',
       error: error instanceof Error ? error.message : String(error),
+      ...providerErrorFields(error),
     };
   }
 }
@@ -470,7 +491,7 @@ export async function* streamCompletion(
     // A stream that ends without the provider's finish reason was cut off: an error, never a
     // synthesized `done`.
     if (finishReason === null) {
-      yield { type: 'error', error: STREAM_INCOMPLETE_ERROR };
+      yield { type: 'error', error: STREAM_INCOMPLETE_ERROR, code: 'stream_incomplete' };
       return;
     }
 
@@ -483,6 +504,7 @@ export async function* streamCompletion(
     yield {
       type: 'error',
       error: error instanceof Error ? error.message : String(error),
+      ...providerErrorFields(error),
     };
   }
 }

@@ -1,4 +1,5 @@
 import { type StreamFn, WITHHELD_REPLY } from '@/lib/ai/rag/generate';
+import { RetrievalError } from '@/lib/ai/rag/retrieve';
 import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
 import { MAP_FAILED_REPLY, type TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnDeps, type TurnInput, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
@@ -483,6 +484,50 @@ describe('#9: a failed summary lookup is an error, not a fallback', () => {
     expect(outcome.status).toBe('error');
     expect(stream).not.toHaveBeenCalled();
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
+  });
+});
+
+describe('a failed turn logs which step failed, with safe fields only', () => {
+  it('logs a retrieval failure by class and database code', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const search = vi.fn(async () => {
+      throw new RetrievalError('57014');
+    });
+    const { events } = await drainTurn(await depsFor('admin', { search }), {
+      question: 'What is the leave policy?',
+      history: [],
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
+    expect(logged).toHaveBeenCalledWith('[unified_rag] turn lookup failed', {
+      name: 'RetrievalError',
+      code: '57014',
+    });
+    logged.mockRestore();
+  });
+
+  it('logs a provider failure by status and code, never its message', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stream = vi.fn(async function* () {
+      yield {
+        type: 'error' as const,
+        error: 'secret prompt text echoed by the provider',
+        status: 404,
+        code: 'model_not_found',
+      };
+    });
+    const { events } = await drainTurn(await depsFor('admin', { stream }), {
+      question: 'What is the leave policy?',
+      history: [],
+    });
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'unavailable' });
+    const call = logged.mock.calls.find(([label]) => String(label).includes('generate'));
+    expect(call?.[1]).toEqual({
+      name: 'ProviderStreamError',
+      code: 'model_not_found',
+      status: 404,
+    });
+    expect(JSON.stringify(logged.mock.calls)).not.toContain('secret prompt text');
+    logged.mockRestore();
   });
 });
 

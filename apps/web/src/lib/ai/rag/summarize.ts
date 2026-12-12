@@ -51,9 +51,12 @@ export interface TitleCandidate {
 
 /** A title lookup failed (as opposed to finding nothing): the turn reports an error. */
 export class SummaryLookupError extends Error {
-  constructor() {
+  /** The database error code, when there is one (safe to log). */
+  readonly code: string | undefined;
+  constructor(code?: unknown) {
     super('Summary target lookup failed');
     this.name = 'SummaryLookupError';
+    this.code = typeof code === 'string' ? code : undefined;
   }
 }
 
@@ -160,7 +163,7 @@ async function knowledgeTitleCandidates(
     .is('deleted_at', null)
     .order('updated_at', { ascending: false })
     .limit(KNOWLEDGE_TITLE_SCAN);
-  if (docs.error) throw new SummaryLookupError();
+  if (docs.error) throw new SummaryLookupError(docs.error.code);
   return (docs.data ?? [])
     .map((row) => knowledgeTitleRowSchema.safeParse(row))
     .flatMap((parsed) =>
@@ -187,7 +190,7 @@ async function noteTitleCandidates(
     p_query: title.slice(0, 200),
     p_limit: 5,
   });
-  if (notes.error || !Array.isArray(notes.data)) throw new SummaryLookupError();
+  if (notes.error || !Array.isArray(notes.data)) throw new SummaryLookupError(notes.error?.code);
   return notes.data
     .map((row) => bsbTitleRowSchema.safeParse(row))
     .flatMap((parsed) =>

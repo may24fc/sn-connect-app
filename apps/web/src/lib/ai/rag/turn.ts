@@ -1,4 +1,5 @@
 import 'server-only';
+import { logSafeError } from '@/lib/observability/safe-error';
 import { generateEmbedding } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -943,9 +944,11 @@ export async function* runRagTurn(
     }
 
     return yield* lookupTurn(deps, input, intent, outcome);
-  } catch {
-    // Retrieval, catalog or gate failures: a fixed error frame, never the upstream text.
+  } catch (error) {
+    // Retrieval, catalog or gate failures: a fixed error frame, never the upstream text. The
+    // log keeps the class and database code only, so production says which step failed.
     const aborted = input.signal?.aborted === true;
+    if (!aborted) logSafeError('unified_rag', `turn ${intent.intent}`, error);
     yield streamErrorEvent(aborted ? 'aborted' : 'unavailable');
     // No final answer text on error (S1): nothing partial is persisted or cited.
     return {
