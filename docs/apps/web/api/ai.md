@@ -164,8 +164,8 @@ Before a turn runs, the route loads what earlier turns left (`loadConversationSt
 `lib/ai/rag/conversation.ts`): the last 6 questions through the caller's RLS client, and one
 `read_unified_turn_state(p_user_id, p_turn_ids)` call for their stored state. The state is
 text-free (source ids and fixed values): the options a turn listed in display order, the subject
-it summarized or compared, and what picking an option does. Earlier answers are never put in a
-prompt. A turn that used meeting notes is left out entirely when the caller is out of meeting-note
+it summarized or compared, and what picking an option does. Earlier answers never reach the answer
+prompt; only the follow-up planner may see up to two knowledge-only answers (below). A turn that used meeting notes is left out entirely when the caller is out of meeting-note
 scope (kill switch, demotion), and so is a turn built from admin-only documents for a reader
 without that access level. A redacted, unfinished or pre-state turn contributes its question only.
 If the state read fails, the turn runs with earlier questions only.
@@ -188,6 +188,41 @@ purged, redacted, expired, kill switch, a list from before this release, or an i
 range), the reply is a fixed "I don't have a current list to pick from. Ask again and I'll list
 the options." with no provider call of any kind (no embedding, search or generation).
 
+### Follow-ups (planner)
+
+Any other message in a thread with history goes to a planner (`lib/ai/rag/planner.ts`): one
+fast-tier JSON call with a 3 s timeout, which ends when the client aborts. If it fails (timeout,
+invalid JSON, error), the turn takes the rules path with no second model call. The planner sees the
+earlier questions, the current message and the items it can point at. Each item has an opaque
+per-turn label: `O1..O8` for the latest list's options (offered only when the list's distance from
+the current turn is verified), `S1..S2` for the subject of the latest answer, and `R1..R4` for
+sources an earlier answer cited. Every item is re-gated before its title is shown (live gate for a
+meeting note, caller RLS for a document). It may also see up to two earlier answers built only from
+knowledge documents the caller can still read: at most 1,500 characters each, neutralized, with
+`[n]` written as `(n)`, and framed as data. An answer that used meeting notes is never replayed.
+
+The plan is `{action, refs, sourceKinds, rewrite, subqueries, confidence}`, with actions `pick`,
+`summarize`, `answer`, `compare`, `topic`, `clarify` and `new`. `refs` can only name labels offered
+this turn. The server then runs fixed steps with today's gates:
+- **pick**: the list's own pending action, with the list question as the request (as for a bare
+  pick);
+- **summarize** a ref;
+- **answer** scoped to refs: nothing is broadened. If the scoped sources are weak, the reply is
+  "I couldn't find that in the selected source. Ask me to search everything.";
+- **compare**: one scoped search per ref, plus one unscoped search per subquery;
+- `sourceKinds: ["documents"]`: no meeting-note chunk reaches the gate, the prompt or the source
+  quota;
+- **clarify**: the server re-lists the pending options itself (`Which one do you mean?`). A low
+  confidence plan also clarifies when options are pending, and otherwise answers unscoped.
+
+If any meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence` are
+used, and the search query is the previous question plus the message. If only documents or replayed
+answers were offered, `rewrite` may be the search query, and the answer's knowledge access level is
+raised to the levels of the offered items. The rewrite reaches the answer prompt only inside a
+data-framed `<rewritten_request>` block, never as the question. The planner's `topic` is not used.
+While the planner model runs, the stream sends `{phase: "reading", label: "Reading the
+conversation"}`.
+
 ### Storage, audit and traces
 
 The turn, its answer and its text-free state are stored together by one call,
@@ -208,10 +243,13 @@ exceptions carry the same fields. If the request limiter fails, the turn is allo
 counts it (`rag.rate_limit_failed_open`). Each turn writes one
 `unified_ai_query` audit row (counts, enum labels and timings; no question, answer or titles) and
 one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
-`none|shortcut`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
-answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden`). With `LATENCY_TIMING_ENABLED=true`
+`none|shortcut|model|rules|fallback` (`rules`: history but no planner configured), `rag.plan_action`,
+`rag.plan_confidence`, `rag.plan_refs`, `rag.plan_fallback`, `rag.referents_offered`,
+`rag.replayed_answers`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
+answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden` and `replay_unreadable`). The
+audit row adds `plan_action` and `replayed_answers`. With `LATENCY_TIMING_ENABLED=true`
 the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),
-`ttft` and `total`, and sends a
+`referents` (re-gating the planner's items), `plan` (the planner call), `ttft` and `total`, and sends a
 `Server-Timing: unified_gates` header.
 
 ### Meeting-note kill switch
