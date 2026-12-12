@@ -8,7 +8,7 @@ speed claim is made until the `after` numbers below exist.
 ## Entries
 
 ### 1. Stream the unified chat answer (PR4, v2 behind `UNIFIED_RAG_PIPELINE`)
-- **Status:** Baseline taken (PR4 start); `after` pending.
+- **Status:** Reload measured before and after PR4 (no regression; no speed claim). Streaming TTFT not yet measured: it needs real model calls (owner approval) or PR5's Vercel preview, which gates the flip.
 - **Problem / evidence:** the v1 `POST /api/ai/unified-chat` calls the knowledge, BSB and
   performance engines one after another and reads each with `response.text()`, then sends the
   whole answer as one `content` frame (`apps/web/src/app/api/ai/unified-chat/route.ts`). The
@@ -49,4 +49,32 @@ Baseline, before any PR4 code:
 | `GET /api/notifications?limit=1` (control) | 66.9 | 125.4 | 66.6 | 125.2 |
 
 All 90 responses were 200. Raw run: `perf-results/unified-rag-assistant/2026-12-12T04-10-56-561Z-before.json` (gitignored).
-The `after` run repeats the identical command on the PR4 build, against the same thread.
+
+After, on the PR4 build:
+
+| Field | Value |
+|---|---|
+| Date | 2026-12-12 |
+| Commit | `a13ab8e3` plus the one-line `catalog.ts` export fix below (committed after the run) |
+| Environment | same as before, plus `UNIFIED_RAG_PIPELINE=v2` |
+| User, samples, fixture | same as before (the fixture thread was deleted after this run) |
+
+| Target | Before p50 | After p50 | Δ p50 | Before p95 | After p95 | Δ p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| reload (total) | 72.5 | 55.0 | −17.4 ms | 114.6 | 113.6 | −1.1 ms |
+| thread list (total) | 70.0 | 58.3 | −11.7 ms | 104.5 | 95.5 | −9.0 ms |
+| control `/api/notifications?limit=1` (total) | 66.9 | 54.3 | −12.6 ms | 125.4 | 94.3 | −31.1 ms |
+
+All 90 responses were 200. Raw run: `perf-results/unified-rag-assistant/2026-12-12T05-25-24-306Z-after.json` (gitignored).
+
+**Reading:** the control, which PR4 doesn't touch, moved by about as much as the reload, so the
+drop is run-to-run variance on the machine, not a PR4 gain. The claim is only "no reload
+regression". Limit: the fixture holds v1 turns, so these numbers cover the reload's v1 path and
+the extra columns it now selects. A thread with v2 turns adds one `read_unified_turn_answers`
+call, a knowledge title read and, for note-based answers, the parallel Drive checks (2.5 s
+timeout each); that path wasn't sampled.
+
+**Found by the build:** the first production build of PR4 failed. PR4 is the first route to
+bundle the PR3 library, and webpack rejected `export { escapeInlineMarkdown };` placed before
+its `import` in `rag/catalog.ts` ("has no internal name"). tsc and vitest accept that form, so no
+earlier check caught it. It is now `export { escapeInlineMarkdown } from './markdown-escape';`.

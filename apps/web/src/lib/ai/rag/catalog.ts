@@ -4,7 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { BSB_TENANT_KEY } from './bsb-live';
 
-export { escapeInlineMarkdown };
+export { escapeInlineMarkdown } from './markdown-escape';
 import { escapeInlineMarkdown } from './markdown-escape';
 import type { RetrievalScope } from './scope';
 import type { RetrievedChunk } from './types';
