@@ -1,10 +1,10 @@
 import type { Page } from '@playwright/test';
-import { owned } from './ai-chat-owner';
 import {
   STREAM_ERROR_MESSAGES,
   type StreamEvent,
   encodeStreamEvent,
 } from '../apps/web/src/lib/ai/rag/stream-events';
+import { owned } from './ai-chat-owner';
 import { expect, test } from './fixtures';
 
 /**
