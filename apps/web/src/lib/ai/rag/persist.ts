@@ -2,13 +2,15 @@ import 'server-only';
 import { logSafeError, safeErrorFields } from '@/lib/observability/safe-error';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import type { TurnState } from './conversation';
 import type { RagIntent } from './stream-events';
 import type { CitationRecord, KnowledgeAccess } from './types';
 
 export type { KnowledgeAccess } from './types';
 
 /**
- * D15: v2 turns are written only through `persist_unified_turn` and read only through
+ * D15: v2 turns are written only through `persist_unified_turn_v2` (multi-turn PR2: the turn,
+ * its answer and its text-free state) and read only through
  * `read_unified_turn_answers_v2`, both service role only, both called after the route's full
  * server-side caller gate. The write is one transaction (the turn row and its answer), for the
  * server-verified user id, and idempotent on the turn id bound to a hash of the payload (R2-1).
@@ -43,6 +45,11 @@ export interface PersistTurnInput {
   bsbRefs: ReadonlyArray<{ sourceId: string; version: string; revision: number }>;
   /** B4: the highest knowledge access level among the sources the answer was built from. */
   knowledgeAccess: KnowledgeAccess;
+  /**
+   * Multi-turn state (enums and UUIDs only). Null for no state. Every meeting note it names must
+   * be in `bsbRefs` (the turn builds it that way; the database refuses anything else).
+   */
+  turnState: TurnState | null;
 }
 
 export type PersistTurnResult =
@@ -72,18 +79,61 @@ const persistRowSchema = z.object({
 /** Attempts in total when the response is lost (no database error code): the RPC is idempotent. */
 export const PERSIST_ATTEMPTS = 3;
 
+/** PostgREST: no function with this name and these arguments (the migration isn't deployed). */
+const FUNCTION_NOT_FOUND = 'PGRST202';
+
+/** One persist function, retried only when the response was lost. */
+async function callPersist(
+  admin: SupabaseClient,
+  name: 'persist_unified_turn_v2' | 'persist_unified_turn',
+  args: Record<string, unknown>
+): Promise<PersistTurnResult> {
+  let lastCode = 'unknown';
+  for (let attempt = 1; attempt <= PERSIST_ATTEMPTS; attempt += 1) {
+    let data: unknown = null;
+    let error: unknown = null;
+    try {
+      ({ data, error } = await admin.rpc(name, args));
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (!error) {
+      const row = persistRowSchema.safeParse(Array.isArray(data) ? data[0] : data);
+      if (!row.success) {
+        logDbError(name, { code: 'bad_shape' });
+        return { ok: false, code: 'bad_shape' };
+      }
+      return {
+        ok: true,
+        stored: row.data.stored,
+        purgeReason: row.data.purge_reason,
+        replayed: row.data.replayed,
+      };
+    }
+    logDbError(name, error);
+    lastCode = dbErrorCode(error);
+    // A database answer is final; only a lost response is worth repeating.
+    if (lastCode !== 'unknown') return { ok: false, code: lastCode };
+  }
+  return { ok: false, code: lastCode };
+}
+
 /**
- * Stores the turn and its answer in one service-role call. Call only after the full caller gate;
- * `userId` is the server-verified caller, and the database re-checks that the thread is theirs.
- * A response lost in transit (an error without a database code) is retried with the same
- * arguments: the database returns the first write's result when the payload hash matches. An
- * error with a code is final; the transaction rolled back, so neither row exists.
+ * Stores the turn, its answer and its state in one service-role call. Call only after the full
+ * caller gate; `userId` is the server-verified caller, and the database re-checks that the
+ * thread is theirs. A response lost in transit (an error without a database code) is retried
+ * with the same arguments: the database returns the first write's result when the payload hash
+ * matches. An error with a code is final; the transaction rolled back, so neither row exists.
+ *
+ * C4 (temporary): if `persist_unified_turn_v2` is not deployed (PGRST202, nothing was written),
+ * the turn is stored through `persist_unified_turn` without its state. Without a state both
+ * functions hash the same payload, so a retry across them is recognised as a replay.
  */
 export async function persistTurn(
   admin: SupabaseClient,
   userId: string,
   input: PersistTurnInput
-): Promise<PersistTurnResult> {
+): Promise<PersistTurnResult & { withState: boolean }> {
   const args = {
     p_user_id: userId,
     p_turn_id: input.turnId,
@@ -106,34 +156,14 @@ export async function persistTurn(
     // Anything but a known `all` fails closed (R2-5).
     p_knowledge_access: input.knowledgeAccess === 'all' ? 'all' : UNKNOWN_KNOWLEDGE_ACCESS,
   };
-  let lastCode = 'unknown';
-  for (let attempt = 1; attempt <= PERSIST_ATTEMPTS; attempt += 1) {
-    let data: unknown = null;
-    let error: unknown = null;
-    try {
-      ({ data, error } = await admin.rpc('persist_unified_turn', args));
-    } catch (thrown) {
-      error = thrown;
-    }
-    if (!error) {
-      const row = persistRowSchema.safeParse(Array.isArray(data) ? data[0] : data);
-      if (!row.success) {
-        logDbError('persist_unified_turn', { code: 'bad_shape' });
-        return { ok: false, code: 'bad_shape' };
-      }
-      return {
-        ok: true,
-        stored: row.data.stored,
-        purgeReason: row.data.purge_reason,
-        replayed: row.data.replayed,
-      };
-    }
-    logDbError('persist_unified_turn', error);
-    lastCode = dbErrorCode(error);
-    // A database answer is final; only a lost response is worth repeating.
-    if (lastCode !== 'unknown') return { ok: false, code: lastCode };
+  const v2 = await callPersist(admin, 'persist_unified_turn_v2', {
+    ...args,
+    p_turn_state: input.turnState,
+  });
+  if (v2.ok || v2.code !== FUNCTION_NOT_FOUND) {
+    return { ...v2, withState: v2.ok && input.turnState !== null };
   }
-  return { ok: false, code: lastCode };
+  return { ...(await callPersist(admin, 'persist_unified_turn', args)), withState: false };
 }
 
 const bsbRefSchema = z.object({

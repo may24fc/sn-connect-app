@@ -1,0 +1,534 @@
+// @vitest-environment node
+import {
+  type ConversationState,
+  FIXED_TURN_STATE,
+  type TurnState,
+  emptyConversation,
+  labelReferents,
+  listState,
+  loadConversationState,
+  regateReferents,
+  stateForRefs,
+  subjectState,
+  turnStateSchema,
+} from '@/lib/ai/rag/conversation';
+import type { RetrievalScope } from '@/lib/ai/rag/scope';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
+import { idOf } from '../eval/unified-rag/fixtures';
+import { scopeFor } from '../eval/unified-rag/scope-for';
+import { type World, buildWorld, fakeEmbed } from '../eval/unified-rag/world';
+
+/** Conversation state: the stored shape, loading earlier turns, labels and re-gating. Fictional. */
+
+const USER = '0e1a3c51-aaaa-4aaa-9aaa-000000000001';
+const THREAD = '0e1a3c51-bbbb-4bbb-9bbb-000000000001';
+const DOC_A = '0e1a3c51-cccc-4ccc-9ccc-000000000001';
+const DOC_B = '0e1a3c51-cccc-4ccc-9ccc-000000000002';
+const NOTE_A = '0e1a3c51-dddd-4ddd-9ddd-000000000001';
+const NOTE_B = '0e1a3c51-dddd-4ddd-9ddd-000000000002';
+
+/** Turn ids ascend with recency, so the fake's `order('id', desc)` is newest first. */
+const turnId = (n: number) => `0e1a3c51-eeee-4eee-9eee-${String(n).padStart(12, '0')}`;
+
+describe('turnStateSchema mirrors the database validator', () => {
+  const valid: TurnState = {
+    v: 1,
+    shape: 'options',
+    pending: 'summarize',
+    options: [
+      { kind: 'bsb', sourceId: NOTE_A },
+      { kind: 'knowledge', sourceId: DOC_A },
+    ],
+    subject: [],
+    origin: turnId(1),
+  };
+
+  it('accepts a list state, an answer state and the fixed state', () => {
+    expect(turnStateSchema.safeParse(valid).success).toBe(true);
+    expect(
+      turnStateSchema.safeParse(subjectState('summary', [{ kind: 'bsb', sourceId: NOTE_A }]))
+        .success
+    ).toBe(true);
+    expect(turnStateSchema.safeParse(FIXED_TURN_STATE).success).toBe(true);
+  });
+
+  it.each([
+    ['an extra key', { ...valid, title: 'Alex Rivera' }],
+    ['text in a ref', { ...valid, options: [{ kind: 'bsb', sourceId: NOTE_A, title: 'x' }] }],
+    ['an uppercase id', { ...valid, options: [{ kind: 'bsb', sourceId: NOTE_A.toUpperCase() }] }],
+    ['a non-uuid id', { ...valid, options: [{ kind: 'bsb', sourceId: 'Alex Rivera listing' }] }],
+    ['a missing kind', { ...valid, options: [{ sourceId: NOTE_A }] }],
+    ['an unknown kind', { ...valid, options: [{ kind: 'web', sourceId: NOTE_A }] }],
+    ['a free-text origin', { ...valid, origin: 'the listing one' }],
+    ['options on an answer', { ...valid, shape: 'answer' }],
+    ['a pending action on a summary', { ...FIXED_TURN_STATE, shape: 'summary', pending: 'lookup' }],
+    [
+      'nine options',
+      { ...valid, options: Array.from({ length: 9 }, () => ({ kind: 'bsb', sourceId: NOTE_A })) },
+    ],
+    [
+      'five subjects',
+      {
+        ...FIXED_TURN_STATE,
+        shape: 'compare',
+        subject: Array.from({ length: 5 }, () => ({ kind: 'bsb', sourceId: NOTE_A })),
+      },
+    ],
+    ['version 2', { ...valid, v: 2 }],
+    ['a missing key', { v: 1, shape: 'fixed', options: [], subject: [] }],
+  ])('rejects %s', (_label, state) => {
+    expect(turnStateSchema.safeParse(state).success).toBe(false);
+  });
+});
+
+describe('stateForRefs (C3: the state names only notes the answer records)', () => {
+  const refs = [{ sourceId: NOTE_A }];
+
+  it('keeps a state whose notes are all recorded, and documents always', () => {
+    const state = listState('options', 'summarize', [
+      { kind: 'bsb', sourceId: NOTE_A },
+      { kind: 'knowledge', sourceId: DOC_A },
+    ]);
+    expect(stateForRefs(state, refs)).toEqual({ state, filtered: 0 });
+  });
+
+  it('drops an options list whole rather than renumber it', () => {
+    const state = listState(
+      'options',
+      'summarize',
+      [
+        { kind: 'bsb', sourceId: NOTE_A },
+        { kind: 'bsb', sourceId: NOTE_B },
+      ],
+      turnId(1)
+    );
+    expect(stateForRefs(state, refs)).toEqual({
+      state: { ...FIXED_TURN_STATE, origin: turnId(1) },
+      filtered: 2,
+    });
+  });
+
+  it('filters an unrecorded note out of the subject', () => {
+    const state = subjectState('compare', [
+      { kind: 'bsb', sourceId: NOTE_B },
+      { kind: 'knowledge', sourceId: DOC_A },
+    ]);
+    expect(stateForRefs(state, refs)).toEqual({
+      state: subjectState('compare', [{ kind: 'knowledge', sourceId: DOC_A }]),
+      filtered: 1,
+    });
+    expect(stateForRefs(null, refs)).toEqual({ state: null, filtered: 0 });
+  });
+});
+
+interface TurnFixture {
+  n: number;
+  question: string;
+  status?: string;
+  answerVersion?: number;
+  usesBsb?: boolean;
+  /** The RPC row; omitted = no row (the RPC returns none for an excluded id). */
+  stored?: {
+    redacted?: boolean;
+    citations?: Array<Record<string, unknown>>;
+    knowledgeAccess?: 'all' | 'admin' | null;
+    state?: unknown;
+  };
+}
+
+function clients(
+  turns: Array<TurnFixture>,
+  options: { failState?: boolean; failTurns?: boolean } = {}
+) {
+  const rows = turns.map((turn) => ({
+    id: turnId(turn.n),
+    thread_id: THREAD,
+    question: turn.question,
+    status: turn.status ?? 'complete',
+    answer_version: turn.answerVersion ?? 2,
+    uses_bsb: turn.usesBsb ?? false,
+    created_at: `2026-12-12T00:00:${String(turn.n).padStart(2, '0')}Z`,
+  }));
+  const rls = fakeSupabase({
+    tables: { unified_ai_turns: rows },
+    ...(options.failTurns ? { failingTables: ['unified_ai_turns'] } : {}),
+  });
+  const read = vi.fn((args: Record<string, unknown>) => {
+    if (options.failState) return { data: null, error: { code: 'XX000', message: 'row (text)' } };
+    const ids = (args.p_turn_ids as Array<string>) ?? [];
+    const data = turns
+      .filter((turn) => ids.includes(turnId(turn.n)) && turn.stored)
+      .map((turn) => ({
+        turn_id: turnId(turn.n),
+        redacted: turn.stored?.redacted ?? false,
+        citations: turn.stored?.citations ?? [],
+        bsb_refs: [],
+        knowledge_access: turn.stored?.knowledgeAccess ?? 'all',
+        turn_state: turn.stored?.redacted ? null : (turn.stored?.state ?? null),
+        answer: null,
+      }));
+    return { data, error: null };
+  });
+  const admin = fakeSupabase({ tables: {}, rpcs: { read_unified_turn_state: read } });
+  return { rls, admin, read };
+}
+
+async function load(
+  turns: Array<TurnFixture>,
+  scope: RetrievalScope,
+  options: { failState?: boolean; failTurns?: boolean } = {}
+): Promise<{
+  state: ConversationState;
+  read: ReturnType<typeof clients>['read'];
+  rls: ReturnType<typeof clients>['rls'];
+}> {
+  const { rls, admin, read } = clients(turns, options);
+  const state = await loadConversationState({
+    supabase: rls.client,
+    admin: admin.client,
+    userId: USER,
+    scope,
+    threadId: THREAD,
+  });
+  return { state, read, rls };
+}
+
+const OPTIONS_STATE = listState('options', 'summarize', [
+  { kind: 'bsb', sourceId: NOTE_A },
+  { kind: 'bsb', sourceId: NOTE_B },
+  { kind: 'knowledge', sourceId: DOC_A },
+]);
+const ASK = 'Summarize a document that involves Alex Rivera. What are the main points?';
+
+describe('loadConversationState', () => {
+  let admin: RetrievalScope;
+  let employee: RetrievalScope;
+  beforeEach(async () => {
+    admin = await scopeFor('admin');
+    employee = await scopeFor('employee');
+  });
+
+  it('reads the live list of the previous turn, with its own question as the request', async () => {
+    const { state, read } = await load(
+      [
+        { n: 1, question: 'Earlier question?', stored: { state: subjectState('answer', []) } },
+        { n: 2, question: ASK, usesBsb: true, stored: { state: OPTIONS_STATE } },
+      ],
+      admin
+    );
+    expect(state.history).toEqual(['Earlier question?', ASK]);
+    expect(state.list).toEqual({
+      turnId: turnId(2),
+      turnsAgo: 0,
+      shape: 'options',
+      pending: 'summarize',
+      options: OPTIONS_STATE.options,
+      request: ASK,
+      originTurnId: turnId(2),
+    });
+    // One state read, for the verified user, of the v2 complete turns.
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toEqual({
+      p_user_id: USER,
+      p_turn_ids: [turnId(2), turnId(1)],
+    });
+    expect(state.metrics).toEqual({ stateMissing: 0, stateReadFailed: false, dropped: {} });
+  });
+
+  it('follows origin to the turn whose question is the request', async () => {
+    const relist = { ...OPTIONS_STATE, origin: turnId(1) };
+    const { state } = await load(
+      [
+        { n: 1, question: ASK, stored: { state: OPTIONS_STATE } },
+        { n: 2, question: 'the follow-up one', stored: { state: relist } },
+      ],
+      admin
+    );
+    expect(state.list).toMatchObject({ turnId: turnId(2), request: ASK, originTurnId: turnId(1) });
+  });
+
+  it('reads an origin outside the loaded turns through RLS, in this thread', async () => {
+    const relist = { ...OPTIONS_STATE, origin: turnId(1) };
+    const turns: Array<TurnFixture> = [{ n: 1, question: ASK, stored: { state: OPTIONS_STATE } }];
+    for (let n = 2; n <= 7; n += 1)
+      turns.push({ n, question: `Question ${n}?`, stored: { state: FIXED_TURN_STATE } });
+    turns.push({ n: 8, question: 'which one?', stored: { state: relist } });
+    const { state, rls } = await load(turns, admin);
+    expect(state.history).not.toContain(ASK);
+    expect(state.list).toMatchObject({ request: ASK, originTurnId: turnId(1) });
+    expect(rls.calls.filter((call) => call.name === 'unified_ai_turns')).toHaveLength(2);
+  });
+
+  it('never uses an origin question from a meeting-note turn out of BSB scope', async () => {
+    const relist = {
+      ...listState('options', 'summarize', [{ kind: 'knowledge', sourceId: DOC_A }]),
+      origin: turnId(1),
+    };
+    const turns: Array<TurnFixture> = [
+      { n: 1, question: ASK, usesBsb: true, stored: { state: OPTIONS_STATE } },
+    ];
+    turns.push({ n: 2, question: 'which one?', stored: { state: relist } });
+    const { state } = await load(turns, employee);
+    expect(state.history).toEqual(['which one?']);
+    expect(state.list).toBeNull();
+  });
+
+  it('marks a list from an earlier turn as not the previous one', async () => {
+    const { state } = await load(
+      [
+        { n: 1, question: ASK, stored: { state: OPTIONS_STATE } },
+        { n: 2, question: 'Something else?', stored: { state: subjectState('answer', []) } },
+      ],
+      admin
+    );
+    expect(state.list?.turnsAgo).toBe(1);
+  });
+
+  it('ignores a list older than the window', async () => {
+    const turns: Array<TurnFixture> = [{ n: 1, question: ASK, stored: { state: OPTIONS_STATE } }];
+    for (let n = 2; n <= 5; n += 1)
+      turns.push({ n, question: `Q${n}?`, stored: { state: FIXED_TURN_STATE } });
+    const { state } = await load(turns, admin);
+    expect(state.list).toBeNull();
+  });
+
+  it('carries only the previous turn’s citations, within scope', async () => {
+    const citations = [
+      { n: 1, kind: 'knowledge', sourceId: DOC_A, chunkIndex: 0 },
+      { n: 2, kind: 'bsb', sourceId: NOTE_A, chunkIndex: 0 },
+      { n: 3, kind: 'knowledge', sourceId: DOC_A, chunkIndex: 1 },
+    ];
+    const { state } = await load(
+      [{ n: 1, question: 'Q?', stored: { citations, state: subjectState('answer', []) } }],
+      admin
+    );
+    expect(state.cited).toEqual([DOC_A, NOTE_A]);
+    expect(state.citedRefs).toEqual([
+      { kind: 'knowledge', sourceId: DOC_A },
+      { kind: 'bsb', sourceId: NOTE_A },
+    ]);
+    const scoped = await load(
+      [{ n: 1, question: 'Q?', stored: { citations, state: subjectState('answer', []) } }],
+      employee
+    );
+    expect(scoped.state.cited).toEqual([DOC_A]);
+  });
+
+  it('a redacted turn contributes its question only (counted)', async () => {
+    const { state } = await load(
+      [
+        {
+          n: 1,
+          question: ASK,
+          stored: {
+            redacted: true,
+            state: OPTIONS_STATE,
+            citations: [{ kind: 'knowledge', sourceId: DOC_A }],
+          },
+        },
+      ],
+      admin
+    );
+    expect(state.history).toEqual([ASK]);
+    expect(state.list).toBeNull();
+    expect(state.cited).toEqual([]);
+    expect(state.metrics.dropped).toEqual({ turn_redacted: 1 });
+  });
+
+  it('an incomplete turn contributes its question only and is not read', async () => {
+    const { state, read } = await load(
+      [{ n: 1, question: ASK, status: 'error', stored: { state: OPTIONS_STATE } }],
+      admin
+    );
+    expect(state.history).toEqual([ASK]);
+    expect(state.list).toBeNull();
+    expect(state.metrics.dropped).toEqual({ turn_incomplete: 1 });
+    expect(read.mock.calls[0]?.[0]).toBeUndefined();
+  });
+
+  it('counts legacy turns (v1, or v2 without a state) as state missing', async () => {
+    const { state } = await load(
+      [
+        { n: 1, question: 'Old v1?', answerVersion: 1 },
+        { n: 2, question: ASK, stored: { state: null } },
+      ],
+      admin
+    );
+    expect(state.history).toEqual(['Old v1?', ASK]);
+    expect(state.list).toBeNull();
+    expect(state.metrics.stateMissing).toBe(2);
+  });
+
+  it('skips a meeting-note turn entirely without BSB scope (kill switch, demotion)', async () => {
+    const { state, read } = await load(
+      [
+        { n: 1, question: 'Earlier?', stored: { state: FIXED_TURN_STATE } },
+        { n: 2, question: ASK, usesBsb: true, stored: { state: OPTIONS_STATE } },
+      ],
+      employee
+    );
+    expect(state.history).toEqual(['Earlier?']);
+    expect(state.list).toBeNull();
+    expect(state.metrics.dropped).toEqual({ bsb_out_of_scope: 1 });
+    expect(read.mock.calls[0]?.[0]).toMatchObject({ p_turn_ids: [turnId(1)] });
+  });
+
+  it('nulls out-of-scope note options, keeping the displayed numbering', async () => {
+    const { state } = await load(
+      [{ n: 1, question: ASK, stored: { state: OPTIONS_STATE } }],
+      employee
+    );
+    expect(state.list?.options).toEqual([null, null, { kind: 'knowledge', sourceId: DOC_A }]);
+    expect(state.metrics.dropped).toEqual({ bsb_out_of_scope: 2 });
+  });
+
+  it('skips a turn stamped admin for a reader without admin-level access', async () => {
+    const { state } = await load(
+      [
+        {
+          n: 1,
+          question: 'What is in the board register?',
+          stored: {
+            knowledgeAccess: 'admin',
+            state: listState('options', 'summarize', [{ kind: 'knowledge', sourceId: DOC_B }]),
+          },
+        },
+      ],
+      employee
+    );
+    expect(state.history).toEqual([]);
+    expect(state.list).toBeNull();
+    expect(state.metrics.dropped).toEqual({ access_level: 1 });
+  });
+
+  it('degrades to questions only when the state read fails (logged by code)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { state } = await load(
+      [
+        {
+          n: 1,
+          question: ASK,
+          stored: { state: OPTIONS_STATE, citations: [{ kind: 'knowledge', sourceId: DOC_A }] },
+        },
+      ],
+      admin,
+      { failState: true }
+    );
+    expect(state).toEqual(
+      emptyConversation({
+        history: [ASK],
+        metrics: { stateMissing: 0, stateReadFailed: true, dropped: {} },
+      })
+    );
+    expect(JSON.stringify(errors.mock.calls)).toContain('XX000');
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('row (text)');
+    errors.mockRestore();
+  });
+
+  it('starts fresh when the turn read fails', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { state, read } = await load([{ n: 1, question: ASK }], admin, { failTurns: true });
+    expect(state).toEqual(emptyConversation());
+    expect(read).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it('ignores a stored state the schema rejects', async () => {
+    const { state } = await load(
+      [{ n: 1, question: ASK, stored: { state: { ...OPTIONS_STATE, title: 'Alex Rivera' } } }],
+      admin
+    );
+    expect(state.list).toBeNull();
+    expect(state.metrics.stateMissing).toBe(1);
+  });
+});
+
+describe('labelReferents (M5)', () => {
+  it('labels options by displayed number, then up to 2 subjects and 4 cited', () => {
+    const conversation = emptyConversation({
+      list: {
+        turnId: turnId(1),
+        turnsAgo: 0,
+        shape: 'options',
+        pending: 'summarize',
+        options: [null, { kind: 'bsb', sourceId: NOTE_B }],
+        request: ASK,
+        originTurnId: turnId(1),
+      },
+      subject: [
+        { kind: 'knowledge', sourceId: DOC_A },
+        { kind: 'knowledge', sourceId: DOC_B },
+        { kind: 'bsb', sourceId: NOTE_A },
+      ],
+      citedRefs: Array.from({ length: 5 }, (_, i) => ({
+        kind: 'knowledge' as const,
+        sourceId: `0e1a3c51-ffff-4fff-9fff-00000000000${i}`,
+      })),
+    });
+    expect(labelReferents(conversation).map((item) => item.label)).toEqual([
+      'O2',
+      'S1',
+      'S2',
+      'R1',
+      'R2',
+      'R3',
+      'R4',
+    ]);
+  });
+});
+
+describe('regateReferents (M4)', () => {
+  let world: World;
+  beforeEach(async () => {
+    world = await buildWorld({ embed: fakeEmbed });
+  });
+
+  async function regate(
+    role: 'admin' | 'employee',
+    refs: Array<{ kind: 'knowledge' | 'bsb'; key: string }>
+  ) {
+    const labelled = refs.map((ref, index) => ({
+      label: `O${index + 1}`,
+      role: 'option' as const,
+      ref: { kind: ref.kind, sourceId: idOf(ref.key) },
+    }));
+    return regateReferents(
+      {
+        supabase: world.rlsFor(role).client,
+        scope: await scopeFor(role),
+        gate: { admin: world.admin.client, readVersion: (fileId) => world.readVersion(fileId) },
+      },
+      labelled
+    );
+  }
+
+  it('re-reads document titles through RLS and passes live notes, with their current titles', async () => {
+    const { referents, dropped } = await regate('admin', [
+      { kind: 'knowledge', key: 'K1' },
+      { kind: 'bsb', key: 'B1' },
+    ]);
+    expect(referents.map((r) => [r.label, r.kind, r.title])).toEqual([
+      ['O1', 'knowledge', 'Staff Leave Policy'],
+      ['O2', 'bsb', 'Daycare Operations Meeting – March'],
+    ]);
+    expect(referents[1]?.live?.revision).toBe(3);
+    expect(dropped).toEqual({});
+  });
+
+  it('drops what the reader can no longer use, by reason', async () => {
+    const admin = await regate('admin', [
+      { kind: 'bsb', key: 'B3' }, // revoked
+      { kind: 'bsb', key: 'B4' }, // edited in Drive after approval
+    ]);
+    expect(admin.referents).toEqual([]);
+    expect(admin.dropped).toEqual({ missing: 1, drive_changed: 1 });
+
+    const employee = await regate('employee', [
+      { kind: 'knowledge', key: 'K4' }, // admin-only document
+      { kind: 'bsb', key: 'B1' },
+    ]);
+    expect(employee.referents).toEqual([]);
+    expect(employee.dropped).toEqual({ knowledge_unavailable: 1, bsb_out_of_scope: 1 });
+  });
+});

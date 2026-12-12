@@ -1,3 +1,5 @@
+import { type OptionList, emptyConversation } from '@/lib/ai/rag/conversation';
+import { NO_LIST_REPLY } from '@/lib/ai/rag/followup';
 import { type StreamFn, WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { RetrievalError } from '@/lib/ai/rag/retrieve';
 import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
@@ -364,7 +366,7 @@ describe('#7: the evidence threshold, broadening and the BSB limit', () => {
       question: 'What was decided about the toddler nap time?',
       history: ['What happened with the kitchen refit?'],
       // B4 was edited in Drive after approval: it fails the live check.
-      carrySourceIds: [idOf('B4')],
+      conversation: emptyConversation({ cited: [idOf('B4')] }),
     });
     expect(search).toHaveBeenCalledTimes(2);
     expect(search.mock.calls[0]?.[0].sourceIds).toEqual([idOf('B4')]);
@@ -1082,5 +1084,191 @@ describe('R2-5: knowledge access is stamped from what the turn retrieved', () =>
       history: [],
     });
     expect(outcome.knowledgeAccess).toBe('all');
+  });
+});
+
+describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
+  const ORIGIN = '0e1a3c51-5555-4555-9555-000000000001';
+  const REQUEST = 'Summarize the leave or the ops notes. What are the main points?';
+
+  function list(overrides: Partial<OptionList> = {}): OptionList {
+    return {
+      turnId: ORIGIN,
+      turnsAgo: 0,
+      shape: 'options',
+      pending: 'summarize',
+      options: [
+        { kind: 'knowledge', sourceId: idOf('K1') },
+        { kind: 'bsb', sourceId: idOf('B1') },
+      ],
+      request: REQUEST,
+      originTurnId: ORIGIN,
+      ...overrides,
+    };
+  }
+
+  function withList(question: string, options: Partial<OptionList> | null = {}): TurnInput {
+    return {
+      question,
+      history: [REQUEST],
+      conversation: emptyConversation({ list: options === null ? null : list(options) }),
+    };
+  }
+
+  function counted() {
+    return {
+      search: vi.fn((request: Parameters<World['search']>[0]) => world.search(request)),
+      stream: vi.fn(mockStream),
+      intentCall: vi.fn(async () => ({})),
+    };
+  }
+
+  it('summarizes exactly the picked note with the origin question, and no intent call', async () => {
+    const spy = counted();
+    const { outcome } = await drainTurn(await depsFor('admin', spy), withList('Number 2'));
+    expect(spy.intentCall).not.toHaveBeenCalled();
+    expect(spy.search).not.toHaveBeenCalled();
+    expect(outcome.intent).toBe('summarize');
+    expect(outcome.metrics.planSource).toBe('shortcut');
+    expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('B1')]);
+    const prompt = JSON.stringify(spy.stream.mock.calls[0]?.[0].messages);
+    expect(prompt).toContain('What are the main points?');
+    expect(prompt).not.toContain('Number 2');
+    expect(outcome.turnState).toEqual({
+      v: 1,
+      shape: 'summary',
+      pending: null,
+      options: [],
+      subject: [{ kind: 'bsb', sourceId: idOf('B1') }],
+      origin: ORIGIN,
+    });
+  });
+
+  it('summarizes a picked document through the RLS loader', async () => {
+    const { outcome } = await drainTurn(await depsFor('employee'), withList('the first one'));
+    expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('K1')]);
+    expect(outcome.status).toBe('complete');
+  });
+
+  it.each([
+    ['no list', null],
+    ['an older list', { turnsAgo: 1 }],
+    ['out of range', { options: [{ kind: 'knowledge' as const, sourceId: idOf('K1') }] }],
+    [
+      'an entry out of scope',
+      { options: [null, { kind: 'knowledge' as const, sourceId: idOf('K1') }] },
+    ],
+  ])('gives the fixed no-list reply with no search or model call: %s', async (_label, options) => {
+    const spy = counted();
+    const message =
+      _label === 'out of range' ? '3' : _label === 'an entry out of scope' ? '#1' : '1';
+    const { outcome } = await drainTurn(await depsFor('admin', spy), withList(message, options));
+    expect(outcome.text).toBe(NO_LIST_REPLY);
+    expect(spy.search).not.toHaveBeenCalled();
+    expect(spy.stream).not.toHaveBeenCalled();
+    expect(spy.intentCall).not.toHaveBeenCalled();
+    expect(outcome.metrics.planSource).toBe('shortcut');
+    expect(outcome.turnState?.shape).toBe('fixed');
+  });
+
+  it('never summarizes a picked note for a reader without BSB scope', async () => {
+    const spy = counted();
+    const { outcome } = await drainTurn(await depsFor('employee', spy), withList('2'));
+    expect(outcome.text).toContain('not available to you right now');
+    expect(spy.stream).not.toHaveBeenCalled();
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('never summarizes a picked note revoked since the list was shown', async () => {
+    Object.assign(noteRowOf('B1'), { revoked_at: '2026-12-11T00:00:00Z' });
+    const spy = counted();
+    const { outcome } = await drainTurn(await depsFor('admin', spy), withList('option 2'));
+    expect(outcome.text).toContain('not available to you right now');
+    expect(spy.stream).not.toHaveBeenCalled();
+    expect(outcome.turnState?.shape).toBe('fixed');
+  });
+
+  it('looks a picked topic entry up, scoped to that source only (no broadening)', async () => {
+    const spy = counted();
+    const { outcome } = await drainTurn(
+      await depsFor('employee', spy),
+      withList('1', {
+        shape: 'topic',
+        pending: 'lookup',
+        options: [{ kind: 'knowledge', sourceId: idOf('K1') }],
+        request: 'What do you know about annual leave?',
+      })
+    );
+    expect(spy.search).toHaveBeenCalledTimes(1);
+    expect(spy.search.mock.calls[0]?.[0].sourceIds).toEqual([idOf('K1')]);
+    expect(outcome.intent).toBe('lookup');
+    expect(outcome.sources.every((source) => source.sourceId === idOf('K1'))).toBe(true);
+    expect(outcome.turnState).toMatchObject({ shape: 'answer', origin: ORIGIN });
+  });
+
+  it('stores the options of an ambiguous summary in displayed order', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: 'Summarize the meeting',
+      history: [],
+    });
+    expect(outcome.turnState?.shape).toBe('options');
+    if (outcome.turnState?.shape !== 'options') return;
+    expect(outcome.turnState.pending).toBe('summarize');
+    const noteOptions = outcome.turnState.options.filter((ref) => ref.kind === 'bsb');
+    for (const ref of noteOptions) {
+      expect(outcome.bsbRefs.map((r) => r.sourceId)).toContain(ref.sourceId);
+    }
+  });
+
+  it('stores a topic list as a lookup list, and an answer as answer', async () => {
+    const topic = await drainTurn(await depsFor('employee'), {
+      question: 'What do you know about sunscreen?',
+      history: [],
+    });
+    expect(topic.outcome.turnState).toMatchObject({ shape: 'topic', pending: 'lookup' });
+    expect(topic.outcome.turnState?.options.length).toBeGreaterThan(0);
+    const answer = await drainTurn(await depsFor('employee'), {
+      question: 'How often should sunscreen be reapplied?',
+      history: [],
+    });
+    expect(answer.outcome.turnState).toEqual({
+      v: 1,
+      shape: 'answer',
+      pending: null,
+      options: [],
+      subject: [],
+    });
+  });
+
+  it('stores no state for a failed turn', async () => {
+    const search: World['search'] = async () => {
+      throw new RetrievalError('XX000');
+    };
+    const { outcome } = await drainTurn(await depsFor('employee', { search }), {
+      question: 'How often should sunscreen be reapplied?',
+      history: [],
+    });
+    expect(outcome.status).toBe('error');
+    expect(outcome.turnState).toBeNull();
+  });
+
+  it('reports the shortcut and the loaded counters on the span, as enums and counts', async () => {
+    const { turnSpanAttributes } = await import('@/lib/ai/rag/turn');
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: '1',
+      history: [],
+      conversation: emptyConversation({
+        metrics: { stateMissing: 2, stateReadFailed: false, dropped: { turn_redacted: 1 } },
+      }),
+    });
+    const attributes = turnSpanAttributes(outcome);
+    expect(attributes).toMatchObject({
+      'rag.plan_source': 'shortcut',
+      'rag.pick_miss': 'no_list',
+      'rag.state_missing': 2,
+      'rag.referents_dropped.turn_redacted': 1,
+      'rag.turn_state': 'fixed',
+    });
+    expect(JSON.stringify(attributes)).not.toContain(NO_LIST_REPLY);
   });
 });

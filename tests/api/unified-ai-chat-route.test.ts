@@ -111,6 +111,7 @@ const ANSWER = 'Trains are second class on the fictional policy [1].';
 const LEAK_MARKER = 'upstream-secret-detail';
 const WINNER_CONVERSATION = '90000000-0000-4000-8000-000000000009';
 const ALLOWED = { allowed: true, retryAfterSeconds: 0 };
+const ANSWER_STATE = { v: 1, shape: 'answer', pending: null, options: [], subject: [] } as const;
 const DENIED = { allowed: false, retryAfterSeconds: 60 };
 
 type Result = { data: unknown; error: unknown };
@@ -181,6 +182,7 @@ function session(
     ...tables,
   };
   const rpcResults: Record<string, Result | Array<Result>> = {
+    persist_unified_turn_v2: PERSISTED,
     persist_unified_turn: PERSISTED,
     ...rpc,
   };
@@ -219,16 +221,18 @@ function session(
 
 function adminClient(rpc: Record<string, Result> = {}, tables: Record<string, Result> = {}) {
   const results: Record<string, Result> = {
-    read_unified_turn_answers_v2: { data: [], error: null },
+    read_unified_turn_state: { data: [], error: null },
     consume_bsb_chat_limit: { data: true, error: null },
     ...rpc,
   };
   const built: Record<string, Array<Builder>> = {};
-  mocks.admin.rpc = vi.fn(async (name: string, args: Record<string, unknown> = {}) =>
-    name === 'persist_unified_turn'
+  // Awaitable like the PostgREST builder, with `abortSignal` (the state read passes one).
+  mocks.admin.rpc = vi.fn((name: string, args: Record<string, unknown> = {}) => {
+    const promise = name.startsWith('persist_unified_turn')
       ? lastSession.persistRpc(name, args)
-      : (results[name] ?? { data: null, error: null })
-  );
+      : Promise.resolve(results[name] ?? { data: null, error: null });
+    return Object.assign(promise, { abortSignal: () => promise });
+  });
   const tableResults: Record<string, Result> = {
     knowledge_sources: { data: [{ id: KNOWLEDGE_ID, access_level: 'all' }], error: null },
     ...tables,
@@ -280,10 +284,16 @@ function outcome(overrides: Partial<TurnOutcome> = {}): TurnOutcome {
       scopeOverridden: false,
       mapMissed: 0,
       deadlineHit: false,
+      planSource: 'none',
+      pickMiss: null,
+      referentsDropped: {},
+      stateMissing: 0,
+      stateReadFailed: false,
     },
     usage: { inputTokens: 120, outputTokens: 30 },
     model: 'fictional-model-1',
     knowledgeAccess: 'all',
+    turnState: ANSWER_STATE,
     ...overrides,
   };
 }
@@ -337,11 +347,17 @@ function rpcCall(name: string): Record<string, unknown> | undefined {
   return call?.[1] as Record<string, unknown> | undefined;
 }
 
-/** The persist calls (one service-role RPC for the verified user, R2-1). */
+/** The persist calls (one service-role RPC for the verified user, R2-1), v2 or the fallback. */
 function persistCalls(): Array<Record<string, unknown>> {
   return lastSession.rpcCalls
-    .filter(([name]) => name === 'persist_unified_turn')
+    .filter(([name]) => name.startsWith('persist_unified_turn'))
     .map(([, args]) => args);
+}
+
+function persistNames(): Array<string> {
+  return lastSession.rpcCalls
+    .map(([name]) => name)
+    .filter((name) => name.startsWith('persist_unified_turn'));
 }
 
 let lastSession: ReturnType<typeof session> = {
@@ -480,9 +496,9 @@ describe('gates (criterion 9)', () => {
     expect(rpcCalls).toEqual([]);
     // Only the lookup touched the database: no thread or turn was written.
     expect(Object.keys(built)).toEqual(['unified_ai_threads']);
-    expect(built.unified_ai_threads?.every((builder) => builder.insert.mock.calls.length === 0)).toBe(
-      true
-    );
+    expect(
+      built.unified_ai_threads?.every((builder) => builder.insert.mock.calls.length === 0)
+    ).toBe(true);
     // The database error is logged by code only.
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(LEAK_MARKER);
     errorSpy.mockRestore();
@@ -581,8 +597,10 @@ describe('turn stream', () => {
         p_completion_tokens: 30,
         p_bsb_refs: [],
         p_knowledge_access: 'all',
+        p_turn_state: ANSWER_STATE,
       },
     ]);
+    expect(persistNames()).toEqual(['persist_unified_turn_v2']);
     // A new thread was created through the caller's client.
     const threadInsert = built.unified_ai_threads
       ?.flatMap((builder) => builder.calls)
@@ -612,12 +630,14 @@ describe('turn stream', () => {
           {
             id: PRIOR_TURN,
             question: 'Second fictional question?',
+            status: 'complete',
             answer_version: 2,
             uses_bsb: false,
           },
           {
             id: '80000000-0000-4000-8000-000000000008',
             question: 'First fictional question?',
+            status: 'complete',
             answer_version: 1,
             uses_bsb: false,
           },
@@ -626,43 +646,143 @@ describe('turn stream', () => {
       },
     });
     adminClient({
-      read_unified_turn_answers_v2: {
+      read_unified_turn_state: {
         data: [
           {
             turn_id: PRIOR_TURN,
-            answer: 'Earlier fictional answer [1]',
-            citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 2 }],
-            model: 'fictional-model-1',
-            created_at: '2026-12-12T00:00:00Z',
             redacted: false,
-            redaction_reason: null,
+            citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 2 }],
             bsb_refs: [],
+            knowledge_access: 'all',
+            turn_state: ANSWER_STATE,
+            answer: 'Earlier fictional answer [1]',
           },
         ],
         error: null,
       },
     });
     await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
-    const input = mocks.runRagTurn.mock.calls[0]?.[1] as Record<string, unknown>;
+    const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
+      history: Array<string>;
+      conversation: { cited: Array<string>; metrics: { stateMissing: number } };
+    };
     expect(input.history).toEqual(['First fictional question?', 'Second fictional question?']);
-    expect(input.carrySourceIds).toEqual([KNOWLEDGE_ID]);
+    expect(input.conversation.cited).toEqual([KNOWLEDGE_ID]);
+    // The v1 turn has no state.
+    expect(input.conversation.metrics.stateMissing).toBe(1);
+    // PR2 replays no answer text anywhere (C5: the planner gets it in PR3).
     expect(JSON.stringify(input)).not.toContain('Earlier fictional answer');
-    expect(rpcCall('read_unified_turn_answers_v2')).toEqual({ p_turn_ids: [PRIOR_TURN] });
+    // One state read, for the verified user, of the v2 turn only.
+    expect(rpcCall('read_unified_turn_state')).toEqual({
+      p_user_id: USER_ID,
+      p_turn_ids: [PRIOR_TURN],
+    });
+    expect(rpcCall('read_unified_turn_answers_v2')).toBeUndefined();
   });
 
-  it('does not read a BSB answer for carry-over when the caller fails the BSB gate', async () => {
+  it('does not read a BSB turn when the caller fails the BSB gate', async () => {
     session('admin', {
       unified_ai_turns: {
-        data: [{ id: PRIOR_TURN, question: 'Earlier?', answer_version: 2, uses_bsb: true }],
+        data: [
+          {
+            id: PRIOR_TURN,
+            question: 'Earlier?',
+            status: 'complete',
+            answer_version: 2,
+            uses_bsb: true,
+          },
+        ],
         error: null,
       },
     });
     adminClient();
     await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
-    expect(rpcCall('read_unified_turn_answers_v2')).toBeUndefined();
-    expect(
-      (mocks.runRagTurn.mock.calls[0]?.[1] as { carrySourceIds: unknown }).carrySourceIds
-    ).toEqual([]);
+    // Skipped entirely: no state read, no question, no carry.
+    expect(rpcCall('read_unified_turn_state')).toBeUndefined();
+    const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
+      history: Array<string>;
+      conversation: { cited: Array<string> };
+    };
+    expect(input.conversation.cited).toEqual([]);
+    expect(input.history).toEqual([]);
+  });
+
+  it('degrades to questions only when the state read fails, and still answers', async () => {
+    session('admin', {
+      unified_ai_turns: {
+        data: [
+          {
+            id: PRIOR_TURN,
+            question: 'Earlier fictional question?',
+            status: 'complete',
+            answer_version: 2,
+            uses_bsb: false,
+          },
+        ],
+        error: null,
+      },
+    });
+    adminClient({
+      read_unified_turn_state: { data: null, error: { code: 'XX000', message: LEAK_MARKER } },
+    });
+    const frames = await events(await ask({ message: QUESTION, threadId: THREAD_ID }));
+    expect(frames.at(-1)?.type).toBe('done');
+    const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
+      history: Array<string>;
+      conversation: { cited: Array<string>; list: unknown; metrics: { stateReadFailed: boolean } };
+    };
+    expect(input.history).toEqual(['Earlier fictional question?']);
+    expect(input.conversation.cited).toEqual([]);
+    expect(input.conversation.list).toBeNull();
+    expect(input.conversation.metrics.stateReadFailed).toBe(true);
+    expect(JSON.stringify(errorSpy.mock.calls)).toContain('XX000');
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(LEAK_MARKER);
+  });
+
+  it('falls back to the old persist without state when v2 is not deployed (C4, PGRST202)', async () => {
+    session(
+      'admin',
+      {},
+      { persist_unified_turn_v2: { data: null, error: { code: 'PGRST202', message: 'nope' } } }
+    );
+    adminClient();
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(frames.at(-1)?.type).toBe('done');
+    expect(persistNames()).toEqual(['persist_unified_turn_v2', 'persist_unified_turn']);
+    const [v2, old] = persistCalls();
+    expect(v2?.p_turn_state).toEqual(ANSWER_STATE);
+    expect(old).not.toHaveProperty('p_turn_state');
+    const { p_turn_state: _state, ...rest } = v2 ?? {};
+    expect(old).toEqual(rest);
+    expect(recorded).toContainEqual({
+      span: 'unified-rag-turn',
+      method: 'setAttribute',
+      args: ['rag.state_stored', false],
+    });
+  });
+
+  it('does not fall back on any other persist error', async () => {
+    session(
+      'admin',
+      {},
+      { persist_unified_turn_v2: { data: null, error: { code: '22023', message: LEAK_MARKER } } }
+    );
+    adminClient();
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'internal' });
+    expect(persistNames()).toEqual(['persist_unified_turn_v2']);
+  });
+
+  it('stores no state with a turn that did not complete', async () => {
+    session();
+    adminClient();
+    turnYielding(
+      [{ type: 'delta', text: 'Partial' }],
+      outcome({ status: 'error', text: '', citations: [], valid: [] })
+    );
+    await (await ask({ message: QUESTION })).text();
+    expect(persistCalls()[0]?.p_status).toBe('error');
+    expect(persistCalls()[0]?.p_turn_state).toBeNull();
   });
 
   it('spends the BSB chat limit through the RPC and fails closed on an error', async () => {
@@ -731,7 +851,7 @@ describe('turn stream', () => {
       'admin',
       {},
       {
-        persist_unified_turn: {
+        persist_unified_turn_v2: {
           data: null,
           error: {
             code: '22023',
@@ -764,7 +884,7 @@ describe('turn stream', () => {
       'admin',
       {},
       {
-        persist_unified_turn: [
+        persist_unified_turn_v2: [
           { data: null, error: new TypeError('fetch failed') },
           { data: [{ stored: true, purge_reason: null, replayed: true }], error: null },
         ],

@@ -333,15 +333,29 @@ export function stitchChunks(
   return text;
 }
 
-/** A document's full text through the caller's RLS client; null when it can't be read. */
+/**
+ * A summary target named by stored turn state (a picked option): its kind and id only. The title
+ * is a placeholder; the loaders take the title from the row or note they read.
+ */
+export function targetFromRef(ref: { kind: RagSourceKind; sourceId: string }): TitleCandidate {
+  return { kind: ref.kind, sourceId: ref.sourceId.toLowerCase(), title: 'Untitled', score: 1 };
+}
+
+/**
+ * A document's full text through the caller's RLS client; null when it can't be read. C4: the
+ * id may come from stored turn state rather than this turn's search, so the scope's access
+ * levels are applied here too, not left to RLS.
+ */
 export async function loadKnowledgeText(
   supabase: SupabaseClient,
-  target: TitleCandidate
+  target: TitleCandidate,
+  allowedAccessLevels: ReadonlyArray<string>
 ): Promise<SummaryText | null> {
   const { data, error } = await supabase
     .from('knowledge_sources')
     .select('id, title, content, updated_at, access_level')
     .eq('id', target.sourceId)
+    .in('access_level', [...allowedAccessLevels])
     .eq('is_active', true)
     .is('deleted_at', null)
     .maybeSingle();
