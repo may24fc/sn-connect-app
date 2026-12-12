@@ -111,7 +111,7 @@ This is the current `persist_unified_turn` plus `p_turn_state`:
 
 This is a service-role read built on `read_unified_turn_answers`' redaction:
 
-- It returns exactly the turns the turn select policy (`unified_ai_turns_select_own`, latest in `20261212000001`) would show the owner, with every predicate mirrored: own turn; own, not-deleted thread; and the four role clauses (`performance_answer`, `bsb_source_id`, `uses_bsb`, `performance_message_id`, each visible only to a current admin). It adds one restriction of its own: no closing thread (C4). An RLS test compares the policy read with the RPC for each restricted field, before and after a demotion.
+- It has authorization parity with the turn select policy (`unified_ai_turns_select_own`, latest in `20261212000001`): the policy is an upper bound on what it returns, and every predicate is mirrored: own turn; own, not-deleted thread; and the four role clauses (`performance_answer`, `bsb_source_id`, `uses_bsb`, `performance_message_id`, each visible only to a current admin). It adds two restrictions of its own: no closing thread (C4), and the turn must have a stored answer row, so a legacy turn without one is not returned. An RLS test compares the policy read with the RPC for each restricted field, before and after a demotion.
 - A redacted turn returns `turn_state = NULL`.
 - `answer` is returned only when the turn is not redacted, `status = 'complete'`, `answer_version = 2`, `NOT uses_bsb`, `context_used = 'knowledge'`, and the stored shape is `answer`, `summary` or `compare` (C4). The database, not the TypeScript, enforces "meeting-note answers are never replayed". Answers written before the state existed have no shape, so they are never replayed either.
 
