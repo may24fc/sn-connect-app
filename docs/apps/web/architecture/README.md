@@ -102,7 +102,7 @@ User message → /api/ai/unified-chat   (gates: parse → auth → role → thre
      or performance (Insights library, pseudonymized) — a reflection turn runs alone
   → meeting-note eligibility recheck + live Drive version check (admins only; kill switch applies)
   → AI_MODELS.strong, streamed: meta → status → sources → delta… → citations-final → done
-  → answer stored through persist_unified_turn_answer; reload through read_unified_turn_answers
+  → turn and answer stored through persist_unified_turn; reload through read_unified_turn_answers_v2
 ```
 
 See [docs/apps/web/api/ai.md](../api/ai.md) and the case study in
