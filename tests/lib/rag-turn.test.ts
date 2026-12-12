@@ -994,3 +994,48 @@ describe('B2 (re-check): the final gate runs inside each model request', () => {
     expect(final).toMatchObject({ replaceText: outcome.text });
   });
 });
+
+describe('R2-5: knowledge access is stamped from what the turn retrieved', () => {
+  const question = 'How often should sunscreen be reapplied during outdoor play?';
+  type Search = TurnDeps['search'];
+  const withLevel =
+    (level: string | null | undefined): Search =>
+    async (request) =>
+      (await world.search(request)).map((chunk) =>
+        chunk.kind === 'knowledge' ? { ...chunk, accessLevel: level } : chunk
+      );
+
+  it('stamps all when every knowledge source in the prompt was retrieved as all', async () => {
+    const { outcome } = await drainTurn(await depsFor('employee'), { question, history: [] });
+    expect(outcome.sources.some((source) => source.kind === 'knowledge')).toBe(true);
+    expect(outcome.knowledgeAccess).toBe('all');
+  });
+
+  it('keeps the retrieved level when the source is reclassified mid-turn (no re-lookup)', async () => {
+    // Retrieved as admin-only; the table now says `all` for every row the fixtures hold.
+    const { outcome } = await drainTurn(await depsFor('admin', { search: withLevel('admin') }), {
+      question,
+      history: [],
+    });
+    expect(outcome.knowledgeAccess).toBe('admin');
+  });
+
+  it('fails closed to admin when a retrieved level is missing or unknown', async () => {
+    for (const level of [null, undefined, 'staff']) {
+      const { outcome } = await drainTurn(await depsFor('employee', { search: withLevel(level) }), {
+        question,
+        history: [],
+      });
+      expect(outcome.sources.some((source) => source.kind === 'knowledge')).toBe(true);
+      expect(outcome.knowledgeAccess).toBe('admin');
+    }
+  });
+
+  it('stamps all for a fixed reply that drew on no source', async () => {
+    const { outcome } = await drainTurn(await depsFor('employee'), {
+      question: 'Hi there!',
+      history: [],
+    });
+    expect(outcome.knowledgeAccess).toBe('all');
+  });
+});

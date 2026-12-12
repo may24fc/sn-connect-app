@@ -272,9 +272,12 @@ describe('stream events', () => {
   it('returns null for v1 frames and junk', () => {
     expect(parseStreamEvent('{"type":"content","content":"x"}')).toBeNull();
     expect(parseStreamEvent('not json')).toBeNull();
-    expect(parseStreamEvent(JSON.stringify({ type: 'done', ...ids }))).toEqual({
+    expect(parseStreamEvent(JSON.stringify({ type: 'done', ...ids, usesBsb: false }))).toEqual({
       type: 'done',
       ...ids,
+      usesBsb: false,
     });
+    // `usesBsb` is part of the contract (PR5): a done frame without it is not a v2 frame.
+    expect(parseStreamEvent(JSON.stringify({ type: 'done', ...ids }))).toBeNull();
   });
 });

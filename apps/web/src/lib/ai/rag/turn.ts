@@ -63,7 +63,14 @@ import {
   resolveSummaryTarget,
   runMapPass,
 } from './summarize';
-import type { CitationRecord, ContextSource, RetrievedChunk } from './types';
+import {
+  type CitationRecord,
+  type ContextSource,
+  type KnowledgeAccess,
+  type RetrievedChunk,
+  knowledgeLevelOf,
+  maxKnowledgeAccess,
+} from './types';
 
 /**
  * One assistant turn, from question to validated answer, as a stream of v2 events. The route
@@ -144,6 +151,12 @@ export interface TurnOutcome {
   refused: 'pii' | null;
   /** Every note shown to the model, at its version and revision (for persistence, D15). */
   bsbRefs: Array<{ sourceId: string; version: string; revision: number }>;
+  /**
+   * R2-5: the highest knowledge access level among everything the answer drew on (sources in
+   * the prompt, titles an abstention, catalog or option list names), as each was read. Unknown
+   * counts as `admin`. Persisted and compared with the reader's level on reload (B4).
+   */
+  knowledgeAccess: KnowledgeAccess;
   /** Counts and enum labels only, safe for spans. */
   metrics: {
     candidates: number;
@@ -179,6 +192,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
     abstained: false,
     refused: null,
     bsbRefs: [],
+    knowledgeAccess: 'all',
     metrics: {
       candidates: 0,
       selected: 0,
@@ -192,6 +206,15 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
     usage: { inputTokens: 0, outputTokens: 0 },
     model: null,
   };
+}
+
+/** R2-5: raise the outcome's level by the knowledge items the answer is about to draw on. */
+function drawsOn(
+  outcome: TurnOutcome,
+  items: ReadonlyArray<{ kind: string; accessLevel?: string | null | undefined }>
+): void {
+  const levels = items.filter((item) => item.kind === 'knowledge').map((item) => item.accessLevel);
+  outcome.knowledgeAccess = maxKnowledgeAccess(outcome.knowledgeAccess, knowledgeLevelOf(levels));
 }
 
 const COMPARE_INSTRUCTION =
@@ -354,6 +377,7 @@ async function* answerFromSources(
   withheldReply: string = WITHHELD_REPLY
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   throwIfAborted(input.signal);
+  drawsOn(outcome, sources);
   yield { type: 'sources', sources: toStreamSources(sources) };
   yield { type: 'status', phase: 'writing', label: 'Writing the answer' };
   const lead = preface ? `${preface}\n\n` : '';
@@ -459,10 +483,12 @@ function usable(retrieved: Retrieved): boolean {
   return retrieved.chunks.length > 0 && !shouldAbstain(retrieved.chunks);
 }
 
+function documentChunks(retrieved: Retrieved): Array<RetrievedChunk> {
+  return [...retrieved.chunks, ...retrieved.selected].filter((chunk) => chunk.kind === 'knowledge');
+}
+
 function documentTitles(retrieved: Retrieved): Array<string> {
-  return [...retrieved.chunks, ...retrieved.selected]
-    .filter((chunk) => chunk.kind === 'knowledge')
-    .map((chunk) => chunk.sourceTitle);
+  return documentChunks(retrieved).map((chunk) => chunk.sourceTitle);
 }
 
 async function* retrieveFor(
@@ -690,6 +716,7 @@ async function* summarizeTurn(
   if (resolution.type === 'ambiguous') {
     // B1/S5: note titles shown here passed the live gate and record their refs.
     outcome.bsbRefs = resolution.options.flatMap((option) => (option.ref ? [option.ref] : []));
+    drawsOn(outcome, resolution.options);
     return yield* fixed(outcome, renderTargetOptions(resolution.options, escapeInlineMarkdown));
   }
 
@@ -735,6 +762,18 @@ async function* catalogTurn(
   });
   // B1: the titles it names are derived from the notes, so they carry provenance.
   outcome.bsbRefs = catalogBsbRefs(catalog);
+  drawsOn(
+    outcome,
+    catalog.documents.items.map((doc) => ({ kind: 'knowledge', accessLevel: doc.accessLevel }))
+  );
+  // The count also covers documents not listed: those passed the same level filter, so they are
+  // bounded by the levels the catalog query allowed.
+  if (catalog.documents.total > catalog.documents.items.length) {
+    drawsOn(
+      outcome,
+      deps.scope.allowedAccessLevels.map((level) => ({ kind: 'knowledge', accessLevel: level }))
+    );
+  }
   return yield* fixed(outcome, renderCatalog(catalog));
 }
 
@@ -790,6 +829,10 @@ async function* topicCatalogTurn(
   outcome.metrics.selected = groups.length;
   // B1: titles of rendered notes record those notes' refs.
   outcome.bsbRefs = topicBsbRefs(groups);
+  drawsOn(
+    outcome,
+    groups.map((group) => group.chunk)
+  );
   return yield* fixed(outcome, renderTopicCatalog(topic, groups));
 }
 
@@ -808,6 +851,7 @@ async function* lookupTurn(
   if (!usable(retrieved)) {
     if (intent.intent === 'out_of_scope') return yield* fixed(outcome, OUT_OF_SCOPE_REPLY);
     outcome.abstained = true;
+    drawsOn(outcome, documentChunks(retrieved));
     return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
   }
   if (intent.intent === 'out_of_scope') {
@@ -820,6 +864,7 @@ async function* lookupTurn(
   outcome.metrics.selected = chunks.length;
   if (chunks.length === 0 || shouldAbstain(chunks)) {
     outcome.abstained = true;
+    drawsOn(outcome, documentChunks(retrieved));
     return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
   }
 

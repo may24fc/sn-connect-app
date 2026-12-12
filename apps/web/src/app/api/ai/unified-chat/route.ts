@@ -3,10 +3,13 @@ import { POST as answerKnowledge } from '@/app/api/ai/chat/route';
 import { POST as answerBsb } from '@/app/api/bsb/chat/route';
 import { POST as answerPerformance } from '@/app/api/performance/insights/chat/route';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
+import { isBsbGenerationDisabled, unifiedRagPipeline } from '@/lib/ai/rag/flags';
 import { KNOWLEDGE_ABSTAIN, composeUnifiedAnswer, withCitation } from '@/lib/ai/unified-answer';
 import { resolveUnifiedContext } from '@/lib/ai/unified-routing';
+import { softDeleteConversation } from '@/lib/performance/insights/conversations';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { handleUnifiedChatV2 } from './_v2';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -93,6 +96,8 @@ function currentMonth(): string {
 }
 
 export async function POST(request: NextRequest) {
+  // D19: v2 ships dark behind UNIFIED_RAG_PIPELINE (default v1) until PR5 flips it.
+  if (unifiedRagPipeline() === 'v2') return handleUnifiedChatV2(request);
   const parsed = inputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid chat request' }, { status: 400 });
   const input = parsed.data;
@@ -162,7 +167,10 @@ export async function POST(request: NextRequest) {
 
   const asksKnowledge = input.context === 'auto' || selected === 'knowledge';
   const asksPerformance = selected === 'performance';
-  const asksBsb = selected === 'bsb' || (input.context === 'auto' && isAiAdmin(auth.role));
+  // The BSB kill switch keeps meeting notes out of v1 answers too, until PR6 removes v1.
+  const asksBsb =
+    !isBsbGenerationDisabled() &&
+    (selected === 'bsb' || (input.context === 'auto' && isAiAdmin(auth.role)));
   let knowledgeEvents: StreamEvent[] = [];
   let performanceEvents: StreamEvent[] = [];
   let bsbEvents: StreamEvent[] = [];
@@ -250,7 +258,10 @@ export async function POST(request: NextRequest) {
           .is('deleted_at', null)
           .maybeSingle();
         if (!owned) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
-        const { error: linkError } = await supabase
+        // R2-4 (v1 until PR6): the same compare-and-set as v2. A thread being deleted, or one a
+        // concurrent request already linked, takes no link; the conversation this request
+        // created is then soft-deleted so it isn't left outside the thread's erase.
+        const { data: linked, error: linkError } = await supabase
           .from('unified_ai_threads')
           .update({
             performance_conversation_id: id,
@@ -258,9 +269,15 @@ export async function POST(request: NextRequest) {
             months_back: owned.months_back,
           })
           .eq('id', thread.id)
-          .eq('user_id', user.id);
-        if (linkError)
+          .eq('user_id', user.id)
+          .is('performance_conversation_id', null)
+          .is('closing_at', null)
+          .is('deleted_at', null)
+          .select('id');
+        if (linkError || !Array.isArray(linked) || linked.length === 0) {
+          await softDeleteConversation(supabase, id).catch(() => undefined);
           return NextResponse.json({ error: 'Unable to link conversation' }, { status: 500 });
+        }
         thread.performance_conversation_id = id;
       }
     } else performanceFailure = response;

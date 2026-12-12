@@ -62,7 +62,7 @@ const TRACEABLE_ERROR_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** The most specific allow-listed class name of an error, or `Error` when there is none. */
-function traceErrorName(error: unknown): string {
+export function traceErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'Error';
   const candidates: Array<unknown> = [error.constructor?.name, error.name];
   for (const candidate of candidates) {

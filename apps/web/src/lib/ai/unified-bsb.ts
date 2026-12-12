@@ -9,6 +9,8 @@ export async function rehydrateBsbReference(
 ): Promise<{
   text: string;
   source: { id: string; sourceId: string; sourceName: string; exactQuote: string; context: 'bsb' };
+  /** The exact snapshot shown, for the reload's final per-answer verdict (R2-3). */
+  snapshot: { sourceId: string; revision: number; version: string };
 } | null> {
   const { data: row, error } = await admin
     .from('bsb_okf_sources')
@@ -35,6 +37,11 @@ export async function rehydrateBsbReference(
       sourceName: row.title,
       exactQuote: fact.exactQuote,
       context: 'bsb',
+    },
+    snapshot: {
+      sourceId,
+      revision: Number(row.content_revision),
+      version: String(row.source_modified_at),
     },
   };
 }

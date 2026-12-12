@@ -348,6 +348,21 @@ Results:
   files and 325 tests.
 - **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
 
+### PR2 follow-up in production
+
+The follow-up merged as #89 (`01ca2a67`). The production migration dry run listed exactly
+`20261211000008`, `20261211000009` and `20261211000010`, which were then applied. The owner ran
+the production steps and reported counts only (no note ids, titles or text):
+
+| Step | Result |
+|---|---|
+| Backfill retry (`:apply`) | 1 note selected (63,572 characters, 22 chunks), indexed |
+| `--verify` dry run | 580 checked, 580 valid, 0 invalid |
+
+A 22-chunk note is about a third of a note at the 200,000-character cap, so request size was not
+the cause of the original `write_failed`. The cause stays unknown, and it was one of the transient
+classes (statement or lock timeout, gateway, network) that the new failure classes now name.
+
 ### How to run
 
 ```bash
@@ -356,3 +371,157 @@ pnpm exec vitest run tests/lib/ai-openai-client.test.ts tests/lib/inngest-bsb-er
 pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-backfill.rls.test.ts tests/rls/unified-rag-index-publish.rls.test.ts   # local stack only
 pnpm ai:backfill-bsb-index            # dry run against apps/web/.env.local (local)
 ```
+
+## PR4 · Route, streaming and persistence
+
+### Tests added
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/api/unified-ai-chat-v2-route.test.ts` | unit (route) | 20 | The flag: unset, `V2`, `v3` and padded values all stay on v1; `v2` reaches the handler. Gate order: 400 (bad body, unknown field, legacy `conversationId`, over-long message) before auth; 401; 403; a foreign thread is 404 before the key check and the limits, which are never called; 503 before the limits; the hourly then the daily budget, both by user id, with no thread created on 429. Stream: `meta` first and `done` last with the same turn id; the RLS insert and the persist RPC arguments; BSB refs and `combined`; earlier questions replayed and the last v2 turn's sources carried, never its answer; no carry read for a BSB turn when the caller fails the gate; the BSB limit fails closed. Abort: the signal reaches the turn and the turn is stored `aborted`. A thrown error: a fixed `internal` frame and no upstream text in logs, spans or audit. A persist error: only the code is logged, the turn is removed, no `done`. Spans and the audit row hold no question, answer, title or chunk text. Performance: deltas from the insights stream, a pointer and an empty answer stored, the conversation linked; a non-admin gets the out-of-scope reply without reading reflections; the insight limit gives `rate_limited` |
+| `tests/lib/rag-reload.test.ts` | unit | 7 | A BSB turn is never read for a caller who fails the gate; titles come from the live gate for notes and from RLS for knowledge, and unreadable knowledge is dropped; one failed note redacts the whole answer, each note is checked once per request; a gate exception counts as a failure; an RPC-redacted answer shows the notice; performance answers by pointer, "no longer available" when gone or for a non-admin; a read error fails the reload with only the code logged |
+| `tests/lib/performance-insights-answer-stream.test.ts` | unit | 3 | `onSettled` reports the saved message before the stream closes, still reports it (as `aborted`) after the client leaves, and a throwing callback doesn't stop the stream |
+| `tests/lib/rag-retrieve.test.ts` (1 added) | unit | 1 | The kill switch turns BSB off for a super admin without a status read |
+| `tests/api/bsb-chat-route.test.ts` (1 added) | unit (route) | 1 | The kill switch makes `/api/bsb/chat` answer `404 Unavailable` without loading a source or calling the model |
+| `tests/rls/unified-rag-route-v2.rls.test.ts` | real-stack (local only) | 7 | See below |
+
+### The real handlers on the local stack
+
+The real-stack suite calls the real `POST` and reload `GET` handlers with a real signed-in
+session for the sample accounts, the real service-role client, and the real persist and read
+RPCs, RLS policies, rate limits and audit writes. Only `runRagTurn` (no model call; it returns an
+outcome over real fixture ids) and the Drive version read are mocked. It covers:
+
+- **Persist and reload:** a turn is stored as `answer_version` 2 with no v1 columns, the owner can't
+  read `unified_ai_turn_answers` directly, and the reload returns the text with the readable
+  knowledge title.
+- **Ownership:** an employee sending to, or reloading, a super admin's thread gets 404, and no turn
+  is added.
+- **Revocation:** two note-based answers are shown on reload, then one note is revoked and the
+  other's Google Doc changes; both reloads show the redaction notice.
+- **Employee scope:** the scope handed to the turn is `['all']` with no BSB, and a citation of an
+  admin-only document is dropped on reload.
+- **Pointer policy (`20261212000001`):** a pointer to another user's insight answer is refused, one
+  to your own is accepted; a pointer turn is hidden from a non-admin owner; erasing the insight
+  answer clears the pointer.
+
+All fixtures are fictional and deleted afterwards; a count query after the run found none left.
+
+### Mutation checks
+
+| Change | Caught by |
+|---|---|
+| The reload ignores the live note check (keeps only the RPC's redaction) | real-stack revocation test (the edited Doc); 2 reload unit tests |
+| The rate limits run before the thread and key checks | 2 gate-order unit tests (404 and 503 before the limits) |
+
+Both files were restored and checked byte for byte afterwards.
+
+### Results
+
+- New and touched unit files pass; the full unit suite: 2,754 passed, 1 skipped, 1 failed. The
+  failure is `uhp-staging-sweep.test.ts` (a timing budget under load), which this PR doesn't touch;
+  it passes alone (51/51).
+- `pnpm test:rls` (local): 26 files, 332 tests passed, including the new real-stack suite.
+- The existing route suites (unified v1, BSB chat, insights chat and conversations) pass
+  unchanged after the insights extraction.
+
+### Not run, by design
+
+No live eval (it needs a new owner approval), no Playwright (the streamed UI path arrives with PR5's
+client; the implementer role doesn't touch `e2e/`), no production command.
+
+### PR4 review round 1
+
+| File | Layer | Added or changed | What it pins down |
+|---|---|---|---|
+| `tests/api/unified-ai-chat-v2-route.test.ts` | unit (route) | 8 added, 7 rewritten (28) | One caller-session `persist_unified_turn` call with every argument, no turn insert, no service-role write (B1). A coded error is final: logged by code, not retried, nothing deleted, no `done`. A lost response (no code) is retried with identical arguments and the replayed result ends in `done`. `p_knowledge_access`: `admin` for an admin-only source, on a lookup error, and for a catalog answer; `all` for a fixed reply (B4). Fake timers: the deadline ends in exactly one `timeout` frame, stores the turn `aborted`, audits `timed_out` (S2). Limiter failures counted on the span (S5). The B3 race: the loser soft-deletes its own conversation and continues in the winner's, and the link is conditional on an empty pointer. An already-aborted request does no reflection work and is stored `aborted` (S3). A reflection-path error with trace content capture on: the span exception is `Error (42501)` with no message text or stack from the original, and logs hold the code only (B6). PR5 contract: legacy fields with a thread id get a normal answer, and `done` carries `usesBsb` |
+| `tests/lib/rag-reload.test.ts` | unit | 6 added (13) | A held Drive read for note B while A is revoked: the union statement runs after every gate, then each answer's own set, and only the answer using A is redacted (B2). A failing re-check redacts and logs the code only. A demoted reader sees the access notice for `admin` and unknown (NULL) levels, and the answer for `all` (B4). At most 6 live checks at once, each with the request signal; a cancelled request fails the reload (S1). The purge marker reloads as the retention notice (S4) |
+| `tests/api/unified-ai-chat-route.test.ts` | unit (route) | 5 added | The kill switch withholds pre-v2 note excerpts without calling Google (B5). The reload spends `unified_chat_reload`, refuses a malformed cursor or limit with 400, and returns 429 when spent. Paging asks for one row more than the page, returns the newest page oldest first with a cursor, leaves legacy messages to the oldest page, and filters the next page by the cursor's id (S1). Thread delete soft-deletes the linked and every referenced conversation, and keeps the thread when one fails (B3) |
+| `tests/lib/performance-insights-answer-stream.test.ts` | unit | 1 added | A request signal that is already aborted reaches the model call aborted, and the answer settles as `aborted` (S3) |
+| `tests/lib/rag-prompt-citations.test.ts` | unit | 1 changed | `done` without `usesBsb` is not a v2 frame |
+| `tests/rls/unified-rag-route-v2.rls.test.ts` | real-stack (local only) | 9 added (16) | See below |
+
+The real-stack additions run the real handlers and the real `persist_unified_turn` against the
+local stack:
+- **Lost response:** the same call twice returns `replayed: false` then `true`, and leaves one
+  turn and the first answer, even when the retry carries a different body.
+- **Concurrent calls:** two concurrent calls with one turn id write once.
+- **Rollback:** an answer-step failure after the turn insert leaves neither row, and a corrected
+  call with the same id then succeeds.
+- **Ownership:** another user's thread is `P0002`, the service role is refused, and a turn id
+  reused in another thread is `23505`.
+- **B2:** note A is revoked while note B's Drive read is held, and the reload redacts the answer.
+- **B4:** an admin is demoted, and the reload shows the access notice.
+- **S4:** erasing the reflection message sets `performance_purged_at`, the reload shows the
+  retention notice, and the owner can't clear the marker.
+- **B3:** two concurrent conditional links update exactly one row, and thread delete reaches a
+  conversation that only a turn pointed at.
+- **PR5 contract:** each reloaded source parses with the stream's own `streamSourceSchema`, and
+  `answerVersion`, `validCitations` and `usesBsb` are present.
+
+#### Mutation checks (round 1)
+
+| Change | Caught by |
+|---|---|
+| M1: `persist_unified_turn` raises on any existing turn id (no replay), applied to the local database | 2 real-stack tests (lost-response retry; concurrent calls). Restored; `md5(pg_get_functiondef)` identical before and after |
+| M2: the reload skips the snapshot-set re-check | 2 reload unit tests and the real-stack held-Drive test |
+| M3: the reload never applies the access-level redaction | the demotion unit test and the real-stack demotion test |
+
+The code mutations were restored with `git checkout` and checked against `HEAD`.
+
+#### Results (round 1, on `a111a07c`)
+
+- Full unit suite (`vitest run`): 282 files passed, 1 skipped; 2,775 tests passed, 1 skipped, 0
+  failed.
+- `pnpm test:rls` (local): 26 files, 341 tests passed, including the real-stack suite (16).
+- `pnpm typecheck` passes, as does `next build` (separate dist dir; `next-env.d.ts` restored after).
+- Biome is clean on every changed file. `--write` ran on the new file only, and suggested fixes
+  in existing files were applied by hand.
+
+### PR4 review round 2
+
+| File | Layer | Added or changed | What it pins down |
+|---|---|---|---|
+| `tests/api/unified-ai-chat-v2-route.test.ts` | unit (route) | 3 added, 3 rewritten (31) | The persist is one service-role call with `p_user_id` first and no caller-session call (R2-1). Note refs are never sent for a caller outside the BSB scope; the turn ends with `internal` (R2-1). `p_knowledge_access` is the turn's own stamp, with no `knowledge_sources` read after generation (R2-5). A client that leaves after the last frame gets a stored `aborted` (S). A reflection request that loses to a closing thread soft-deletes its conversation, streams nothing and stores nothing, and the link update carries `closing_at IS NULL` and `deleted_at IS NULL` (R2-4) |
+| `tests/lib/rag-turn.test.ts` | unit (turn, eval world) | 4 added (53) | `all` when every source was retrieved as `all`. A source retrieved as `admin` stays `admin` even though the table now says `all` (reclassified mid-turn). `null`, `undefined` and an unknown level are all `admin` (R2-5) |
+| `tests/lib/rag-reload.test.ts` | unit | 3 added, 2 removed (14) | One `bsb_snapshot_set_verdicts` call after every gate, with one set per answer: a note revoked while another note's Drive read is held redacts only its answer. More than 50 snapshots (3 answers × 20) go in the same one call, with a revocation while the last batch is held. A failed verdict redacts every answer with notes and logs the code only (R2-3) |
+| `tests/api/unified-ai-chat-route.test.ts` | unit (route) | 5 added, 2 rewritten (26) | A mixed v2 and legacy page with one verdict call over both keys: a v2 note revoked while the legacy check is held, a legacy note revoked while a v2 check is held, and a failed verdict that redacts both (R2-3). Someone else's thread is `404` with the limiter denying, and the limiter is never called (R2-6). Delete calls `close_unified_thread` first, soft-deletes what it returned without re-reading turns, and deletes nothing when the close fails (R2-4) |
+| `tests/lib/rag-retrieve.test.ts`, `tests/eval/unified-rag/world.ts` | unit | renamed RPC | `match_unified_chunks_v2`; the eval world returns each knowledge chunk's level as the RPC does |
+| `tests/rls/unified-rag-route-v2.rls.test.ts` | real-stack (local only) | 8 added, 2 rewritten (24) | See below |
+
+The real-stack additions run against the local stack with migration `20261212000003` applied:
+- **R2-1 grant:** a signed-in user's direct call is `42501`, as is the anon role's; the service
+  role with another user's id on this thread gets `P0002`; a reused turn id in another thread is
+  `23505`.
+- **R2-1 replay:** the same payload replays; a different answer, access level or status under the
+  same turn id is `UTR01`, the error doesn't echo the text, and the first answer is kept.
+- **R2-1 BSB gate:** note refs for an employee, and for an admin whose account was set inactive,
+  are `42501`; an active, confirmed admin succeeds.
+- **R2-2:** five rounds of two concurrent turns with different ids in one thread all commit.
+- **R2-3:** 60 notes over three answers, with the first note revoked while the last Drive read is
+  held: one answer is redacted and two are shown. A legacy excerpt and a v2 answer on one page,
+  with the legacy note revoked while the v2 Drive read is held: the excerpt is withheld and the
+  v2 answer is shown.
+- **R2-4:** a closed thread refuses a link and a persist, and `closing_at` can't be cleared; a link
+  made before the close is returned by it; five rounds of a link racing the close end with the
+  link either refused or returned; another user's close returns `null` and changes nothing.
+
+#### Mutation checks (round 2)
+
+| Change | Caught by |
+|---|---|
+| M1: `GRANT EXECUTE ON persist_unified_turn TO authenticated` on the local database | the real-stack grant test (`expected undefined to be '42501'`). Revoked; `has_function_privilege` false again |
+| M2: the replay hash comparison disabled (`IF false THEN`) through `CREATE OR REPLACE` on the local database | the real-stack replay test (`expected undefined to be 'UTR01'`). Restored from `pg_get_functiondef`; md5 identical before and after |
+| M3: `finalNoteVerdicts` ignores `eligible: false` | 4 unit tests (2 reload, 2 mixed-page route) and 3 real-stack tests (held-Drive B2, more than 50 snapshots, mixed page) |
+
+The code mutation was restored from a copy and checked with `grep` and `git diff`.
+
+#### Results (round 2)
+
+- Full unit suite (`vitest run`): 282 files passed, 1 skipped; 2,788 tests passed, 1 skipped, 0
+  failed.
+- `pnpm test:rls` (local): 26 files, 349 tests passed, including the real-stack suite (24).
+- `pnpm typecheck`, `pnpm precheck` and `next build` (separate dist dir; `next-env.d.ts`
+  restored afterwards) all pass.
+- Biome has no errors on the changed files. The new migration isn't a Biome file. In existing
+  files, Biome's suggested diffs were applied by hand, and only to lines this round wrote.

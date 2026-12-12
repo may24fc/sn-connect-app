@@ -5,6 +5,24 @@
 
 export type RagSourceKind = 'knowledge' | 'bsb';
 
+/** The knowledge access levels an answer can be stamped with (`unified_ai_turn_answers`). */
+export type KnowledgeAccess = 'all' | 'admin';
+
+/**
+ * R2-5: the most restricted level among knowledge items, as retrieved. Anything that is not
+ * exactly `all` (missing, unknown, `admin`) counts as `admin`: fail closed. No items: `all`.
+ */
+export function knowledgeLevelOf(
+  levels: ReadonlyArray<string | null | undefined>
+): KnowledgeAccess {
+  return levels.every((level) => level === 'all') ? 'all' : 'admin';
+}
+
+/** The higher of two levels. */
+export function maxKnowledgeAccess(a: KnowledgeAccess, b: KnowledgeAccess): KnowledgeAccess {
+  return a === 'admin' || b === 'admin' ? 'admin' : 'all';
+}
+
 /** One row of `match_unified_chunks` (20261211000002), camel-cased and validated. */
 export interface RetrievedChunk {
   kind: RagSourceKind;
@@ -27,6 +45,8 @@ export interface RetrievedChunk {
   rrfScore: number;
   /** BSB: the Google Doc, set by the live gate so the final gate can re-read its version (B2). */
   driveFileId?: string;
+  /** Knowledge: `knowledge_sources.access_level`, read in the retrieval statement itself (R2-5). */
+  accessLevel?: string | null;
 }
 
 /**
@@ -49,6 +69,8 @@ export interface ContextSource {
   sha256: string | null;
   /** BSB: the Google Doc the final gate re-reads before the model request (B2). */
   driveFileId?: string;
+  /** Knowledge: the access level the source was read at (R2-5); missing counts as `admin`. */
+  accessLevel?: string | null;
 }
 
 /** A citation record in the shape `unified_rag_citations_are_valid` accepts (no text). */

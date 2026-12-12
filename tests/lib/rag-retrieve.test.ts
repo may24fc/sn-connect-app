@@ -97,7 +97,7 @@ describe('rpcSearch', () => {
   it('passes only the scope-derived access levels and BSB flag, and valid source ids', async () => {
     const fake = fakeSupabase({
       tables: {},
-      rpcs: { match_unified_chunks: () => ({ data: [], error: null }) },
+      rpcs: { match_unified_chunks_v2: () => ({ data: [], error: null }) },
     });
     await rpcSearch(fake.client)({
       embedding: [0.1, 0.2],
@@ -118,7 +118,7 @@ describe('rpcSearch', () => {
     const fake = fakeSupabase({
       tables: {},
       rpcs: {
-        match_unified_chunks: () => ({
+        match_unified_chunks_v2: () => ({
           data: null,
           error: { code: '22023', message: 'echo of the query' },
         }),
@@ -300,6 +300,25 @@ describe('scope brand', () => {
       role: 'super_admin',
     });
     expect(adminScope.includeBsb).toBe(true);
+  });
+
+  it('turns BSB off for everyone, without a status read, when the kill switch is on', async () => {
+    vi.stubEnv('AI_BSB_GENERATION_DISABLED', 'true');
+    try {
+      const { resolveRetrievalScope } = await import('@/lib/ai/rag/scope');
+      const active = fakeSupabase({ tables: { users: [{ id: uuid(4), status: 'active' }] } });
+      const spy = vi.spyOn(active.client, 'from');
+      const scope = await resolveRetrievalScope({
+        supabase: active.client,
+        user: { id: uuid(4), email: 'a@x.test', email_confirmed_at: '2026-01-01' },
+        role: 'super_admin',
+      });
+      expect(scope.includeBsb).toBe(false);
+      expect(scope.allowedAccessLevels).toEqual(['all', 'admin']);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

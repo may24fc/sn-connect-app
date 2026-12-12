@@ -50,6 +50,7 @@ Every OpenAI model id is defined once, in `AI_MODELS` (`packages/ai/src/models.t
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/api/ai/chat` | Any | Chat with AI assistant (streaming) |
+| `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant (v1 by default; v2 behind `UNIFIED_RAG_PIPELINE`) |
 | `GET` | `/api/ai/sources` | Admin | List knowledge sources |
 | `POST` | `/api/ai/sources` | Admin | Create knowledge source |
 | `GET` | `/api/ai/sources/[id]` | Admin | Get source with chunk count |
@@ -123,6 +124,141 @@ When `LANGWATCH_API_KEY` is set, the route records the `ai-chat-request`, `supab
 With content on, admin-only chunk text is readable by anyone with access to the LangWatch project, whatever their role in the app. Any new span added to this route must use the same switch. With capture off, no span field (attribute, input, output, status message or exception event) may hold a value derived from user content, retrieved content or model or provider output, unless it is validated as a number, a boolean, a known enum label or a UUID. Caught errors are therefore replaced on spans by a fixed message plus, at most, an allow-listed error class name (`TraceSanitizedError` in `trace-content.ts`); the route's logs and responses still use the original error.
 
 All spans from the Node.js runtime, not only this route's, also pass through `RedactingSpanExporter` before export, whatever the content switch says, and that is the only way a span leaves the process: `instrumentation.ts` passes its own `spanProcessors`, which turns off `@vercel/otel`'s default `auto` exporters (Vercel's runtime export, the `VERCEL_OTEL_ENDPOINTS` collector and `OTEL_EXPORTER_OTLP_*`), because they would export the original span. Do not add a `traceExporter` or another processor without wrapping its exporter in `RedactingSpanExporter`; `tests/lib/instrumentation-trace-export*.test.ts` fail if a default sink comes back. The exporter strips query strings, fragments and credentials from URLs and request targets, and finds URLs by pattern in every string a span carries: the name, attributes, status message, event and link attributes, exception messages and stack traces, glued to other text or not; anything query-shaped (`?name=value`, `&name=value`) in free text becomes `?<redacted>` even when no URL is recognized, and a fragment after a path is dropped. `http.target` becomes the route template when the span has a route. Secrets that sit in a path are redacted too: the Telegram bot token (`bot<redacted>`), the Inngest event key, the id after `/webhook/`, and any path segment of 32 or more token characters that is not a UUID or a slug. A storage URL is redacted from the first segment that could be an object key, so on the signed, public, authenticated, info, upload and image-render routes the bucket is redacted as well (`/storage/v1/object/sign/<redacted>`).
+
+---
+
+## POST /api/ai/unified-chat (v2)
+
+The v2 handler runs only when the server sets `UNIFIED_RAG_PIPELINE=v2`; any other value, or none,
+keeps v1 (D19). v2 streams one turn as server-sent events.
+
+### Request
+
+```json
+{
+  "message": "string (1-2000 chars)",
+  "threadId": "uuid (optional; omitted starts a new thread)",
+  "scopeHint": "performance (optional)",
+  "periodKey": "YYYY-MM (optional, reflection questions)",
+  "monthsBack": 0
+}
+```
+
+The v1 `context` field is accepted until PR5 removes the selector; only `performance` has an
+effect (it becomes `scopeHint`). Optional fields may be `null`. `conversationId` is ignored when
+`threadId` is present (the PR5 client sends both). On its own (continuing a pre-unified
+Knowledge or Reflections conversation) v2 returns `400` with a fixed, stable code the client can
+recognize, before any other gate:
+
+```json
+{ "error": "This conversation is read-only. Continue in a new chat.", "code": "legacy_conversation_read_only" }
+```
+
+The client shows those conversations read-only with a "Continue in a new chat" action; there is no
+server-side migration. Other invalid bodies, including unknown fields, return `400` with
+`{ "error": "Invalid chat request" }` and no code.
+
+### Gates, in order
+
+| Status | When |
+|--------|------|
+| `400` | Body fails validation |
+| `401` | No session |
+| `403` | Role not allowed by the AI chat release gate |
+| `404` | `threadId` is not the caller's live thread (checked through RLS, before the key and the limits) |
+| `503` | `OPENAI_API_KEY` missing |
+| `429` | `unifiedChat` (60 / hour) or `unifiedChatDaily` (300 / day) exhausted |
+
+A new thread is created only after every gate passes.
+
+### Stream
+
+Each frame is `data: <json>`; the schema is `lib/ai/rag/stream-events.ts`.
+
+| Event | Shape |
+|-------|-------|
+| `meta` | `{threadId, turnId}`, always first |
+| `status` | `{phase, label}` |
+| `sources` | `{sources: [{n, kind, sourceId, title, locator}]}` (titles only, no source text) |
+| `delta` | `{text}` |
+| `citations-final` | `{valid, removed, replaceText?}` |
+| `done` | `{threadId, turnId, usesBsb}`, only after the turn and answer were committed; `turnId` is the `meta` one; `usesBsb` is true when meeting-note content reached the answer, cited or not (catalog titles included) |
+| `error` | `{code, message}`; codes `rate_limited`, `unavailable`, `timeout`, `aborted`, `internal`, each with a fixed message |
+
+A client abort cancels the model call and stores the turn as `aborted`; so does a client that
+leaves after the last frame but before the write. A turn still generating
+52 s after the request started (the route's `maxDuration` is 60 s) is stopped, stored as
+`aborted`, and ends with one `timeout` error frame. Reflection questions run
+through the performance insights library (admins only; pseudonymized; the answer is stored in the
+insight tables and the unified turn keeps a pointer, `performance_message_id`).
+
+### Storage, audit and traces
+
+The turn and its answer are stored together by one call, `persist_unified_turn`, which only the
+service role can execute. The route makes it after every gate (session, role, meeting-note gate,
+kill switch, thread ownership) and passes the user id it authenticated; the database re-checks that
+the thread is that user's live, open thread and, before storing meeting-note references, that the
+user is still an active, email-confirmed admin. The call is idempotent on the turn id announced in
+`meta`: a response lost in transit is retried with the same payload and the database returns the
+first write's result, while the same turn id with a different payload is refused (`UTR01`). Any
+failure rolls back both rows and the stream ends with `internal`. The answer's knowledge access
+level is taken from the levels its sources had when they were retrieved (unknown counts as
+admin-only). Nothing is deleted on failure. Errors are logged by class
+plus SQLSTATE or HTTP status only, never message text, even with trace content capture on; span
+exceptions carry the same fields. If the request limiter fails, the turn is allowed and the span
+counts it (`rag.rate_limit_failed_open`). Each turn writes one
+`unified_ai_query` audit row (counts, enum labels and timings; no question, answer or titles) and
+one `unified-rag-turn` span with the same kind of attributes. With `LATENCY_TIMING_ENABLED=true`
+the route logs `[unified_rag-timing]` events for `gates`, `ttft` and `total`, and sends a
+`Server-Timing: unified_gates` header.
+
+### Meeting-note kill switch
+
+`AI_BSB_GENERATION_DISABLED=true` keeps meeting notes out of every answer: the v2 retrieval scope
+excludes them, v1 skips its BSB engine, `/api/bsb/chat` returns `404` as if there were no notes,
+and a reload shows the redaction notice for stored v2 answers that used notes. It is independent
+of the pipeline flag and stays after PR6 removes v1.
+
+### Reload
+
+`GET /api/ai/unified-chat/conversations/unified/[id]?limit=500` returns the thread's newest turns
+(`limit` 1-500, default 50). The PR5 client reloads a thread in one request with `limit=500`: one
+final verdict (below) covers every answer in one response, which separately fetched pages can't
+share, and one request spends the reload budget once. `data.nextCursor` is non-null when older
+turns exist (more than `limit`); it is the `before` value for the next, older page, and `null` on
+the oldest page. Pre-unified messages come with the oldest page only. A malformed `limit` or `before` returns `400`; a thread that isn't the caller's
+returns `404` before the budget is spent. Reloads have their own budget, `unifiedChatReload`
+(300 / hour, `429` when spent). Live note checks run once per distinct note snapshot, at most 6
+at a time for the whole response (v2 and pre-v2 checks share the cap), and stop when the client
+disconnects.
+
+`data.conversation.reflectionPeriod` is the thread's stored reflection period,
+`{ periodKey, monthsBack }`, or `null` while it is unset (no reflection question has set it yet;
+the next one will). A stored period without a stored `months_back` reads as 3 months, the value a
+turn uses. The thread list (`GET /api/ai/unified-chat/conversations`) returns the same
+`reflectionPeriod` on each unified thread. The UI shows it read-only.
+
+The response holds v2 answers with `answerVersion: 2` (and `version: 2` until PR6), `sources` in
+exactly the stream's `{n, kind, sourceId, title, locator}` shape (no URL), `validCitations` (the
+citation numbers still shown), `usesBsb`,
+`status`, and citations as `{n, kind, sourceId, title, locator}`. A v2 answer that used meeting
+notes is read only for an active, email-confirmed AI admin (with the kill switch off), and only if
+every note it used still passes the live Google Doc check and the final verdict allows it;
+otherwise the whole answer is replaced by the redaction notice. The final verdict is one database
+statement, made after every other check of the response, that judges each answer showing note
+content (v2 answers and pre-v2 note excerpts alike) against its exact note snapshots; if it fails,
+every such answer is redacted. An answer built from admin-only knowledge documents is replaced
+by "This answer used sources that are no longer available to you." for a reader who is no longer
+an admin. Knowledge citations the caller can no longer read are dropped. A reflection answer is
+read through RLS by its pointer; after the insight conversation's 30-day erase the reload says it
+is no longer available. While the kill switch is on, note excerpts in pre-v2 turns are withheld
+too.
+
+`DELETE` on a unified thread first closes it (`close_unified_thread`): from then on it takes no new
+reflection link and no new turn, and the same transaction returns every reflection conversation
+linked to it or pointed at by its turns. Each is soft-deleted, so the 30-day erase covers all of
+them, and then the thread. A reflection question still in flight ends with an error and deletes the
+conversation it had created.
 
 ---
 
