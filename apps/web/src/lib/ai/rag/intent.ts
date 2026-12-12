@@ -66,13 +66,32 @@ const COMPARE = /\b(compare|comparison|contrast|differences? between|versus|vs\.
 const PERFORMANCE =
   /\b(reflections?|performance (review|reviews|insights?)|(team|staff|educators?')s? (morale|wellbeing|performance)|how is my team)\b/i;
 
-/** Pulls the title out of "summarize the note called X" / "summarize X". */
+/**
+ * Where a follow-up sentence starts: "?" or "!", or a full stop before a question or
+ * instruction word ("… Alex Rivera. What are the main points?"). A full stop inside a title
+ * ("St. Kilda", "v1.2") is kept.
+ */
+const NEXT_SENTENCE =
+  /[?!]|\.(?=\s+(?:what|how|why|who|when|where|which|can|could|would|please|also|include|list|give|tell|focus|keep|and|then)\b)/i;
+
+/**
+ * Pulls the title out of "summarize the note called X" / "summarize X" /
+ * "summarize a document that involves X. What are the main points?".
+ */
 function extractTitle(rest: string): string | undefined {
-  const cleaned = rest
-    .replace(/^(the|this|that|my)\s+/i, '')
-    .replace(/^(meeting\s+)?(note|notes|document|doc|file|minutes|transcript)\s*/i, '')
-    .replace(/^(called|titled|named|about|on|for|from)\s+/i, '')
-    .replace(/^["'“‘]|["'”’]$/g, '')
+  const [firstSentence = ''] = rest.split(NEXT_SENTENCE);
+  const cleaned = firstSentence
+    .replace(/^(the|this|that|my|a|an|one)\s+/i, '')
+    .replace(/^(meeting\s+)?(notes?|documents?|docs?|files?|minutes|transcripts?)\b\s*/i, '')
+    .replace(
+      /^(?:that|which)\s+(?:involves?|mentions?|includes?|features?|covers?|is about|talks about)\s+/i,
+      ''
+    )
+    .replace(
+      /^(called|titled|named|about|on|for|from|with|involving|mentioning|featuring|regarding|covering)\s+/i,
+      ''
+    )
+    .replace(/^["'“‘]|["'”’.]$/g, '')
     .trim();
   return cleaned.length >= 3 ? cleaned.slice(0, 200) : undefined;
 }

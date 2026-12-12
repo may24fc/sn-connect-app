@@ -1,5 +1,6 @@
 import { keptText, stripBoilerplate } from '@/lib/ai/rag/boilerplate';
 import type { LiveNote } from '@/lib/ai/rag/bsb-live';
+import { classifyByRules } from '@/lib/ai/rag/intent';
 import {
   MAX_SECTIONS,
   SECTION_CHARS,
@@ -255,6 +256,26 @@ describe('target resolution', () => {
       type: 'ambiguous',
     });
     expect(decideTarget([candidate('A', 0.1)])).toEqual({ type: 'not_found' });
+  });
+
+  it('picks a note named by a person over content-only matches (extracted title, not the question)', () => {
+    const title =
+      classifyByRules({
+        question:
+          'Summarize a document that involves Alex Rivera. What are the main points of the document?',
+        history: [],
+      }).targetTitle ?? '';
+    expect(title).toBe('Alex Rivera');
+    const named = 'Alex Rivera — 12 Example St follow-up — Transcript';
+    expect(titleScore(title, named)).toBe(1);
+    // Content-only (hybrid) candidates enter at the 0.3 floor.
+    expect(
+      decideTarget([
+        candidate(named, titleScore(title, named)),
+        candidate('Unrelated class notes', 0.3),
+        candidate('Another catch-up call', 0.3),
+      ])
+    ).toMatchObject({ type: 'resolved', target: { title: named } });
   });
 });
 

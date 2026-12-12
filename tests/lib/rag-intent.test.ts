@@ -75,6 +75,27 @@ describe('classifyByRules', () => {
     });
   });
 
+  it.each([
+    [
+      'Summarize a document that involves Alex Rivera. What are the main points of the document?',
+      'Alex Rivera',
+    ],
+    ['Summarize a note involving Alex Rivera', 'Alex Rivera'],
+    ['Summarise the meeting notes with Alex Rivera? Keep it short', 'Alex Rivera'],
+    [
+      'Summarize an overview doc about onboarding. Also list the owners.',
+      'overview doc about onboarding',
+    ],
+    ['Summarize the St. Kilda site visit', 'St. Kilda site visit'],
+    ['Summarize the Staff Leave Policy v1.2', 'Staff Leave Policy v1.2'],
+  ])('extracts only the named part of %j', (question, targetTitle) => {
+    expect(classifyByRules({ question, history: [] })).toMatchObject({
+      intent: 'summarize',
+      confident: true,
+      targetTitle,
+    });
+  });
+
   it('treats the performance deep link as a confident hint', () => {
     expect(
       classifyByRules({
