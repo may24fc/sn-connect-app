@@ -8,7 +8,7 @@ Plan written 2026-12-12 (planner, Opus) and reviewed by a consultant (plan §12 
 
 PR1 (schema) is merged (#100) and its migration `20261212000006` is applied in production and locally.
 
-PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-rag-multiturn-pr2-state`, committed locally, not pushed. Review round 1 fixed. Next: re-check of the round-1 deltas, then the real-stack smoke (options turn → "1" → summary, persisted and reloaded), then the PR.
+PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-rag-multiturn-pr2-state`, committed locally, not pushed. Review rounds 1 and 2 fixed. Next: a narrow third pass on the round-2 Blocker fix delta only (`f8a17509`; review-rounds rule), then the real-stack smoke (options turn → "1" → summary, persisted and reloaded), then the PR.
 
 ## Tasks
 
@@ -23,6 +23,7 @@ PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-ra
 
 ### Planned
 - [ ] PR3 Planner, knowledge-answer replay, multi-turn eval, one live run
+  - Prerequisite (review r2, item 3): within the four-turn list window, `turnsAgo` is only a lower bound when RLS hides turns (only the latest turn's id is read). Before PR3 uses lists older than the previous turn, establish the true distance (e.g. a service-role id-only read of the last `LIST_WINDOW` turns) or suppress lists whose distance can't be verified. PR2 is unaffected: the shortcut uses only `turnsAgo === 0`, which is verified against the actual latest turn.
 - [ ] PR4 (deferred) clickable options
 
 ### Deferred
@@ -59,6 +60,17 @@ Fixes for code-reviewer and security-reviewer-2 on `ed9fae57` (ADR rows "PR2 rev
 | `npx vitest run tests/lib/rag-turn.test.ts` | 75/75 (7 new: re-approved note on summary and topic picks, a re-approval after the entry check, no snapshot, document made admin-only before retrieval, only the picked document's chunks; no-list picks assert no embedding, search, generation, map or intent call) |
 | `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 41/41 (4 new: hidden latest turn, lost response then PGRST202 never falls back, purged → `state_stored` false, kept → true) |
 | `npx vitest run tests/eval/unified-rag/run.test.ts` | 75/75 (4 new cases: expired list on a controlled clock, kill switch and demotion after a note turn, topic document made admin-only; literal no-list text; embedding calls recorded) |
+
+#### Review round 2 (2026-12-12, implementer)
+
+Security: one Blocker (a picked document's text must be read through caller RLS), fixed in its own commit `f8a17509`; the mid-request demotion window stays the Deferred follow-up. Code review: no Blockers; two test should-fixes and a wording nit. A third pass is limited to the Blocker fix delta (review-rounds rule: past two rounds, only a Blocker fix's delta is re-checked). Mutation run: 9 guarded lines (the RLS re-read, its level filter, its text, its error path; each snapshot comparison in the chunk filter and the gate; the entry filter) each fail at least one test when reverted.
+
+| Command | Result |
+|---|---|
+| `npx vitest run tests/lib/rag-turn.test.ts` | 82/82 (3 new for the Blocker: access lost after the entry check reaches no model, RLS text replaces search text, a failed RLS read uses no text; snapshot tests now run per revision and per version; source-filter tests for a document and a note assert a competing source and a cited answer) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 75/75 |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 41/41 |
+| `npx vitest run tests/lib/rag-conversation.test.ts` | 45/45 |
 
 Multi-turn eval cases (`tests/eval/unified-rag/multiturn.ts`, fictional): trigger ("Number 1" after the Alex Rivera list), "2", "the second one", "the last one", "option 1 please", out of range, option revoked between turns, option edited in Drive between turns, kill switch, admin demoted, legacy thread (stored through the PGRST202 fallback), "1" with no history, document options picked by an employee, document made admin-only between turns, topic-list pick (scoped search), D16 (tokens planted in a stored meeting-note answer and a stored knowledge-only answer never reach any prompt; the read does return the knowledge-only one).
 
@@ -110,5 +122,6 @@ The new RLS file covers:
   - multi-turn cases are a TypeScript module with their own world, not `golden.json` `turns[]`;
   - `regateReferents` and `labelReferents` are built and tested but not called until PR3; replayable answers are not derived (C5).
 - 2026-12-12: PR2 review round 1 fixed (implementer, Opus). A pick or carry uses only the thread's actual latest turn (service-role id read, positions before exclusions); picks run at the shown meeting-note snapshot (`bsb_refs`); topic-list documents are checked through caller RLS before retrieval; origins get the same exclusions; no legacy fallback after a lost response; `state_stored` needs `stored = true`; docs say "no extra classification call". Item 5 (caller eligibility mid-request) needs a migration, so it is documented as a pre-existing follow-up (Deferred).
+- 2026-12-12: PR2 review round 2 fixed (implementer, Opus). Blocker: a picked document's text is re-read through caller RLS (joined to an active source at an allowed level) before it reaches the model (`f8a17509`). Snapshot tests vary version and revision separately; source-filter tests are non-vacuous; the PR3 list-distance prerequisite is recorded under Planned; ADR wording fixed. Narrow third pass on the Blocker delta next.
 
   Open: the real-stack smoke; PR3 (planner).

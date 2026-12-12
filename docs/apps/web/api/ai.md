@@ -179,7 +179,9 @@ latest turn, counted before any exclusion: a later turn the caller can no longer
 demotion) or one skipped by the kill switch still counts, and the same rule applies to carrying
 the previous answer's sources. The option still goes through the normal checks: a document is
 read through the caller's RLS with the scope's access levels and lifecycle filters (for a topic
-list, before any embedding or search, and only that document's chunks are kept); a meeting note
+list, before any embedding or search, and only that document's chunks are kept; their text is then
+re-read through the caller's RLS, joined to an active source at an allowed level, and only that
+text reaches the model); a meeting note
 goes through the full live gate at exactly the version and revision the list showed, so a note
 edited and re-approved since is not used. If there is no live list to pick from (none shown,
 purged, redacted, expired, kill switch, a list from before this release, or an index out of
