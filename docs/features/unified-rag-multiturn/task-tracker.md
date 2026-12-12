@@ -6,7 +6,9 @@ Plan: [plan.md](plan.md). Parent feature: [unified-rag-assistant](../unified-rag
 
 Plan written 2026-12-12 (planner, Opus) and reviewed by a consultant (plan §12 overrides §4–§5). Owner decisions: planner + fixed steps; knowledge-only past answers may be replayed, meeting-note answers never; clickable options deferred; option lists from before PR2 can't be picked by number; one live eval on the final PR3 code.
 
-PR1 (schema) is implemented on `feat/unified-rag-multiturn-pr1-schema` and applied to the **local** stack only. Review round 1 (code-reviewer and security-reviewer-2) found two Blockers and three should-fix items; all are fixed (see Session History). Next: re-review of the round-1 delta, then the release gate: `supabase db push --linked --dry-run` must list only `20261212000006`. No user-visible change until PR2.
+PR1 (schema) is merged (#100) and its migration `20261212000006` is applied in production and locally.
+
+PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-rag-multiturn-pr2-state`, committed locally, not pushed. Next: code-reviewer and security-reviewer-2, then the real-stack smoke (options turn → "1" → summary, persisted and reloaded), then the PR.
 
 ## Tasks
 
@@ -14,11 +16,12 @@ PR1 (schema) is implemented on `feat/unified-rag-multiturn-pr1-schema` and appli
 - [x] Plan (`plan.md`)
 - [x] Consultant review of the plan (plan §12)
 
+- [x] PR1 Schema - merged #100; `20261212000006` applied in production and locally
+
 ### In Progress
-- [ ] PR1 Schema - implemented 2026-12-12; `supabase/migrations/20261212000006_unified_rag_turn_state.sql`, `packages/database/src/database.types.ts`, `tests/rls/unified-rag-turn-state.rls.test.ts`; validation below (`rls` layer). Round 1 fixes in `9e37e21f`. Next: re-review of that delta, then the release gate and the production push before PR2 merges.
+- [ ] PR2 State + shortcut (fixes "Number 1" after an options list) - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr2-state`; validation below. Next: reviews, real-stack smoke, PR.
 
 ### Planned
-- [ ] PR2 State + shortcut (fixes "Number 1" after an options list). Depends on PR1 being in production (it calls `persist_unified_turn_v2` and `read_unified_turn_state`; PGRST202 fallback per C4).
 - [ ] PR3 Planner, knowledge-answer replay, multi-turn eval, one live run
 - [ ] PR4 (deferred) clickable options
 
@@ -26,6 +29,28 @@ PR1 (schema) is implemented on `feat/unified-rag-multiturn-pr1-schema` and appli
 - [ ] Drop the old 15-argument `persist_unified_turn` - C4; resume when PR2 has been stable in production.
 
 ## Validation
+
+### PR2 (2026-12-12, implementer)
+
+Unit, route and mocked eval, plus two rls files against the local stack (`20261212000006` applied). No Playwright: the real-stack smoke runs after the reviews (plan §8).
+
+| Command | Result |
+|---|---|
+| `pnpm test:affected` | 14 files, 444/444 pass |
+| `npx vitest run tests/lib/rag-conversation.test.ts` | 36/36 (state schema vs. the SQL validator, C3 ref filter, loader exclusions and counters, origin, degraded reads, labels, re-gating) |
+| `npx vitest run tests/lib/rag-followup.test.ts` | 46/46 (bare-pick grammar, C2 misses) |
+| `npx vitest run tests/lib/rag-turn.test.ts` | 68/68 (11 new: pick execution, no-list reply, scope, revoked pick, topic pick scoped, state per shape, span counters) |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 37/37 (persist v2 args incl. state, PGRST202 fallback, no fallback on other errors, degraded state read, no state on a failed turn) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 71/71: the 36 golden cases unchanged, plus 16 multi-turn cases and 7 checks on them |
+| Mutation check on the eval: pick off by one; shortcut disabled (the original bug) | 10 and 17 failures respectively; source restored |
+| `npx vitest run --config vitest.rls.config.ts tests/rls/unified-rag-turn-state.rls.test.ts` | 68/68 (2 new: `persistTurn` → `persist_unified_turn_v2` → `loadConversationState`; a stateless write reads back as legacy) |
+| `npx vitest run --config vitest.rls.config.ts tests/rls/unified-rag-route-v2.rls.test.ts` | 25/25 (the real route now persists through v2) |
+| `pnpm typecheck` | Pass |
+| `pnpm precheck` | Pass |
+
+Multi-turn eval cases (`tests/eval/unified-rag/multiturn.ts`, fictional): trigger ("Number 1" after the Alex Rivera list), "2", "the second one", "the last one", "option 1 please", out of range, option revoked between turns, option edited in Drive between turns, kill switch, admin demoted, legacy thread (stored through the PGRST202 fallback), "1" with no history, document options picked by an employee, document made admin-only between turns, topic-list pick (scoped search), D16 (tokens planted in a stored meeting-note answer and a stored knowledge-only answer never reach any prompt; the read does return the knowledge-only one).
+
+### PR1
 
 PR1, local Supabase only (`rls` layer; no UI change, so no Playwright run). Latest run: review round 1, 2026-12-12, on `9e37e21f`.
 
@@ -66,3 +91,11 @@ The new RLS file covers:
   Mutation check: a migration copy reverting these guards failed 14 tests: the performance-pointer predicate; ref key presence and the NULL-safe ref check; the trigger's INSERT event; the `subject` half of the BSB-ref rule; the turn-owner and thread-owner predicates (reverted together, each fixture isolates one); `answer_version`.
 
   Risk: the policy and the RPC must change together; the parity test guards it.
+- 2026-12-12: PR2 implemented (implementer, Opus) per plan §4.1–4.3, §4.6 and the PR2 row of §6, as amended by C2–C4. `conversation.ts` (state type and schema, `loadConversationState`, `readTurnState`, `labelReferents`, `regateReferents`), `followup.ts` (`matchOptionPick`), `turn.ts` (`TurnInput.conversation`, `TurnOutcome.turnState`, pick execution, summarize by referent, topic-list pick as a scoped lookup), `persist.ts` (v2 with PGRST202 fallback), the route (`loadThreadContext` replaced), `loadKnowledgeText` access filter (C4). Design choices are ADR rows "PR2 · …". Differences from the plan:
+  - an out-of-range pick gets the C2 fixed reply, not §4.3's re-list (C2 lists it);
+  - turns out of BSB scope or stamped admin for a non-admin are skipped entirely, question included (plan §4.1); the old loader kept the question under the kill switch;
+  - `readTurnState` lives in `conversation.ts` (an import cycle otherwise);
+  - multi-turn cases are a TypeScript module with their own world, not `golden.json` `turns[]`;
+  - `regateReferents` and `labelReferents` are built and tested but not called until PR3; replayable answers are not derived (C5).
+
+  Open: the real-stack smoke; PR3 (planner).

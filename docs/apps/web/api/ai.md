@@ -158,10 +158,32 @@ leaves after the last frame but before the write. A turn still generating
 through the performance insights library (admins only; pseudonymized; the answer is stored in the
 insight tables and the unified turn keeps a pointer, `performance_message_id`).
 
+### Earlier turns and picking from a list
+
+Before a turn runs, the route loads what earlier turns left (`loadConversationState` in
+`lib/ai/rag/conversation.ts`): the last 6 questions through the caller's RLS client, and one
+`read_unified_turn_state(p_user_id, p_turn_ids)` call for their stored state. The state is
+text-free (source ids and fixed values): the options a turn listed in display order, the subject
+it summarized or compared, and what picking an option does. Earlier answers are never put in a
+prompt. A turn that used meeting notes is left out entirely when the caller is out of meeting-note
+scope (kill switch, demotion), and so is a turn built from admin-only documents for a reader
+without that access level. A redacted, unfinished or pre-state turn contributes its question only.
+If the state read fails, the turn runs with earlier questions only.
+
+A bare pick ("1", "Number 2", "#3", "option 2 please", "the first one", "the last one") right after
+a list is answered without any model call: the server summarizes exactly that option (or, for a
+topic list, searches only that source), using the list question's own words as the request. The
+option still goes through the normal checks (document access level through RLS and the scope;
+meeting notes through the full live gate). If there is no live list to pick from (none shown,
+purged, redacted, kill switch, a list from before this release, or an index out of range), the
+reply is a fixed "I don't have a current list to pick from. Ask again and I'll list the options."
+with no search.
+
 ### Storage, audit and traces
 
-The turn and its answer are stored together by one call, `persist_unified_turn`, which only the
-service role can execute. The route makes it after every gate (session, role, meeting-note gate,
+The turn, its answer and its text-free state are stored together by one call,
+`persist_unified_turn_v2`, which only the service role can execute (until that function is
+deployed everywhere, a `PGRST202` from it falls back to `persist_unified_turn`, without state). The route makes it after every gate (session, role, meeting-note gate,
 kill switch, thread ownership) and passes the user id it authenticated; the database re-checks that
 the thread is that user's live, open thread and, before storing meeting-note references, that the
 user is still an active, email-confirmed admin. The call is idempotent on the turn id announced in
@@ -174,8 +196,10 @@ plus SQLSTATE or HTTP status only, never message text, even with trace content c
 exceptions carry the same fields. If the request limiter fails, the turn is allowed and the span
 counts it (`rag.rate_limit_failed_open`). Each turn writes one
 `unified_ai_query` audit row (counts, enum labels and timings; no question, answer or titles) and
-one `unified-rag-turn` span with the same kind of attributes. With `LATENCY_TIMING_ENABLED=true`
-the route logs `[unified_rag-timing]` events for `gates`, `ttft` and `total`, and sends a
+one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
+`none|shortcut`, `rag.state_missing`, `rag.state_stored` and `rag.referents_dropped.<reason>`). With `LATENCY_TIMING_ENABLED=true`
+the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),
+`ttft` and `total`, and sends a
 `Server-Timing: unified_gates` header.
 
 ### Meeting-note kill switch
