@@ -823,3 +823,118 @@ self-consistent set (true slices, a matching recorded count) from a complete one
 is enforced when the set is written, by finalize's manifest check. A set that left that path
 with a consistent count, as the retired single-request publish could, stays valid until the
 note is edited.
+
+## PR4 · Route, streaming and persistence
+
+PR4 puts the PR3 library behind the existing URL. `POST /api/ai/unified-chat` checks
+`UNIFIED_RAG_PIPELINE` first: `v2` runs the new handler in `unified-chat/_v2.ts`, and anything
+else runs v1 unchanged. The default is v1, so the code ships dark until PR5's client can read the
+new events and flips it.
+
+### Reading order
+
+1. `lib/ai/rag/flags.ts`: the pipeline flag and the meeting-note kill switch.
+2. `app/api/ai/unified-chat/_v2.ts`: gates, then one streamed turn and its persistence.
+3. `lib/ai/rag/persist.ts`: the only callers of `persist_unified_turn_answer` and
+   `read_unified_turn_answers`, with code-only error logs.
+4. `lib/ai/rag/reload.ts`: how a v2 answer comes back on reload.
+5. `lib/performance/insights/turn.ts`: the reflection steps the insights route and v2 now share.
+6. `supabase/migrations/20261212000001_unified_rag_turn_performance_pointer.sql`.
+
+### 1. Every refusal happens before anything is created
+
+The plan fixes the order: parse, auth, role, thread ownership, API key, rate limits. Ownership
+comes before the key and the limits, so a foreign thread id gets the same `404` whatever the
+server's state, and probing someone else's thread can't spend or reveal a budget:
+
+Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:414-427
+```ts
+    if (error || !data) {
+      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
+    }
+    thread = data as Thread;
+  }
+
+  if (!process.env.OPENAI_API_KEY) {
+    return NextResponse.json({ error: 'AI is not configured' }, { status: 503 });
+  }
+
+  const limited =
+    (await enforceRateLimit(RATE_LIMITS.unifiedChat, caller.user.id)) ??
+    (await enforceRateLimit(RATE_LIMITS.unifiedChatDaily, caller.user.id));
+  if (limited) return limited;
+```
+
+A new thread is created only after the limits pass. The scope is resolved next, and the
+service-role client is created after it, the order PR3's security review asked for.
+
+### 2. The turn row proves ownership; the RPC stores the answer
+
+The turn id is generated before streaming, so `meta` can announce it at once, but the row is
+written at the end. The insert goes through the caller's RLS client, which is what proves the
+thread is theirs. Only then does the service-role RPC store the answer. If the RPC refuses, the
+row is removed so a reload never shows a question with a silently missing answer. After the
+RLS insert succeeds:
+
+Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:204-213
+```ts
+  const persisted = await persistTurnAnswer(admin, record);
+  if (!persisted.ok) {
+    const { error: cleanupError } = await admin
+      .from('unified_ai_turns')
+      .delete()
+      .eq('id', record.turnId)
+      .eq('user_id', caller.user.id);
+    if (cleanupError) logDbError('delete_unpersisted_turn', cleanupError);
+    return { ok: false, stored: false };
+  }
+```
+
+`logDbError` logs an operation name and the PostgreSQL error code, nothing else. A constraint
+error's `details` can quote the failing row, which here would be answer prose.
+
+### 3. A reload re-asks every question the original turn asked
+
+A v2 answer that used meeting notes is read only behind the full caller gate, the same branded
+scope retrieval uses (role, confirmed email, active account, kill switch off). Then every distinct
+note the answer used gets the live Drive check, once per request and in parallel. Prose can't be
+split by source, so one failed note hides the whole answer:
+
+Source: apps/web/src/lib/ai/rag/reload.ts:184-193
+```ts
+    const liveNotes = answer.bsbRefs.map((ref) => notes.get(refKey(ref)) ?? null);
+    if (answer.redacted || liveNotes.some((note) => note === null)) {
+      result.set(turn.id, {
+        content: V2_REDACTED_NOTICE,
+        citations: [],
+        status: turn.status,
+        redacted: true,
+      });
+      continue;
+    }
+```
+
+Knowledge citations go through the caller's RLS client with the retrieval filters, and any the
+caller can no longer read are dropped. D16 also planned to rebuild snippets from the chunk text;
+PR3 removed excerpts from the protocol (S4), so a reload returns titles and locators only.
+
+### 4. Reflections stay in the insight tables
+
+A performance turn returns `delegated` from `runRagTurn`. The handler then runs the insights
+library: the insight rate limit, reflections read through RLS, names pseudonymized before the
+model and restored in the stream. The answer is saved in `performance_insight_messages`, where
+the 30-day erase of deleted conversations already applies. The unified turn stores only
+`performance_message_id`. The migration's insert policy accepts a pointer only to one of the
+caller's own assistant messages, checked under that table's own RLS, and `ON DELETE SET NULL`
+clears it when the erase runs.
+
+The insights stream stops sending frames once the client leaves, so an aborted turn never sees
+`done`. The library gained an `onSettled` callback, awaited after it saves the answer, which hands
+the v2 handler the message id either way.
+
+### 5. One switch for meeting notes
+
+`AI_BSB_GENERATION_DISABLED=true` turns `includeBsb` off in `resolveRetrievalScope` before any
+status read, skips v1's BSB engine, makes `/api/bsb/chat` answer as if there were no notes, and,
+since reload uses the same scope, hides stored answers that used notes. It lives in the scope
+module, which PR6 keeps when it deletes v1.

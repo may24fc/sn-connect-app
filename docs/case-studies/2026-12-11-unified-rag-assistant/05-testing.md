@@ -371,3 +371,61 @@ pnpm exec vitest run tests/lib/ai-openai-client.test.ts tests/lib/inngest-bsb-er
 pnpm exec vitest run --config vitest.rls.config.ts tests/rls/unified-rag-backfill.rls.test.ts tests/rls/unified-rag-index-publish.rls.test.ts   # local stack only
 pnpm ai:backfill-bsb-index            # dry run against apps/web/.env.local (local)
 ```
+
+## PR4 · Route, streaming and persistence
+
+### Tests added
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `tests/api/unified-ai-chat-v2-route.test.ts` | unit (route) | 20 | The flag: unset, `V2`, `v3` and padded values all stay on v1; `v2` reaches the handler. Gate order: 400 (bad body, unknown field, legacy `conversationId`, over-long message) before auth; 401; 403; a foreign thread is 404 before the key check and the limits, which are never called; 503 before the limits; the hourly then the daily budget, both by user id, with no thread created on 429. Stream: `meta` first and `done` last with the same turn id; the RLS insert and the persist RPC arguments; BSB refs and `combined`; earlier questions replayed and the last v2 turn's sources carried, never its answer; no carry read for a BSB turn when the caller fails the gate; the BSB limit fails closed. Abort: the signal reaches the turn and the turn is stored `aborted`. A thrown error: a fixed `internal` frame and no upstream text in logs, spans or audit. A persist error: only the code is logged, the turn is removed, no `done`. Spans and the audit row hold no question, answer, title or chunk text. Performance: deltas from the insights stream, a pointer and an empty answer stored, the conversation linked; a non-admin gets the out-of-scope reply without reading reflections; the insight limit gives `rate_limited` |
+| `tests/lib/rag-reload.test.ts` | unit | 7 | A BSB turn is never read for a caller who fails the gate; titles come from the live gate for notes and from RLS for knowledge, and unreadable knowledge is dropped; one failed note redacts the whole answer, each note is checked once per request; a gate exception counts as a failure; an RPC-redacted answer shows the notice; performance answers by pointer, "no longer available" when gone or for a non-admin; a read error fails the reload with only the code logged |
+| `tests/lib/performance-insights-answer-stream.test.ts` | unit | 3 | `onSettled` reports the saved message before the stream closes, still reports it (as `aborted`) after the client leaves, and a throwing callback doesn't stop the stream |
+| `tests/lib/rag-retrieve.test.ts` (1 added) | unit | 1 | The kill switch turns BSB off for a super admin without a status read |
+| `tests/api/bsb-chat-route.test.ts` (1 added) | unit (route) | 1 | The kill switch makes `/api/bsb/chat` answer `404 Unavailable` without loading a source or calling the model |
+| `tests/rls/unified-rag-route-v2.rls.test.ts` | real-stack (local only) | 7 | See below |
+
+### The real handlers on the local stack
+
+The real-stack suite calls the real `POST` and reload `GET` handlers with a real signed-in
+session for the sample accounts, the real service-role client, and the real persist and read
+RPCs, RLS policies, rate limits and audit writes. Only `runRagTurn` (no model call; it returns an
+outcome over real fixture ids) and the Drive version read are mocked. It covers:
+
+- **Persist and reload:** a turn is stored as `answer_version` 2 with no v1 columns, the owner can't
+  read `unified_ai_turn_answers` directly, and the reload returns the text with the readable
+  knowledge title.
+- **Ownership:** an employee sending to, or reloading, a super admin's thread gets 404, and no turn
+  is added.
+- **Revocation:** two note-based answers are shown on reload, then one note is revoked and the
+  other's Google Doc changes; both reloads show the redaction notice.
+- **Employee scope:** the scope handed to the turn is `['all']` with no BSB, and a citation of an
+  admin-only document is dropped on reload.
+- **Pointer policy (`20261212000001`):** a pointer to another user's insight answer is refused, one
+  to your own is accepted; a pointer turn is hidden from a non-admin owner; erasing the insight
+  answer clears the pointer.
+
+All fixtures are fictional and deleted afterwards; a count query after the run found none left.
+
+### Mutation checks
+
+| Change | Caught by |
+|---|---|
+| The reload ignores the live note check (keeps only the RPC's redaction) | real-stack revocation test (the edited Doc); 2 reload unit tests |
+| The rate limits run before the thread and key checks | 2 gate-order unit tests (404 and 503 before the limits) |
+
+Both files were restored and checked byte for byte afterwards.
+
+### Results
+
+- New and touched unit files pass; the full unit suite: 2,754 passed, 1 skipped, 1 failed. The
+  failure is `uhp-staging-sweep.test.ts` (a timing budget under load), which this PR doesn't touch;
+  it passes alone (51/51).
+- `pnpm test:rls` (local): 26 files, 332 tests passed, including the new real-stack suite.
+- The existing route suites (unified v1, BSB chat, insights chat and conversations) pass
+  unchanged after the insights extraction.
+
+### Not run, by design
+
+No live eval (it needs a new owner approval), no Playwright (the streamed UI path arrives with PR5's
+client; the implementer role doesn't touch `e2e/`), no production command.
