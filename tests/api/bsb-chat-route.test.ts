@@ -122,6 +122,19 @@ describe('/api/bsb/chat live source checks', () => {
     expect(body).not.toContain('"sources"');
   });
 
+  it('answers like "no notes" and never loads a source when the BSB kill switch is on', async () => {
+    process.env.AI_BSB_GENERATION_DISABLED = 'true';
+    try {
+      const response = await ask('When will the team ship the onboarding checklist?');
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Unavailable' });
+      expect(getAdminClient).not.toHaveBeenCalled();
+      expect(openAiCreate).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.AI_BSB_GENERATION_DISABLED;
+    }
+  });
+
   it('returns 404 when there is no approved source', async () => {
     mockSession([]);
     const response = await ask('When will the team ship the onboarding checklist?');

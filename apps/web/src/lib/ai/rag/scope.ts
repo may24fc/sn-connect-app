@@ -5,6 +5,7 @@ import {
   isAiAdmin,
 } from '@/app/api/ai/_lib';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
+import { isBsbGenerationDisabled } from './flags';
 
 /**
  * D4: what a turn may retrieve. `match_unified_chunks` trusts its `allowed_access_levels` and
@@ -16,7 +17,10 @@ declare const retrievalScopeBrand: unique symbol;
 
 export interface RetrievalScope {
   readonly allowedAccessLevels: ReadonlyArray<KnowledgeAccessLevel>;
-  /** Meeting notes: an AI admin with a confirmed email and an active account. */
+  /**
+   * Meeting notes: an AI admin with a confirmed email and an active account, and the BSB kill
+   * switch (`AI_BSB_GENERATION_DISABLED`) off.
+   */
   readonly includeBsb: boolean;
   readonly [retrievalScopeBrand]: true;
 }
@@ -36,6 +40,7 @@ interface ScopeFacts {
  */
 function scopeFromFacts(facts: ScopeFacts): RetrievalScope {
   const includeBsb =
+    !isBsbGenerationDisabled() &&
     isAiAdmin(facts.role) &&
     Boolean(facts.email) &&
     Boolean(facts.emailConfirmedAt) &&
@@ -56,7 +61,12 @@ export async function resolveRetrievalScope(auth: {
   role: string | null;
 }): Promise<RetrievalScope> {
   let userStatus: string | null = null;
-  if (isAiAdmin(auth.role) && auth.user.email && auth.user.email_confirmed_at) {
+  if (
+    !isBsbGenerationDisabled() &&
+    isAiAdmin(auth.role) &&
+    auth.user.email &&
+    auth.user.email_confirmed_at
+  ) {
     const { data, error } = await auth.supabase
       .from('users')
       .select('status')

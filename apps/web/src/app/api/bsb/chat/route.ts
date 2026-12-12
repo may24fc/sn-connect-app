@@ -2,6 +2,7 @@ import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib'
 import { readDocVersion } from '@/lib/bsb/drive';
 import { isOkfV02, isPublishable, isSameInstant, type OkfFact } from '@/lib/bsb/okf';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
+import { isBsbGenerationDisabled } from '@/lib/ai/rag/flags';
 import { AI_MODELS, createChatCompletion, modelRequestParams } from '@hr-portal/ai';
 import OpenAI from 'openai';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -52,6 +53,8 @@ export async function POST(request: NextRequest) {
   const { user } = auth;
   if (auth.error || !isAiChatRoleAllowed(auth.role) || !isAiAdmin(auth.role) || !user || !user.email || !user.email_confirmed_at)
     return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
+  // The BSB kill switch answers like "no notes": callers can't tell it from an empty index.
+  if (isBsbGenerationDisabled()) return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
   const { data: account } = await auth.supabase.from('users').select('status').eq('id', user.id).maybeSingle();
   if (account?.status !== 'active') return NextResponse.json({ error: 'Unavailable' }, { status: 404 });
   const parsed = requestSchema.safeParse(await request.json().catch(() => null));
