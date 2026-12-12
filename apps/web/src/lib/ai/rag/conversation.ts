@@ -194,6 +194,13 @@ export interface OptionList {
    * may use.
    */
   turnsAgo: number;
+  /**
+   * `turnsAgo` is the list's true distance from the thread's latest turn, counted over every turn
+   * including ones RLS hides from this reader (PR3 prerequisite): the list turn is among the ids
+   * of the thread's last `LIST_WINDOW` turns. When that read failed, `turnsAgo` is only a lower
+   * bound and the planner must not offer the list.
+   */
+  distanceVerified: boolean;
   shape: 'options' | 'topic';
   pending: PendingAction;
   /**
@@ -215,6 +222,26 @@ export interface ConversationMetrics {
   dropped: Partial<Record<ReferentDropReason, number>>;
 }
 
+/**
+ * A knowledge-only earlier answer that may be replayed to the planner (C5: planner only, never
+ * the answer prompt). The SQL read returns answer text only for complete, v2, knowledge-only,
+ * unredacted turns of shape `answer`/`summary`/`compare` (M3, C4); the loader also skips turns
+ * excluded for this reader. The caller still checks every cited document is readable now.
+ */
+export interface ReplayCandidate {
+  /** Position from the end of `history` (1 = the previous question). */
+  turn: number;
+  /** The stored answer, raw: neutralized and capped only where it is framed (planner prompt). */
+  text: string;
+  /** The documents the answer cited (ids). */
+  cited: Array<string>;
+  /** The level the answer was stamped with. */
+  knowledgeAccess: 'all' | 'admin';
+}
+
+/** At most this many earlier answers are replayed to the planner (criterion 10). */
+export const REPLAY_MAX_ANSWERS = 2;
+
 export interface ConversationState {
   /** Earlier questions, oldest first (never answers). */
   history: Array<string>;
@@ -226,6 +253,8 @@ export interface ConversationState {
   list: OptionList | null;
   /** What the most recent summary or comparison was about. */
   subject: Array<StateRef>;
+  /** Knowledge-only earlier answers for the planner, newest first (≤ `REPLAY_MAX_ANSWERS`). */
+  replay: Array<ReplayCandidate>;
   metrics: ConversationMetrics;
 }
 
@@ -236,6 +265,7 @@ export function emptyConversation(overrides: Partial<ConversationState> = {}): C
     citedRefs: [],
     list: null,
     subject: [],
+    replay: [],
     metrics: { stateMissing: 0, stateReadFailed: false, dropped: {} },
     ...overrides,
   };
@@ -283,7 +313,7 @@ export interface StoredTurnState {
   knowledgeAccess: 'all' | 'admin';
   /** Null when redacted, missing, or not a valid state. */
   state: TurnState | null;
-  /** Only for complete, knowledge-only answers (SQL enforces it, M3/C4). Unused until PR3. */
+  /** Only for complete, knowledge-only answers (SQL enforces it, M3/C4); replayed to the planner. */
   answer: string | null;
 }
 
@@ -410,8 +440,11 @@ function optionRef(
   return { ...scoped, snapshot };
 }
 
-/** A turn row with its distance from the thread's latest turn (0 = the latest). */
-type PositionedRow = { row: TurnRow; turnsAgo: number };
+/**
+ * A turn row with its distance from the thread's latest turn (0 = the latest). `distanceVerified`
+ * when the distance counts every turn of the thread (the id read), not only the visible ones.
+ */
+type PositionedRow = { row: TurnRow; turnsAgo: number; distanceVerified: boolean };
 type KeptTurn = PositionedRow & { stored: StoredTurnState | null };
 
 /** The turns this request read: every RLS-visible row, and the ones that passed the exclusions. */
@@ -457,8 +490,32 @@ async function originQuestion(
     ? await readTurnState(deps.admin, deps.userId, [row.id], deps.signal)
     : new Map<string, StoredTurnState>();
   if (!states) return null;
-  const { kept } = classifyTurns([{ row, turnsAgo: LIST_WINDOW }], states, deps.scope, dropped);
+  const { kept } = classifyTurns(
+    [{ row, turnsAgo: LIST_WINDOW, distanceVerified: false }],
+    states,
+    deps.scope,
+    dropped
+  );
   return kept[0]?.row.question ?? null;
+}
+
+/**
+ * PR3 prerequisite: a visible turn's distance. Among the thread's last `LIST_WINDOW` ids, its index
+ * is exact. Not among them (and the read returned a full window): it is at least `LIST_WINDOW`
+ * turns back, also verified. A failed read: only the lower bound from the visible rows.
+ */
+function distanceOf(
+  row: TurnRow,
+  lowerBound: number,
+  recent: ReadonlyArray<string> | undefined
+): { turnsAgo: number; distanceVerified: boolean } {
+  if (!recent) return { turnsAgo: lowerBound, distanceVerified: false };
+  const index = recent.indexOf(row.id.toLowerCase());
+  if (index >= 0) return { turnsAgo: index, distanceVerified: true };
+  return {
+    turnsAgo: Math.max(lowerBound, LIST_WINDOW),
+    distanceVerified: recent.length >= LIST_WINDOW,
+  };
 }
 
 function isStateCandidate(row: TurnRow): boolean {
@@ -478,15 +535,16 @@ function classifyTurns(
 ): { kept: Array<KeptTurn>; stateMissing: number } {
   let stateMissing = 0;
   const kept: Array<KeptTurn> = [];
-  for (const { row, turnsAgo } of rows) {
+  for (const positioned of rows) {
+    const { row } = positioned;
     if (row.answer_version !== 2) {
       stateMissing += 1;
-      kept.push({ row, stored: null, turnsAgo });
+      kept.push({ ...positioned, stored: null });
       continue;
     }
     if (row.status !== 'complete') {
       count(dropped, 'turn_incomplete');
-      kept.push({ row, stored: null, turnsAgo });
+      kept.push({ ...positioned, stored: null });
       continue;
     }
     const stored = states.get(row.id.toLowerCase()) ?? null;
@@ -497,11 +555,11 @@ function classifyTurns(
     }
     if (stored?.redacted) {
       count(dropped, 'turn_redacted');
-      kept.push({ row, stored: null, turnsAgo });
+      kept.push({ ...positioned, stored: null });
       continue;
     }
     if (!stored?.state) stateMissing += 1;
-    kept.push({ row, stored, turnsAgo });
+    kept.push({ ...positioned, stored });
   }
   return { kept, stateMissing };
 }
@@ -525,6 +583,7 @@ async function optionList(
   return {
     turnId,
     turnsAgo: turn.turnsAgo,
+    distanceVerified: turn.distanceVerified,
     shape: state.shape,
     pending: state.pending,
     options: state.options.map((ref) => optionRef(ref, turn.stored, deps.scope, dropped)),
@@ -557,11 +616,12 @@ async function findList(
 }
 
 /**
- * The id of the thread's latest turn, whatever this reader may see of it (service role, id only,
- * no content; the route has already checked the thread is the caller's). Null for an empty
- * thread, undefined when the read failed.
+ * The ids of the thread's last `LIST_WINDOW` turns, newest first, whatever this reader may see of
+ * them (service role, ids only, no content; the route has already checked the thread is the
+ * caller's). A turn's index here is its true distance from the latest turn, RLS-hidden turns
+ * counted (PR3 prerequisite). Undefined when the read failed.
  */
-async function latestTurnId(deps: ConversationDeps): Promise<string | null | undefined> {
+async function latestTurnIds(deps: ConversationDeps): Promise<Array<string> | undefined> {
   let query = deps.admin
     .from('unified_ai_turns')
     .select('id')
@@ -569,15 +629,41 @@ async function latestTurnId(deps: ConversationDeps): Promise<string | null | und
     .eq('user_id', deps.userId)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
-    .limit(1);
+    .limit(LIST_WINDOW);
   if (deps.signal) query = query.abortSignal(deps.signal);
   const { data, error } = await query;
   if (error) {
     logDbError('load_latest_turn', error);
     return undefined;
   }
-  const id: unknown = Array.isArray(data) ? (data[0] as { id?: unknown } | undefined)?.id : null;
-  return typeof id === 'string' ? id.toLowerCase() : null;
+  return (Array.isArray(data) ? data : []).flatMap((raw) => {
+    const id: unknown = (raw as { id?: unknown } | null)?.id;
+    return typeof id === 'string' ? [id.toLowerCase()] : [];
+  });
+}
+
+/**
+ * Knowledge-only earlier answers the planner may see (C5), newest first: a kept turn (so not
+ * redacted, complete, v2, and not stamped `admin` for a reader without admin-level access) whose
+ * read returned answer text, that is not a meeting-note turn, and that cites only documents (at
+ * least one, so the caller can check they are still readable).
+ */
+function replayCandidates(kept: ReadonlyArray<KeptTurn>): Array<ReplayCandidate> {
+  const replay: Array<ReplayCandidate> = [];
+  kept.forEach((turn, index) => {
+    const stored = turn.stored;
+    if (replay.length >= REPLAY_MAX_ANSWERS || !stored || turn.row.uses_bsb) return;
+    if (!(stored.answer && stored.state)) return;
+    if (!['answer', 'summary', 'compare'].includes(stored.state.shape)) return;
+    if (stored.cited.length === 0 || stored.cited.some((ref) => ref.kind !== 'knowledge')) return;
+    replay.push({
+      turn: index + 1,
+      text: stored.answer,
+      cited: uniqueRefs(stored.cited).map((ref) => ref.sourceId),
+      knowledgeAccess: stored.knowledgeAccess,
+    });
+  });
+  return replay;
 }
 
 /**
@@ -620,9 +706,9 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
     const row = turnRowSchema.safeParse(raw);
     return row.success ? [row.data] : [];
   });
-  // Rule 1: positions before any exclusion, anchored on the thread's actual latest turn.
-  const latest = visible.length > 0 ? await latestTurnId(deps) : null;
-  const offset = visible.length > 0 && latest !== visible[0]?.id.toLowerCase() ? 1 : 0;
+  // Rule 1: positions before any exclusion, anchored on the thread's actual latest turns.
+  const recent = visible.length > 0 ? await latestTurnIds(deps) : [];
+  const offset = visible.length > 0 && recent?.[0] !== visible[0]?.id.toLowerCase() ? 1 : 0;
   if (offset > 0) count(dropped, 'latest_hidden');
   const rows: Array<PositionedRow> = [];
   visible.forEach((row, index) => {
@@ -631,7 +717,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
       count(dropped, 'bsb_out_of_scope');
       return;
     }
-    rows.push({ row, turnsAgo: index + offset });
+    rows.push({ row, ...distanceOf(row, index + offset, recent) });
   });
 
   const candidates = rows.filter(({ row }) => isStateCandidate(row));
@@ -675,12 +761,13 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
     citedRefs,
     list,
     subject,
+    replay: replayCandidates(kept),
     metrics: { stateMissing, stateReadFailed: false, dropped },
   };
 }
 
 // ---------------------------------------------------------------------------
-// Referents (PR3's planner input; built and tested here)
+// Referents (the planner's input)
 // ---------------------------------------------------------------------------
 
 export const MAX_OPTION_LABELS = TURN_STATE_MAX_OPTIONS;
@@ -698,9 +785,13 @@ export interface LabelledRef {
  * M5: opaque per-turn labels. The label → source map never leaves the server; ids never enter a
  * prompt. Options keep their displayed number even when an earlier entry is unavailable.
  */
-export function labelReferents(conversation: ConversationState): Array<LabelledRef> {
+export function labelReferents(
+  conversation: Pick<ConversationState, 'list' | 'subject' | 'citedRefs'>
+): Array<LabelledRef> {
   const labelled: Array<LabelledRef> = [];
-  (conversation.list?.options ?? []).slice(0, MAX_OPTION_LABELS).forEach((ref, index) => {
+  // PR3 prerequisite: a list is offered only when its distance counts every turn of the thread.
+  const list = conversation.list?.distanceVerified ? conversation.list : null;
+  (list?.options ?? []).slice(0, MAX_OPTION_LABELS).forEach((ref, index) => {
     if (ref) labelled.push({ label: `O${index + 1}`, role: 'option', ref });
   });
   conversation.subject.slice(0, MAX_SUBJECT_LABELS).forEach((ref, index) => {
@@ -793,13 +884,21 @@ function dropReason(
  */
 export async function regateReferents(
   deps: RegateDeps,
-  labelled: ReadonlyArray<LabelledRef>
-): Promise<{ referents: Array<Referent>; dropped: Partial<Record<ReferentDropReason, number>> }> {
+  labelled: ReadonlyArray<LabelledRef>,
+  /** Documents cited by replay candidates: checked in the same query (criterion 10). */
+  replayCited: ReadonlyArray<string> = []
+): Promise<{
+  referents: Array<Referent>;
+  dropped: Partial<Record<ReferentDropReason, number>>;
+  /** Every checked document the caller can read now, with its current level. */
+  readable: Map<string, { accessLevel: string | null }>;
+}> {
   const dropped: Partial<Record<ReferentDropReason, number>> = {};
   const knowledgeIds = [
-    ...new Set(
-      labelled.filter((item) => item.ref.kind === 'knowledge').map((item) => item.ref.sourceId)
-    ),
+    ...new Set([
+      ...labelled.filter((item) => item.ref.kind === 'knowledge').map((item) => item.ref.sourceId),
+      ...replayCited.map((id) => id.toLowerCase()),
+    ]),
   ];
   // Priority options → subject → cited: `labelReferents` already emits them in that order.
   const noteIds = deps.scope.includeBsb
@@ -853,5 +952,7 @@ export async function regateReferents(
     }
     count(dropped, dropReason(item.ref, deps.scope, notesToCheck, notes.dropped));
   }
-  return { referents, dropped };
+  const readable = new Map<string, { accessLevel: string | null }>();
+  for (const [id, row] of docRows) readable.set(id, { accessLevel: row.accessLevel });
+  return { referents, dropped, readable };
 }
