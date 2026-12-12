@@ -80,7 +80,7 @@ its `import` in `rag/catalog.ts` ("has no internal name"). tsc and vitest accept
 earlier check caught it. It is now `export { escapeInlineMarkdown } from './markdown-escape';`.
 
 ### 2. Meeting-note search skipped its vector index (production incident, migration `20261212000005`)
-- **Status:** Fixed locally and measured at production scale; production re-timing recorded below once the migration is pushed.
+- **Status:** Fixed and live on production (2026-12-12); re-timed below.
 - **Incident (2026-12-12):** right after the v2 switch, every chat answer that searched meeting
   notes ended with *The assistant is unavailable right now*. The failure logging added in #96
   showed `[unified_rag] turn summarize failed { name: 'RetrievalError', code: '57014' }`:
@@ -126,4 +126,20 @@ earlier check caught it. It is now `export { escapeInlineMarkdown } from './mark
   corpus size.
 
 #### Production re-timing (after `20261212000005`)
-Pending: filled in after the migration is pushed.
+Pushed to production on 2026-12-12 after the release gates (the dry run listed only this
+migration). Same read-only method: one RPC per case from a developer machine, times include the
+network round trip (about 0.4 s) and, on a process's first call, client connection setup
+(about 1.5–2 s, seen as 2.6 s on a warm vector-only first call).
+
+| Case | Before | After, warm | After, first call after 6 min idle |
+|---|---:|---:|---:|
+| meeting notes + broad text | 9,610 ms, `57014` | 437–461 ms | 4,778 ms (full text only, first call) |
+| meeting notes, vector only | 9,420 ms, `57014` | 266–480 ms | 1,828 ms (second call) |
+| knowledge only | 834–1,015 ms | 395–943 ms | not sampled |
+
+No timeouts in 23 calls. A vector-only search with a random query vector returns 0 rows by design:
+vector-only hits must reach similarity 0.25 (checked locally against a brute-force count).
+**Reading:** warm, the search is now mostly network time. After an idle gap the first call is
+still a few seconds slower: index and table pages have to come back into memory. That margin
+(about 3 s of database time against a ~9 s limit) is the compute question: a larger instance keeps
+more of the 119 MB of chunks and the 59 MB index in memory.
