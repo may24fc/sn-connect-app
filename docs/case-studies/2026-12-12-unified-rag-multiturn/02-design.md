@@ -40,7 +40,7 @@ Read the previous answer, find "1. Alex Rivera — 12 Example St listing — Tra
 
 Store `{kind, sourceId}` refs in display order, plus enums for the shape and the pending action. Picking "1" resolves to an exact id at the snapshot that was shown.
 
-- No text to leak; the existing purge machinery already erases the row the state lives in.
+- No text to leak. A purge doesn't delete the row the state lives in: it keeps the row as a redaction marker and clears the prose and citations, and this design adds the turn state to what it clears.
 - One migration. Running code is untouched because every function has a new name.
 
 ### C. An agent tool loop
@@ -111,7 +111,7 @@ This is the current `persist_unified_turn` plus `p_turn_state`:
 
 This is a service-role read built on `read_unified_turn_answers`' redaction:
 
-- It returns only turns the user could read through the turn select policy: their own turn, in their own live (not deleted, not closing) thread, with the same role clauses. A demoted admin gets no meeting-note turns.
+- It returns exactly the turns the turn select policy (`unified_ai_turns_select_own`, latest in `20261212000001`) would show the owner, with every predicate mirrored: own turn; own, not-deleted thread; and the four role clauses (`performance_answer`, `bsb_source_id`, `uses_bsb`, `performance_message_id`, each visible only to a current admin). It adds one restriction of its own: no closing thread (C4). An RLS test compares the policy read with the RPC for each restricted field, before and after a demotion.
 - A redacted turn returns `turn_state = NULL`.
 - `answer` is returned only when the turn is not redacted, `status = 'complete'`, `answer_version = 2`, `NOT uses_bsb`, `context_used = 'knowledge'`, and the stored shape is `answer`, `summary` or `compare` (C4). The database, not the TypeScript, enforces "meeting-note answers are never replayed". Answers written before the state existed have no shape, so they are never replayed either.
 
@@ -128,10 +128,10 @@ The validator and the trigger function get the existing REVOKE pattern (`PUBLIC,
 
 | Risk | Mitigation |
 |---|---|
-| The state becomes a text channel | Validator admits only enums and lowercase UUIDs; CHECK on the column; RLS tests try names, extra keys and text values |
+| The state becomes a text channel | Validator admits only enums and lowercase UUIDs, and every check is NULL-safe (`IS NOT TRUE`), so a missing key fails; CHECK on the column; RLS tests try names, extra keys, missing keys, nulls and text values |
 | A purge path misses the state | One BEFORE trigger on the only column every purge writes; RLS tests cover revoke, change, delete, expiry sweep and retention |
 | State points at a note the purges can't see | Persist requires every BSB ref in the state to be in `p_bsb_refs` |
 | Meeting-note prose replayed later | `read_unified_turn_state` returns answer text only for knowledge-only, complete, v2, answer-like turns |
-| Another user's turn read via a guessed id | The read requires `t.user_id = p_user_id` on a live thread, with the select policy's role clauses |
+| Another user's turn read via a guessed id | The read mirrors every predicate of the turn select policy (owner, thread, four role clauses), tested against the policy itself |
 | Code deploys before the migration | New function names; the release gate pushes PR1 before PR2 deploys; PR2 falls back on PGRST202 |
 | A constraint error echoes prose into logs | Fixed-message validation before any write; the trigger prevents the purge CHECK from firing |
