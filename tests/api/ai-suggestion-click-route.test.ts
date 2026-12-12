@@ -99,9 +99,7 @@ describe('/api/ai/suggestions/click route', () => {
       performed_by: 'admin-1',
       action: 'ai_chat_suggestion_click',
       metadata: {
-        title: 'Onboarding guide',
         suggestion_id: 'suggestion-2',
-        prompt: 'What should I complete during onboarding?',
         surface: 'admin_chatbot',
         path: '/admin/dashboard',
         conversation_id: null,

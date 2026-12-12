@@ -49,10 +49,10 @@ export async function POST(request: NextRequest) {
       operation: 'INSERT',
       performed_by: user.id,
       action: 'ai_chat_suggestion_click',
+      // Labels only: the client's prompt and label text are free text, so they are never stored
+      // in the audit log; `suggestion_id` identifies the suggestion.
       metadata: {
-        title: payload.label,
         suggestion_id: payload.suggestionId,
-        prompt: payload.prompt,
         surface: payload.surface,
         path: payload.path,
         conversation_id: conversationId,
