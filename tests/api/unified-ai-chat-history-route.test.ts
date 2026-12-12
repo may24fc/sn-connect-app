@@ -460,6 +460,23 @@ describe('reload: one final verdict for v2 and legacy answers on the same page (
     );
   });
 
+  it('withholds a v2 note answer while the BSB kill switch is on and never fetches it (B5)', async () => {
+    vi.stubEnv('AI_BSB_GENERATION_DISABLED', 'true');
+    mocks.rehydrate.mockResolvedValue(null);
+    liveV2();
+    adminRpc({ rows: [storedV2] });
+    const { response, v2, body } = await reload();
+    expect(response.status).toBe(200);
+    expect(v2).toMatchObject({ redacted: true, sources: [] });
+    expect(JSON.stringify(body)).not.toContain(V2_ANSWER);
+    // The stored note answer is not read at all, and no note is re-checked against Google.
+    const reads = mocks.admin.rpc.mock.calls.filter(
+      ([name]) => name === 'read_unified_turn_answers_v2'
+    );
+    expect(JSON.stringify(reads)).not.toContain(V2_TURN);
+    expect(mocks.gateBsbNotes).not.toHaveBeenCalled();
+  });
+
   it('redacts the legacy excerpt whose note is revoked while a v2 check is held', async () => {
     const v2Hold = holdable();
     let revoked = false;
