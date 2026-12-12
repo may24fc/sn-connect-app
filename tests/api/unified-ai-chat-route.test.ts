@@ -464,6 +464,30 @@ describe('gates (criterion 9)', () => {
     expect(mocks.runRagTurn).not.toHaveBeenCalled();
   });
 
+  it('404 when the ownership lookup itself fails, before the limits, generation or any write', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { built, rpcCalls } = session('admin', {
+      unified_ai_threads: { data: threadRow, error: { code: 'XX000', message: LEAK_MARKER } },
+    });
+    mocks.consumeRateLimit.mockResolvedValue(DENIED);
+    const response = await ask({ message: QUESTION, threadId: THREAD_ID });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Conversation not found' });
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.runRagTurn).not.toHaveBeenCalled();
+    expect(mocks.admin.from).not.toHaveBeenCalled();
+    expect(mocks.admin.rpc).not.toHaveBeenCalled();
+    expect(rpcCalls).toEqual([]);
+    // Only the lookup touched the database: no thread or turn was written.
+    expect(Object.keys(built)).toEqual(['unified_ai_threads']);
+    expect(built.unified_ai_threads?.every((builder) => builder.insert.mock.calls.length === 0)).toBe(
+      true
+    );
+    // The database error is logged by code only.
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(LEAK_MARKER);
+    errorSpy.mockRestore();
+  });
+
   it('503 without an API key, before the rate limits', async () => {
     vi.stubEnv('OPENAI_API_KEY', '');
     mocks.consumeRateLimit.mockResolvedValue(DENIED);
