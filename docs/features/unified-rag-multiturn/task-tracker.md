@@ -32,6 +32,18 @@ PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-ra
 
 ## Validation
 
+### PR2 real-stack smoke (2026-12-12, verifier)
+
+Layer `real-stack` (real Supabase Auth, local Supabase only, real route handler, no API stubs). The test makes LIVE OpenAI calls through the local server (intent, query embedding, summary); only this one test was run. Fixtures: two fictional knowledge documents ("Alex Rivera — 12 Example St listing" / "… follow-up"), inserted and removed by the spec. No `pnpm e2e:seed` change needed beyond the existing accounts (re-run once, local-only). `e2e/spec-map.json` already maps this spec.
+
+| Command | Result |
+|---|---|
+| `PLAYWRIGHT_MOCK_AUTH=false pnpm test:e2e:integration e2e/integration/unified-ai-chat.spec.ts --grep "multi-turn pick" --reporter=list` | 1 passed, 0 failed, 0 skipped (45.7s) |
+
+What it asserts (super admin, chat UI at `/ai-chat`, desktop viewport): the summarize request returns the "Which one should I summarize?" list with two Documents; the first listed option is read from the page; a bare "1" produces a summary containing that document's unique fact and none of the other's; two `complete` turns are stored (questions and statuses); the reload API returns user/assistant/user/assistant; after `page.reload()` and opening the thread the list and summary show again; a bare "2" then gets the fixed no-list reply, which is also returned by the reload API. Screenshot inspected: the final state shows the list (1. follow-up, 2. listing), the "1" bubble, a summary of the follow-up document with a Sources (1) block, the "2" bubble and the no-list reply.
+
+Reruns: three earlier runs of the same test failed on my own assertions (reading answers from `knowledge_answer`, which v2 turns leave null; then from `unified_ai_turn_answers`, which the service role can't read by design; then a strict `toEqual` that ignored `id`/`createdAt`). No app bug found; the app behaved correctly in all four runs up to the assertion that failed. Not a flake.
+
 ### PR2 (2026-12-12, implementer)
 
 Unit, route and mocked eval, plus two rls files against the local stack (`20261212000006` applied). No Playwright: the real-stack smoke runs after the reviews (plan §8).
