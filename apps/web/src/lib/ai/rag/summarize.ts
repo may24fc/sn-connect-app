@@ -334,11 +334,25 @@ export function stitchChunks(
 }
 
 /**
- * A summary target named by stored turn state (a picked option): its kind and id only. The title
- * is a placeholder; the loaders take the title from the row or note they read.
+ * A summary target named by stored turn state (a picked option): its kind and id, and for a
+ * meeting note the exact snapshot the list showed (`ref`), which `loadBsbText` then requires. The
+ * title is a placeholder; the loaders take the title from the row or note they read.
  */
-export function targetFromRef(ref: { kind: RagSourceKind; sourceId: string }): TitleCandidate {
-  return { kind: ref.kind, sourceId: ref.sourceId.toLowerCase(), title: 'Untitled', score: 1 };
+export function targetFromRef(ref: {
+  kind: RagSourceKind;
+  sourceId: string;
+  snapshot?: { version: string; revision: number };
+}): TitleCandidate {
+  const sourceId = ref.sourceId.toLowerCase();
+  return {
+    kind: ref.kind,
+    sourceId,
+    title: 'Untitled',
+    score: 1,
+    ...(ref.kind === 'bsb' && ref.snapshot
+      ? { ref: { sourceId, version: ref.snapshot.version, revision: ref.snapshot.revision } }
+      : {}),
+  };
 }
 
 /**
@@ -414,13 +428,18 @@ export async function loadKnowledgeText(
 
 /**
  * A note's text, read only after the full gate (DB recheck, `isPublishable`, live Drive) passes,
- * with the recorder header removed. The citation covers the kept range of `okf.sourceText`.
+ * with the recorder header removed. The citation covers the kept range of `okf.sourceText`. A
+ * target with a recorded snapshot (`ref`, a picked option) passes only at exactly that version
+ * and revision: a note edited and re-approved since is `stale_chunk`.
  */
 export async function loadBsbText(
   gate: BsbLiveDeps,
   target: TitleCandidate
 ): Promise<SummaryText | null> {
-  const { live } = await gateBsbNotes(gate, [{ sourceId: target.sourceId }]);
+  const expected = target.ref
+    ? { sourceId: target.sourceId, version: target.ref.version, revision: target.ref.revision }
+    : { sourceId: target.sourceId };
+  const { live } = await gateBsbNotes(gate, [expected]);
   const note = live.get(target.sourceId);
   if (!note) return null;
   const full = note.okf.sourceText;

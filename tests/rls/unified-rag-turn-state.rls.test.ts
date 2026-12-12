@@ -954,15 +954,24 @@ describe('multi-turn PR2: the TypeScript writer and reader agree with the databa
     };
     const loaded = await loadConversationState(deps);
     expect(loaded.history).toEqual([question]);
-    expect(loaded.list).toEqual({
+    expect(loaded.list).toMatchObject({
       turnId,
       turnsAgo: 0,
       shape: 'options',
       pending: 'summarize',
-      options: state.options,
       request: question,
       originTurnId: turnId,
     });
+    // Note options carry the snapshot the database recorded in `bsb_refs` (review r1, item 2).
+    const options = loaded.list?.options ?? [];
+    expect(
+      options.map((option) => option && { kind: option.kind, sourceId: option.sourceId })
+    ).toEqual(state.options);
+    for (const [index, note] of [listing, followUp].entries()) {
+      expect(options[index]?.snapshot?.revision).toBe(note.revision);
+      expect(Date.parse(options[index]?.snapshot?.version ?? '')).toBe(Date.parse(note.version));
+    }
+    expect(options[2]?.snapshot).toBeUndefined();
     expect(loaded.metrics).toEqual({ stateMissing: 0, stateReadFailed: false, dropped: {} });
 
     // A revocation purges the answer (it recorded the note): the list is gone, the question stays.

@@ -645,22 +645,26 @@ describe('turn stream', () => {
         error: null,
       },
     });
-    adminClient({
-      read_unified_turn_state: {
-        data: [
-          {
-            turn_id: PRIOR_TURN,
-            redacted: false,
-            citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 2 }],
-            bsb_refs: [],
-            knowledge_access: 'all',
-            turn_state: ANSWER_STATE,
-            answer: 'Earlier fictional answer [1]',
-          },
-        ],
-        error: null,
+    const adminBuilt = adminClient(
+      {
+        read_unified_turn_state: {
+          data: [
+            {
+              turn_id: PRIOR_TURN,
+              redacted: false,
+              citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 2 }],
+              bsb_refs: [],
+              knowledge_access: 'all',
+              turn_state: ANSWER_STATE,
+              answer: 'Earlier fictional answer [1]',
+            },
+          ],
+          error: null,
+        },
       },
-    });
+      // The thread's actual latest turn (service role, id only): the prior turn itself.
+      { unified_ai_turns: { data: [{ id: PRIOR_TURN }], error: null } }
+    );
     await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
     const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
       history: Array<string>;
@@ -678,6 +682,56 @@ describe('turn stream', () => {
       p_turn_ids: [PRIOR_TURN],
     });
     expect(rpcCall('read_unified_turn_answers_v2')).toBeUndefined();
+    // Rule 1: the latest-turn read is id only, on this user's thread.
+    const latest = (adminBuilt.unified_ai_turns ?? []).flatMap((builder) => builder.calls);
+    expect(latest).toContainEqual(['select', ['id']]);
+    expect(latest).toContainEqual(['eq', ['thread_id', THREAD_ID]]);
+    expect(latest).toContainEqual(['eq', ['user_id', USER_ID]]);
+  });
+
+  it("carries nothing when the thread's latest turn is hidden from the caller (rule 1)", async () => {
+    session('employee', {
+      unified_ai_turns: {
+        data: [
+          {
+            id: PRIOR_TURN,
+            question: 'Second fictional question?',
+            status: 'complete',
+            answer_version: 2,
+            uses_bsb: false,
+          },
+        ],
+        error: null,
+      },
+    });
+    adminClient(
+      {
+        read_unified_turn_state: {
+          data: [
+            {
+              turn_id: PRIOR_TURN,
+              redacted: false,
+              citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 2 }],
+              bsb_refs: [],
+              knowledge_access: 'all',
+              turn_state: ANSWER_STATE,
+              answer: null,
+            },
+          ],
+          error: null,
+        },
+      },
+      // A meeting-note turn written after it, hidden by RLS from the demoted caller.
+      { unified_ai_turns: { data: [{ id: '80000000-0000-4000-8000-0000000000ff' }], error: null } }
+    );
+    await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
+    const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
+      history: Array<string>;
+      conversation: { cited: Array<string>; metrics: { dropped: Record<string, number> } };
+    };
+    expect(input.history).toEqual(['Second fictional question?']);
+    expect(input.conversation.cited).toEqual([]);
+    expect(input.conversation.metrics.dropped).toMatchObject({ latest_hidden: 1 });
   });
 
   it('does not read a BSB turn when the caller fails the BSB gate', async () => {
@@ -759,6 +813,55 @@ describe('turn stream', () => {
       method: 'setAttribute',
       args: ['rag.state_stored', false],
     });
+  });
+
+  it('never falls back once a v2 attempt may have committed (lost response, then PGRST202)', async () => {
+    session(
+      'admin',
+      {},
+      {
+        persist_unified_turn_v2: [
+          { data: null, error: new TypeError('fetch failed') },
+          { data: null, error: { code: 'PGRST202', message: 'nope' } },
+        ],
+      }
+    );
+    adminClient();
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'internal' });
+    expect(persistNames()).toEqual(['persist_unified_turn_v2', 'persist_unified_turn_v2']);
+  });
+
+  it('reports state_stored only when the database kept the answer (purged → false)', async () => {
+    session(
+      'admin',
+      {},
+      {
+        persist_unified_turn_v2: {
+          data: [{ stored: false, purge_reason: 'note_ineligible', replayed: false }],
+          error: null,
+        },
+      }
+    );
+    adminClient();
+    await (await ask({ message: QUESTION })).text();
+    expect(persistCalls()[0]?.p_turn_state).toEqual(ANSWER_STATE);
+    expect(recorded).toContainEqual({
+      span: 'unified-rag-turn',
+      method: 'setAttribute',
+      args: ['rag.state_stored', false],
+    });
+    const audit = mocks.logActivity.mock.calls[0]?.[1] as { metadata: Record<string, unknown> };
+    expect(audit.metadata.state_stored).toBe(false);
+    expect(audit.metadata.stored).toBe(false);
+  });
+
+  it('reports state_stored when the answer and its state were kept', async () => {
+    session();
+    adminClient();
+    await (await ask({ message: QUESTION })).text();
+    const audit = mocks.logActivity.mock.calls[0]?.[1] as { metadata: Record<string, unknown> };
+    expect(audit.metadata.state_stored).toBe(true);
   });
 
   it('does not fall back on any other persist error', async () => {

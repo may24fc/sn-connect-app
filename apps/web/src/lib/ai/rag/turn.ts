@@ -1,4 +1,5 @@
 import 'server-only';
+import { isSameInstant } from '@/lib/bsb/okf';
 import { logSafeError } from '@/lib/observability/safe-error';
 import { generateEmbedding } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -22,8 +23,9 @@ import {
 import {
   type ConversationState,
   FIXED_TURN_STATE,
+  type NoteSnapshot,
+  type OptionRef,
   type ReferentDropReason,
-  type StateRef,
   type TurnState,
   listState,
   stateForRefs,
@@ -195,7 +197,10 @@ export interface TurnOutcome {
     scopeOverridden: boolean;
     mapMissed: number;
     deadlineHit: boolean;
-    /** `shortcut`: a bare pick decided without a model call (C2). `none`: the normal path. */
+    /**
+     * `shortcut`: a bare pick decided on the message alone, with no intent or planner call (C2).
+     * `none`: the normal path.
+     */
     planSource: 'none' | 'shortcut';
     /** Why a bare pick found nothing to pick (enum), when it did. */
     pickMiss: NoListReason | null;
@@ -983,19 +988,77 @@ async function* lookupTurn(
 }
 
 /**
+ * Item 4 (review round 1): a picked document is used only if the caller's own RLS client can read
+ * it right now, with the scope's access levels and the lifecycle filters (as `loadKnowledgeText`).
+ */
+async function callerCanReadDocument(
+  deps: TurnDeps,
+  input: TurnInput,
+  sourceId: string
+): Promise<boolean> {
+  let query = deps.supabase
+    .from('knowledge_sources')
+    .select('id')
+    .eq('id', sourceId)
+    .in('access_level', [...deps.scope.allowedAccessLevels])
+    .eq('is_active', true)
+    .is('deleted_at', null);
+  if (input.signal) query = query.abortSignal(input.signal);
+  const { data, error } = await query.maybeSingle();
+  throwIfAborted(input.signal);
+  return !error && Boolean(data);
+}
+
+/** A chunk of a meeting note at exactly the snapshot a list showed. */
+function atSnapshot(chunk: RetrievedChunk, snapshot: NoteSnapshot): boolean {
+  return (
+    chunk.sourceRevision === snapshot.revision &&
+    isSameInstant(chunk.sourceVersion, snapshot.version)
+  );
+}
+
+/**
+ * Whether a picked topic-list entry may be used at all, checked before any provider call: a
+ * document through the caller's RLS (item 4); a meeting note only with BSB scope and through the
+ * full gate at exactly the snapshot the list showed (item 2). A newer revision is `stale_chunk`.
+ */
+async function pickedEntryAvailable(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  ref: OptionRef
+): Promise<boolean> {
+  if (ref.kind === 'knowledge') return callerCanReadDocument(deps, input, ref.sourceId);
+  const snapshot = deps.scope.includeBsb ? ref.snapshot : undefined;
+  if (!snapshot) return false;
+  const { live, dropped } = await gateBsbNotes(gateDeps(deps, input), [
+    { sourceId: ref.sourceId, version: snapshot.version, revision: snapshot.revision },
+  ]);
+  countDrops(outcome, dropped);
+  throwIfAborted(input.signal);
+  return live.has(ref.sourceId);
+}
+
+/**
  * A picked topic-list entry: a lookup scoped to that one source, with the list's origin question
- * (M6). M7: no broadening; a weak scoped result abstains.
+ * (M6). M7: no broadening; a weak scoped result abstains. The entry is checked first
+ * (`pickedEntryAvailable`); only chunks of that entry survive the search (a meeting note's only at
+ * the shown snapshot), and they go through the same gate, quota and final gate as any lookup.
  */
 async function* scopedLookup(
   deps: TurnDeps,
   input: TurnInput,
   outcome: TurnOutcome,
-  ref: StateRef,
+  ref: OptionRef,
   request: string,
   origin: string
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
-  if (ref.kind === 'bsb' && !deps.scope.includeBsb)
+  if (ref.kind === 'bsb') {
+    yield { type: 'status', phase: 'checking', label: 'Checking meeting notes are current' };
+  }
+  if (!(await pickedEntryAvailable(deps, input, outcome, ref))) {
     return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+  }
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
   const embedding = await deps.embed(request, input.signal);
   throwIfAborted(input.signal);
@@ -1008,11 +1071,21 @@ async function* scopedLookup(
   });
   throwIfAborted(input.signal);
   outcome.metrics.candidates = hits.length;
+  const fromEntry = hits.filter(
+    (hit) =>
+      hit.kind === ref.kind &&
+      hit.sourceId.toLowerCase() === ref.sourceId &&
+      (hit.kind !== 'bsb' || (ref.snapshot !== undefined && atSnapshot(hit, ref.snapshot)))
+  );
+  if (ref.kind === 'bsb' && fromEntry.length < hits.length) {
+    outcome.metrics.bsbDropped.stale_chunk =
+      (outcome.metrics.bsbDropped.stale_chunk ?? 0) + (hits.length - fromEntry.length);
+  }
   const retrieved = yield* selectAndGate(
     deps,
     input,
     outcome,
-    selectLookupChunks(dropWeakNoteChunks(hits))
+    selectLookupChunks(dropWeakNoteChunks(fromEntry))
   );
   const charged = usable(retrieved)
     ? await chargeBsbLimit(deps, input, outcome, retrieved.chunks)
@@ -1040,7 +1113,9 @@ async function* scopedLookup(
 
 /**
  * C2: a bare pick. With a live list it runs the list's pending action on exactly that option;
- * without one it is a fixed reply. No intent call, no title resolution, no planner.
+ * without one it is a fixed reply with no provider call. No intent call, no title resolution, no
+ * planner (the summary or answer itself still uses the generation model). A meeting-note option
+ * runs only at the snapshot the list showed.
  */
 async function* pickTurn(
   deps: TurnDeps,
@@ -1056,6 +1131,7 @@ async function* pickTurn(
   const { ref, list } = pick;
   if (list.pending === 'summarize') {
     outcome.intent = 'summarize';
+    if (ref.kind === 'bsb' && !ref.snapshot) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
     return yield* summarizeTarget(
       deps,
       input,
@@ -1114,7 +1190,7 @@ async function* runTurn(
     return yield* fixed(outcome, PII_REFUSAL);
   }
 
-  // C2: a bare pick is decided on the message alone, before any model call.
+  // C2: a bare pick is decided on the message alone, before the intent call (which it skips).
   const pick = matchOptionPick(input.question, input.conversation?.list ?? null);
   if (pick) {
     const outcome = emptyOutcome({

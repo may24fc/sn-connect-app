@@ -170,17 +170,37 @@ export type ReferentDropReason =
   | 'bsb_out_of_scope'
   | 'knowledge_unavailable'
   | 'cap'
+  /** The thread's latest turn is not the newest one this reader sees (hidden, or unverified). */
+  | 'latest_hidden'
+  /** A meeting-note option without the snapshot its list recorded. */
+  | 'snapshot_missing'
   | GateFailure;
+
+/** The meeting-note snapshot a list turn recorded (`bsb_refs`): the version that was shown. */
+export interface NoteSnapshot {
+  version: string;
+  revision: number;
+}
+
+/** An option as shown: a meeting note carries the exact snapshot its list recorded. */
+export type OptionRef = StateRef & { snapshot?: NoteSnapshot };
 
 export interface OptionList {
   /** The turn that showed the list. */
   turnId: string;
-  /** 0 when the list is the immediately previous turn (the only case a bare pick may use). */
+  /**
+   * 0 only when the list turn IS the thread's latest turn, counted before any exclusion (turns
+   * hidden by RLS after a demotion, turns skipped by the kill switch). The only case a bare pick
+   * may use.
+   */
   turnsAgo: number;
   shape: 'options' | 'topic';
   pending: PendingAction;
-  /** In displayed order; null where an entry is out of this reader's scope (numbering kept). */
-  options: Array<StateRef | null>;
+  /**
+   * In displayed order; null where an entry is out of this reader's scope or its snapshot is
+   * missing (numbering kept). A meeting note carries the snapshot that was shown.
+   */
+  options: Array<OptionRef | null>;
   /** The question picking an option answers: the origin turn's own words. */
   request: string;
   /** The turn `request` came from (the list turn itself unless its state names an origin). */
@@ -236,10 +256,17 @@ type TurnRow = z.infer<typeof turnRowSchema>;
 
 const citationRefSchema = z.object({ kind: z.enum(['knowledge', 'bsb']), sourceId: z.string() });
 
+const snapshotRefSchema = z.object({
+  sourceId: z.string().uuid(),
+  version: z.string().min(1),
+  revision: z.number().int().min(1),
+});
+
 const stateRowSchema = z.object({
   turn_id: z.string().uuid(),
   redacted: z.boolean(),
   citations: z.array(z.unknown()).catch([]),
+  bsb_refs: z.array(z.unknown()).catch([]),
   knowledge_access: z.enum(['all', 'admin']).nullable().catch(null),
   turn_state: z.unknown().nullable(),
   answer: z.string().nullable().catch(null),
@@ -250,6 +277,8 @@ export interface StoredTurnState {
   redacted: boolean;
   /** Cited sources, in citation order (ids only). */
   cited: Array<StateRef>;
+  /** The meeting-note snapshots the answer recorded, by lowercase source id. */
+  bsbRefs: Map<string, NoteSnapshot>;
   /** Unknown (older rows) counts as `admin`. */
   knowledgeAccess: 'all' | 'admin';
   /** Null when redacted, missing, or not a valid state. */
@@ -275,10 +304,21 @@ function toStoredState(raw: unknown): StoredTurnState | null {
       ? [stateRef(parsed.data.kind, parsed.data.sourceId)]
       : [];
   });
+  const bsbRefs = new Map<string, NoteSnapshot>();
+  for (const raw of row.data.bsb_refs) {
+    const ref = snapshotRefSchema.safeParse(raw);
+    if (ref.success) {
+      bsbRefs.set(ref.data.sourceId.toLowerCase(), {
+        version: ref.data.version,
+        revision: ref.data.revision,
+      });
+    }
+  }
   return {
     turnId: row.data.turn_id.toLowerCase(),
     redacted,
     cited,
+    bsbRefs,
     knowledgeAccess: row.data.knowledge_access ?? UNKNOWN_LEVEL,
     state: state?.success ? state.data : null,
     answer: redacted ? null : row.data.answer,
@@ -349,17 +389,55 @@ function scopedRef(
   return ref;
 }
 
-/** The origin turn's question: from the rows already read, else one RLS read in this thread. */
+/**
+ * A meeting-note option carries the snapshot its list turn recorded (C3 makes every note in the
+ * state a recorded ref); without one it is unavailable, so a pick can never run against a newer
+ * revision than the one shown.
+ */
+function optionRef(
+  ref: StateRef,
+  stored: StoredTurnState,
+  scope: RetrievalScope,
+  dropped: ConversationMetrics['dropped']
+): OptionRef | null {
+  const scoped = scopedRef(ref, scope, dropped);
+  if (!scoped || scoped.kind !== 'bsb') return scoped;
+  const snapshot = stored.bsbRefs.get(scoped.sourceId);
+  if (!snapshot) {
+    count(dropped, 'snapshot_missing');
+    return null;
+  }
+  return { ...scoped, snapshot };
+}
+
+/** A turn row with its distance from the thread's latest turn (0 = the latest). */
+type PositionedRow = { row: TurnRow; turnsAgo: number };
+type KeptTurn = PositionedRow & { stored: StoredTurnState | null };
+
+/** The turns this request read: every RLS-visible row, and the ones that passed the exclusions. */
+interface TurnWindow {
+  visible: ReadonlyArray<TurnRow>;
+  kept: ReadonlyArray<KeptTurn>;
+}
+
+/**
+ * The origin turn's question, under the same exclusions as every other turn. Inside the window:
+ * only from a turn that was kept (an excluded origin gives no request). Outside it: one RLS read
+ * in this thread, the kill-switch rule, then the state read and `classifyTurns` (redaction aside,
+ * the knowledge-access stamp applies); any failure gives no request.
+ */
 async function originQuestion(
   deps: ConversationDeps,
-  rows: ReadonlyArray<TurnRow>,
-  originId: string
+  window: TurnWindow,
+  originId: string,
+  dropped: ConversationMetrics['dropped']
 ): Promise<string | null> {
-  const loaded = rows.find((row) => row.id.toLowerCase() === originId);
-  if (loaded) return loaded.question;
+  if (window.visible.some((row) => row.id.toLowerCase() === originId)) {
+    return window.kept.find(({ row }) => row.id.toLowerCase() === originId)?.row.question ?? null;
+  }
   let query = deps.supabase
     .from('unified_ai_turns')
-    .select('id, question, uses_bsb')
+    .select('id, question, status, answer_version, uses_bsb')
     .eq('id', originId)
     .eq('thread_id', deps.threadId);
   if (deps.signal) query = query.abortSignal(deps.signal);
@@ -368,85 +446,149 @@ async function originQuestion(
     logDbError('load_origin_turn', error);
     return null;
   }
-  const row = data as { question?: unknown; uses_bsb?: unknown } | null;
-  if (row?.uses_bsb === true && !deps.scope.includeBsb) return null;
-  return typeof row?.question === 'string' ? row.question : null;
+  const parsed = turnRowSchema.safeParse(data);
+  if (!parsed.success) return null;
+  const row = parsed.data;
+  if (row.uses_bsb && !deps.scope.includeBsb) {
+    count(dropped, 'bsb_out_of_scope');
+    return null;
+  }
+  const states = isStateCandidate(row)
+    ? await readTurnState(deps.admin, deps.userId, [row.id], deps.signal)
+    : new Map<string, StoredTurnState>();
+  if (!states) return null;
+  const { kept } = classifyTurns([{ row, turnsAgo: LIST_WINDOW }], states, deps.scope, dropped);
+  return kept[0]?.row.question ?? null;
 }
 
-type KeptTurn = { row: TurnRow; stored: StoredTurnState | null; turnsAgo: number };
+function isStateCandidate(row: TurnRow): boolean {
+  return row.answer_version === 2 && row.status === 'complete';
+}
 
 /**
  * Applies the per-turn exclusions after the state read: which turns contribute their state, which
- * only their question, and which nothing (counted in `dropped`).
+ * only their question, and which nothing (counted in `dropped`). A complete v2 turn the state
+ * read didn't return has an unknown knowledge level, which counts as `admin` (fail closed).
  */
 function classifyTurns(
-  rows: ReadonlyArray<TurnRow>,
+  rows: ReadonlyArray<PositionedRow>,
   states: ReadonlyMap<string, StoredTurnState>,
   scope: RetrievalScope,
   dropped: ConversationMetrics['dropped']
 ): { kept: Array<KeptTurn>; stateMissing: number } {
   let stateMissing = 0;
   const kept: Array<KeptTurn> = [];
-  rows.forEach((row, turnsAgo) => {
+  for (const { row, turnsAgo } of rows) {
     if (row.answer_version !== 2) {
       stateMissing += 1;
       kept.push({ row, stored: null, turnsAgo });
-      return;
+      continue;
     }
     if (row.status !== 'complete') {
       count(dropped, 'turn_incomplete');
       kept.push({ row, stored: null, turnsAgo });
-      return;
+      continue;
     }
     const stored = states.get(row.id.toLowerCase()) ?? null;
-    if (stored?.knowledgeAccess === 'admin' && !readerHasAdminLevel(scope)) {
+    const level = stored?.knowledgeAccess ?? UNKNOWN_LEVEL;
+    if (level === 'admin' && !readerHasAdminLevel(scope)) {
       count(dropped, 'access_level');
-      return;
+      continue;
     }
     if (stored?.redacted) {
       count(dropped, 'turn_redacted');
       kept.push({ row, stored: null, turnsAgo });
-      return;
+      continue;
     }
     if (!stored?.state) stateMissing += 1;
     kept.push({ row, stored, turnsAgo });
-  });
+  }
   return { kept, stateMissing };
+}
+
+/** A list turn's state as an `OptionList` (with its request), or null when it can't be picked. */
+async function optionList(
+  deps: ConversationDeps,
+  window: TurnWindow,
+  turn: KeptTurn & { stored: StoredTurnState },
+  state: TurnState & { shape: 'options' | 'topic' },
+  dropped: ConversationMetrics['dropped']
+): Promise<OptionList | null> {
+  if (!state.pending || state.options.length === 0) return null;
+  const turnId = turn.row.id.toLowerCase();
+  const originTurnId = state.origin ?? turnId;
+  const request =
+    originTurnId === turnId
+      ? turn.row.question
+      : await originQuestion(deps, window, originTurnId, dropped);
+  if (!request) return null;
+  return {
+    turnId,
+    turnsAgo: turn.turnsAgo,
+    shape: state.shape,
+    pending: state.pending,
+    options: state.options.map((ref) => optionRef(ref, turn.stored, deps.scope, dropped)),
+    request,
+    originTurnId,
+  };
 }
 
 /** The most recent list within `LIST_WINDOW` turns, with its request, or null. */
 async function findList(
   deps: ConversationDeps,
-  rows: ReadonlyArray<TurnRow>,
-  kept: ReadonlyArray<KeptTurn>,
+  window: TurnWindow,
   dropped: ConversationMetrics['dropped']
 ): Promise<OptionList | null> {
-  for (const { row, stored, turnsAgo } of kept) {
-    if (turnsAgo >= LIST_WINDOW) return null;
+  for (const turn of window.kept) {
+    if (turn.turnsAgo >= LIST_WINDOW) return null;
+    const stored = turn.stored;
     const state = stored?.state;
-    if (!state || (state.shape !== 'options' && state.shape !== 'topic')) continue;
-    if (!state.pending || state.options.length === 0) return null;
-    const turnId = row.id.toLowerCase();
-    const originTurnId = state.origin ?? turnId;
-    const request =
-      originTurnId === turnId ? row.question : await originQuestion(deps, rows, originTurnId);
-    if (!request) return null;
-    return {
-      turnId,
-      turnsAgo,
-      shape: state.shape,
-      pending: state.pending,
-      options: state.options.map((ref) => scopedRef(ref, deps.scope, dropped)),
-      request,
-      originTurnId,
-    };
+    if (stored && state && (state.shape === 'options' || state.shape === 'topic')) {
+      return optionList(
+        deps,
+        window,
+        { ...turn, stored },
+        { ...state, shape: state.shape },
+        dropped
+      );
+    }
   }
   return null;
 }
 
 /**
+ * The id of the thread's latest turn, whatever this reader may see of it (service role, id only,
+ * no content; the route has already checked the thread is the caller's). Null for an empty
+ * thread, undefined when the read failed.
+ */
+async function latestTurnId(deps: ConversationDeps): Promise<string | null | undefined> {
+  let query = deps.admin
+    .from('unified_ai_turns')
+    .select('id')
+    .eq('thread_id', deps.threadId)
+    .eq('user_id', deps.userId)
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(1);
+  if (deps.signal) query = query.abortSignal(deps.signal);
+  const { data, error } = await query;
+  if (error) {
+    logDbError('load_latest_turn', error);
+    return undefined;
+  }
+  const id: unknown = Array.isArray(data) ? (data[0] as { id?: unknown } | undefined)?.id : null;
+  return typeof id === 'string' ? id.toLowerCase() : null;
+}
+
+/**
  * Loads what earlier turns left for this one (plan §4.1, replaces the route's
- * `loadThreadContext`): one RLS read of the last 6 turns and one `read_unified_turn_state` call.
+ * `loadThreadContext`): one RLS read of the last 6 turns, one service-role read of the latest
+ * turn's id, and one `read_unified_turn_state` call.
+ *
+ * Positions are counted before any exclusion: a turn counts as the previous one (`turnsAgo` 0, the
+ * only one a bare pick or carry may use) only if it is the thread's actual latest turn. When the
+ * latest turn is hidden from this reader (RLS after a demotion) or its id can't be read, nothing
+ * this reader sees is the previous turn (`latest_hidden`).
  *
  * Exclusions, each counted in `metrics`:
  * - a v1 turn, or a v2 turn without a state: its question only (`stateMissing`);
@@ -474,30 +616,34 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
     return emptyConversation();
   }
   // Newest first.
-  const all = (Array.isArray(data) ? data : []).flatMap((raw) => {
+  const visible = (Array.isArray(data) ? data : []).flatMap((raw) => {
     const row = turnRowSchema.safeParse(raw);
     return row.success ? [row.data] : [];
   });
-  const rows: Array<TurnRow> = [];
-  for (const row of all) {
+  // Rule 1: positions before any exclusion, anchored on the thread's actual latest turn.
+  const latest = visible.length > 0 ? await latestTurnId(deps) : null;
+  const offset = visible.length > 0 && latest !== visible[0]?.id.toLowerCase() ? 1 : 0;
+  if (offset > 0) count(dropped, 'latest_hidden');
+  const rows: Array<PositionedRow> = [];
+  visible.forEach((row, index) => {
     // D16: a meeting-note turn is read only behind the full caller gate (scope).
     if (row.uses_bsb && !deps.scope.includeBsb) {
       count(dropped, 'bsb_out_of_scope');
-      continue;
+      return;
     }
-    rows.push(row);
-  }
+    rows.push({ row, turnsAgo: index + offset });
+  });
 
-  const candidates = rows.filter((row) => row.answer_version === 2 && row.status === 'complete');
+  const candidates = rows.filter(({ row }) => isStateCandidate(row));
   const states = await readTurnState(
     deps.admin,
     deps.userId,
-    candidates.map((row) => row.id),
+    candidates.map(({ row }) => row.id),
     deps.signal
   );
   if (!states) {
     return emptyConversation({
-      history: rows.map((row) => row.question).reverse(),
+      history: rows.map(({ row }) => row.question).reverse(),
       metrics: { stateMissing: 0, stateReadFailed: true, dropped },
     });
   }
@@ -505,7 +651,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
   const { kept, stateMissing } = classifyTurns(rows, states, deps.scope, dropped);
   const history = kept.map(({ row }) => row.question).reverse();
 
-  // Carry (#7): only the immediately previous turn's citations, as before.
+  // Carry (#7): only the previous turn's citations, and only if it is the thread's latest turn.
   const previous = kept[0];
   const citedRefs = uniqueRefs(
     previous && previous.turnsAgo === 0 && previous.stored
@@ -513,7 +659,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
       : []
   );
 
-  const list = await findList(deps, rows, kept, dropped);
+  const list = await findList(deps, { visible, kept }, dropped);
 
   const subjectTurn = kept.find(
     ({ stored }) => stored?.state?.shape === 'summary' || stored?.state?.shape === 'compare'

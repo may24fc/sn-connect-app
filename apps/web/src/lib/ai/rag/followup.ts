@@ -1,16 +1,17 @@
-import type { OptionList, StateRef } from './conversation';
+import type { OptionList, OptionRef } from './conversation';
 
 /**
  * Deterministic follow-up shortcut (plan §4.3, as amended by §12 C2).
  *
  * A bare pick ("1", "Number 1", "#2", "option 2 please", "the first one", "the last one") is
- * decided on the message alone, with no model call:
+ * decided on the message alone, with no extra classification call (no intent or planner model):
  * - with a live list from the immediately previous turn and an index in range, it picks exactly
  *   that option (the turn summarizes it, or looks it up for a topic list, with the list's
  *   origin question as the request);
  * - otherwise (no stored state, purged, redacted, kill switch, a legacy thread, out of range,
- *   an older list, an entry out of scope) it gets `NO_LIST_REPLY`, with no search and no model
- *   call. Searching with "1" is how the original bug happened.
+ *   an older list, an entry out of scope) it gets `NO_LIST_REPLY`, with no provider call of any
+ *   kind (no embedding, search or generation). Searching with "1" is how the original bug
+ *   happened.
  * Anything longer is not a bare pick and takes the normal path.
  */
 
@@ -60,7 +61,7 @@ export function parseOptionChoice(message: string): OptionChoice | null {
 export type NoListReason = 'no_list' | 'not_previous' | 'out_of_range' | 'unavailable';
 
 export type OptionPick =
-  | { type: 'pick'; position: number; ref: StateRef; list: OptionList }
+  | { type: 'pick'; position: number; ref: OptionRef; list: OptionList }
   | { type: 'no_list'; reason: NoListReason };
 
 /**

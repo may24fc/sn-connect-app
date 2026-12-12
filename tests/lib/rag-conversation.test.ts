@@ -128,28 +128,50 @@ interface TurnFixture {
   status?: string;
   answerVersion?: number;
   usesBsb?: boolean;
+  /** Not visible through the caller's RLS (a meeting-note turn after a demotion). */
+  hidden?: boolean;
   /** The RPC row; omitted = no row (the RPC returns none for an excluded id). */
   stored?: {
     redacted?: boolean;
     citations?: Array<Record<string, unknown>>;
     knowledgeAccess?: 'all' | 'admin' | null;
     state?: unknown;
+    /** Default: every note the state names, at `SNAPSHOT_1` (C3). */
+    bsbRefs?: Array<{ sourceId: string; version: string; revision: number }>;
   };
 }
 
-function clients(
-  turns: Array<TurnFixture>,
-  options: { failState?: boolean; failTurns?: boolean } = {}
-) {
-  const rows = turns.map((turn) => ({
+const SNAPSHOT_1 = { version: '2026-11-02T09:00:00+00:00', revision: 1 };
+
+/** The notes a stored state names, at `SNAPSHOT_1` (what the answer would have recorded). */
+function refsOf(state: unknown): Array<{ sourceId: string; version: string; revision: number }> {
+  const parsed = turnStateSchema.safeParse(state);
+  if (!parsed.success) return [];
+  return [...parsed.data.options, ...parsed.data.subject]
+    .filter((ref) => ref.kind === 'bsb')
+    .map((ref) => ({ sourceId: ref.sourceId, ...SNAPSHOT_1 }));
+}
+
+interface ClientOptions {
+  failState?: boolean;
+  failTurns?: boolean;
+  /** The service-role latest-turn read fails. */
+  failLatest?: boolean;
+}
+
+function clients(turns: Array<TurnFixture>, options: ClientOptions = {}) {
+  const all = turns.map((turn) => ({
     id: turnId(turn.n),
     thread_id: THREAD,
+    user_id: USER,
     question: turn.question,
     status: turn.status ?? 'complete',
     answer_version: turn.answerVersion ?? 2,
     uses_bsb: turn.usesBsb ?? false,
     created_at: `2026-12-12T00:00:${String(turn.n).padStart(2, '0')}Z`,
+    hidden: turn.hidden ?? false,
   }));
+  const rows = all.filter((row) => !row.hidden);
   const rls = fakeSupabase({
     tables: { unified_ai_turns: rows },
     ...(options.failTurns ? { failingTables: ['unified_ai_turns'] } : {}),
@@ -163,25 +185,31 @@ function clients(
         turn_id: turnId(turn.n),
         redacted: turn.stored?.redacted ?? false,
         citations: turn.stored?.citations ?? [],
-        bsb_refs: [],
+        bsb_refs: turn.stored?.bsbRefs ?? refsOf(turn.stored?.state),
         knowledge_access: turn.stored?.knowledgeAccess ?? 'all',
         turn_state: turn.stored?.redacted ? null : (turn.stored?.state ?? null),
         answer: null,
       }));
     return { data, error: null };
   });
-  const admin = fakeSupabase({ tables: {}, rpcs: { read_unified_turn_state: read } });
+  // Service role: every turn of the thread (the id-only latest-turn read).
+  const admin = fakeSupabase({
+    tables: { unified_ai_turns: all },
+    rpcs: { read_unified_turn_state: read },
+    ...(options.failLatest ? { failingTables: ['unified_ai_turns'] } : {}),
+  });
   return { rls, admin, read };
 }
 
 async function load(
   turns: Array<TurnFixture>,
   scope: RetrievalScope,
-  options: { failState?: boolean; failTurns?: boolean } = {}
+  options: ClientOptions = {}
 ): Promise<{
   state: ConversationState;
   read: ReturnType<typeof clients>['read'];
   rls: ReturnType<typeof clients>['rls'];
+  admin: ReturnType<typeof clients>['admin'];
 }> {
   const { rls, admin, read } = clients(turns, options);
   const state = await loadConversationState({
@@ -191,7 +219,7 @@ async function load(
     scope,
     threadId: THREAD,
   });
-  return { state, read, rls };
+  return { state, read, rls, admin };
 }
 
 const OPTIONS_STATE = listState('options', 'summarize', [
@@ -223,7 +251,12 @@ describe('loadConversationState', () => {
       turnsAgo: 0,
       shape: 'options',
       pending: 'summarize',
-      options: OPTIONS_STATE.options,
+      // Notes carry the snapshot the list recorded (item 2).
+      options: [
+        { kind: 'bsb', sourceId: NOTE_A, snapshot: SNAPSHOT_1 },
+        { kind: 'bsb', sourceId: NOTE_B, snapshot: SNAPSHOT_1 },
+        { kind: 'knowledge', sourceId: DOC_A },
+      ],
       request: ASK,
       originTurnId: turnId(2),
     });
@@ -424,6 +457,162 @@ describe('loadConversationState', () => {
     expect(JSON.stringify(errors.mock.calls)).toContain('XX000');
     expect(JSON.stringify(errors.mock.calls)).not.toContain('row (text)');
     errors.mockRestore();
+  });
+
+  describe("rule: a bare pick or carry uses only the thread's actual latest turn", () => {
+    const DOC_LIST = listState('options', 'summarize', [
+      { kind: 'knowledge', sourceId: DOC_A },
+      { kind: 'knowledge', sourceId: DOC_B },
+    ]);
+    const cited = [{ n: 1, kind: 'knowledge', sourceId: DOC_A, chunkIndex: 0 }];
+
+    it('list → a turn hidden by RLS (demotion): the list is not the previous turn', async () => {
+      const { state, admin: service } = await load(
+        [
+          { n: 1, question: ASK, stored: { state: DOC_LIST, citations: cited } },
+          { n: 2, question: 'What did the huddle decide?', usesBsb: true, hidden: true },
+        ],
+        employee
+      );
+      expect(state.list?.turnId).toBe(turnId(1));
+      expect(state.list?.turnsAgo).toBe(1);
+      expect(state.cited).toEqual([]);
+      expect(state.metrics.dropped).toMatchObject({ latest_hidden: 1 });
+      // The latest-turn read is service role, id only, in this user's thread.
+      expect(service.calls.filter((call) => call.name === 'unified_ai_turns')).toHaveLength(1);
+    });
+
+    it('list → a meeting-note turn → kill switch: the list is not the previous turn', async () => {
+      vi.stubEnv('AI_BSB_GENERATION_DISABLED', 'true');
+      try {
+        const killed = await scopeFor('admin');
+        expect(killed.includeBsb).toBe(false);
+        const { state } = await load(
+          [
+            { n: 1, question: ASK, stored: { state: DOC_LIST, citations: cited } },
+            {
+              n: 2,
+              question: 'What did the huddle decide?',
+              usesBsb: true,
+              stored: { state: subjectState('answer', []) },
+            },
+          ],
+          killed
+        );
+        expect(state.history).toEqual([ASK]);
+        expect(state.list?.turnsAgo).toBe(1);
+        expect(state.cited).toEqual([]);
+        expect(state.metrics.dropped).toEqual({ bsb_out_of_scope: 1 });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('a failed latest-turn read fails closed: no previous turn', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const { state } = await load(
+        [{ n: 1, question: ASK, stored: { state: DOC_LIST, citations: cited } }],
+        admin,
+        { failLatest: true }
+      );
+      expect(state.list?.turnsAgo).toBe(1);
+      expect(state.cited).toEqual([]);
+      expect(state.metrics.dropped).toEqual({ latest_hidden: 1 });
+      errors.mockRestore();
+    });
+
+    it('the visible newest turn that is the latest stays the previous turn', async () => {
+      const { state } = await load(
+        [{ n: 1, question: ASK, stored: { state: DOC_LIST, citations: cited } }],
+        employee
+      );
+      expect(state.list?.turnsAgo).toBe(0);
+      expect(state.cited).toEqual([DOC_A]);
+      expect(state.metrics.dropped).toEqual({});
+    });
+  });
+
+  it('a note option without its recorded snapshot is unavailable (numbering kept)', async () => {
+    const { state } = await load(
+      [{ n: 1, question: ASK, usesBsb: true, stored: { state: OPTIONS_STATE, bsbRefs: [] } }],
+      admin
+    );
+    expect(state.list?.options).toEqual([null, null, { kind: 'knowledge', sourceId: DOC_A }]);
+    expect(state.metrics.dropped).toEqual({ snapshot_missing: 2 });
+  });
+
+  describe('rule: origin resolution applies the same exclusions', () => {
+    const relist = {
+      ...listState('options', 'summarize', [{ kind: 'knowledge', sourceId: DOC_A }]),
+      origin: turnId(1),
+    };
+
+    it('an origin in the window stamped admin gives no request after a demotion', async () => {
+      const { state } = await load(
+        [
+          { n: 1, question: ASK, stored: { knowledgeAccess: 'admin', state: FIXED_TURN_STATE } },
+          { n: 2, question: 'which one?', stored: { state: relist } },
+        ],
+        employee
+      );
+      expect(state.history).toEqual(['which one?']);
+      expect(state.list).toBeNull();
+      expect(state.metrics.dropped).toEqual({ access_level: 1 });
+    });
+
+    it('an origin outside the window stamped admin gives no request after a demotion', async () => {
+      const turns: Array<TurnFixture> = [
+        { n: 1, question: ASK, stored: { knowledgeAccess: 'admin', state: FIXED_TURN_STATE } },
+      ];
+      for (let n = 2; n <= 7; n += 1)
+        turns.push({ n, question: `Question ${n}?`, stored: { state: FIXED_TURN_STATE } });
+      turns.push({ n: 8, question: 'which one?', stored: { state: relist } });
+      const { state, read } = await load(turns, employee);
+      expect(state.list).toBeNull();
+      expect(state.metrics.dropped).toEqual({ access_level: 1 });
+      // The origin's stamp came from its own state read.
+      expect(read.mock.calls.at(-1)?.[0]).toEqual({ p_user_id: USER, p_turn_ids: [turnId(1)] });
+    });
+
+    it('an origin outside the window whose state read fails gives no request', async () => {
+      const turns: Array<TurnFixture> = [
+        { n: 1, question: ASK, stored: { state: FIXED_TURN_STATE } },
+      ];
+      for (let n = 2; n <= 7; n += 1)
+        turns.push({ n, question: `Question ${n}?`, stored: { state: FIXED_TURN_STATE } });
+      turns.push({ n: 8, question: 'which one?', stored: { state: relist } });
+      const { rls, admin: service } = clients(turns);
+      let reads = 0;
+      const failing = {
+        ...service.client,
+        from: service.client.from.bind(service.client),
+        rpc: (name: string, args: Record<string, unknown>) => {
+          reads += 1;
+          return reads === 1
+            ? service.client.rpc(name, args)
+            : service.client.rpc('missing_function', args);
+        },
+      } as unknown as typeof service.client;
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const state = await loadConversationState({
+        supabase: rls.client,
+        admin: failing,
+        userId: USER,
+        scope: admin,
+        threadId: THREAD,
+      });
+      errors.mockRestore();
+      expect(reads).toBe(2);
+      expect(state.list).toBeNull();
+    });
+  });
+
+  it('a complete v2 turn the state read omits counts as admin-stamped (fail closed)', async () => {
+    const { state } = await load([{ n: 1, question: 'What is in the register?' }], employee);
+    expect(state.history).toEqual([]);
+    expect(state.metrics.dropped).toEqual({ access_level: 1 });
+    const asAdmin = await load([{ n: 1, question: 'What is in the register?' }], admin);
+    expect(asAdmin.state.history).toEqual(['What is in the register?']);
   });
 
   it('starts fresh when the turn read fails', async () => {

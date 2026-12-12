@@ -82,13 +82,17 @@ export const PERSIST_ATTEMPTS = 3;
 /** PostgREST: no function with this name and these arguments (the migration isn't deployed). */
 const FUNCTION_NOT_FOUND = 'PGRST202';
 
-/** One persist function, retried only when the response was lost. */
+/**
+ * One persist function, retried only when the response was lost. `ambiguous` is true once any
+ * attempt lost its response: that attempt may have committed, whatever a later attempt says.
+ */
 async function callPersist(
   admin: SupabaseClient,
   name: 'persist_unified_turn_v2' | 'persist_unified_turn',
   args: Record<string, unknown>
-): Promise<PersistTurnResult> {
+): Promise<{ result: PersistTurnResult; ambiguous: boolean }> {
   let lastCode = 'unknown';
+  let ambiguous = false;
   for (let attempt = 1; attempt <= PERSIST_ATTEMPTS; attempt += 1) {
     let data: unknown = null;
     let error: unknown = null;
@@ -101,21 +105,25 @@ async function callPersist(
       const row = persistRowSchema.safeParse(Array.isArray(data) ? data[0] : data);
       if (!row.success) {
         logDbError(name, { code: 'bad_shape' });
-        return { ok: false, code: 'bad_shape' };
+        return { result: { ok: false, code: 'bad_shape' }, ambiguous };
       }
       return {
-        ok: true,
-        stored: row.data.stored,
-        purgeReason: row.data.purge_reason,
-        replayed: row.data.replayed,
+        result: {
+          ok: true,
+          stored: row.data.stored,
+          purgeReason: row.data.purge_reason,
+          replayed: row.data.replayed,
+        },
+        ambiguous,
       };
     }
     logDbError(name, error);
     lastCode = dbErrorCode(error);
     // A database answer is final; only a lost response is worth repeating.
-    if (lastCode !== 'unknown') return { ok: false, code: lastCode };
+    if (lastCode !== 'unknown') return { result: { ok: false, code: lastCode }, ambiguous };
+    ambiguous = true;
   }
-  return { ok: false, code: lastCode };
+  return { result: { ok: false, code: lastCode }, ambiguous };
 }
 
 /**
@@ -125,9 +133,11 @@ async function callPersist(
  * with the same arguments: the database returns the first write's result when the payload hash
  * matches. An error with a code is final; the transaction rolled back, so neither row exists.
  *
- * C4 (temporary): if `persist_unified_turn_v2` is not deployed (PGRST202, nothing was written),
- * the turn is stored through `persist_unified_turn` without its state. Without a state both
- * functions hash the same payload, so a retry across them is recognised as a replay.
+ * C4 (temporary): if `persist_unified_turn_v2` definitively doesn't exist (PGRST202 with no
+ * earlier lost response in this request, so nothing was written), the turn is stored through
+ * `persist_unified_turn` without its state. Once a v2 attempt may have committed (a lost
+ * response), the request never falls back: a legacy write could disagree with a committed v2 one.
+ * `withState` is true only when the database kept the answer (`stored`) with a state.
  */
 export async function persistTurn(
   admin: SupabaseClient,
@@ -160,10 +170,14 @@ export async function persistTurn(
     ...args,
     p_turn_state: input.turnState,
   });
-  if (v2.ok || v2.code !== FUNCTION_NOT_FOUND) {
-    return { ...v2, withState: v2.ok && input.turnState !== null };
+  const missing = !v2.result.ok && v2.result.code === FUNCTION_NOT_FOUND && !v2.ambiguous;
+  if (!missing) {
+    return {
+      ...v2.result,
+      withState: v2.result.ok && v2.result.stored && input.turnState !== null,
+    };
   }
-  return { ...(await callPersist(admin, 'persist_unified_turn', args)), withState: false };
+  return { ...(await callPersist(admin, 'persist_unified_turn', args)).result, withState: false };
 }
 
 const bsbRefSchema = z.object({
