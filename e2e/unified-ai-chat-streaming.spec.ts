@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { owned } from './ai-chat-owner';
+import { STREAM_ERROR_MESSAGES, streamEventSchema } from '../apps/web/src/lib/ai/rag/stream-events';
 import { expect, test } from './fixtures';
 
 /**
@@ -33,7 +34,10 @@ const ANSWER_PARTS = [
 
 type Frame = Record<string, unknown>;
 type StreamHandle = {
+  /** A v2 frame, checked against the server's own schema before it is sent. */
   frame: (event: Frame) => Promise<void>;
+  /** A frame sent as written: v1 frames and deliberately invalid ones. */
+  raw: (event: Frame) => Promise<void>;
   end: () => Promise<void>;
   drop: () => Promise<void>;
   opened: () => Promise<void>;
@@ -106,7 +110,13 @@ async function installStream(page: Page): Promise<StreamHandle> {
     };
   });
   return {
+    // Success-path fixtures go through the real schema, so a contract change fails the test here.
     frame: (event) =>
+      page.evaluate(
+        (value) => (window as unknown as SseWindow).__sse.frame(value),
+        streamEventSchema.parse(event) as Frame
+      ),
+    raw: (event) =>
       page.evaluate((value) => (window as unknown as SseWindow).__sse.frame(value), event),
     end: () => page.evaluate(() => (window as unknown as SseWindow).__sse.end()),
     drop: () => page.evaluate(() => (window as unknown as SseWindow).__sse.drop()),
@@ -136,7 +146,7 @@ async function stubConversationReads(page: Page, answerText: string, persisted: 
       }),
     })
   );
-  await page.route(`**/api/ai/unified-chat/conversations/unified/${THREAD}`, (route) =>
+  await page.route(`**/api/ai/unified-chat/conversations/unified/${THREAD}*`, (route) =>
     route.fulfill({
       json: owned({
         data: {
@@ -161,7 +171,7 @@ async function stubConversationReads(page: Page, answerText: string, persisted: 
 }
 
 const meta = { type: 'meta', threadId: THREAD, turnId: TURN, intent: 'lookup' };
-const done = { type: 'done', threadId: THREAD, turnId: TURN };
+const done = { type: 'done', threadId: THREAD, turnId: TURN, usesBsb: false };
 
 const chat = (page: Page) => page.getByRole('region', { name: 'AI conversation' });
 const thinking = (page: Page) => chat(page).getByRole('status').filter({ hasText: 'Thinking…' });
@@ -274,7 +284,7 @@ test.describe('unified chat, v2 stream', () => {
     // Persist, then finish. The reload (server-confirmed) replaces the local turn with the saved one.
     persisted.value = true;
     const reload = page.waitForResponse((response) =>
-      response.url().endsWith(`/conversations/unified/${THREAD}`)
+      response.url().includes(`/conversations/unified/${THREAD}`)
     );
     await stream.frame(done);
     await stream.end();
@@ -430,19 +440,86 @@ test.describe('unified chat, v2 stream', () => {
       await expect(chips(page)).toHaveCount(2);
     });
 
-    test('a done before citations-final does not confirm anything', async ({ page }) => {
+    test('a done before citations-final is not a receipt, even when citations-final follows it', async ({
+      page,
+    }) => {
       await signIn(page);
       const stream = await installStream(page);
       await stubConversationReads(page, cleanedAnswer, { value: false });
+      const seen = reads(page);
       await page.goto('/ai-chat');
+      await expect.poll(() => seen.length).toBeGreaterThan(0);
       await ask(page);
       await stream.opened();
       await stream.frame(meta);
-      await stream.frame({ type: 'delta', text: 'Partial' });
+      await stream.frame({ type: 'delta', text: 'Early receipt answer.' });
       await stream.frame(done);
+      // The final frame arrives AFTER the early receipt; the receipt must not count backwards.
+      await stream.frame({ type: 'citations-final', valid: [], removed: [] });
+      const before = seen.length;
       await stream.end();
-      await expect(chat(page).getByRole('alert')).toContainText('connection was interrupted');
-      await expect(chat(page).getByText('Partial')).toHaveCount(0);
+      await expect(chat(page).getByRole('alert')).toContainText("couldn't be saved");
+      await expect(chat(page).getByText('Early receipt answer.')).toBeVisible();
+      await settle(page);
+      expect(seen.length).toBe(before);
+    });
+
+    test('a matching done is terminal success even if the transport fails afterwards', async ({
+      page,
+    }) => {
+      await signIn(page);
+      const stream = await installStream(page);
+      await stubConversationReads(page, cleanedAnswer, { value: true });
+      const seen = reads(page);
+      await page.goto('/ai-chat');
+      await ask(page);
+      await stream.opened();
+      await streamDraft(page, stream);
+      await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+      await stream.frame(done);
+      await stream.drop();
+      // Saved: no error, the answer stays, and the thread was read back as the saved history.
+      await expect
+        .poll(() => seen.filter((url) => url.includes(`/unified/${THREAD}`)).length)
+        .toBeGreaterThan(0);
+      await expect(chat(page).getByRole('alert')).toHaveCount(0);
+      await expect(chat(page).getByText('Not saved', { exact: true })).toHaveCount(0);
+      await expect(chips(page)).toHaveCount(2);
+      await ask(page, 'And sick leave?');
+      await stream.opened();
+      expect((await stream.bodies())[1]).toMatchObject({ threadId: THREAD });
+    });
+
+    test('an error frame after citations-final is "not saved", with no thread selected and nothing refetched', async ({
+      page,
+    }) => {
+      await signIn(page);
+      const stream = await installStream(page);
+      await stubConversationReads(page, cleanedAnswer, { value: false });
+      const seen = reads(page);
+      await page.goto('/ai-chat');
+      await expect.poll(() => seen.length).toBeGreaterThan(0);
+      await ask(page);
+      await stream.opened();
+      await streamDraft(page, stream);
+      await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+      const before = seen.length;
+      await stream.frame({
+        type: 'error',
+        code: 'internal',
+        message: STREAM_ERROR_MESSAGES.internal,
+      });
+      await expect(chat(page).getByRole('alert')).toContainText("couldn't be saved");
+      await expect(chat(page).getByText('Not saved', { exact: true })).toBeVisible();
+      // Not a failed answer: it keeps its text and chips, and is not marked "Answer failed".
+      await expect(chips(page)).toHaveCount(2);
+      await expect(chat(page).getByText('Answer failed')).toHaveCount(0);
+      await stream.end();
+      await settle(page);
+      expect(seen.length).toBe(before);
+      await ask(page, 'And sick leave?');
+      await stream.opened();
+      expect((await stream.bodies())[1]).not.toHaveProperty('threadId');
     });
   });
 
@@ -466,11 +543,15 @@ test.describe('unified chat, v2 stream', () => {
       removed: [],
       replaceText: 'LATE REPLACEMENT',
     });
-    await stream.frame({ type: 'content', text: ' LATE V1 TEXT' });
+    await stream.raw({ type: 'content', text: ' LATE V1 TEXT' });
+    // Frozen already, before the receipt: nothing changes the validated answer.
+    await settle(page);
+    await expect(chat(page).getByText('Sources (3)')).toBeVisible();
+    await expect(chips(page)).toHaveCount(2);
+    await expect(chat(page)).not.toContainText('LATE');
     await stream.frame(done);
     await stream.end();
     await expect(chat(page).getByText('Sources (3)')).toBeVisible();
-    await expect(chips(page)).toHaveCount(2);
     await expect(chat(page)).not.toContainText('LATE');
   });
 
@@ -898,26 +979,28 @@ test.describe('unified chat, an open thread keeps its period', () => {
     await stream.end();
   });
 
-  test('a saved reflection thread shows its stored period, read-only', async ({ page }) => {
-    const MONTH = new Date().toISOString().slice(0, 7);
-    const saved = {
-      id: '11111111-1111-4111-8111-111111111111',
-      context: 'performance',
-      title: 'Reflection trends',
-      periodKey: MONTH,
-      monthsBack: 3,
-      updatedAt: '2026-12-01T00:00:00.000Z',
-    };
+  // PR4's shape: `reflectionPeriod` is `{ periodKey, monthsBack }` once stored, `null` while unset.
+  type StoredPeriod = { periodKey: string; monthsBack: number } | null | undefined;
+  const periodThread = (reflectionPeriod: StoredPeriod) => ({
+    id: THREAD,
+    context: 'unified',
+    title: 'Reflection trends',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...(reflectionPeriod === undefined ? {} : { reflectionPeriod }),
+  });
+
+  async function openPeriodThread(page: Page, reflectionPeriod: StoredPeriod) {
     await signIn(page);
+    const item = periodThread(reflectionPeriod);
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
-      route.fulfill({ json: owned({ data: [saved] }) })
+      route.fulfill({ json: owned({ data: [item] }) })
     );
-    await page.route('**/api/ai/unified-chat/conversations/performance/**', (route) =>
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${THREAD}*`, (route) =>
       route.fulfill({
         json: owned({
           data: {
-            context: 'performance',
-            conversation: saved,
+            context: 'unified',
+            conversation: item,
             messages: [{ id: 'a1', role: 'assistant', content: 'One teammate is pending.' }],
           },
         }),
@@ -927,11 +1010,41 @@ test.describe('unified chat, an open thread keeps its period', () => {
     await page.getByRole('button', { name: /^Reflection trends/ }).click();
     await expect(page.getByText('One teammate is pending.')).toBeVisible();
     const trigger = page.getByRole('button', { name: /^Reflection period/ });
-    await expect(trigger).toHaveAccessibleName(
-      `Reflection period: ${MONTH} +3 for this conversation`
-    );
     await trigger.click();
-    await expect(page.getByTestId('period-fixed')).toContainText(`${MONTH} +3`);
+    return trigger;
+  }
+
+  test('a unified thread with a stored period shows it, read-only', async ({ page }) => {
+    const trigger = await openPeriodThread(page, { periodKey: '2026-10', monthsBack: 2 });
+    await expect(trigger).toHaveAccessibleName(
+      'Reflection period: 2026-10 +2 for this conversation'
+    );
+    await expect(page.getByTestId('period-fixed')).toContainText('2026-10 +2');
+    await expect(page.getByTestId('period-unset')).toHaveCount(0);
+    await expect(page.getByLabel('Reflection month')).toHaveCount(0);
+  });
+
+  test('a unified thread whose period is not set yet says the first reflection question sets it', async ({
+    page,
+  }) => {
+    await openPeriodThread(page, null);
+    await expect(page.getByTestId('period-unset')).toContainText(
+      'first question about 5% Reflections'
+    );
+    await expect(page.getByTestId('period-fixed')).not.toContainText(
+      'Period for this conversation'
+    );
+  });
+
+  test('a unified thread whose period the server did not report shows neither a value nor "not set"', async ({
+    page,
+  }) => {
+    await openPeriodThread(page, undefined);
+    await expect(page.getByTestId('period-fixed')).toBeVisible();
+    await expect(page.getByTestId('period-unset')).toHaveCount(0);
+    await expect(page.getByTestId('period-fixed')).not.toContainText(
+      'Period for this conversation'
+    );
   });
 });
 
@@ -941,19 +1054,19 @@ test.describe('unified chat, v1 frames', () => {
   }) => {
     await signIn(page);
     const stream = await installStream(page);
-    await // The history read after `done` returns the same text, so the check cannot race it.
+    // The history read after `done` returns the same text, so the check cannot race it.
     await stubConversationReads(page, 'Old style answer.', { value: false });
     await page.goto('/ai-chat');
     await ask(page);
     await stream.opened();
     // Valid in both protocols, so it says nothing about which one this response speaks.
-    await stream.frame({ type: 'sources', sources: [] });
-    await stream.frame({ type: 'unified_context', context: 'knowledge' });
-    await stream.frame({ type: 'content', text: 'Old style answer.' });
+    await stream.raw({ type: 'sources', sources: [] });
+    await stream.raw({ type: 'unified_context', context: 'knowledge' });
+    await stream.raw({ type: 'content', text: 'Old style answer.' });
     // One protocol per response: a v2 frame in the middle of a v1 one is ignored.
     await stream.frame({ type: 'delta', text: ' V2 TEXT' });
-    await stream.frame({ type: 'done', conversationId: THREAD, context: 'unified' });
-    await stream.frame({ type: 'content', text: ' LATE V1 TEXT' });
+    await stream.raw({ type: 'done', conversationId: THREAD, context: 'unified' });
+    await stream.raw({ type: 'content', text: ' LATE V1 TEXT' });
     await stream.end();
     await expect(chat(page).getByText('Old style answer.')).toBeVisible();
     await expect(chat(page)).not.toContainText('V2 TEXT');
@@ -1000,7 +1113,7 @@ test.describe('unified chat, switching v2 threads', () => {
       ],
     },
   });
-  const read = (item: typeof alpha) => `**/api/ai/unified-chat/conversations/unified/${item.id}`;
+  const read = (item: typeof alpha) => `**/api/ai/unified-chat/conversations/unified/${item.id}*`;
   const skeleton = (page: Page) => chat(page).locator('[class*="shimmer"]');
   const open = (page: Page, item: typeof alpha) =>
     page.getByRole('button', { name: new RegExp(`^${item.title}`) }).click();
@@ -1048,7 +1161,7 @@ test.describe('unified chat, switching v2 threads', () => {
       await route.fulfill({ json: owned(thread(alpha, 'Alpha now says eleven days [1].')) });
     });
     const revalidation = page.waitForRequest((request) =>
-      request.url().endsWith(`/unified/${alpha.id}`)
+      request.url().includes(`/unified/${alpha.id}`)
     );
     await open(page, alpha);
     await revalidation;
@@ -1056,7 +1169,7 @@ test.describe('unified chat, switching v2 threads', () => {
     await expect(chips(page)).toHaveCount(1);
     await expect(skeleton(page)).toHaveCount(0);
     const answered = page.waitForResponse((response) =>
-      response.url().endsWith(`/unified/${alpha.id}`)
+      response.url().includes(`/unified/${alpha.id}`)
     );
     release();
     await answered;
@@ -1085,7 +1198,7 @@ test.describe('unified chat, switching v2 threads', () => {
     );
     await page.goto('/ai-chat');
     const alphaRead = page.waitForRequest((request) =>
-      request.url().endsWith(`/unified/${alpha.id}`)
+      request.url().includes(`/unified/${alpha.id}`)
     );
     await open(page, alpha);
     await alphaRead;
@@ -1130,13 +1243,13 @@ test.describe('unified chat, switching v2 threads', () => {
     await open(page, beta);
     await expect(chat(page).getByText('Beta answer')).toBeVisible();
 
-    const reread = page.waitForRequest((request) => request.url().endsWith(`/unified/${alpha.id}`));
+    const reread = page.waitForRequest((request) => request.url().includes(`/unified/${alpha.id}`));
     await open(page, alpha);
     await reread;
     await expect(chat(page).getByText('Confidential notes listing')).toHaveCount(0);
     await expect(skeleton(page).first()).toBeVisible();
     const answered = page.waitForResponse((response) =>
-      response.url().endsWith(`/unified/${alpha.id}`)
+      response.url().includes(`/unified/${alpha.id}`)
     );
     release();
     await answered;
@@ -1171,7 +1284,7 @@ test.describe('unified chat, switching v2 threads', () => {
     await page.goto('/ai-chat');
     await ask(page, 'List my meeting notes');
     await stream.opened();
-    await stream.frame({ ...meta, usesBsb: true });
+    await stream.frame(meta);
     await stream.frame({ type: 'delta', text: 'Catalog: three notes.' });
     await stream.frame({ type: 'citations-final', valid: [], removed: [] });
     await stream.frame({ ...done, usesBsb: true });
@@ -1182,7 +1295,7 @@ test.describe('unified chat, switching v2 threads', () => {
     await open(page, beta);
     await expect(chat(page).getByText('Beta answer')).toBeVisible();
     // Coming back must not show the cached listing while access is rechecked.
-    const reread = page.waitForRequest((request) => request.url().endsWith(`/unified/${THREAD}`));
+    const reread = page.waitForRequest((request) => request.url().includes(`/unified/${THREAD}`));
     await open(page, created);
     await reread;
     await expect(chat(page).getByText('Catalog: three notes.')).toHaveCount(0);
@@ -1191,73 +1304,268 @@ test.describe('unified chat, switching v2 threads', () => {
     await expect(chat(page).getByText('Catalog: three notes.')).toBeVisible();
   });
 
-  test('a 51-turn thread loads every page, in order, across a timestamp tie', async ({ page }) => {
-    const long = { ...alpha, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', title: 'Long thread' };
+  const longThread = { ...alpha, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', title: 'Long thread' };
+  const longRoute = async (page: Page, turns: number, nextCursor: string | null) => {
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
-      route.fulfill({ json: owned({ data: [long, alpha] }) })
+      route.fulfill({ json: owned({ data: [longThread, alpha] }) })
     );
-    // Turn 00 and turn 01 share a timestamp, and the first page boundary falls between them.
-    const turns = Array.from({ length: 51 }, (_, index) => {
-      const n = String(index).padStart(2, '0');
-      return {
-        id: `00000000-0000-4000-8000-0000000000${n}`,
-        n,
-        createdAt: `2026-01-01T00:${String(Math.max(index, 1)).padStart(2, '0')}:00.000Z`,
-      };
-    });
     const requests: string[] = [];
-    await page.route(`**/api/ai/unified-chat/conversations/unified/${long.id}**`, (route) => {
-      const url = new URL(route.request().url());
-      requests.push(url.search);
-      const before = url.searchParams.get('before');
-      let upper = turns.length;
-      if (before) {
-        const cursor = JSON.parse(Buffer.from(before, 'base64url').toString('utf8')) as {
-          c: string;
-          i: string;
-        };
-        upper = turns.findIndex((turn) => turn.createdAt === cursor.c && turn.id === cursor.i);
-      }
-      const start = Math.max(0, upper - 50);
-      const slice = turns.slice(start, upper);
-      const oldest = slice[0];
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${longThread.id}*`, (route) => {
+      requests.push(new URL(route.request().url()).search);
       return route.fulfill({
         json: owned({
           data: {
             context: 'unified',
-            conversation: long,
-            messages: slice.flatMap((turn) => [
-              { id: `${turn.id}:question`, role: 'user', content: `Question ${turn.n}` },
-              {
-                id: `${turn.id}:answer`,
-                role: 'assistant',
-                content: `Answer ${turn.n}`,
-                answerVersion: 2,
-                sources: [],
-                validCitations: [],
-              },
-            ]),
-            nextCursor:
-              start > 0 && oldest
-                ? Buffer.from(JSON.stringify({ c: oldest.createdAt, i: oldest.id })).toString(
-                    'base64url'
-                  )
-                : null,
+            conversation: longThread,
+            messages: Array.from({ length: turns }, (_, index) => {
+              const n = String(index).padStart(2, '0');
+              return [
+                { id: `q${n}`, role: 'user', content: `Question ${n}` },
+                {
+                  id: `a${n}`,
+                  role: 'assistant',
+                  content: `Answer ${n}`,
+                  answerVersion: 2,
+                  sources: [],
+                  validCitations: [],
+                },
+              ];
+            }).flat(),
+            nextCursor,
           },
         }),
       });
     });
+    return requests;
+  };
+
+  test('a 51-turn thread is requested once, with limit=500, and shown whole', async ({ page }) => {
+    const requests = await longRoute(page, 51, null);
     await page.goto('/ai-chat');
-    await open(page, long);
+    await open(page, longThread);
     await expect(chat(page).getByText('Answer 50', { exact: true })).toBeVisible();
-    // Both pages are in the thread, oldest first, with nothing dropped at the tie.
     const questions = chat(page).getByText(/^Question \d\d$/);
     await expect(questions).toHaveCount(51);
-    const texts = await questions.allTextContents();
-    expect(texts).toEqual(turns.map((turn) => `Question ${turn.n}`));
-    expect(requests).toHaveLength(2);
-    expect(requests[0]).toBe('');
-    expect(requests[1]).toContain('before=');
+    expect(await questions.allTextContents()).toEqual(
+      Array.from({ length: 51 }, (_, index) => `Question ${String(index).padStart(2, '0')}`)
+    );
+    expect(requests).toEqual(['?limit=500']);
     await expect(chat(page).getByTestId('history-capped')).toHaveCount(0);
+  });
+
+  test('a thread longer than the 500 limit shows what it got and says it is the most recent part', async ({
+    page,
+  }) => {
+    const requests = await longRoute(page, 3, 'opaque-cursor');
+    await page.goto('/ai-chat');
+    await open(page, longThread);
+    await expect(chat(page).getByText('Answer 02', { exact: true })).toBeVisible();
+    await expect(chat(page).getByTestId('history-capped')).toHaveText(
+      'Only the most recent messages in this conversation are shown.'
+    );
+    // The cursor is never followed.
+    await settle(page);
+    expect(requests).toEqual(['?limit=500']);
+  });
+
+  /** A just-saved thread whose history reload is held until the test releases it. */
+  async function savedThreadWithHeldReload(page: Page) {
+    const created = { ...alpha, id: THREAD, title: 'How much leave do I get?' };
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: owned({ data: [created, alpha, beta] }) })
+    );
+    await page.route(read(beta), (route) =>
+      route.fulfill({ json: owned(thread(beta, 'Beta answer [1].')) })
+    );
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let served = () => {};
+    const servedOnce = new Promise<void>((resolve) => {
+      served = resolve;
+    });
+    let reads = 0;
+    await page.route(read(created), async (route) => {
+      reads += 1;
+      await gate;
+      await route
+        .fulfill({ json: owned(thread(created, 'Server copy of the saved answer [1].')) })
+        .catch(() => {});
+      served();
+    });
+    const stream = await installStream(page);
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    await streamDraft(page, stream);
+    await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+    await stream.frame(done);
+    await stream.end();
+    await expect.poll(() => reads).toBeGreaterThan(0);
+    return { created, release, served: servedOnce };
+  }
+
+  test('while the post-save reload is held, the local answer stays on screen, once', async ({
+    page,
+  }) => {
+    const { release } = await savedThreadWithHeldReload(page);
+    await expect(chat(page).getByText('Employees get ten days of leave')).toBeVisible();
+    await expect(chips(page)).toHaveCount(2);
+    await expect(skeleton(page)).toHaveCount(0);
+    await expect(chat(page).getByText('Not saved', { exact: true })).toHaveCount(0);
+    release();
+    await expect(chat(page).getByText('Server copy of the saved answer')).toBeVisible();
+    // The held reload covers the turn: the local copy is replaced, not shown beside it.
+    await expect(chat(page).getByText('Employees get ten days of leave')).toHaveCount(0);
+    await expect(chat(page).getByText('How much leave do I get?', { exact: true })).toHaveCount(0);
+  });
+
+  test('switching away while the post-save reload is held never shows its data under another thread', async ({
+    page,
+  }) => {
+    const { created, release, served } = await savedThreadWithHeldReload(page);
+    await open(page, beta);
+    await expect(chat(page).getByText('Beta answer')).toBeVisible();
+    await expect(chat(page).getByText('Employees get ten days of leave')).toHaveCount(0);
+    release();
+    await served;
+    await settle(page);
+    await expect(chat(page).getByText('Beta answer')).toBeVisible();
+    await expect(chat(page).getByText('Server copy of the saved answer')).toHaveCount(0);
+    // Coming back, the saved thread shows its own data.
+    await open(page, created);
+    await expect(chat(page).getByText('Server copy of the saved answer')).toBeVisible();
+    await expect(chat(page).getByText('Beta answer')).toHaveCount(0);
+  });
+});
+
+test.describe('unified chat, pre-unified conversations are read-only', () => {
+  const MONTH = '2026-10';
+  const legacyKnowledge = {
+    id: '22222222-2222-4222-8222-222222222222',
+    context: 'knowledge',
+    title: 'Policy question',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+  };
+  const legacyReflection = {
+    id: '11111111-1111-4111-8111-111111111111',
+    context: 'performance',
+    title: 'Reflection trends',
+    periodKey: MONTH,
+    monthsBack: 3,
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const unifiedThread = {
+    id: THREAD,
+    context: 'unified',
+    title: 'Leave thread',
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  };
+
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({
+        json: owned({ data: [unifiedThread, legacyKnowledge, legacyReflection] }),
+      })
+    );
+    for (const item of [legacyKnowledge, legacyReflection]) {
+      await page.route(
+        `**/api/ai/unified-chat/conversations/${item.context}/${item.id}*`,
+        (route) =>
+          route.fulfill({
+            json: owned({
+              data: {
+                context: item.context,
+                conversation: item,
+                messages: [{ id: `${item.id}-a`, role: 'assistant', content: `Old ${item.title}` }],
+              },
+            }),
+          })
+      );
+    }
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${THREAD}*`, (route) =>
+      route.fulfill({
+        json: owned({
+          data: {
+            context: 'unified',
+            conversation: unifiedThread,
+            messages: [{ id: 'u1', role: 'assistant', content: 'A unified answer.' }],
+          },
+        }),
+      })
+    );
+  });
+
+  test('a knowledge conversation opens read-only and continues in a new unified chat', async ({
+    page,
+  }) => {
+    const stream = await installStream(page);
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Policy question/ }).click();
+    await expect(chat(page).getByText('Old Policy question')).toBeVisible();
+    const notice = page.getByTestId('read-only-notice');
+    await expect(notice).toContainText('earlier version of the assistant and is read-only');
+    await expect(page.getByLabel('Ask the AI assistant')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Send question' })).toBeHidden();
+
+    await notice.getByRole('button', { name: 'Continue in a new chat' }).click();
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+    await expect(page.getByTestId('read-only-notice')).toHaveCount(0);
+    await ask(page, 'And part-time staff?');
+    await stream.opened();
+    const [body] = await stream.bodies();
+    // A new unified thread: no thread id, and no bare conversation id (v2 would reject it).
+    expect(body).toMatchObject({ message: 'And part-time staff?', scopeHint: 'knowledge' });
+    expect(body).not.toHaveProperty('threadId');
+    expect(body).not.toHaveProperty('conversationId');
+    await stream.end();
+  });
+
+  test('a reflection conversation continues in a new chat with its source hint and period', async ({
+    page,
+  }) => {
+    const stream = await installStream(page);
+    await page.goto('/ai-chat');
+    await page.getByRole('button', { name: /^Reflection trends/ }).click();
+    await expect(chat(page).getByText('Old Reflection trends')).toBeVisible();
+    await expect(page.getByTestId('read-only-notice')).toBeVisible();
+    await page.getByRole('button', { name: 'Continue in a new chat' }).click();
+    await ask(page, 'Any update?');
+    await stream.opened();
+    const [body] = await stream.bodies();
+    expect(body).toMatchObject({
+      scopeHint: 'performance',
+      periodKey: MONTH,
+      monthsBack: 3,
+    });
+    expect(body).not.toHaveProperty('threadId');
+    expect(body).not.toHaveProperty('conversationId');
+    await stream.end();
+  });
+
+  test.describe('when the server refuses a follow-up with its stable code', () => {
+    test.use({
+      allowedResponses: [[/^400 POST \/api\/ai\/unified-chat$/], { scope: 'test' }],
+    });
+
+    test('the thread turns read-only with a fixed message', async ({ page }) => {
+      await page.route('**/api/ai/unified-chat', (route) =>
+        route.fulfill({
+          status: 400,
+          json: { error: 'Invalid chat request', code: 'legacy_conversation_read_only' },
+        })
+      );
+      await page.goto('/ai-chat');
+      await page.getByRole('button', { name: /^Leave thread/ }).click();
+      await expect(chat(page).getByText('A unified answer.')).toBeVisible();
+      await expect(page.getByLabel('Ask the AI assistant')).toBeVisible();
+      await ask(page, 'A follow-up');
+      await expect(chat(page).getByRole('alert')).toContainText('read-only');
+      await expect(page.getByTestId('read-only-notice')).toBeVisible();
+      await expect(page.getByLabel('Ask the AI assistant')).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Continue in a new chat' })).toBeEnabled();
+    });
   });
 });

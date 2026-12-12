@@ -63,7 +63,7 @@ async function setup(page: Page, behaviour: Record<string, { gate: Deferred; sta
     });
   });
   for (const item of [alpha, beta, gamma]) {
-    await page.route(`**/api/ai/unified-chat/conversations/unified/${item.id}`, async (route) => {
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${item.id}*`, async (route) => {
       const plan = behaviour[item.id];
       if (route.request().method() !== 'DELETE' || !plan) {
         return route.fulfill({
@@ -156,7 +156,7 @@ test.describe('conversation list mutations', () => {
     // return Beta, because the fake server has not committed Beta's delete yet.
     const alphaDeleted = page.waitForResponse(
       (response) =>
-        response.request().method() === 'DELETE' && response.url().endsWith(`/unified/${alpha.id}`)
+        response.request().method() === 'DELETE' && response.url().includes(`/unified/${alpha.id}`)
     );
     gates.alpha.release();
     await alphaDeleted;

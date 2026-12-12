@@ -93,7 +93,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.route('**/api/ai/unified-chat/conversations', (route) =>
       route.fulfill({ json: owned({ data: [thread] }) })
     );
-    await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) =>
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}*`, (route) =>
       route.fulfill({
         json: owned({
           data: {
@@ -111,6 +111,19 @@ for (const theme of ['light', 'dark'] as const) {
                 role: 'assistant',
                 context: 'knowledge',
                 content: answer,
+                // A link is live only when its URL is in a source of the turn (D12/D13). No
+                // marker is validated, so `[1]` stays literal text as the spec expects.
+                answerVersion: 2,
+                validCitations: [],
+                sources: [
+                  {
+                    n: 1,
+                    kind: 'knowledge',
+                    sourceId: '55555555-5555-4555-8555-555555555555',
+                    title: 'https://example.com/leave-policy',
+                    locator: 'Leave',
+                  },
+                ],
                 createdAt: '2026-12-10T00:00:01.000Z',
               },
             ],
@@ -142,10 +155,9 @@ for (const theme of ['light', 'dark'] as const) {
       const external = conversation.getByRole('link', { name: 'full policy' });
       await expect(external).toHaveAttribute('target', '_blank');
       await expect(external).toHaveAttribute('rel', 'noopener noreferrer');
-      await expect(conversation.getByRole('link', { name: 'your requests' })).toHaveAttribute(
-        'href',
-        '/leave'
-      );
+      // Only a URL that a source names is live: an internal path the model wrote is plain text.
+      await expect(conversation.getByRole('link', { name: 'your requests' })).toHaveCount(0);
+      await expect(conversation.getByText('your requests', { exact: true })).toBeVisible();
       await expect(conversation.locator('img')).toHaveCount(0);
       for (const blocked of ['sign out', 'run script']) {
         await expect(conversation.getByRole('link', { name: blocked })).toHaveCount(0);
