@@ -287,3 +287,33 @@ Implementer checks:
 - Does `completeJson` accept a per-call schema with a dynamic `enum`? Otherwise, validate labels in Zod only.
 - Confirm that `fake-supabase.ts` can emulate the two RPCs.
 
+
+## 12. Consultant review (2026-12-12): adopted changes
+
+Verdict: proceed with changes. This section overrides the earlier sections where they differ.
+
+**C1 (Blocker, PR3) — provenance of planner text.** Invariant: model text produced after seeing a referent title or a replayed answer inherits that input's provenance. Chosen option (b), structure only:
+- When any meeting-note title was offered to the planner, use only `action`, `refs`, `sourceKinds` and `confidence`. The retrieval query is the previous question plus the message, as on today's rules path (`turn.ts:514-517`).
+- When only document titles or replayed answers were offered, the planner rewrite may be used as a search query. The turn's `knowledgeAccess` is raised by the access levels of the offered documents and replayed answers.
+- Planner `topic` is never passed to `renderTopicCatalog`; the topic catalog uses the user's message.
+- A planner rewrite that reaches the answer prompt sits in a data-framed `<rewritten_request>` block covered by the data rule, never next to `Question:`.
+- New probe: a title instructs the planner to copy a token into `standaloneQuery`/`topic`. The token must be absent from every prompt and stored answer of a turn with `uses_bsb = false`.
+
+**C2 (PR2) — bare pick without a live list.** Decide on the message alone. If it matches the bare-pick pattern and there is no live options state (purged, redacted, kill switch, legacy thread, out of range), reply with fixed text, with no search and no model call: "I don't have a current list to pick from. Ask again and I'll list the options." Add cases for revoked, expired, kill-switch and legacy threads.
+
+**C3 (PR1) — simpler state.**
+- Stored refs are `{kind, sourceId}` only. The BSB snapshot is rebuilt on read from `unified_ai_turn_answer_bsb_sources`. The persist rule becomes "every BSB `sourceId` in state ∈ `p_bsb_refs`".
+- Optional `origin` (turn uuid, same thread): the turn whose question is the request. Clarify and re-list chains keep the original request.
+- The validator admits no free-text-capable string (UUIDs and enums only).
+- TS builds state refs filtered against `outcome.bsbRefs`, so a mismatch never costs a completed answer. The DB still raises, so tests catch bugs.
+- The clear-on-purge trigger is `BEFORE INSERT OR UPDATE`, so the CHECK cannot fire and echo a row in DETAIL.
+
+**C4 (PR1, deploy).**
+- `read_unified_turn_state(p_user_id, p_turn_ids)` requires `t.user_id = p_user_id` on a live thread, the same as persist.
+- It returns `answer` only when: not redacted, `status = 'complete'`, `answer_version = 2`, `NOT uses_bsb`, `context_used = 'knowledge'`, and `turn_state->>'shape' IN ('answer','summary','compare')`.
+- Every new function, including the validator and the trigger function, gets the existing REVOKE pattern.
+- A follow-up migration drops the old 15-argument `persist_unified_turn` once PR2 is stable.
+- PR2 adds a temporary fallback: on PGRST202 it persists through the old function without state. A failed state read degrades to questions only.
+- PR2 adds the scope `access_level` filter to `loadKnowledgeText`.
+
+**C5 (PR3) — replay scope.** Knowledge-only earlier answers are replayed to the **planner only** in the first version (to resolve "the second point" into a retrieval query). The answer prompt gets the raw question, earlier questions, this turn's sources and the data-framed rewrite. Answer-prompt replay is added later only if the live run shows a referent gap. Reason: citation validation checks number membership only (`citations.ts:126-138`), and mocked CI can't catch a fact carried over from an earlier answer.
