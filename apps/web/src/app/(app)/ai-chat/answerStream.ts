@@ -34,8 +34,13 @@ export function applyStreamEvent(message: Message, event: StreamEvent): Message 
         ? { ...message, v2: true, statusLine: { phase: event.phase, label: event.label } }
         : message;
     case 'sources':
-      return { ...message, v2: true, sources: event.sources };
+      // Once finalized the sources are frozen: a late frame must not change what the chips open.
+      return message.validCitations === undefined
+        ? { ...message, v2: true, sources: event.sources }
+        : message;
     case 'citations-final': {
+      // The first one closes the answer; a repeat cannot reopen or rewrite it.
+      if (message.validCitations !== undefined) return message;
       const known = new Set((message.sources ?? []).map((source) => source.n));
       const { statusLine: _statusLine, ...rest } = message;
       return {
@@ -94,4 +99,15 @@ export function answerKindsLabel(message: Message): string | null {
     if (!kinds.includes(source.kind)) kinds.push(source.kind);
   }
   return kinds.map(sourceKindLabel).join(' · ');
+}
+
+/** The stream ended after `citations-final` but the server never confirmed it saved the turn. */
+export function markUnsaved(message: Message): Message {
+  const { statusLine: _statusLine, ...rest } = message;
+  return { ...rest, unsaved: true };
+}
+
+/** Records the server's meeting-notes flag on the answer (from `meta` or `done`). */
+export function applyUsesBsb(message: Message, usesBsb: boolean | undefined): Message {
+  return usesBsb === true && message.usesBsb !== true ? { ...message, usesBsb: true } : message;
 }

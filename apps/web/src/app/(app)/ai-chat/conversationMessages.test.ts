@@ -176,6 +176,28 @@ describe('Business Second Brain purge', () => {
     expect(qc.getQueryData(plain)).toBeDefined();
   });
 
+  it('removes a thread whose answer used meeting notes without citing one (catalog reply)', () => {
+    const qc = new QueryClient();
+    const uncited: Message = {
+      id: 'm4',
+      role: 'assistant',
+      content: 'These notes exist: one, two.',
+      v2: true,
+      sources: [],
+      validCitations: [],
+      usesBsb: true,
+    };
+    const key = seed(qc, 'u1', 'd', [uncited]);
+    const other = seed(qc, 'u1', 'e', [{ ...uncited, usesBsb: false }]);
+    removeMessagesIfBsb(qc, key);
+    removeMessagesIfBsb(qc, other);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(other)).toBeDefined();
+    const again = seed(qc, 'u1', 'f', [uncited]);
+    removeAllBsbMessages(qc, 'u1');
+    expect(qc.getQueryData(again)).toBeUndefined();
+  });
+
   it("removes only the signed-in user's BSB threads on unmount", () => {
     const qc = new QueryClient();
     const mine = seed(qc, 'u1', 'a', [bsbMessage]);

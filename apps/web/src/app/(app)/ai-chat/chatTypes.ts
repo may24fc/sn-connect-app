@@ -32,6 +32,17 @@ export type Message = {
   statusLine?: { phase: string; label: string };
   /** A fixed server message when the turn failed (v2 `error` frame). */
   errorMessage?: string;
+  /**
+   * The server's flag that this turn drew on Business Second Brain meeting notes. It is true even
+   * when no note is cited (a catalog reply lists notes without a marker), so it is what makes the
+   * answer permission-sensitive, together with the citation checks in `hasBsbContent`.
+   */
+  usesBsb?: boolean;
+  /**
+   * The answer was shown but the server never confirmed it saved it (the stream ended after
+   * `citations-final` without a matching `done`). It exists only on this screen.
+   */
+  unsaved?: true;
 };
 
 const reloadedSourcesSchema = z.array(streamSourceSchema).max(50);
@@ -53,6 +64,7 @@ export function parseMessage(value: unknown, fallbackContext: SavedContext): Mes
         ? { context: fallbackContext }
         : {}),
     ...(row.redacted === true ? { redacted: true } : {}),
+    ...(row.usesBsb === true ? { usesBsb: true } : {}),
     ...parseV2Fields(row),
   };
 }
@@ -79,6 +91,7 @@ export function hasBsbContent(messages: Message[]): boolean {
   return messages.some(
     (item) =>
       item.context === 'bsb' ||
+      item.usesBsb === true ||
       item.citations?.some((citation) => citation.context === 'bsb') ||
       item.sources?.some((source) => source.kind === 'bsb')
   );

@@ -4,7 +4,7 @@ import type { StreamSource } from '@/lib/ai/rag/stream-events';
 import { Badge, Button, MarkdownContent, TextShimmer } from '@hr-portal/ui';
 import { ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { allowedLinkHrefs } from './answerLinks';
+import { allowedLegacyLinkHrefs, allowedLinkHrefs } from './answerLinks';
 import { answerKindsLabel, isDraft, sourceKindLabel } from './answerStream';
 import type { ChatContext, Citation, Message } from './chatTypes';
 
@@ -203,14 +203,19 @@ export function AssistantAnswer({
     () => (item.v2 ? { valid: validSet, onSelect, labelFor } : undefined),
     [item.v2, validSet, onSelect, labelFor]
   );
+  const legacyCitations = item.citations;
+  // Every answer, v1 and saved ones included, only links to a URL that a source of its own turn
+  // names. A v2 draft and a v1 answer that is still streaming have no checked sources yet: inert.
   const linkPolicy = useMemo(
     () =>
       item.v2
         ? draft
           ? ('inert' as const)
           : { allowedHrefs: allowedLinkHrefs(sources ?? []) }
-        : undefined,
-    [item.v2, draft, sources]
+        : streaming
+          ? ('inert' as const)
+          : { allowedHrefs: allowedLegacyLinkHrefs(legacyCitations ?? []) },
+    [item.v2, draft, sources, streaming, legacyCitations]
   );
 
   return (
@@ -219,7 +224,9 @@ export function AssistantAnswer({
       {item.content ? (
         <MarkdownContent
           content={item.content}
-          streaming={streaming}
+          // Throttled parsing is for a draft only. The moment the answer is validated (or its text is
+          // replaced) text, chips and link policy must change in the same render.
+          streaming={streaming && draft}
           onRender={onRender}
           citations={citations}
           linkPolicy={linkPolicy}
@@ -231,6 +238,7 @@ export function AssistantAnswer({
       {item.redacted ? <Badge variant="outline">Source access changed</Badge> : null}
       {item.status === 'error' ? <Badge variant="destructive">Answer failed</Badge> : null}
       {item.status === 'aborted' ? <Badge variant="outline">Stopped</Badge> : null}
+      {item.unsaved ? <Badge variant="outline">Not saved</Badge> : null}
       {item.content && (sources?.length || item.citations?.length) ? (
         <AnswerSources
           messageId={item.id}

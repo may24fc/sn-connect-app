@@ -31,12 +31,22 @@ export function ReflectionPeriodPopover({
   onPeriodKeyChange,
   onMonthsBackChange,
   disabled,
+  existingThread = false,
+  storedPeriod = null,
 }: {
   periodKey: string;
   monthsBack: number;
   onPeriodKeyChange: (value: string) => void;
   onMonthsBackChange: (value: number) => void;
   disabled: boolean;
+  /**
+   * The conversation is already open. The server keeps the period a thread started with and
+   * ignores a new one, so the control shows the stored value read-only instead of a choice that
+   * would have no effect.
+   */
+  existingThread?: boolean;
+  /** The period on record for the open conversation, when it has one (a summary like `2026-12 +2`). */
+  storedPeriod?: string | null;
 }) {
   const summary = periodSummary(periodKey, monthsBack);
   return (
@@ -46,7 +56,11 @@ export function ReflectionPeriodPopover({
           type="button"
           variant="outline"
           className="shrink-0 px-3"
-          aria-label={`Reflection period: ${summary}`}
+          aria-label={
+            existingThread
+              ? `Reflection period: ${storedPeriod ?? 'fixed'} for this conversation`
+              : `Reflection period: ${summary}`
+          }
           disabled={disabled}
         >
           <CalendarRange aria-hidden="true" />
@@ -60,30 +74,46 @@ export function ReflectionPeriodPopover({
             Used when your question is about 5% Reflections.
           </p>
         </div>
-        <FilterDateInput
-          type="month"
-          label="Reflection month"
-          value={periodKey}
-          onChange={onPeriodKeyChange}
-          isScope
-        />
-        <Select
-          value={String(monthsBack)}
-          onValueChange={(value) => onMonthsBackChange(Number(value))}
-        >
-          <SelectTrigger aria-label="Earlier months to include">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {EARLIER_MONTHS.map((count) => (
-              <SelectItem key={count} value={String(count)}>
-                {count === 0
-                  ? 'Selected month only'
-                  : `+${count} earlier month${count === 1 ? '' : 's'}`}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {existingThread ? (
+          <div className="space-y-1 text-sm" data-testid="period-fixed">
+            {storedPeriod ? (
+              <p>
+                Period for this conversation: <span className="font-semibold">{storedPeriod}</span>
+              </p>
+            ) : null}
+            <p className="text-xs text-muted-foreground">
+              This conversation keeps the period it started with. Start a new conversation to choose
+              another one.
+            </p>
+          </div>
+        ) : (
+          <>
+            <FilterDateInput
+              type="month"
+              label="Reflection month"
+              value={periodKey}
+              onChange={onPeriodKeyChange}
+              isScope
+            />
+            <Select
+              value={String(monthsBack)}
+              onValueChange={(value) => onMonthsBackChange(Number(value))}
+            >
+              <SelectTrigger aria-label="Earlier months to include">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {EARLIER_MONTHS.map((count) => (
+                  <SelectItem key={count} value={String(count)}>
+                    {count === 0
+                      ? 'Selected month only'
+                      : `+${count} earlier month${count === 1 ? '' : 's'}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );

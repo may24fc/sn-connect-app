@@ -67,11 +67,15 @@ describe('readChatFrames', () => {
     ]);
     expect(frames.every((item) => item.protocol === 1)).toBe(true);
     const sources = frames[1];
-    expect(sources?.protocol === 1 && sources.frame.sources).toEqual([
+    expect(
+      sources?.protocol === 1 && sources.frame.type === 'sources' && sources.frame.sources
+    ).toEqual([
       { id: 1, sourceName: 'Leave policy', exactQuote: 'Ten days', context: 'knowledge' },
     ]);
     const error = frames[4];
-    expect(error?.protocol === 1 && error.frame.message).toBe('The AI could not answer.');
+    expect(error?.protocol === 1 && error.frame.type === 'error' && error.frame.message).toBe(
+      'The AI could not answer.'
+    );
   });
 
   it('reads a stream that mixes both protocols (a client in the middle of the rollout)', async () => {
@@ -118,10 +122,39 @@ describe('readChatFrames', () => {
   });
 
   it('rejects an unknown field on a v2 event instead of trusting it (strict schemas)', async () => {
-    const frames = await collect([frame({ type: 'delta', text: 'x', extra: true })]);
+    // Not a v2 event, and `delta` is not a v1 frame type either, so it is skipped.
+    expect(await collect([frame({ type: 'delta', text: 'x', extra: true })])).toHaveLength(0);
+  });
+
+  it('checks each v1 frame against its real shape', async () => {
+    const frames = await collect([
+      frame({ type: 'content' }),
+      frame({ type: 'content', text: 7 }),
+      frame({ type: 'sources', sources: 'none' }),
+      frame({ type: 'unified_context' }),
+      frame({ type: 'unified_conversation', context: 'unified' }),
+      frame({ type: 'who-knows', text: 'x' }),
+      frame({ type: 'content', text: 'real' }),
+    ]);
     expect(frames).toHaveLength(1);
-    // Not a v2 event: only the lenient v1 schema accepts it, and v1 has no use for a `delta` type.
-    expect(frames[0]?.protocol).toBe(1);
+    expect(frames[0]?.protocol === 1 && frames[0].frame.type).toBe('content');
+  });
+
+  it('does not let an empty sources list decide the protocol', async () => {
+    const frames = await collect([frame({ type: 'sources', sources: [] })]);
+    expect(frames).toEqual([{ protocol: null }]);
+  });
+
+  it('carries the usesBsb flag on meta and done without loosening the event schema', async () => {
+    const frames = await collect([
+      frame({ type: 'meta', threadId: THREAD, turnId: TURN, usesBsb: true }),
+      frame({ type: 'done', threadId: THREAD, turnId: TURN, usesBsb: false }),
+      frame({ type: 'meta', threadId: THREAD, turnId: TURN, usesBsb: 'yes' }),
+      frame({ type: 'delta', text: 'x', usesBsb: true }),
+    ]);
+    expect(frames).toHaveLength(2);
+    expect(frames[0]?.protocol === 2 && frames[0].usesBsb).toBe(true);
+    expect(frames[1]?.protocol === 2 && frames[1].usesBsb).toBe(false);
   });
 
   it('keeps a trailing frame that has no blank line after it', async () => {

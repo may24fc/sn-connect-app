@@ -29,8 +29,15 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantAnswer } from './AssistantAnswer';
-import { ReflectionPeriodPopover } from './ReflectionPeriodPopover';
-import { appendDelta, applyStreamEvent, failDraft, stopAnswer } from './answerStream';
+import { ReflectionPeriodPopover, periodSummary } from './ReflectionPeriodPopover';
+import {
+  appendDelta,
+  applyStreamEvent,
+  applyUsesBsb,
+  failDraft,
+  markUnsaved,
+  stopAnswer,
+} from './answerStream';
 import {
   type ChatContext,
   type Conversation,
@@ -78,6 +85,10 @@ const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
 /** Shown when the connection ends before the server finished validating the answer. */
 const DROPPED_STREAM_MESSAGE = 'The connection was interrupted. Please try again.';
 
+/** Shown when a validated answer arrived but the server never confirmed it saved the turn. */
+const NOT_SAVED_MESSAGE =
+  "The answer is shown but couldn't be saved. It will be gone when you leave this conversation.";
+
 /** A hint from a deep link (`?context=`); auto routing decides the source otherwise (D20). */
 type ScopeHint = Exclude<ChatContext, 'auto'>;
 
@@ -103,6 +114,10 @@ function deleteWarning(conversation: Conversation): string {
 function currentMonth(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function isSavedContext(value: string): value is SavedContext {
+  return value === 'unified' || value === 'knowledge' || value === 'performance';
 }
 
 function isScopeHint(value: string | null): value is ScopeHint {
@@ -407,47 +422,62 @@ function UnifiedAIChatForUser() {
     );
     const controller = new AbortController();
     abortRef.current = controller;
+    // Stop takes effect at once: text still waiting for its animation frame is dropped, not shown
+    // after the user pressed the button.
+    controller.signal.addEventListener('abort', () => batcher.cancel(), { once: true });
     // Assigned from frame handlers; the casts keep the declared union (TS would narrow `null`).
     let nextContext = null as SavedContext | 'bsb' | 'combined' | null;
     let savedContext = null as SavedContext | null;
     let nextConversationId = null as string | null;
     let streamError = null as string | null;
-    let sawV2 = false;
+    // One protocol per response, decided by the first frame that belongs to only one of them.
+    let protocol = null as 1 | 2 | null;
     let sawFinal = false;
+    // v1: `done` freezes the answer. v2: `citations-final` does (`sawFinal`).
+    let legacyDone = false;
+    // The turn this response belongs to, and whether its `done` matched it (the server's word that
+    // the turn is saved).
+    let turn = null as { threadId: string; turnId: string } | null;
+    let confirmed = false;
     // v1 frames (until PR6): one `content` frame, `unified_context`, citations with excerpts.
     const applyLegacyFrame = (frame: LegacyFrame) => {
+      // A finished answer is frozen: late text or sources cannot change it.
+      if (legacyDone && (frame.type === 'content' || frame.type === 'sources')) return;
       if (frame.ephemeralContexts?.includes('bsb')) setStreamedBsb(true);
-      const frameContext = frame.context;
-      if (frame.type === 'unified_context' && frameContext) {
-        nextContext = frameContext as SavedContext | 'bsb' | 'combined';
-        if (frameContext !== 'unified') {
-          updateAnswer((answer) => ({ ...answer, context: frameContext as ChatContext }));
+      switch (frame.type) {
+        case 'unified_context': {
+          const frameContext = frame.context;
+          nextContext = frameContext as SavedContext | 'bsb' | 'combined';
+          if (frameContext !== 'unified') {
+            updateAnswer((answer) => ({ ...answer, context: frameContext as ChatContext }));
+          }
+          return;
         }
-      } else if (
-        frame.type === 'unified_conversation' &&
-        frame.id &&
-        (frameContext === 'unified' ||
-          frameContext === 'knowledge' ||
-          frameContext === 'performance')
-      ) {
-        nextConversationId = frame.id;
-        savedContext = frameContext;
-      } else if (frame.type === 'conversation' || frame.type === 'done') {
-        if (frame.conversationId) nextConversationId = frame.conversationId;
-        if (
-          frameContext === 'unified' ||
-          frameContext === 'knowledge' ||
-          frameContext === 'performance'
-        )
-          savedContext = frameContext;
-      } else if (frame.type === 'content' && frame.text) {
-        const text = frame.text;
-        updateAnswer((answer) => ({ ...answer, content: answer.content + text }));
-      } else if (frame.type === 'sources' && frame.sources) {
-        const citations = frame.sources;
-        updateAnswer((answer) => ({ ...answer, citations }));
-      } else if (frame.type === 'error') {
-        streamError = frame.message ?? 'The AI could not answer.';
+        case 'unified_conversation':
+          if (isSavedContext(frame.context)) {
+            nextConversationId = frame.id;
+            savedContext = frame.context;
+          }
+          return;
+        case 'conversation':
+        case 'done':
+          if (frame.type === 'done') legacyDone = true;
+          if (frame.conversationId) nextConversationId = frame.conversationId;
+          if (frame.context && isSavedContext(frame.context)) savedContext = frame.context;
+          return;
+        case 'content': {
+          const text = frame.text;
+          if (text) updateAnswer((answer) => ({ ...answer, content: answer.content + text }));
+          return;
+        }
+        case 'sources': {
+          const citations = frame.sources;
+          updateAnswer((answer) => ({ ...answer, citations }));
+          return;
+        }
+        case 'error':
+          streamError = frame.message ?? 'The AI could not answer.';
+          return;
       }
     };
     try {
@@ -464,8 +494,10 @@ function UnifiedAIChatForUser() {
             : active
               ? { conversationId: active.id }
               : {}),
+          // A new thread takes the period; an open thread keeps the one it started with (the server
+          // ignores a new one), so only a saved reflection conversation repeats its own.
           ...(isAdmin &&
-          (periodChosen || scopeHint === 'performance' || active?.context === 'performance')
+          (active ? active.context === 'performance' : periodChosen || scopeHint === 'performance')
             ? { periodKey, monthsBack }
             : {}),
         }),
@@ -476,21 +508,39 @@ function UnifiedAIChatForUser() {
         throw new Error(payload.error ?? `AI request failed (${response.status}).`);
       }
       for await (const frame of readChatFrames(response.body)) {
+        if (controller.signal.aborted)
+          throw new DOMException('The request was stopped.', 'AbortError');
+        if (frame.protocol === null) continue;
+        if (protocol === null) protocol = frame.protocol;
+        else if (frame.protocol !== protocol) continue;
         if (frame.protocol === 1) {
           applyLegacyFrame(frame.frame);
           continue;
         }
-        sawV2 = true;
+        // Once the turn is confirmed saved, nothing may change the answer.
+        if (confirmed) continue;
         const event = frame.event;
         if (event.type === 'delta') {
-          batcher.push(event.text);
+          if (!sawFinal) batcher.push(event.text);
           continue;
         }
         // Any other frame must see the text that came before it.
         batcher.flush();
         if (event.type === 'meta' || event.type === 'done') {
-          nextConversationId = event.threadId;
-          savedContext = 'unified';
+          if (frame.usesBsb) setStreamedBsb(true);
+          updateAnswer((answer) => applyUsesBsb(answer, frame.usesBsb));
+          if (event.type === 'meta') {
+            turn = { threadId: event.threadId, turnId: event.turnId };
+            nextConversationId = event.threadId;
+            savedContext = 'unified';
+          } else if (
+            sawFinal &&
+            turn &&
+            event.threadId === turn.threadId &&
+            event.turnId === turn.turnId
+          ) {
+            confirmed = true;
+          }
           continue;
         }
         if (event.type === 'sources' && event.sources.some((source) => source.kind === 'bsb')) {
@@ -502,8 +552,18 @@ function UnifiedAIChatForUser() {
       }
       batcher.flush();
       if (streamError) throw new Error(streamError);
-      // A v2 stream that ends before `citations-final` was cut off: the draft is not an answer.
-      if (sawV2 && !sawFinal) throw new Error(DROPPED_STREAM_MESSAGE);
+      // A stream with no answer frames, or a v2 stream that ends before `citations-final`, was cut
+      // off: the draft is not an answer.
+      if (protocol === null || (protocol === 2 && !sawFinal))
+        throw new Error(DROPPED_STREAM_MESSAGE);
+      // Persistence happens between `citations-final` and `done`. Without a `done` for this turn
+      // the answer was validated but may not be saved: keep it on screen, say so, and do not select
+      // the thread or refetch (a read could replace the local exchange with a history without it).
+      if (protocol === 2 && !confirmed) {
+        updateAnswer(markUnsaved);
+        setError(NOT_SAVED_MESSAGE);
+        return;
+      }
       const persistentContext =
         savedContext ??
         (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
@@ -528,7 +588,6 @@ function UnifiedAIChatForUser() {
       if (savedKey) void refetchAfterSave(queryClient, savedKey, generations);
       refreshConversationList(queryClient, userId);
     } catch (cause) {
-      batcher.flush();
       setQuestion(message);
       if (!controller.signal.aborted) {
         // A TypeError is the browser's own network failure; its text is not for the user.
@@ -808,6 +867,12 @@ function UnifiedAIChatForUser() {
                 <ReflectionPeriodPopover
                   periodKey={periodKey}
                   monthsBack={monthsBack}
+                  existingThread={active !== null}
+                  storedPeriod={
+                    active?.periodKey
+                      ? periodSummary(active.periodKey, active.monthsBack ?? 0)
+                      : null
+                  }
                   onPeriodKeyChange={(value) => {
                     setPeriodKey(value);
                     setPeriodChosen(true);

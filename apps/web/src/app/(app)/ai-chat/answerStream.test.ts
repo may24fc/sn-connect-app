@@ -1,12 +1,14 @@
 import type { StreamEvent, StreamSource } from '@/lib/ai/rag/stream-events';
 import { describe, expect, it } from 'vitest';
-import { allowedLinkHrefs } from './answerLinks';
+import { allowedLegacyLinkHrefs, allowedLinkHrefs } from './answerLinks';
 import {
   answerKindsLabel,
   appendDelta,
   applyStreamEvent,
+  applyUsesBsb,
   failDraft,
   isDraft,
+  markUnsaved,
   stopAnswer,
 } from './answerStream';
 import { type Message, hasBsbContent, parseMessage } from './chatTypes';
@@ -142,14 +144,22 @@ describe('answer kind label', () => {
 });
 
 describe('allowedLinkHrefs', () => {
-  it('collects exact URLs from titles and locators only', () => {
+  it('collects URLs that are written as complete tokens in a title or locator', () => {
     const allowed = allowedLinkHrefs([
       source(1, { title: 'Guide: https://docs.example.test/guide' }),
-      source(2, { title: 'Plain title', locator: 'see http://wiki.example.test/a?b=1#c.' }),
+      source(2, { title: 'Plain title', locator: 'see http://wiki.example.test/a?b=1#c' }),
     ]);
     expect(allowed.has('https://docs.example.test/guide')).toBe(true);
-    expect(allowed.has('http://wiki.example.test/a?b=1#c.')).toBe(true);
     expect(allowed.has('http://wiki.example.test/a?b=1#c')).toBe(true);
+  });
+
+  it('never guesses where a URL ends: wrapped or punctuated URLs register nothing', () => {
+    const allowed = allowedLinkHrefs([
+      source(1, { title: 'Guide (https://docs.example.test/guide) and more' }),
+      source(2, { locator: 'see http://wiki.example.test/a?b=1#c.' }),
+      source(3, { title: 'x https://docs.example.test/path, y' }),
+    ]);
+    expect(allowed.size).toBe(0);
   });
 
   it('is empty when no source names a URL, so every link in the answer is inert', () => {
@@ -160,6 +170,17 @@ describe('allowedLinkHrefs', () => {
     const allowed = allowedLinkHrefs([source(1, { title: 'https://docs.example.test/guide' })]);
     expect(allowed.has('https://docs.example.test/guide/extra')).toBe(false);
     expect(allowed.has('https://docs.example.test')).toBe(false);
+  });
+});
+
+describe('allowedLegacyLinkHrefs', () => {
+  it('reads only the source name, never the quoted text', () => {
+    const allowed = allowedLegacyLinkHrefs([
+      { sourceName: 'Handbook https://docs.example.test/handbook' },
+      { sourceName: 'Other' },
+    ]);
+    expect([...allowed]).toEqual(['https://docs.example.test/handbook']);
+    expect(allowedLegacyLinkHrefs([{ sourceName: 'Notes' }]).size).toBe(0);
   });
 });
 
@@ -202,11 +223,56 @@ describe('reloaded v2 turns', () => {
     expect(message?.sources).toBeUndefined();
   });
 
+  it('reads the server usesBsb flag, so an uncited meeting-note answer is still permission-sensitive', () => {
+    const message = parseMessage({ ...row, sources: [], usesBsb: true }, 'unified');
+    expect(message?.usesBsb).toBe(true);
+    expect(message && hasBsbContent([message])).toBe(true);
+    const plain = parseMessage({ ...row, usesBsb: false }, 'unified');
+    expect(plain && hasBsbContent([plain])).toBe(false);
+  });
+
   it('counts a meeting-note source as Business Second Brain content (cache removal on leave)', () => {
     const message = parseMessage(
       { ...row, sources: [{ ...row.sources[0], kind: 'bsb' }] },
       'unified'
     );
     expect(message && hasBsbContent([message])).toBe(true);
+  });
+});
+
+describe('a finalized answer is frozen', () => {
+  const final = () => {
+    let answer = appendDelta(blank(), 'Ten days [1].');
+    answer = applyStreamEvent(answer, sourcesEvent(source(1)));
+    return applyStreamEvent(answer, { type: 'citations-final', valid: [1], removed: [] });
+  };
+
+  it('ignores late sources, a second citations-final, a late status and a late delta', () => {
+    const answer = final();
+    expect(applyStreamEvent(answer, sourcesEvent(source(1), source(2)))).toBe(answer);
+    expect(
+      applyStreamEvent(answer, {
+        type: 'citations-final',
+        valid: [1, 2],
+        removed: [],
+        replaceText: 'Rewritten.',
+      })
+    ).toBe(answer);
+    expect(applyStreamEvent(answer, { type: 'status', phase: 'writing', label: 'x' })).toBe(answer);
+    expect(appendDelta(answer, ' more')).toBe(answer);
+  });
+
+  it('records the meeting-notes flag once and never clears it', () => {
+    const flagged = applyUsesBsb(blank(), true);
+    expect(flagged.usesBsb).toBe(true);
+    expect(applyUsesBsb(flagged, false).usesBsb).toBe(true);
+    expect(applyUsesBsb(blank(), undefined).usesBsb).toBeUndefined();
+  });
+
+  it('marks an answer unsaved without changing its text or validation', () => {
+    const answer = markUnsaved(final());
+    expect(answer.unsaved).toBe(true);
+    expect(answer.content).toBe('Ten days [1].');
+    expect(answer.validCitations).toEqual([1]);
   });
 });
