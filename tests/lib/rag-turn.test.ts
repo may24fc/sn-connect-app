@@ -1338,6 +1338,70 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
       expect(search).toHaveBeenCalledTimes(1);
       expect(outcome.sources.every((source) => source.sourceId === idOf('K1'))).toBe(true);
     });
+
+    it('review r2: access lost after the entry check: no admin-only text reaches any model', async () => {
+      const row = world.knowledgeRows.find((r) => r.id === idOf('K1'));
+      const adminScope = await scopeFor('admin');
+      let searchText: Array<string> = [];
+      // The entry check passes; then the document becomes admin-only while the service-role
+      // search, which already ran, still returns its chunks.
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+        const hits = await world.search({ ...request, scope: adminScope });
+        if (row) row.access_level = 'admin';
+        searchText = hits.map((hit) => hit.chunkText);
+        return hits;
+      });
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(searchText.length).toBeGreaterThan(0);
+      expect(outcome.text).toContain('not available to you right now');
+      expect(outcome.sources).toEqual([]);
+      expect(spy.stream).not.toHaveBeenCalled();
+      expect(spy.mapCall).not.toHaveBeenCalled();
+      const prompts = JSON.stringify([spy.stream.mock.calls, spy.mapCall.mock.calls]);
+      for (const text of searchText) expect(prompts).not.toContain(text.slice(0, 40));
+      expect(outcome.text).not.toContain('Staff Leave Policy');
+    });
+
+    it('review r2: the model gets the RLS-read text, never the search result text', async () => {
+      const MARKER = 'SEARCH-ONLY-TEXT-8812';
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) =>
+        (await world.search(request)).map((hit) => ({
+          ...hit,
+          chunkText: `${MARKER} ${hit.chunkText}`,
+        }))
+      );
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(outcome.status).toBe('complete');
+      expect(outcome.sources.length).toBeGreaterThan(0);
+      expect(spy.stream).toHaveBeenCalled();
+      expect(JSON.stringify(spy.stream.mock.calls)).not.toContain(MARKER);
+      expect(outcome.sources.some((source) => source.text.includes(MARKER))).toBe(false);
+    });
+
+    it('review r2: a failed RLS chunk read uses no text (fail closed)', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const rls = world.rlsFor('employee').client;
+      const supabase = {
+        ...rls,
+        from: (table: string) =>
+          table === 'knowledge_embeddings'
+            ? fakeSupabase({ tables: {}, failingTables: ['knowledge_embeddings'] }).client.from(
+                table
+              )
+            : rls.from(table),
+      } as unknown as TurnDeps['supabase'];
+      const spy = counted();
+      const { outcome } = await drainTurn(
+        await depsFor('employee', { ...spy, supabase }),
+        withList('1', topicK1)
+      );
+      errors.mockRestore();
+      expect(outcome.text).toContain('not available to you right now');
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
   });
 
   it('stores the options of an ambiguous summary in displayed order', async () => {

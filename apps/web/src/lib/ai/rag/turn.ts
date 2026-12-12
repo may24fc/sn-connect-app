@@ -3,6 +3,7 @@ import { isSameInstant } from '@/lib/bsb/okf';
 import { logSafeError } from '@/lib/observability/safe-error';
 import { generateEmbedding } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import {
   type BsbLiveDeps,
   type GateFailure,
@@ -1009,6 +1010,63 @@ async function callerCanReadDocument(
   return !error && Boolean(data);
 }
 
+const rlsChunkSchema = z.object({
+  id: z.string(),
+  chunk_text: z.string(),
+  knowledge_sources: z.object({
+    title: z.string(),
+    access_level: z.string().nullable().optional(),
+  }),
+});
+
+/**
+ * Review r2: on a document pick the TEXT given to the model is read through the caller's RLS, not
+ * the service-role search. One statement re-reads the selected chunk rows, joined (inner) to an
+ * active, not-deleted source whose level is in the scope; each chunk takes that text, title and
+ * level. A chunk the caller can't read now is dropped. A read error drops everything (fail closed).
+ */
+async function rereadDocumentChunks(
+  deps: TurnDeps,
+  input: TurnInput,
+  sourceId: string,
+  chunks: ReadonlyArray<RetrievedChunk>
+): Promise<Array<RetrievedChunk>> {
+  const ids = chunks.filter((chunk) => chunk.kind === 'knowledge').map((chunk) => chunk.chunkId);
+  if (ids.length === 0) return [];
+  let query = deps.supabase
+    .from('knowledge_embeddings')
+    .select('id, chunk_text, knowledge_sources!inner(title, access_level)')
+    .eq('source_id', sourceId)
+    .in('id', ids)
+    .in('knowledge_sources.access_level', [...deps.scope.allowedAccessLevels])
+    .eq('knowledge_sources.is_active', true)
+    .is('knowledge_sources.deleted_at', null);
+  if (input.signal) query = query.abortSignal(input.signal);
+  const { data, error } = await query;
+  throwIfAborted(input.signal);
+  if (error) {
+    logSafeError('unified_rag', 'reread document chunks', error);
+    return [];
+  }
+  const rows = new Map<string, z.infer<typeof rlsChunkSchema>>();
+  for (const raw of Array.isArray(data) ? data : []) {
+    const row = rlsChunkSchema.safeParse(raw);
+    if (row.success) rows.set(row.data.id, row.data);
+  }
+  return chunks.flatMap((chunk) => {
+    const row = chunk.kind === 'knowledge' ? rows.get(chunk.chunkId) : undefined;
+    if (!row) return [];
+    return [
+      {
+        ...chunk,
+        chunkText: row.chunk_text,
+        sourceTitle: row.knowledge_sources.title,
+        accessLevel: row.knowledge_sources.access_level ?? null,
+      },
+    ];
+  });
+}
+
 /** A chunk of a meeting note at exactly the snapshot a list showed. */
 function atSnapshot(chunk: RetrievedChunk, snapshot: NoteSnapshot): boolean {
   return (
@@ -1090,9 +1148,19 @@ async function* scopedLookup(
   const charged = usable(retrieved)
     ? await chargeBsbLimit(deps, input, outcome, retrieved.chunks)
     : [];
-  const chunks = await recheckAfterQuota(deps, input, outcome, charged);
+  const rechecked = await recheckAfterQuota(deps, input, outcome, charged);
   throwIfAborted(input.signal);
+  // A document's text comes from the caller's RLS read, never the search (review r2).
+  const chunks =
+    ref.kind === 'knowledge' && rechecked.length > 0
+      ? await rereadDocumentChunks(deps, input, ref.sourceId, rechecked)
+      : rechecked;
   outcome.metrics.selected = chunks.length;
+  if (rechecked.length > 0 && chunks.length === 0) {
+    // The caller lost access since the entry check: no text and no title from the search.
+    outcome.abstained = true;
+    return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+  }
   if (chunks.length === 0 || shouldAbstain(chunks)) {
     outcome.abstained = true;
     drawsOn(outcome, documentChunks(retrieved));

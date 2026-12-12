@@ -242,6 +242,7 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
         tokenSet: new Set(tokens(chunkText)),
       });
       embeddingRows.push({
+        id: uuidFor(`${doc.id}:${index}`),
         source_id: doc.id,
         chunk_index: index,
         chunk_text: chunkText,
@@ -463,7 +464,13 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     return fakeSupabase({
       tables: {
         knowledge_sources: visible,
-        knowledge_embeddings: embeddingRows.filter((row) => visibleIds.has(String(row.source_id))),
+        // Each chunk row embeds its live source row (`knowledge_sources!inner(...)` reads).
+        knowledge_embeddings: embeddingRows
+          .filter((row) => visibleIds.has(String(row.source_id)))
+          .map((row) => ({
+            ...row,
+            knowledge_sources: knowledgeRows.find((source) => source.id === row.source_id) ?? null,
+          })),
       },
     });
   };

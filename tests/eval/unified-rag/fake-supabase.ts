@@ -22,16 +22,54 @@ export interface FakeSupabase {
   calls: Array<{ kind: 'from' | 'rpc'; name: string; args?: Record<string, unknown> }>;
 }
 
+/** Splits a select list on top-level commas (embedded `rel(cols)` lists stay whole). */
+function selectList(columns: string): Array<string> {
+  const parts: Array<string> = [];
+  let depth = 0;
+  let current = '';
+  for (const char of columns) {
+    if (char === '(') depth += 1;
+    if (char === ')') depth -= 1;
+    if (char === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+    } else current += char;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+/** An embedded many-to-one resource: `rel(cols)` or `rel!inner(cols)` over a nested row. */
+const EMBEDDED = /^([a-z_]+)(!inner)?\((.*)\)$/s;
+
 function project(row: Row, columns: string): Row {
   if (columns.trim() === '*') return { ...row };
   const out: Row = {};
-  for (const column of columns
-    .split(',')
-    .map((c) => c.trim())
-    .filter(Boolean)) {
-    out[column] = row[column];
+  for (const column of selectList(columns)) {
+    const embedded = EMBEDDED.exec(column);
+    if (embedded?.[1]) {
+      const nested = row[embedded[1]];
+      out[embedded[1]] =
+        nested && typeof nested === 'object' ? project(nested as Row, embedded[3] ?? '*') : null;
+    } else out[column] = row[column];
   }
   return out;
+}
+
+/** A column, or `rel.column` on an embedded resource. */
+function valueOf(row: Row, column: string): unknown {
+  const [relation, field] = column.split('.');
+  if (field === undefined) return row[column];
+  const nested = row[relation ?? ''];
+  return nested && typeof nested === 'object' ? (nested as Row)[field] : undefined;
+}
+
+/** `!inner` resources in a select list: rows without one are not returned. */
+function innerRelations(columns: string): Array<string> {
+  return selectList(columns).flatMap((column) => {
+    const embedded = EMBEDDED.exec(column);
+    return embedded?.[1] && embedded[2] ? [embedded[1]] : [];
+  });
 }
 
 class Query implements PromiseLike<{ data: unknown; error: unknown; count: number | null }> {
@@ -52,15 +90,15 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count: numbe
     return this;
   }
   eq(column: string, value: unknown): this {
-    this.filters.push((row) => row[column] === value);
+    this.filters.push((row) => valueOf(row, column) === value);
     return this;
   }
   is(column: string, value: unknown): this {
-    this.filters.push((row) => (row[column] ?? null) === value);
+    this.filters.push((row) => (valueOf(row, column) ?? null) === value);
     return this;
   }
   in(column: string, values: ReadonlyArray<unknown>): this {
-    this.filters.push((row) => values.includes(row[column]));
+    this.filters.push((row) => values.includes(valueOf(row, column)));
     return this;
   }
   order(column: string, options?: { ascending?: boolean }): this {
@@ -79,7 +117,12 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count: numbe
   }
 
   private run(): { data: Array<Row>; count: number } {
-    let matched = this.rows.filter((row) => this.filters.every((filter) => filter(row)));
+    const inner = innerRelations(this.columns);
+    let matched = this.rows.filter(
+      (row) =>
+        inner.every((relation) => row[relation] !== null && row[relation] !== undefined) &&
+        this.filters.every((filter) => filter(row))
+    );
     if (this.sort) {
       const { column, ascending } = this.sort;
       matched = [...matched].sort((a, b) => {
