@@ -146,8 +146,17 @@ keeps v1 (D19). v2 streams one turn as server-sent events.
 
 The v1 `context` field is accepted until PR5 removes the selector; only `performance` has an
 effect (it becomes `scopeHint`). Optional fields may be `null`. `conversationId` is ignored when
-`threadId` is present (the PR5 client sends both); on its own (continuing a pre-unified
-conversation) it is v1 only and returns `400` in v2. Unknown fields return `400`.
+`threadId` is present (the PR5 client sends both). On its own (continuing a pre-unified
+Knowledge or Reflections conversation) v2 returns `400` with a fixed, stable code the client can
+recognize, before any other gate:
+
+```json
+{ "error": "This conversation is read-only. Continue in a new chat.", "code": "legacy_conversation_read_only" }
+```
+
+The client shows those conversations read-only with a "Continue in a new chat" action; there is no
+server-side migration. Other invalid bodies, including unknown fields, return `400` with
+`{ "error": "Invalid chat request" }` and no code.
 
 ### Gates, in order
 
@@ -212,13 +221,22 @@ of the pipeline flag and stays after PR6 removes v1.
 
 ### Reload
 
-`GET /api/ai/unified-chat/conversations/unified/[id]?limit=50&before=<cursor>` pages through the
-thread's turns, newest page first (`limit` 1-100, default 50). `data.nextCursor` is the `before`
-value for the next, older page, or `null` on the oldest page; pre-unified messages come with the
-oldest page only. A malformed `limit` or `before` returns `400`; a thread that isn't the caller's
+`GET /api/ai/unified-chat/conversations/unified/[id]?limit=500` returns the thread's newest turns
+(`limit` 1-500, default 50). The PR5 client reloads a thread in one request with `limit=500`: one
+final verdict (below) covers every answer in one response, which separately fetched pages can't
+share, and one request spends the reload budget once. `data.nextCursor` is non-null when older
+turns exist (more than `limit`); it is the `before` value for the next, older page, and `null` on
+the oldest page. Pre-unified messages come with the oldest page only. A malformed `limit` or `before` returns `400`; a thread that isn't the caller's
 returns `404` before the budget is spent. Reloads have their own budget, `unifiedChatReload`
-(300 / hour, `429` when spent); live note checks run at most 6 at a time and stop when the client
+(300 / hour, `429` when spent). Live note checks run once per distinct note snapshot, at most 6
+at a time for the whole response (v2 and pre-v2 checks share the cap), and stop when the client
 disconnects.
+
+`data.conversation.reflectionPeriod` is the thread's stored reflection period,
+`{ periodKey, monthsBack }`, or `null` while it is unset (no reflection question has set it yet;
+the next one will). A stored period without a stored `months_back` reads as 3 months, the value a
+turn uses. The thread list (`GET /api/ai/unified-chat/conversations`) returns the same
+`reflectionPeriod` on each unified thread. The UI shows it read-only.
 
 The response holds v2 answers with `answerVersion: 2` (and `version: 2` until PR6), `sources` in
 exactly the stream's `{n, kind, sourceId, title, locator}` shape (no URL), `validCitations` (the
