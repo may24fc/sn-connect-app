@@ -400,16 +400,29 @@ describe('one reload call per thread', () => {
     const stored = await read(
       respond({
         messages: [],
-        conversation: { id: 'u1', title: 't', periodKey: '2026-11', monthsBack: 2 },
+        conversation: {
+          id: 'u1',
+          title: 't',
+          reflectionPeriod: { periodKey: '2026-11', monthsBack: 2 },
+        },
       })
     );
     expect(stored.period).toEqual({ periodKey: '2026-11', monthsBack: 2 });
     const unset = await read(
-      respond({ messages: [], conversation: { id: 'u1', periodKey: null, monthsBack: null } })
+      respond({ messages: [], conversation: { id: 'u1', reflectionPeriod: null } })
     );
     expect(unset.period).toEqual({ periodKey: null, monthsBack: null });
     const unsaid = await read(respond({ messages: [], conversation: { id: 'u1', title: 't' } }));
     expect(unsaid.period).toBeUndefined();
+    // The old top-level fields belong to pre-unified conversations; they are not a thread period.
+    const legacyShape = await read(
+      respond({ messages: [], conversation: { id: 'u1', periodKey: '2026-11', monthsBack: 2 } })
+    );
+    expect(legacyShape.period).toBeUndefined();
+    const malformed = await read(
+      respond({ messages: [], conversation: { id: 'u1', reflectionPeriod: { monthsBack: 2 } } })
+    );
+    expect(malformed.period).toBeUndefined();
   });
 
   it('does not page the older routes', async () => {

@@ -242,9 +242,11 @@ function UnifiedAIChatForUser() {
     active === null
       ? undefined
       : (messagesQuery.data?.period ??
-        (active.periodKey === undefined
+        (active.reflectionPeriod === undefined
           ? undefined
-          : { periodKey: active.periodKey, monthsBack: active.monthsBack ?? null }));
+          : active.reflectionPeriod === null
+            ? { periodKey: null, monthsBack: null }
+            : active.reflectionPeriod));
   const storedPeriod =
     threadPeriod === undefined
       ? undefined

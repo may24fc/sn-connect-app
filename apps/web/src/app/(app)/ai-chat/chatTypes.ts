@@ -8,7 +8,12 @@ export type Conversation = {
   context: SavedContext;
   title: string;
   updatedAt: string;
-  /** The reflection period on record: `null` = not set yet; absent = the server did not say. */
+  /**
+   * A unified thread's stored reflection period: `null` = not set yet (the first reflection
+   * question sets it); absent = the server did not say.
+   */
+  reflectionPeriod?: { periodKey: string; monthsBack: number } | null;
+  /** A pre-unified reflection conversation's own period, carried into "Continue in a new chat". */
   periodKey?: string | null;
   monthsBack?: number | null;
 };

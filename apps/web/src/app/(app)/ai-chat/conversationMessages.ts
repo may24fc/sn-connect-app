@@ -59,15 +59,20 @@ export function coversTurn(turnGeneration: number | null, dataGeneration: number
   return turnGeneration !== null && dataGeneration !== null && dataGeneration >= turnGeneration;
 }
 
+/**
+ * PR4's `conversation.reflectionPeriod`: `{ periodKey, monthsBack }` once stored, `null` while it
+ * is unset, and absent when the server did not say (so it must not be read as "unset").
+ */
 function parsePeriod(conversation: unknown): ThreadPeriod | undefined {
-  if (!conversation || typeof conversation !== 'object' || !('periodKey' in conversation)) {
+  if (!conversation || typeof conversation !== 'object' || !('reflectionPeriod' in conversation)) {
     return undefined;
   }
-  const { periodKey, monthsBack } = conversation as { periodKey?: unknown; monthsBack?: unknown };
-  return {
-    periodKey: typeof periodKey === 'string' ? periodKey : null,
-    monthsBack: typeof monthsBack === 'number' ? monthsBack : null,
-  };
+  const stored = (conversation as { reflectionPeriod?: unknown }).reflectionPeriod;
+  if (stored === null) return { periodKey: null, monthsBack: null };
+  if (typeof stored !== 'object' || stored === undefined) return undefined;
+  const { periodKey, monthsBack } = stored as { periodKey?: unknown; monthsBack?: unknown };
+  if (typeof periodKey !== 'string') return undefined;
+  return { periodKey, monthsBack: typeof monthsBack === 'number' ? monthsBack : null };
 }
 
 export function messagesQueryFn(
