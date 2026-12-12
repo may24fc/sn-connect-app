@@ -13,6 +13,9 @@ export interface RateLimitPolicy {
 /** Per-user budgets for costly or abuse-prone routes. Routes sharing a policy share one budget. */
 export const RATE_LIMITS = {
   aiChat: { scope: 'ai_chat', capacity: 60, windowSeconds: 60 * 60 },
+  /** D17: the unified assistant (v2), per hour and per day. */
+  unifiedChat: { scope: 'unified_chat', capacity: 60, windowSeconds: 60 * 60 },
+  unifiedChatDaily: { scope: 'unified_chat_daily', capacity: 300, windowSeconds: 24 * 60 * 60 },
   aiSuggestions: { scope: 'ai_suggestions', capacity: 30, windowSeconds: 60 * 60 },
   aiDocumentExtraction: { scope: 'ai_document_extraction', capacity: 100, windowSeconds: 60 * 60 },
   aiKnowledgeUpload: { scope: 'ai_knowledge_upload', capacity: 50, windowSeconds: 60 * 60 },

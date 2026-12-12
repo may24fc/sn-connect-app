@@ -1,6 +1,8 @@
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
 import { isPerformanceAdmin } from '@/app/api/performance/_lib';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
+import { type V2TurnRow, loadV2Answers } from '@/lib/ai/rag/reload';
+import { resolveRetrievalScope } from '@/lib/ai/rag/scope';
 import { composeUnifiedAnswer, withCitation } from '@/lib/ai/unified-answer';
 import { rehydrateBsbReference } from '@/lib/ai/unified-bsb';
 import { logActivity } from '@/lib/audit';
@@ -38,6 +40,11 @@ type TurnRow = {
   bsb_source_id: string | null;
   bsb_fact_id: string | null;
   bsb_citation_number: number | null;
+  answer_version: number;
+  intent: string | null;
+  status: string;
+  uses_bsb: boolean;
+  performance_message_id: string | null;
 };
 type HistoryMessage = {
   id: string;
@@ -48,6 +55,8 @@ type HistoryMessage = {
   citations?: unknown[];
   status?: string;
   redacted?: boolean;
+  /** 2 for answers from the v2 pipeline (citations are `{n, kind, sourceId, title, locator}`). */
+  version?: 2;
 };
 
 const notFound = () => NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
@@ -150,7 +159,7 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
   const { data: turns, error } = await auth.supabase
     .from('unified_ai_turns')
     .select(
-      'id, question, context_used, created_at, knowledge_answer, knowledge_sources, performance_answer, bsb_source_id, bsb_fact_id, bsb_citation_number'
+      'id, question, context_used, created_at, knowledge_answer, knowledge_sources, performance_answer, bsb_source_id, bsb_fact_id, bsb_citation_number, answer_version, intent, status, uses_bsb, performance_message_id'
     )
     .eq('thread_id', thread.id)
     .order('created_at', { ascending: true })
@@ -158,7 +167,25 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
   if (error) throw new Error('Unable to load conversation');
 
   const turnRows = (turns ?? []) as unknown as TurnRow[];
-  const needsNotes = turnRows.some((turn) => turn.bsb_source_id || turn.bsb_fact_id);
+  const v2Turns: V2TurnRow[] = turnRows.filter((turn) => turn.answer_version === 2);
+  // D16: v2 answers come only through read_unified_turn_answers, behind the full caller gate.
+  let v2Answers: Awaited<ReturnType<typeof loadV2Answers>> = new Map();
+  if (v2Turns.length) {
+    // The scope (the full caller gate) is derived before the service-role client exists.
+    const scope = await resolveRetrievalScope(auth);
+    v2Answers = await loadV2Answers(
+      {
+        supabase: auth.supabase,
+        admin: getAdminClient(),
+        scope,
+        canSeePerformance: isPerformanceAdmin(auth.role),
+      },
+      v2Turns
+    );
+  }
+  const needsNotes = turnRows.some(
+    (turn) => turn.answer_version !== 2 && (turn.bsb_source_id || turn.bsb_fact_id)
+  );
   const notesAllowed = needsNotes && (await canSeeApprovedNotes(auth));
   const admin = notesAllowed ? getAdminClient() : null;
   const noteChecks = new Map<string, ReturnType<typeof rehydrateBsbReference>>();
@@ -170,6 +197,21 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
       content: turn.question,
       createdAt: turn.created_at,
     });
+    if (turn.answer_version === 2) {
+      const answer = v2Answers.get(turn.id);
+      messages.push({
+        id: `${turn.id}:answer`,
+        role: 'assistant',
+        createdAt: turn.created_at,
+        context: turn.context_used,
+        content: answer?.content ?? '',
+        citations: answer?.citations ?? [],
+        status: answer?.status ?? turn.status,
+        version: 2,
+        ...(answer?.redacted ? { redacted: true } : {}),
+      });
+      continue;
+    }
     const knowledgeSources = Array.isArray(turn.knowledge_sources) ? turn.knowledge_sources : [];
     const hadNote = Boolean(turn.bsb_source_id || turn.bsb_fact_id);
     let note: Awaited<ReturnType<typeof rehydrateBsbReference>> = null;
