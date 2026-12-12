@@ -1,3 +1,4 @@
+import { SafeOperationError } from '@/lib/observability/safe-error';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
@@ -102,7 +103,7 @@ export async function listConversations(
     .range(params.offset, params.offset + params.limit - 1);
 
   if (error) {
-    throw new Error(`Failed to list insight conversations: ${error.message}`);
+    throw new SafeOperationError('Failed to list insight conversations', error);
   }
 
   return { conversations: mapRows(data, mapConversationRow), total: count ?? 0 };
@@ -120,7 +121,7 @@ export async function getConversation(
     .maybeSingle();
 
   if (error) {
-    throw new Error(`Failed to load insight conversation: ${error.message}`);
+    throw new SafeOperationError('Failed to load insight conversation', error);
   }
 
   return mapConversationRow(data);
@@ -151,7 +152,7 @@ export async function createConversation(
 
   const conversation = mapConversationRow(data);
   if (error || !conversation) {
-    throw new Error(`Failed to create insight conversation: ${error?.message ?? 'no row'}`);
+    throw new SafeOperationError('Failed to create insight conversation', error);
   }
 
   return conversation;
@@ -171,7 +172,7 @@ export async function renameConversation(
     .maybeSingle();
 
   if (error) {
-    throw new Error(`Failed to rename insight conversation: ${error.message}`);
+    throw new SafeOperationError('Failed to rename insight conversation', error);
   }
 
   return mapConversationRow(data);
@@ -186,7 +187,7 @@ export async function softDeleteConversation(supabase: SupabaseClient, id: strin
     .is('deleted_at', null);
 
   if (error) {
-    throw new Error(`Failed to delete insight conversation: ${error.message}`);
+    throw new SafeOperationError('Failed to delete insight conversation', error);
   }
 }
 
@@ -198,7 +199,7 @@ export async function touchConversation(supabase: SupabaseClient, id: string): P
     .is('deleted_at', null);
 
   if (error) {
-    throw new Error(`Failed to update insight conversation: ${error.message}`);
+    throw new SafeOperationError('Failed to update insight conversation', error);
   }
 }
 
@@ -214,7 +215,7 @@ export async function listMessages(
     .order('created_at', { ascending: true });
 
   if (error) {
-    throw new Error(`Failed to load insight messages: ${error.message}`);
+    throw new SafeOperationError('Failed to load insight messages', error);
   }
 
   return mapRows(data, mapMessageRow);
@@ -236,7 +237,7 @@ export async function listRecentMessages(
     .limit(limit);
 
   if (error) {
-    throw new Error(`Failed to load insight history: ${error.message}`);
+    throw new SafeOperationError('Failed to load insight history', error);
   }
 
   return mapRows(data, mapMessageRow).reverse();
@@ -277,7 +278,7 @@ export async function insertMessage(
 
   const id = asRecord(data) ? str(asRecord(data) as Record<string, unknown>, 'id') : null;
   if (error || !id) {
-    throw new Error(`Failed to save insight message: ${error?.message ?? 'no row'}`);
+    throw new SafeOperationError('Failed to save insight message', error);
   }
 
   return id;
@@ -302,7 +303,7 @@ export async function countRecentQuestions(
     .gte('created_at', since.toISOString());
 
   if (error) {
-    throw new Error(`Failed to check insight rate limit: ${error.message}`);
+    throw new SafeOperationError('Failed to check insight rate limit', error);
   }
 
   return count ?? 0;

@@ -1,4 +1,5 @@
 import { logActivity } from '@/lib/audit';
+import { logSafeError } from '@/lib/observability/safe-error';
 import { recordTiming, startTiming } from '@/lib/observability/timing';
 import { type ChatMessage, type ChatStreamEvent, streamCompletion } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -152,7 +153,8 @@ async function persistAnswer(
     await touchConversation(params.supabase, params.conversation.id);
     return { messageId, persistFailed: false };
   } catch (error) {
-    console.error('Failed to persist performance insight answer:', error);
+    // Code and class only: a database message can quote the answer row.
+    logSafeError('performance-insights', 'persist answer', error);
     return { messageId: null, persistFailed: true };
   }
 }
@@ -162,7 +164,8 @@ function finalEvent(
   persisted: { messageId: string | null; persistFailed: boolean }
 ): Record<string, unknown> {
   if (collected.upstreamError) {
-    console.error('Performance insight generation failed:', collected.upstreamError);
+    // The provider's message can echo the prompt, so it is never logged.
+    console.error('[performance-insights] generation failed');
     return {
       type: 'error',
       code: 'llm_failed',
@@ -241,7 +244,9 @@ export function createInsightAnswerStream(
 ): ReadableStream<Uint8Array> {
   const upstream = new AbortController();
   const abortUpstream = () => upstream.abort();
-  params.requestSignal.addEventListener('abort', abortUpstream, { once: true });
+  // A signal that is already aborted never fires 'abort' again (S3).
+  if (params.requestSignal.aborted) upstream.abort();
+  else params.requestSignal.addEventListener('abort', abortUpstream, { once: true });
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {

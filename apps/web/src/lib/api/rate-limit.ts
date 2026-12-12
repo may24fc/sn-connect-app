@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { safeErrorFields } from '@/lib/observability/safe-error';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { NextResponse } from 'next/server';
 
@@ -16,6 +17,8 @@ export const RATE_LIMITS = {
   /** D17: the unified assistant (v2), per hour and per day. */
   unifiedChat: { scope: 'unified_chat', capacity: 60, windowSeconds: 60 * 60 },
   unifiedChatDaily: { scope: 'unified_chat_daily', capacity: 300, windowSeconds: 24 * 60 * 60 },
+  /** S1: thread reloads run live note checks and Drive reads, so they get their own budget. */
+  unifiedChatReload: { scope: 'unified_chat_reload', capacity: 300, windowSeconds: 60 * 60 },
   aiSuggestions: { scope: 'ai_suggestions', capacity: 30, windowSeconds: 60 * 60 },
   aiDocumentExtraction: { scope: 'ai_document_extraction', capacity: 100, windowSeconds: 60 * 60 },
   aiKnowledgeUpload: { scope: 'ai_knowledge_upload', capacity: 50, windowSeconds: 60 * 60 },
@@ -29,6 +32,8 @@ export const RATE_LIMITS = {
 export interface RateLimitResult {
   allowed: boolean;
   retryAfterSeconds: number;
+  /** The limiter itself failed and the request was allowed (fail-open, for availability). */
+  failedOpen?: boolean;
 }
 
 function isRateLimitRow(
@@ -60,11 +65,12 @@ export async function consumeRateLimit(
     if (!isRateLimitRow(row)) throw new Error('Rate-limit RPC returned an invalid response');
     return { allowed: row.allowed, retryAfterSeconds: row.retry_after_seconds };
   } catch (error) {
+    // Class, code and status only: the upstream message is never logged.
     console.error('[rate-limit] check failed; allowing request', {
       scope: policy.scope,
-      message: error instanceof Error ? error.message : (error as { message?: unknown })?.message,
+      ...safeErrorFields(error),
     });
-    return { allowed: true, retryAfterSeconds: 0 };
+    return { allowed: true, retryAfterSeconds: 0, failedOpen: true };
   }
 }
 
