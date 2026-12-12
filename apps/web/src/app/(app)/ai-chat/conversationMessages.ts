@@ -3,8 +3,30 @@ import type { QueryClient } from '@tanstack/react-query';
 import { type Conversation, type Message, hasBsbContent, parseMessage } from './chatTypes';
 import { type SessionGuard, noSessionGuard } from './sessionGuard';
 
-/** Server messages tagged with the fetch generation that started the read. */
-export type FetchedMessages = { messages: Message[]; generation: number };
+/**
+ * The period a thread was created with (`null` fields: not set yet, it is set by the first
+ * reflection question). Absent on a read means the server did not say.
+ */
+export type ThreadPeriod = { periodKey: string | null; monthsBack: number | null };
+
+/**
+ * Server messages tagged with the fetch generation that started the read. `hasEarlier` is set when
+ * the server says the thread has more history than one reload returns (`nextCursor`, see
+ * `HISTORY_LIMIT`). `period` is the thread's stored reflection period when the server sent one.
+ */
+export type FetchedMessages = {
+  messages: Message[];
+  generation: number;
+  hasEarlier?: true;
+  period?: ThreadPeriod;
+};
+
+/**
+ * A unified thread is read in one call with the largest page the server allows, so the screen and
+ * the cache always hold the thread from one response (one final access verdict, one generation, no
+ * partial thread). A thread longer than this keeps only its most recent turns and says so.
+ */
+export const HISTORY_LIMIT = 500;
 
 /** Messages are kept briefly for an instant switch back; every switch revalidates. */
 export const MESSAGES_GC_TIME = 5 * 60 * 1000;
@@ -37,28 +59,54 @@ export function coversTurn(turnGeneration: number | null, dataGeneration: number
   return turnGeneration !== null && dataGeneration !== null && dataGeneration >= turnGeneration;
 }
 
+/**
+ * PR4's `conversation.reflectionPeriod`: `{ periodKey, monthsBack }` once stored, `null` while it
+ * is unset, and absent when the server did not say (so it must not be read as "unset").
+ */
+function parsePeriod(conversation: unknown): ThreadPeriod | undefined {
+  if (!conversation || typeof conversation !== 'object' || !('reflectionPeriod' in conversation)) {
+    return undefined;
+  }
+  const stored = (conversation as { reflectionPeriod?: unknown }).reflectionPeriod;
+  if (stored === null) return { periodKey: null, monthsBack: null };
+  if (typeof stored !== 'object' || stored === undefined) return undefined;
+  const { periodKey, monthsBack } = stored as { periodKey?: unknown; monthsBack?: unknown };
+  if (typeof periodKey !== 'string') return undefined;
+  return { periodKey, monthsBack: typeof monthsBack === 'number' ? monthsBack : null };
+}
+
 export function messagesQueryFn(
   conversation: Conversation,
   generations: FetchGeneration,
   fetchImpl: typeof fetch = fetch,
   guard: SessionGuard = noSessionGuard
 ) {
+  const base = `/api/ai/unified-chat/conversations/${conversation.context}/${encodeURIComponent(conversation.id)}`;
+  // Only a unified thread is paged; the older routes return the whole conversation.
+  const url = conversation.context === 'unified' ? `${base}?limit=${HISTORY_LIMIT}` : base;
   return async ({ signal }: { signal: AbortSignal }): Promise<FetchedMessages> => {
     const generation = generations.current();
     return guard(async () => {
-      const response = await fetchImpl(
-        `/api/ai/unified-chat/conversations/${conversation.context}/${encodeURIComponent(conversation.id)}`,
-        { signal }
-      );
+      const response = await fetchImpl(url, { signal });
       if (!response.ok) throw new Error('Could not load this conversation.');
       const payload = (await response.json()) as {
-        data?: { messages?: unknown[] };
+        data?: { messages?: unknown[]; nextCursor?: unknown; conversation?: unknown };
         ownerId?: unknown;
       };
       const messages = (payload.data?.messages ?? [])
         .map((item) => parseMessage(item, conversation.context))
         .filter((value): value is Message => value !== null);
-      return { ownerId: payload.ownerId, value: { messages, generation } };
+      const next = payload.data?.nextCursor;
+      const period = parsePeriod(payload.data?.conversation);
+      return {
+        ownerId: payload.ownerId,
+        value: {
+          messages,
+          generation,
+          ...(typeof next === 'string' && next !== '' ? { hasEarlier: true as const } : {}),
+          ...(period ? { period } : {}),
+        },
+      };
     });
   };
 }

@@ -157,4 +157,9 @@ export function renderInlineRich(text: string): React.ReactNode {
  * The AI answer renderer (react-markdown + GFM). The line parser above stays for
  * `CitedContent`, which splices citation chips into its blocks.
  */
-export { MarkdownContent, type MarkdownContentProps } from './markdown-content';
+export {
+  MarkdownContent,
+  type MarkdownCitations,
+  type MarkdownContentProps,
+  type MarkdownLinkPolicy,
+} from './markdown-content';

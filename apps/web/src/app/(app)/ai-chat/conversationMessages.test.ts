@@ -5,6 +5,7 @@ import type { Conversation, Message } from './chatTypes';
 import {
   FetchGeneration,
   type FetchedMessages,
+  HISTORY_LIMIT,
   coversTurn,
   messageGenerations,
   messagesQueryFn,
@@ -176,6 +177,28 @@ describe('Business Second Brain purge', () => {
     expect(qc.getQueryData(plain)).toBeDefined();
   });
 
+  it('removes a thread whose answer used meeting notes without citing one (catalog reply)', () => {
+    const qc = new QueryClient();
+    const uncited: Message = {
+      id: 'm4',
+      role: 'assistant',
+      content: 'These notes exist: one, two.',
+      v2: true,
+      sources: [],
+      validCitations: [],
+      usesBsb: true,
+    };
+    const key = seed(qc, 'u1', 'd', [uncited]);
+    const other = seed(qc, 'u1', 'e', [{ ...uncited, usesBsb: false }]);
+    removeMessagesIfBsb(qc, key);
+    removeMessagesIfBsb(qc, other);
+    expect(qc.getQueryData(key)).toBeUndefined();
+    expect(qc.getQueryData(other)).toBeDefined();
+    const again = seed(qc, 'u1', 'f', [uncited]);
+    removeAllBsbMessages(qc, 'u1');
+    expect(qc.getQueryData(again)).toBeUndefined();
+  });
+
   it("removes only the signed-in user's BSB threads on unmount", () => {
     const qc = new QueryClient();
     const mine = seed(qc, 'u1', 'a', [bsbMessage]);
@@ -324,5 +347,91 @@ describe('session guard on the messages read', () => {
       calls[0]?.resolve([turn('u1', 'user')]);
       expect((await run).messages).toHaveLength(1);
     }
+  });
+});
+
+describe('one reload call per thread', () => {
+  const unified: Conversation = {
+    id: 'u1',
+    context: 'unified',
+    title: 'Long thread',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const respond = (data: Record<string, unknown>) =>
+    vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        ({ ok: true, json: async () => ({ data, ownerId: 'user-1' }) }) as Response
+    ) as unknown as typeof fetch & { mock: { calls: Array<[string, RequestInit?]> } };
+  const read = (fetchImpl: typeof fetch) =>
+    messagesQueryFn(
+      unified,
+      new FetchGeneration(),
+      fetchImpl
+    )({ signal: new AbortController().signal });
+
+  it('asks for the largest page in a single request and shows a whole 51-turn thread', async () => {
+    const messages = Array.from({ length: 51 }, (_, index) => [
+      { id: `t${index}:question`, role: 'user', content: `Q${index}` },
+      { id: `t${index}:answer`, role: 'assistant', content: `A${index}` },
+    ]).flat();
+    const fetchImpl = respond({ messages, nextCursor: null });
+    const result = await read(fetchImpl);
+    expect(fetchImpl.mock.calls).toHaveLength(1);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      `/api/ai/unified-chat/conversations/unified/u1?limit=${HISTORY_LIMIT}`
+    );
+    expect(HISTORY_LIMIT).toBe(500);
+    expect(result.messages).toHaveLength(102);
+    expect(result.hasEarlier).toBeUndefined();
+  });
+
+  it('never follows a cursor: a non-null nextCursor only sets the "most recent" flag', async () => {
+    const fetchImpl = respond({
+      messages: [{ id: 'm1', role: 'user', content: 'q' }],
+      nextCursor: 'opaque',
+    });
+    const result = await read(fetchImpl);
+    expect(fetchImpl.mock.calls).toHaveLength(1);
+    expect(result.hasEarlier).toBe(true);
+    expect(result.messages).toHaveLength(1);
+  });
+
+  it('reads the stored period: a value, an unset period (null) and an unsaid one (absent)', async () => {
+    const stored = await read(
+      respond({
+        messages: [],
+        conversation: {
+          id: 'u1',
+          title: 't',
+          reflectionPeriod: { periodKey: '2026-11', monthsBack: 2 },
+        },
+      })
+    );
+    expect(stored.period).toEqual({ periodKey: '2026-11', monthsBack: 2 });
+    const unset = await read(
+      respond({ messages: [], conversation: { id: 'u1', reflectionPeriod: null } })
+    );
+    expect(unset.period).toEqual({ periodKey: null, monthsBack: null });
+    const unsaid = await read(respond({ messages: [], conversation: { id: 'u1', title: 't' } }));
+    expect(unsaid.period).toBeUndefined();
+    // The old top-level fields belong to pre-unified conversations; they are not a thread period.
+    const legacyShape = await read(
+      respond({ messages: [], conversation: { id: 'u1', periodKey: '2026-11', monthsBack: 2 } })
+    );
+    expect(legacyShape.period).toBeUndefined();
+    const malformed = await read(
+      respond({ messages: [], conversation: { id: 'u1', reflectionPeriod: { monthsBack: 2 } } })
+    );
+    expect(malformed.period).toBeUndefined();
+  });
+
+  it('does not page the older routes', async () => {
+    const fetchImpl = respond({ messages: [] });
+    await messagesQueryFn(
+      { ...unified, context: 'knowledge' },
+      new FetchGeneration(),
+      fetchImpl
+    )({ signal: new AbortController().signal });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/ai/unified-chat/conversations/knowledge/u1');
   });
 });

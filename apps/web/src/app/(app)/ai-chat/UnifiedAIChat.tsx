@@ -1,33 +1,23 @@
 'use client';
 
 import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
-import { FilterDateInput } from '@/components/data-display/FilterControls';
 import { useCanUseAIChat } from '@/contexts/AIChatAccessContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { queryKeys } from '@/lib/query-keys';
 import {
-  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   Input,
-  MarkdownContent,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   Skeleton,
-  TextShimmer,
   Textarea,
   useFollowLatest,
 } from '@hr-portal/ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
-  ChevronRight,
   History,
   MessageSquarePlus,
   MoreHorizontal,
@@ -37,18 +27,19 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { AssistantAnswer } from './AssistantAnswer';
+import { ReflectionPeriodPopover, periodSummary } from './ReflectionPeriodPopover';
 import {
-  type FormEvent,
-  type KeyboardEvent,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+  appendDelta,
+  applyStreamEvent,
+  applyUsesBsb,
+  failDraft,
+  markUnsaved,
+  stopAnswer,
+} from './answerStream';
 import {
   type ChatContext,
-  type Citation,
   type Conversation,
   type Message,
   type SavedContext,
@@ -65,6 +56,7 @@ import {
   sortConversations,
 } from './conversationListMutations';
 import {
+  type FetchedMessages,
   MESSAGES_GC_TIME,
   coversTurn,
   messageGenerations,
@@ -73,23 +65,15 @@ import {
   removeAllBsbMessages,
   removeMessagesIfBsb,
 } from './conversationMessages';
+import { createDeltaBatcher } from './deltaBatcher';
 import {
   createSessionGuard,
   isSessionChangedError,
   retryUnlessSessionChanged,
 } from './sessionGuard';
+import { type LegacyFrame, readChatFrames } from './streamFrames';
 
-type StreamEvent = {
-  type: string;
-  text?: string;
-  message?: string;
-  context?: SavedContext | 'bsb' | 'combined';
-  id?: string;
-  conversationId?: string;
-  sources?: Citation[];
-  ephemeralContexts?: string[];
-};
-
+/** Labels for saved conversations in the history list. Answers label themselves (AssistantAnswer). */
 const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
   auto: 'All available knowledge',
   knowledge: 'Knowledge base',
@@ -98,6 +82,23 @@ const contextNames: Record<ChatContext | 'combined' | 'unified', string> = {
   combined: 'Multiple sources',
   unified: 'Mixed sources',
 };
+
+/** Shown when the connection ends before the server finished validating the answer. */
+const DROPPED_STREAM_MESSAGE = 'The connection was interrupted. Please try again.';
+
+/** Shown when the server refuses a follow-up in an earlier-version conversation. */
+const READ_ONLY_MESSAGE =
+  'This conversation is read-only. Continue it in a new chat to ask a follow-up.';
+
+/** The stable error code the server returns for a follow-up in a pre-unified conversation. */
+const LEGACY_READ_ONLY_CODE = 'legacy_conversation_read_only';
+
+/** Shown when a validated answer arrived but the server never confirmed it saved the turn. */
+const NOT_SAVED_MESSAGE =
+  "The answer is shown but couldn't be saved. It will be gone when you leave this conversation.";
+
+/** A hint from a deep link (`?context=`); auto routing decides the source otherwise (D20). */
+type ScopeHint = Exclude<ChatContext, 'auto'>;
 
 /**
  * Local state for turns being streamed. `base` freezes the server messages shown when the first
@@ -109,48 +110,6 @@ type PendingTurn = { base: Message[]; items: Message[]; generation: number | nul
 
 const NO_MESSAGES: Message[] = [];
 const NO_CONVERSATIONS: Conversation[] = [];
-
-/** Collapsible "Sources (n)" list under an answer. Content is unchanged from the old <details>. */
-function SourcesToggle({ messageId, citations }: { messageId: string; citations: Citation[] }) {
-  const [open, setOpen] = useState(false);
-  const regionId = useId();
-  return (
-    <div className="rounded-lg border p-3 text-xs">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="h-auto gap-1.5 px-1 py-0.5 text-xs font-medium"
-        aria-expanded={open}
-        aria-controls={regionId}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <ChevronRight
-          className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`}
-          aria-hidden="true"
-        />
-        Sources ({citations.length})
-      </Button>
-      <section id={regionId} aria-label="Sources" hidden={!open}>
-        <ul className="mt-2 space-y-2">
-          {citations.map((citation) => (
-            <li key={`${messageId}:${citation.id}`}>
-              <strong>{citation.sourceName}</strong>
-              {citation.context ? (
-                <span className="ml-2 text-muted-foreground">
-                  {contextNames[citation.context as ChatContext] ?? citation.context}
-                </span>
-              ) : null}
-              <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                {citation.exactQuote}
-              </p>
-            </li>
-          ))}
-        </ul>
-      </section>
-    </div>
-  );
-}
 
 function deleteWarning(conversation: Conversation): string {
   return conversation.context === 'performance'
@@ -165,8 +124,12 @@ function currentMonth(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function isChatContext(value: string | null): value is ChatContext {
-  return value === 'auto' || value === 'knowledge' || value === 'bsb' || value === 'performance';
+function isSavedContext(value: string): value is SavedContext {
+  return value === 'unified' || value === 'knowledge' || value === 'performance';
+}
+
+function isScopeHint(value: string | null): value is ScopeHint {
+  return value === 'knowledge' || value === 'bsb' || value === 'performance';
 }
 
 function UnifiedAIChatForUser() {
@@ -176,16 +139,17 @@ function UnifiedAIChatForUser() {
   const userId = user?.id ?? 'anonymous';
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
   const requestedContext = params.get('context');
-  const [context, setContext] = useState<ChatContext>(
-    isChatContext(requestedContext) ? requestedContext : 'auto'
-  );
-  const [resolvedContext, setResolvedContext] = useState<SavedContext | 'bsb' | 'combined' | null>(
-    null
+  const [scopeHint, setScopeHint] = useState<ScopeHint | null>(
+    isScopeHint(requestedContext) ? requestedContext : null
   );
   const [streamedBsb, setStreamedBsb] = useState(false);
   const [periodKey, setPeriodKey] = useState(params.get('periodKey') ?? currentMonth());
   const [monthsBack, setMonthsBack] = useState(0);
+  // The period is only sent once it matters: a reflection thread or hint, or a choice by the user.
+  const [periodChosen, setPeriodChosen] = useState(params.get('periodKey') !== null);
   const [active, setActive] = useState<Conversation | null>(null);
+  // A thread the server refused a follow-up in (`legacy_conversation_read_only`): read-only too.
+  const [readOnlyKey, setReadOnlyKey] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingTurn | null>(null);
   const [question, setQuestion] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -255,7 +219,7 @@ function UnifiedAIChatForUser() {
     ),
     queryFn: activeConversation
       ? messagesQueryFn(activeConversation, generations, undefined, guard)
-      : () => ({ messages: NO_MESSAGES, generation: generations.current() }),
+      : (): FetchedMessages => ({ messages: NO_MESSAGES, generation: generations.current() }),
     retry: retryUnlessSessionChanged,
     enabled: activeConversation !== null,
     staleTime: 0,
@@ -268,6 +232,27 @@ function UnifiedAIChatForUser() {
     [pending, serverMessages]
   );
   const messagesSessionChanged = isSessionChangedError(messagesQuery.error);
+  // Conversations from before the unified assistant open read-only: the server only takes a
+  // follow-up in a unified thread. `readOnlyKey` covers a thread the server refused (stable code).
+  const activeReadOnly =
+    active !== null && (active.context !== 'unified' || conversationKey(active) === readOnlyKey);
+  // The period on record for the open thread: a summary, `null` when it is not set yet, and
+  // `undefined` when the server did not say.
+  const threadPeriod =
+    active === null
+      ? undefined
+      : (messagesQuery.data?.period ??
+        (active.reflectionPeriod === undefined
+          ? undefined
+          : active.reflectionPeriod === null
+            ? { periodKey: null, monthsBack: null }
+            : active.reflectionPeriod));
+  const storedPeriod =
+    threadPeriod === undefined
+      ? undefined
+      : threadPeriod.periodKey === null
+        ? null
+        : periodSummary(threadPeriod.periodKey, threadPeriod.monthsBack ?? 0);
   const isLoadingMessages = (messagesQuery.isLoading || messagesSessionChanged) && !pending;
   const hasEphemeralBsb = streamedBsb || hasBsbContent(messages);
   const loadError =
@@ -311,8 +296,9 @@ function UnifiedAIChatForUser() {
     scrollToLatest();
   }, [messages, scrollToLatest]);
   useEffect(() => {
-    if (user && !isAdmin && (context === 'bsb' || context === 'performance')) setContext('auto');
-  }, [user, isAdmin, context]);
+    if (user && !isAdmin && (scopeHint === 'bsb' || scopeHint === 'performance'))
+      setScopeHint(null);
+  }, [user, isAdmin, scopeHint]);
 
   const messagesKeyFor = (conversation: Conversation) =>
     queryKeys.unifiedChat.messages(userId, conversation.context, conversation.id);
@@ -323,22 +309,39 @@ function UnifiedAIChatForUser() {
     if (previous) removeMessagesIfBsb(queryClient, messagesKeyFor(previous));
   };
 
-  const resetToNewChat = (nextContext: ChatContext = 'auto') => {
+  const resetToNewChat = () => {
     leaveActive();
     // On a narrow screen this closes the drawer that holds the focused control: refocus after.
     if (historyOpenRef.current) refocusHeaderOnClose.current = true;
     setActive(null);
     setPending(null);
-    setResolvedContext(null);
     setStreamedBsb(false);
-    setContext(nextContext);
+    setScopeHint(null);
     setError(null);
     setHistoryOpen(false);
   };
 
-  const startNew = (nextContext: ChatContext = 'auto') => {
+  // A read-only conversation stays as it is; the follow-up starts a new unified thread, carrying the
+  // source hint (and the reflection period) of the conversation it continues.
+  const continueInNewChat = () => {
     if (isStreaming) return;
-    resetToNewChat(nextContext);
+    const previous = activeRef.current;
+    resetToNewChat();
+    if (previous?.context === 'knowledge') setScopeHint('knowledge');
+    if (previous?.context === 'performance') {
+      setScopeHint('performance');
+      if (previous.periodKey) {
+        setPeriodKey(previous.periodKey);
+        setMonthsBack(previous.monthsBack ?? 0);
+        setPeriodChosen(true);
+      }
+    }
+    setError(null);
+  };
+
+  const startNew = () => {
+    if (isStreaming) return;
+    resetToNewChat();
   };
 
   const selectConversation = (conversation: Conversation) => {
@@ -353,11 +356,10 @@ function UnifiedAIChatForUser() {
     // A fresh object makes the screen re-render so the observer binds to the rebuilt query.
     setActive(droppedBsb ? { ...conversation } : conversation);
     setPending(null);
-    setContext(conversation.context === 'unified' ? 'auto' : conversation.context);
-    setResolvedContext(conversation.context === 'unified' ? null : conversation.context);
+    setScopeHint(null);
     setStreamedBsb(false);
     if (conversation.periodKey) setPeriodKey(conversation.periodKey);
-    if (conversation.monthsBack !== undefined) setMonthsBack(conversation.monthsBack);
+    if (typeof conversation.monthsBack === 'number') setMonthsBack(conversation.monthsBack);
     setHistoryOpen(false);
     setError(null);
     // A new key revalidates on mount; picking the open conversation again refreshes (or retries) it.
@@ -461,103 +463,40 @@ function UnifiedAIChatForUser() {
       setPending((existing) =>
         existing ? { ...existing, items: change(existing.items) } : existing
       );
+    const updateAnswer = (change: (answer: Message) => Message) =>
+      updateTurn((items) => items.map((item) => (item.id === assistantId ? change(item) : item)));
+    // v2 text arrives as many small deltas: render them once per animation frame, not per delta.
+    const batcher = createDeltaBatcher((text) =>
+      updateAnswer((answer) => appendDelta(answer, text))
+    );
     const controller = new AbortController();
     abortRef.current = controller;
-    let nextContext: SavedContext | 'bsb' | 'combined' | null = null;
-    let savedContext: SavedContext | null = null;
-    let nextConversationId: string | null = null;
-    let streamError: string | null = null;
-    try {
-      const response = await fetch('/api/ai/unified-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message,
-          context,
-          ...(active?.context === 'unified'
-            ? { threadId: active.id }
-            : active
-              ? { conversationId: active.id }
-              : {}),
-          ...(context === 'performance' ? { periodKey, monthsBack } : {}),
-        }),
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) {
-        const payload = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(payload.error ?? `AI request failed (${response.status}).`);
-      }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      const applyEvent = (event: StreamEvent) => {
-        if (event.ephemeralContexts?.includes('bsb')) setStreamedBsb(true);
-        if (event.type === 'unified_context' && event.context) {
-          nextContext = event.context;
-          setResolvedContext(event.context);
-          if (event.context !== 'unified') {
-            const answerContext = event.context;
-            updateTurn((items) =>
-              items.map((item) =>
-                item.id === assistantId ? { ...item, context: answerContext } : item
-              )
-            );
-          }
-        } else if (
-          event.type === 'unified_conversation' &&
-          event.id &&
-          (event.context === 'unified' ||
-            event.context === 'knowledge' ||
-            event.context === 'performance')
-        ) {
-          nextConversationId = event.id;
-          savedContext = event.context;
-        } else if (event.type === 'conversation' || event.type === 'done') {
-          if (event.conversationId) nextConversationId = event.conversationId;
-          if (
-            event.context === 'unified' ||
-            event.context === 'knowledge' ||
-            event.context === 'performance'
-          )
-            savedContext = event.context;
-        } else if (event.type === 'content' && event.text) {
-          updateTurn((items) =>
-            items.map((item) =>
-              item.id === assistantId ? { ...item, content: item.content + event.text } : item
-            )
-          );
-        } else if (event.type === 'sources' && event.sources) {
-          const citations = event.sources;
-          updateTurn((items) =>
-            items.map((item) => (item.id === assistantId ? { ...item, citations } : item))
-          );
-        } else if (event.type === 'error') {
-          streamError = event.message ?? 'The AI could not answer.';
-        }
-      };
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split('\n');
-        buffer = frames.pop() ?? '';
-        for (const frame of frames) {
-          if (!frame.startsWith('data:')) continue;
-          try {
-            applyEvent(JSON.parse(frame.slice(5).trim()) as StreamEvent);
-          } catch {
-            /* Keep reading valid frames. */
-          }
-        }
-      }
-      if (streamError) throw new Error(streamError);
+    // Stop takes effect at once: text still waiting for its animation frame is dropped, not shown
+    // after the user pressed the button.
+    controller.signal.addEventListener('abort', () => batcher.cancel(), { once: true });
+    // Assigned from frame handlers; the casts keep the declared union (TS would narrow `null`).
+    let nextContext = null as SavedContext | 'bsb' | 'combined' | null;
+    let savedContext = null as SavedContext | null;
+    let nextConversationId = null as string | null;
+    let streamError = null as string | null;
+    // One protocol per response, decided by the first frame that belongs to only one of them.
+    let protocol = null as 1 | 2 | null;
+    let sawFinal = false;
+    // v1: `done` freezes the answer. v2: `citations-final` does (`sawFinal`).
+    let legacyDone = false;
+    // The turn this response belongs to, and whether its `done` matched it (the server's word that
+    // the turn is saved).
+    let turn = null as { threadId: string; turnId: string } | null;
+    let confirmed = false;
+    // The save outcome depends only on a matching receipt. Server-confirmed: the partial answer is
+    // never written to the cache; the generation of this save is recorded, and the local turn is
+    // dropped only by data from a read that starts at or after it.
+    const finishSaved = () => {
       const persistentContext =
         savedContext ??
         (nextContext === 'unified' || nextContext === 'knowledge' || nextContext === 'performance'
           ? nextContext
           : null);
-      // Server-confirmed: the partial answer is never written to the cache. Record the generation
-      // of this save; the local turn is dropped only by data from a read that starts at or after it.
       const generation = generations.bump();
       setPending((existing) => (existing ? { ...existing, generation } : existing));
       let savedKey = turnKey;
@@ -574,19 +513,179 @@ function UnifiedAIChatForUser() {
       // Cancel any read already in flight (even a first load with no data yet) and start a fresh one.
       if (savedKey) void refetchAfterSave(queryClient, savedKey, generations);
       refreshConversationList(queryClient, userId);
+    };
+    // v1 frames (until PR6): one `content` frame, `unified_context`, citations with excerpts.
+    const applyLegacyFrame = (frame: LegacyFrame) => {
+      // A finished answer is frozen: late text or sources cannot change it.
+      if (legacyDone && (frame.type === 'content' || frame.type === 'sources')) return;
+      if (frame.ephemeralContexts?.includes('bsb')) setStreamedBsb(true);
+      switch (frame.type) {
+        case 'unified_context': {
+          const frameContext = frame.context;
+          nextContext = frameContext as SavedContext | 'bsb' | 'combined';
+          if (frameContext !== 'unified') {
+            updateAnswer((answer) => ({ ...answer, context: frameContext as ChatContext }));
+          }
+          return;
+        }
+        case 'unified_conversation':
+          if (isSavedContext(frame.context)) {
+            nextConversationId = frame.id;
+            savedContext = frame.context;
+          }
+          return;
+        case 'conversation':
+        case 'done':
+          if (frame.type === 'done') legacyDone = true;
+          if (frame.conversationId) nextConversationId = frame.conversationId;
+          if (frame.context && isSavedContext(frame.context)) savedContext = frame.context;
+          return;
+        case 'content': {
+          const text = frame.text;
+          if (text) updateAnswer((answer) => ({ ...answer, content: answer.content + text }));
+          return;
+        }
+        case 'sources': {
+          const citations = frame.sources;
+          updateAnswer((answer) => ({ ...answer, citations }));
+          return;
+        }
+        case 'error':
+          streamError = frame.message ?? 'The AI could not answer.';
+          return;
+      }
+    };
+    try {
+      const response = await fetch('/api/ai/unified-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          // v1 reads `context`; v2 reads `scopeHint`. Auto routing picks the source either way.
+          context: scopeHint ?? 'auto',
+          ...(scopeHint ? { scopeHint } : {}),
+          // Only a unified thread takes a follow-up. A pre-unified conversation is read-only (the
+          // composer is replaced), so a bare `conversationId` is never sent.
+          ...(active ? { threadId: active.id } : {}),
+          // A new thread takes the period; an open thread keeps the one it started with (the server
+          // ignores a new one).
+          ...(isAdmin && !active && (periodChosen || scopeHint === 'performance')
+            ? { periodKey, monthsBack }
+            : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+        };
+        if (payload.code === LEGACY_READ_ONLY_CODE || payload.error === LEGACY_READ_ONLY_CODE) {
+          const open = activeRef.current;
+          if (open) setReadOnlyKey(conversationKey(open));
+          throw new Error(READ_ONLY_MESSAGE);
+        }
+        throw new Error(payload.error ?? `AI request failed (${response.status}).`);
+      }
+      for await (const frame of readChatFrames(response.body)) {
+        if (controller.signal.aborted)
+          throw new DOMException('The request was stopped.', 'AbortError');
+        if (frame.protocol === null) continue;
+        if (protocol === null) protocol = frame.protocol;
+        else if (frame.protocol !== protocol) continue;
+        if (frame.protocol === 1) {
+          applyLegacyFrame(frame.frame);
+          continue;
+        }
+        // Once the turn is confirmed saved, nothing may change the answer.
+        if (confirmed) continue;
+        const event = frame.event;
+        if (event.type === 'delta') {
+          if (!sawFinal) batcher.push(event.text);
+          continue;
+        }
+        // Any other frame must see the text that came before it.
+        batcher.flush();
+        if (event.type === 'meta') {
+          turn = { threadId: event.threadId, turnId: event.turnId };
+          nextConversationId = event.threadId;
+          savedContext = 'unified';
+          continue;
+        }
+        if (event.type === 'done') {
+          // The save receipt: the turn counts as saved only for this turn, after `citations-final`.
+          if (event.usesBsb) setStreamedBsb(true);
+          updateAnswer((answer) => applyUsesBsb(answer, event.usesBsb));
+          if (
+            sawFinal &&
+            turn &&
+            event.threadId === turn.threadId &&
+            event.turnId === turn.turnId
+          ) {
+            // A matching receipt is terminal: later frames or a transport failure change nothing.
+            confirmed = true;
+            break;
+          }
+          continue;
+        }
+        if (event.type === 'sources' && event.sources.some((source) => source.kind === 'bsb')) {
+          setStreamedBsb(true);
+        }
+        if (event.type === 'citations-final') sawFinal = true;
+        if (event.type === 'error') {
+          // After `citations-final` the answer is validated and only the save failed: that is
+          // handled as "not saved" below, not as a failed answer.
+          if (!sawFinal) {
+            streamError = event.message;
+            updateAnswer((answer) => applyStreamEvent(answer, event));
+          }
+          break;
+        }
+        updateAnswer((answer) => applyStreamEvent(answer, event));
+      }
+      batcher.flush();
+      if (confirmed) {
+        finishSaved();
+        return;
+      }
+      if (streamError) throw new Error(streamError);
+      // A stream with no answer frames, or a v2 stream that ends before `citations-final`, was cut
+      // off: the draft is not an answer.
+      if (protocol === null || (protocol === 2 && !sawFinal))
+        throw new Error(DROPPED_STREAM_MESSAGE);
+      // Persistence happens between `citations-final` and `done`. Without a `done` for this turn
+      // (or with an `error` frame instead) the answer was validated but may not be saved: keep it on
+      // screen, say so, and do not select the thread or refetch (a read could replace the local
+      // exchange with a history without it).
+      if (protocol === 2) {
+        updateAnswer(markUnsaved);
+        setError(NOT_SAVED_MESSAGE);
+        return;
+      }
+      finishSaved();
     } catch (cause) {
+      // A matching receipt already said the turn is saved; a transport failure after it is moot.
+      if (confirmed) {
+        finishSaved();
+        return;
+      }
       setQuestion(message);
       if (!controller.signal.aborted) {
-        setError(cause instanceof Error ? cause.message : 'The AI could not answer.');
-        updateTurn((items) =>
-          items.map((item) => (item.id === assistantId ? { ...item, status: 'error' } : item))
-        );
+        // A TypeError is the browser's own network failure; its text is not for the user.
+        const failure =
+          cause instanceof TypeError
+            ? DROPPED_STREAM_MESSAGE
+            : cause instanceof Error
+              ? cause.message
+              : 'The AI could not answer.';
+        setError(failure);
+        // A draft is cleared, never left looking like an answer.
+        updateAnswer((answer) => failDraft(answer, failure));
       } else {
-        updateTurn((items) =>
-          items.map((item) => (item.id === assistantId ? { ...item, status: 'aborted' } : item))
-        );
+        updateAnswer(stopAnswer);
       }
     } finally {
+      batcher.cancel();
       abortRef.current = null;
       setIsStreaming(false);
     }
@@ -602,8 +701,6 @@ function UnifiedAIChatForUser() {
       void send();
     }
   };
-  const visibleContext = resolvedContext ?? context;
-
   if (!canUseChat) {
     return (
       <div role="alert" className="rounded-lg border p-6 text-sm">
@@ -752,7 +849,7 @@ function UnifiedAIChatForUser() {
           className={`${historyOpen ? 'hidden lg:flex' : 'flex'} min-w-0 flex-1 flex-col`}
           aria-label="AI conversation"
         >
-          <div className="flex flex-wrap items-center gap-2 border-b px-3 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-2 border-b px-3 py-3 sm:px-5 lg:hidden">
             <Button
               variant="outline"
               size="sm"
@@ -774,57 +871,7 @@ function UnifiedAIChatForUser() {
             >
               <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
             </Button>
-            <Badge variant="outline">{contextNames[visibleContext]}</Badge>
-            {isAdmin && (!active || active.context === 'unified') ? (
-              <Select
-                value={context}
-                onValueChange={(value) => {
-                  setContext(value as ChatContext);
-                  setResolvedContext(null);
-                }}
-                disabled={isStreaming}
-              >
-                <SelectTrigger className="ml-auto w-auto min-w-36" aria-label="Choose AI sources">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">All available knowledge</SelectItem>
-                  <SelectItem value="knowledge">Knowledge base</SelectItem>
-                  <SelectItem value="bsb">Business Second Brain</SelectItem>
-                  <SelectItem value="performance">5% Reflections</SelectItem>
-                </SelectContent>
-              </Select>
-            ) : null}
           </div>
-          {(!active || active.context === 'unified') && context === 'performance' && isAdmin ? (
-            <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2 text-sm sm:px-5">
-              <FilterDateInput
-                type="month"
-                label="Reflection month"
-                value={periodKey}
-                onChange={setPeriodKey}
-                isScope
-              />
-              <Select
-                value={String(monthsBack)}
-                onValueChange={(value) => setMonthsBack(Number(value))}
-                disabled={isStreaming}
-              >
-                <SelectTrigger className="w-48" aria-label="Earlier months to include">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {[0, 1, 2, 3, 4, 5, 6].map((count) => (
-                    <SelectItem key={count} value={String(count)}>
-                      {count === 0
-                        ? 'Selected month only'
-                        : `+${count} earlier month${count === 1 ? '' : 's'}`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          ) : null}
           {hasEphemeralBsb ? (
             <p className="border-b px-4 py-2 text-xs text-muted-foreground">
               Approved note excerpts are checked live. They are shown again only while access and
@@ -833,8 +880,8 @@ function UnifiedAIChatForUser() {
           ) : null}
           {active && active.context !== 'unified' ? (
             <p className="border-b px-4 py-2 text-xs text-muted-foreground">
-              Continue this saved conversation to bring it into the unified history. You can then
-              switch sources within the same thread.
+              Continue this saved conversation to bring it into the unified history. New questions
+              then search all of your available knowledge within the same thread.
             </p>
           ) : null}
           <div
@@ -854,10 +901,15 @@ function UnifiedAIChatForUser() {
                 <Sparkles className="h-8 w-8 text-primary" aria-hidden="true" />
                 <h2 className="text-xl font-semibold">What can I help with?</h2>
                 <p className="text-sm text-muted-foreground">
-                  Choose a source or ask across your available knowledge. Your saved conversations
-                  appear on the left.
+                  Ask a question and the assistant searches the knowledge you can access. Your saved
+                  conversations are kept in the conversation list.
                 </p>
               </div>
+            ) : null}
+            {messagesQuery.data?.hasEarlier ? (
+              <p className="text-center text-xs text-muted-foreground" data-testid="history-capped">
+                Only the most recent messages in this conversation are shown.
+              </p>
             ) : null}
             {messages.map((item, index) => (
               <div
@@ -869,28 +921,11 @@ function UnifiedAIChatForUser() {
                     {item.content}
                   </p>
                 ) : (
-                  <div className="space-y-2 text-sm">
-                    {item.context && item.context !== 'auto' ? (
-                      <Badge variant="outline">{contextNames[item.context]}</Badge>
-                    ) : null}
-                    {item.content ? (
-                      <MarkdownContent
-                        content={item.content}
-                        streaming={isStreaming && index === messages.length - 1}
-                        onRender={index === messages.length - 1 ? scrollToLatest : undefined}
-                      />
-                    ) : isStreaming && index === messages.length - 1 && item.status !== 'error' ? (
-                      <TextShimmer status>Thinking…</TextShimmer>
-                    ) : null}
-                    {item.redacted ? <Badge variant="outline">Source access changed</Badge> : null}
-                    {item.status === 'error' ? (
-                      <Badge variant="destructive">Answer failed</Badge>
-                    ) : null}
-                    {item.status === 'aborted' ? <Badge variant="outline">Stopped</Badge> : null}
-                    {item.citations?.length ? (
-                      <SourcesToggle messageId={item.id} citations={item.citations} />
-                    ) : null}
-                  </div>
+                  <AssistantAnswer
+                    item={item}
+                    streaming={isStreaming && index === messages.length - 1}
+                    onRender={index === messages.length - 1 ? scrollToLatest : undefined}
+                  />
                 )}
               </div>
             ))}
@@ -901,8 +936,43 @@ function UnifiedAIChatForUser() {
               {error ?? loadError ?? historyError}
             </p>
           ) : null}
-          <form onSubmit={handleSubmit} className="border-t bg-background p-3 sm:p-4">
+          {activeReadOnly ? (
+            <div className="border-t bg-background p-3 sm:p-4" data-testid="read-only-notice">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3">
+                <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+                  This conversation was started in an earlier version of the assistant and is
+                  read-only.
+                </p>
+                <Button type="button" onClick={continueInNewChat} disabled={isStreaming}>
+                  <MessageSquarePlus className="h-4 w-4" aria-hidden="true" /> Continue in a new
+                  chat
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          <form
+            onSubmit={handleSubmit}
+            className="border-t bg-background p-3 sm:p-4"
+            hidden={activeReadOnly}
+          >
             <div className="mx-auto flex max-w-3xl items-end gap-2">
+              {isAdmin ? (
+                <ReflectionPeriodPopover
+                  periodKey={periodKey}
+                  monthsBack={monthsBack}
+                  existingThread={active !== null}
+                  storedPeriod={storedPeriod}
+                  onPeriodKeyChange={(value) => {
+                    setPeriodKey(value);
+                    setPeriodChosen(true);
+                  }}
+                  onMonthsBackChange={(value) => {
+                    setMonthsBack(value);
+                    setPeriodChosen(true);
+                  }}
+                  disabled={isStreaming}
+                />
+              ) : null}
               <label className="sr-only" htmlFor="unified-ai-question">
                 Ask the AI assistant
               </label>
@@ -920,17 +990,25 @@ function UnifiedAIChatForUser() {
                   disabled={isStreaming || isLoadingMessages || activeDeleting}
                 />
               </div>
+              {/* Stop and Send are separate elements (keys): reusing one DOM node would let the abort
+                  turn this button into a submit button before the click's default action runs, and
+                  that submit would send the restored question again. */}
               {isStreaming ? (
                 <Button
+                  key="stop"
                   type="button"
                   variant="outline"
-                  onClick={() => abortRef.current?.abort()}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    abortRef.current?.abort();
+                  }}
                   aria-label="Stop answering"
                 >
                   <Square className="h-4 w-4" aria-hidden="true" />
                 </Button>
               ) : (
                 <Button
+                  key="send"
                   type="submit"
                   disabled={!question.trim() || isLoadingMessages || activeDeleting}
                   aria-label="Send question"

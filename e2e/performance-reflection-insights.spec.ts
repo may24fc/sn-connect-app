@@ -1,4 +1,5 @@
 import { owned } from './ai-chat-owner';
+import { encodeStreamEvent } from '../apps/web/src/lib/ai/rag/stream-events';
 import { expect, test } from './fixtures';
 
 const MONTH = new Date().toISOString().slice(0, 7);
@@ -117,11 +118,12 @@ test('shows saved knowledge and reflection threads together on desktop and mobil
   }
 });
 
-test('sends reflection follow-up to the unified route with its saved context', async ({ page }) => {
+test('opens a saved reflection read-only and continues it in a new unified chat', async ({
+  page,
+}) => {
   let body: Record<string, unknown> | null = null;
-  // The fake server persists the turn when it streams the answer, as the real one does before
-  // `done`, so the reload that follows the save returns it.
-  let persisted = false;
+  const threadId = '33333333-3333-4333-8333-333333333333';
+  const turnId = '44444444-4444-4444-8444-444444444444';
   await page.route('**/api/ai/unified-chat/conversations/performance/**', (route) =>
     route.fulfill({
       json: owned({
@@ -136,17 +138,6 @@ test('sends reflection follow-up to the unified route with its saved context', a
               content: 'One teammate is pending.',
               status: 'complete',
             },
-            ...(persisted
-              ? [
-                  { id: 'q2', role: 'user', content: 'Any update?' },
-                  {
-                    id: 'a2',
-                    role: 'assistant',
-                    content: 'A teammate submitted today.',
-                    status: 'complete',
-                  },
-                ]
-              : []),
           ],
         },
       }),
@@ -154,31 +145,35 @@ test('sends reflection follow-up to the unified route with its saved context', a
   );
   await page.route('**/api/ai/unified-chat', async (route) => {
     body = route.request().postDataJSON() as Record<string, unknown>;
-    persisted = true;
     await route.fulfill({
       status: 200,
       contentType: 'text/event-stream',
-      body:
-        [
-          'data: {"type":"unified_context","context":"performance"}',
-          `data: {"type":"conversation","conversationId":"${savedPerformance.id}","title":"Reflection trends","created":false}`,
-          'data: {"type":"content","text":"A teammate submitted today."}',
-          'data: {"type":"done"}',
-        ].join('\n\n') + '\n\n',
+      body: [
+        encodeStreamEvent({ type: 'meta', threadId, turnId }),
+        encodeStreamEvent({ type: 'delta', text: 'A teammate submitted today.' }),
+        encodeStreamEvent({ type: 'citations-final', valid: [], removed: [] }),
+        encodeStreamEvent({ type: 'done', threadId, turnId, usesBsb: false }),
+      ].join(''),
     });
   });
   await page.goto('/ai-chat');
   await page.getByRole('button', { name: /^Reflection trends/ }).click();
+  await expect(page.getByText('One teammate is pending.')).toBeVisible();
+  // A pre-unified conversation has no thread id the unified route would accept: no composer.
+  await expect(page.getByLabel('Ask the AI assistant')).toBeHidden();
+  await page.getByRole('button', { name: 'Continue in a new chat' }).click();
   await page.getByLabel('Ask the AI assistant').fill('Any update?');
   await page.getByRole('button', { name: 'Send question' }).click();
   await expect(page.getByText('A teammate submitted today.').first()).toBeVisible();
   expect(body).toMatchObject({
     context: 'performance',
-    conversationId: savedPerformance.id,
+    scopeHint: 'performance',
     periodKey: MONTH,
     monthsBack: 3,
     message: 'Any update?',
   });
+  expect(body).not.toHaveProperty('conversationId');
+  expect(body).not.toHaveProperty('threadId');
 });
 
 test('opens the unified page from the reflection review', async ({ page }) => {
@@ -237,7 +232,7 @@ test('reopens a mixed-source thread and continues it by thread ID', async ({ pag
   await page.route('**/api/ai/unified-chat/conversations', (route) =>
     route.fulfill({ json: owned({ data: [thread, savedKnowledge] }) })
   );
-  await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) =>
+  await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}*`, (route) =>
     route.fulfill({
       json: owned({
         data: {
@@ -519,7 +514,7 @@ test.describe('switching conversations', () => {
       ]);
     // Every history read is held until the test releases it with the rows the server has by then.
     const reads: Array<{ release: (rows: number) => void; done: Promise<void> }> = [];
-    await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}`, (route) => {
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${thread.id}*`, (route) => {
       let release: (rows: number) => void = () => {};
       const gate = new Promise<number>((resolve) => {
         release = resolve;
@@ -610,7 +605,7 @@ test.describe('switching conversations', () => {
       release = resolve;
     });
     await page.route(
-      `**/api/ai/unified-chat/conversations/unified/${bsbThread.id}`,
+      `**/api/ai/unified-chat/conversations/unified/${bsbThread.id}*`,
       async (route) => {
         reads += 1;
         const first = reads === 1;
@@ -643,14 +638,14 @@ test.describe('switching conversations', () => {
 
     // Coming back must not render the old excerpt while access is rechecked.
     const reread = page.waitForRequest((request) =>
-      request.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+      request.url().includes(`/conversations/unified/${bsbThread.id}`)
     );
     await page.getByRole('button', { name: /^Meeting thread/ }).click();
     await reread;
     await expect(page.getByText('Confidential BSB excerpt')).toHaveCount(0);
     await expect(skeleton(page).first()).toBeVisible();
     const answered = page.waitForResponse((response) =>
-      response.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+      response.url().includes(`/conversations/unified/${bsbThread.id}`)
     );
     release();
     await answered;
@@ -676,7 +671,7 @@ test.describe('switching conversations', () => {
       release = resolve;
     });
     await page.route(
-      `**/api/ai/unified-chat/conversations/unified/${bsbThread.id}`,
+      `**/api/ai/unified-chat/conversations/unified/${bsbThread.id}*`,
       async (route) => {
         reads += 1;
         const first = reads === 1;
@@ -707,14 +702,14 @@ test.describe('switching conversations', () => {
 
     // Clicking the row that is already open re-reads it; the old excerpt must not stay on screen.
     const reread = page.waitForRequest((request) =>
-      request.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+      request.url().includes(`/conversations/unified/${bsbThread.id}`)
     );
     await page.getByRole('button', { name: /^Meeting thread/ }).click();
     await reread;
     await expect(page.getByText('Confidential BSB excerpt')).toHaveCount(0);
     await expect(skeleton(page).first()).toBeVisible();
     const answered = page.waitForResponse((response) =>
-      response.url().endsWith(`/conversations/unified/${bsbThread.id}`)
+      response.url().includes(`/conversations/unified/${bsbThread.id}`)
     );
     release();
     await answered;

@@ -1164,3 +1164,133 @@ code-level fix (S) simple: a finished answer whose client has already gone is st
 
 **404 before 429 (R2-6).** The reload read the rate limit before it checked the thread, so
 someone else's thread id could get a `429` instead of a `404`. Ownership is now checked first.
+
+## PR5 · The streaming UI
+
+PR5 rewrites the chat surface (`apps/web/src/app/(app)/ai-chat/`) so it reads the v2 stream that
+PR4's route will send behind `UNIFIED_RAG_PIPELINE`. The default stays `v1` in this PR, so the
+client reads both protocols: v1 `content` frames keep working, and v2 events add a status line,
+a draft state, citation chips and a Sources list. The flag flip is a separate step.
+
+### Reading order
+
+1. `streamFrames.ts`: one union over v2 events and v1 frames. A frame is tried as a v2 event
+   first. The v2 schemas are strict, so a v1 frame that shares a `type` (`done`, `error`,
+   `sources`) falls through to the lenient v1 schema instead of failing.
+2. `deltaBatcher.ts`: keeps incoming deltas in a buffer and delivers them once per animation
+   frame. Any non-delta frame flushes the buffer first, so ordering never changes.
+3. `answerStream.ts`: the reducer for a v2 answer: `applyStreamEvent`, `failDraft`, `stopAnswer`.
+   This is where the draft lifecycle lives.
+4. `AssistantAnswer.tsx` and `ReflectionPeriodPopover.tsx`: the rendering, and the admin-only
+   control that replaced the engine selector and badge (D20).
+5. `packages/ui/src/utils/remark-citations.ts` and `markdown-content.tsx`: chips and the link
+   policy, shared with the rest of the app's Markdown.
+
+### 1. A streamed answer is a draft until the server says otherwise
+
+A v2 answer is a draft from its first delta until `citations-final`. While it is a draft the
+text shows `[1]` literally, links render as plain text, and a note under the answer says the
+sources and links are checked when the answer finishes. This follows from the server's design:
+citations are validated at the end of the stream (PR3), so a marker seen earlier may still be
+removed. Showing a chip early would let a reader click through to a source the server has not
+yet confirmed.
+
+`citations-final` then does one of two things. It keeps the text and marks which numbers are
+valid, or it carries `replaceText`, which replaces the whole draft in one update. An answer with
+no valid citation arrives that way as an abstention, so no frame shows a mix of the two texts.
+The client also intersects the valid numbers with the sources it was actually sent, so a
+number the server never listed cannot become a chip.
+
+Three endings leave a draft behind, and each is handled:
+
+- A terminal `error` frame clears the draft text. The user sees a fixed message and a retry.
+- A stream that ends before `citations-final` (a dropped connection) is treated the same way. The
+  client throws after the loop, because a draft must never read as a complete answer.
+- Stop keeps what has arrived, labelled "Stopped before its sources were checked: treat this
+  as an unchecked draft". Nothing is cached or saved as final.
+
+### 2. Chips and links only from validated data
+
+`remarkCitations` runs on Markdown text nodes only, so a `[1]` inside a code span or a fenced
+block stays as typed. With `valid: null` (a draft) every marker stays literal. With a set, a
+valid number becomes a chip and any other marker is removed. A marker inside a link is left
+alone, so a chip is never nested in an anchor.
+
+The first design passed `onSelect` into the plugin. That failed at render: mdast `data` is
+structured-cloned, and a function cannot be cloned. The plugin now only tags the node with a
+`data-citation` number, and `MarkdownContent`'s `button` override reads it and calls the click
+handler. The plugin takes `{valid, labelFor}` instead of the plan's `{valid, onSelect}`.
+
+Links follow the same default-deny rule. A link is kept only when its exact URL appears in a
+source sent that turn, and it is inert until `citations-final`. v2 sources are title-only (S4),
+so the allow-list comes from URLs that appear in a source's title or locator, and is usually
+empty. Most links in a v2 answer are therefore plain text, on purpose.
+
+### 3. Server-confirmed, not optimistic
+
+The chat follows the server-confirmed branch of `optimistic-ui.md`. The conversation list is
+refetched only after the stream ends, through the existing `refetchAfterSave` and generation
+counter, so the criterion-14 behavior is unchanged. What is new is that a v2 reload must carry
+`answerVersion: 2` and the strict source shape, so `parseMessage` refuses a malformed row rather
+than showing sources it cannot vouch for.
+
+### 4. A bug found on the way: Stop sent the question again
+
+The browser test for Stop found a defect that predates this PR. After Stop, the same question
+was sent a second time. The Stop and Send buttons occupy the same position, so React reused one
+DOM node for both. The abort re-render turned Stop into `type="submit"` before the click's default
+action ran, and the browser submitted the form. Two changes fix it: distinct `key`s on the two
+buttons, and `preventDefault` in Stop's handler. A regression assertion in the spec counts the
+requests.
+
+### 5. What PR4 has to match
+
+- The request body carries both the v1 fields (`context`, `conversationId`) and the v2 fields
+  (`scopeHint`, `threadId`), plus `periodKey` and `monthsBack` only for an admin who chose a
+  period or opened a performance link. The route's request schema must accept them.
+- A reloaded v2 turn needs `answerVersion: 2`, `sources: StreamSource[]` and optionally
+  `validCitations`; without the last, every source number is treated as valid.
+
+### PR5 review round 1: what changed and why
+
+- **`done` is the save receipt.** The server persists the turn between `citations-final` and
+  `done`, so a validated answer is not yet a saved one. The client now selects the thread and
+  refetches only on a `done` whose ids match the stream's `meta`. If the stream ends earlier, the
+  answer stays visible as "Not saved" with a fixed message, and no read is started that could
+  replace the local exchange with a history that does not contain it.
+- **One protocol per response.** An empty `sources` list is valid in v1 and v2, so it used to
+  flip the stream to v2. It now decides nothing; the first frame that belongs to only one
+  protocol does, and frames of the other are ignored. v1 frames are checked against their real
+  shapes instead of one loose object.
+- **A finalized answer is frozen.** Late deltas, sources, a second `citations-final` and late v1
+  text change nothing.
+- **Text and link policy switch together.** Parsing is throttled only while the answer is a draft.
+  Before, a validated answer could render its old throttled text under the new policy for one
+  throttle interval, which could show a live link the server had just replaced.
+- **Links never come from a guess.** Only a whitespace-delimited token that is a complete http(s)
+  URL registers; `(https://x.test/a)` or `https://x.test/a.` register nothing. The same rule now
+  covers v1 and saved answers, using the source name only.
+- **Meeting notes without a citation.** A catalog reply lists notes without citing one, so the
+  citation check missed it. The server's `usesBsb` flag, read from `meta`, `done` and reloaded
+  turns, joins the check. Round 2 corrected how the flag is read: PR5 first stripped `usesBsb`
+  from `done` before validating it, but PR4's schema requires it, so every valid save receipt was
+  rejected as "Not saved". The client now parses v2 events intact with PR4's own schema.
+- **An open thread keeps its period.** The server uses the period a thread started with, so the
+  control shows that read-only and the request no longer sends a period for a saved thread.
+
+### PR5 and the reload
+
+PR4's reload endpoint accepts `limit` up to 500 and returns one withdrawal verdict for the whole
+response. PR5 reads a thread in a single `limit=500` call inside the one query function that backs
+the cache, so the entry holds the whole thread from one fetch generation, every revalidation
+re-reads (and re-redacts) it, and a thread that holds meeting notes is still evicted as a whole.
+An earlier version followed the paging cursor across up to 10 pages. It was removed because a
+multi-page read can mix answers from different moments and leave a partial thread when a later
+page fails. Now a non-null `nextCursor` (a thread past 500 turns) only shows a line that says the
+most recent messages are shown; the cursor is never followed.
+
+Conversations from before the unified assistant send a `conversationId` without a `threadId`,
+which the v2 route rejects. They open read-only: the composer is replaced by a short reason and a
+"Continue in a new chat" action that starts a new unified thread with the same source hint and
+period. The route's stable `legacy_conversation_read_only` 400 turns an open thread read-only the
+same way.
