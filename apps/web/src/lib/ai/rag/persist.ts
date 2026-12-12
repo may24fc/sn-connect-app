@@ -24,6 +24,8 @@ export const ANSWER_MAX_CHARS = 20_000;
 
 export type PersistStatus = 'complete' | 'aborted' | 'error';
 export type KnowledgeAccess = 'all' | 'admin';
+/** B4: rows written before the level was recorded fail closed to the most restricted level. */
+const UNKNOWN_KNOWLEDGE_ACCESS: KnowledgeAccess = 'admin';
 
 export interface PersistTurnInput {
   turnId: string;
@@ -259,7 +261,7 @@ export async function readTurnAnswers(
         redacted: row.data.redacted,
         redactionReason: row.data.redaction_reason,
         bsbRefs: row.data.bsb_refs,
-        knowledgeAccess: row.data.knowledge_access ?? 'admin',
+        knowledgeAccess: row.data.knowledge_access ?? UNKNOWN_KNOWLEDGE_ACCESS,
       });
     }
   }
