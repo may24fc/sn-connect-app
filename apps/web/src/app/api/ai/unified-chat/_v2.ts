@@ -12,7 +12,6 @@ import {
 import {
   type KnowledgeAccess,
   type PersistStatus,
-  knowledgeAccessFor,
   logDbError,
   persistTurn,
   readTurnAnswers,
@@ -189,17 +188,25 @@ interface TurnRecord {
 }
 
 /**
- * B1: one database call stores the turn and its answer together, through the caller's own
- * session. Either both exist or neither does, and a retry after a lost response returns the first
- * write's result instead of a second turn.
+ * B1/R2-1: one service-role call stores the turn and its answer together, for the user the gates
+ * verified; the database re-checks the thread is theirs. Either both rows exist or neither does,
+ * and a retry after a lost response returns the first write's result (same payload only).
+ * Meeting-note refs are written only for a caller who passes the full BSB caller gate now (the
+ * scope encodes role, confirmed email, active account and the kill switch); the database checks
+ * the same gate again.
  */
 async function storeTurn(
   caller: Caller,
+  admin: SupabaseClient,
+  scope: RetrievalScope,
   threadId: string,
   question: string,
   record: TurnRecord
 ): Promise<{ ok: boolean; stored: boolean; replayed: boolean }> {
-  const result = await persistTurn(caller.supabase, { ...record, threadId, question });
+  if (record.bsbRefs.length > 0 && !scope.includeBsb) {
+    return { ok: false, stored: false, replayed: false };
+  }
+  const result = await persistTurn(admin, caller.user.id, { ...record, threadId, question });
   return result.ok
     ? { ok: true, stored: result.stored, replayed: result.replayed }
     : { ok: false, stored: false, replayed: false };
@@ -268,27 +275,42 @@ async function linkConversation(
   update = thread.performance_conversation_id
     ? update.eq('performance_conversation_id', thread.performance_conversation_id)
     : update.is('performance_conversation_id', null);
-  const { data, error } = await update.select('id');
-  if (error) {
-    // The turn still points at the answer, so thread deletion finds this conversation.
-    logDbError('link_performance_conversation', error);
+  // R2-4: a thread being deleted takes no new links.
+  const { data, error } = await update.is('closing_at', null).is('deleted_at', null).select('id');
+  if (Array.isArray(data) && data.length > 0 && !error)
     return { conversation: mine, created: true };
-  }
-  if (Array.isArray(data) && data.length > 0) return { conversation: mine, created: true };
+  if (error) logDbError('link_performance_conversation', error);
 
-  const { data: current, error: readError } = await caller.supabase
-    .from('unified_ai_threads')
-    .select('performance_conversation_id')
-    .eq('id', thread.id)
-    .eq('user_id', caller.user.id)
-    .maybeSingle();
+  const { data: current, error: readError } = error
+    ? { data: null, error: null }
+    : await caller.supabase
+        .from('unified_ai_threads')
+        .select('performance_conversation_id, closing_at, deleted_at')
+        .eq('id', thread.id)
+        .eq('user_id', caller.user.id)
+        .maybeSingle();
   if (readError) logDbError('read_performance_link', readError);
-  const winnerId = (current as { performance_conversation_id: string | null } | null)
-    ?.performance_conversation_id;
-  const winner = winnerId ? await getConversation(caller.supabase, winnerId) : null;
-  if (!winner) return { conversation: mine, created: true };
+  const row = current as {
+    performance_conversation_id: string | null;
+    closing_at: string | null;
+    deleted_at: string | null;
+  } | null;
+  const winner =
+    row && !row.closing_at && !row.deleted_at && row.performance_conversation_id
+      ? await getConversation(caller.supabase, row.performance_conversation_id)
+      : null;
+  // Ours is never linked from here on, so it is removed before anything is written to it.
   await softDeleteConversation(caller.supabase, mine.id);
+  if (!winner) throw new ThreadClosedError();
   return { conversation: winner, created: false };
+}
+
+/** The thread is being deleted (or the link failed): the reflection turn stops. */
+class ThreadClosedError extends Error {
+  constructor() {
+    super('Thread closed');
+    this.name = 'ThreadClosedError';
+  }
 }
 
 /**
@@ -679,13 +701,18 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             bsbRefs: outcome.bsbRefs,
             contextUsed: contextUsed(outcome),
             performanceMessageId: null,
-            knowledgeAccess: await knowledgeAccessFor(admin, scope, outcome),
+            // R2-5: stamped from what was retrieved, inside the turn; no lookup after generation.
+            knowledgeAccess: outcome.knowledgeAccess,
           };
         }
         clearTimeout(deadline);
-        if (timedOut && record.status !== 'error') record = { ...record, status: 'aborted' };
+        // A finished answer the client never received in full (it left, or the deadline hit) is
+        // stored as aborted, like the stream it saw.
+        if ((timedOut || clientGone) && record.status === 'complete') {
+          record = { ...record, status: 'aborted' };
+        }
 
-        persisted = await storeTurn(caller, thread.id, input.message, record);
+        persisted = await storeTurn(caller, admin, scope, thread.id, input.message, record);
         span.setAttribute('rag.persisted', persisted.ok);
         span.setAttribute('rag.stored', persisted.stored);
         span.setAttribute('rag.persist_replayed', persisted.replayed);

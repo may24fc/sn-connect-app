@@ -45,6 +45,8 @@ export interface TitleCandidate {
   score: number;
   /** BSB options that passed the live check: the snapshot whose title is shown (B1, S5). */
   ref?: { sourceId: string; version: string; revision: number };
+  /** Knowledge: the access level the title was read at (R2-5). */
+  accessLevel?: string | null;
 }
 
 /** A title lookup failed (as opposed to finding nothing): the turn reports an error. */
@@ -117,7 +119,11 @@ export function decideTarget(candidates: ReadonlyArray<TitleCandidate>): TargetR
 }
 
 const bsbTitleRowSchema = z.object({ source_id: z.string().uuid(), title: z.string() });
-const knowledgeTitleRowSchema = z.object({ id: z.string().uuid(), title: z.string() });
+const knowledgeTitleRowSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  access_level: z.string().nullable().optional(),
+});
 
 export interface SummarizeDeps {
   supabase: SupabaseClient;
@@ -148,7 +154,7 @@ async function knowledgeTitleCandidates(
 ): Promise<Array<TitleCandidate>> {
   const docs = await deps.supabase
     .from('knowledge_sources')
-    .select('id, title')
+    .select('id, title, access_level')
     .in('access_level', [...deps.scope.allowedAccessLevels])
     .eq('is_active', true)
     .is('deleted_at', null)
@@ -165,6 +171,7 @@ async function knowledgeTitleCandidates(
               sourceId: parsed.data.id.toLowerCase(),
               title: parsed.data.title,
               score: titleScore(title, parsed.data.title),
+              accessLevel: parsed.data.access_level ?? null,
             },
           ]
         : []
@@ -211,6 +218,7 @@ async function hybridCandidates(
     sourceId: hit.sourceId.toLowerCase(),
     title: hit.sourceTitle,
     score: Math.max(titleScore(title, hit.sourceTitle), SUGGEST_MIN_SCORE),
+    ...(hit.kind === 'knowledge' ? { accessLevel: hit.accessLevel ?? null } : {}),
   }));
 }
 
@@ -329,13 +337,18 @@ export async function loadKnowledgeText(
 ): Promise<SummaryText | null> {
   const { data, error } = await supabase
     .from('knowledge_sources')
-    .select('id, title, content, updated_at')
+    .select('id, title, content, updated_at, access_level')
     .eq('id', target.sourceId)
     .eq('is_active', true)
     .is('deleted_at', null)
     .maybeSingle();
   if (error || !data) return null;
-  const row = data as { title?: unknown; content?: unknown; updated_at?: unknown };
+  const row = data as {
+    title?: unknown;
+    content?: unknown;
+    updated_at?: unknown;
+    access_level?: unknown;
+  };
   let text = typeof row.content === 'string' ? row.content.trim() : '';
   if (!text) {
     const chunks = await supabase
@@ -376,6 +389,8 @@ export async function loadKnowledgeText(
       startOffset: null,
       endOffset: null,
       sha256: null,
+      // R2-5: the level of the row whose text is in the prompt, read in the same statement.
+      accessLevel: typeof row.access_level === 'string' ? row.access_level : null,
     },
   };
 }

@@ -2,16 +2,17 @@ import 'server-only';
 import { logSafeError, safeErrorFields } from '@/lib/observability/safe-error';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import type { RetrievalScope } from './scope';
 import type { RagIntent } from './stream-events';
-import type { TurnOutcome } from './turn';
-import type { CitationRecord } from './types';
+import type { CitationRecord, KnowledgeAccess } from './types';
+
+export type { KnowledgeAccess } from './types';
 
 /**
- * D15: v2 turns are written only through `persist_unified_turn` (one transaction: the turn row
- * and its answer, owned by the caller's own session, idempotent on the turn id) and read only
- * through `read_unified_turn_answers_v2` (service role, after the caller proved through RLS that
- * they own the turns). No role can touch the answer tables directly.
+ * D15: v2 turns are written only through `persist_unified_turn` and read only through
+ * `read_unified_turn_answers_v2`, both service role only, both called after the route's full
+ * server-side caller gate. The write is one transaction (the turn row and its answer), for the
+ * server-verified user id, and idempotent on the turn id bound to a hash of the payload (R2-1).
+ * No browser role can call either or touch the answer tables.
  *
  * Database errors are logged by class and code only: PostgREST `message`, `details` and `hint`
  * can echo row values, so they never reach logs or responses.
@@ -23,7 +24,6 @@ const MODEL_PATTERN = /^[A-Za-z0-9._:-]{1,100}$/;
 export const ANSWER_MAX_CHARS = 20_000;
 
 export type PersistStatus = 'complete' | 'aborted' | 'error';
-export type KnowledgeAccess = 'all' | 'admin';
 /** B4: rows written before the level was recorded fail closed to the most restricted level. */
 const UNKNOWN_KNOWLEDGE_ACCESS: KnowledgeAccess = 'admin';
 
@@ -73,16 +73,19 @@ const persistRowSchema = z.object({
 export const PERSIST_ATTEMPTS = 3;
 
 /**
- * Stores the turn and its answer in one call through the caller's own session. A response lost
- * in transit (an error without a database code) is retried with the same turn id: the database
- * returns the first write's result instead of writing again. An error with a code is final; the
- * transaction rolled back, so neither the turn nor the answer exists.
+ * Stores the turn and its answer in one service-role call. Call only after the full caller gate;
+ * `userId` is the server-verified caller, and the database re-checks that the thread is theirs.
+ * A response lost in transit (an error without a database code) is retried with the same
+ * arguments: the database returns the first write's result when the payload hash matches. An
+ * error with a code is final; the transaction rolled back, so neither row exists.
  */
 export async function persistTurn(
-  caller: SupabaseClient,
+  admin: SupabaseClient,
+  userId: string,
   input: PersistTurnInput
 ): Promise<PersistTurnResult> {
   const args = {
+    p_user_id: userId,
     p_turn_id: input.turnId,
     p_thread_id: input.threadId,
     p_question: input.question,
@@ -100,14 +103,15 @@ export async function persistTurn(
       version,
       revision,
     })),
-    p_knowledge_access: input.knowledgeAccess,
+    // Anything but a known `all` fails closed (R2-5).
+    p_knowledge_access: input.knowledgeAccess === 'all' ? 'all' : UNKNOWN_KNOWLEDGE_ACCESS,
   };
   let lastCode = 'unknown';
   for (let attempt = 1; attempt <= PERSIST_ATTEMPTS; attempt += 1) {
     let data: unknown = null;
     let error: unknown = null;
     try {
-      ({ data, error } = await caller.rpc('persist_unified_turn', args));
+      ({ data, error } = await admin.rpc('persist_unified_turn', args));
     } catch (thrown) {
       error = thrown;
     }
@@ -130,49 +134,6 @@ export async function persistTurn(
     if (lastCode !== 'unknown') return { ok: false, code: lastCode };
   }
   return { ok: false, code: lastCode };
-}
-
-/**
- * B4: the highest knowledge access level among everything the answer could have drawn on.
- * Knowledge sources that entered the prompt are looked up (a missing or unreadable row counts as
- * `admin`). An answer with no sources that is built from retrieved titles (catalog, abstention,
- * summary options) takes the caller's whole scope. Fixed replies are `all`. Fails closed to the
- * scope's maximum on a lookup error.
- */
-export async function knowledgeAccessFor(
-  admin: SupabaseClient,
-  scope: Pick<RetrievalScope, 'allowedAccessLevels'>,
-  outcome: Pick<TurnOutcome, 'intent' | 'sources' | 'refused'>
-): Promise<KnowledgeAccess> {
-  const scopeMax: KnowledgeAccess = scope.allowedAccessLevels.includes('admin') ? 'admin' : 'all';
-  const ids = [
-    ...new Set(
-      outcome.sources.filter((source) => source.kind === 'knowledge').map((s) => s.sourceId)
-    ),
-  ];
-  if (ids.length === 0) {
-    const fixedReply =
-      outcome.refused !== null ||
-      outcome.intent === 'chitchat' ||
-      outcome.intent === 'out_of_scope' ||
-      outcome.intent === 'performance';
-    return fixedReply || outcome.sources.length > 0 ? 'all' : scopeMax;
-  }
-  const { data, error } = await admin
-    .from('knowledge_sources')
-    .select('id, access_level')
-    .in('id', ids);
-  if (error) {
-    logDbError('knowledge_access_lookup', error);
-    return scopeMax;
-  }
-  const levels = new Map(
-    ((data ?? []) as Array<{ id: string; access_level: string | null }>).map((row) => [
-      row.id,
-      row.access_level,
-    ])
-  );
-  return ids.every((id) => levels.get(id) === 'all') ? 'all' : 'admin';
 }
 
 const bsbRefSchema = z.object({

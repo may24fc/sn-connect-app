@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * PR4: the v2 unified chat handler behind UNIFIED_RAG_PIPELINE. The turn library, scope, limits
  * and insight library are mocked; this covers the route's own job: the gate order, the event
- * framing, persistence through the one atomic RPC (round-1 B1), abort and the request deadline,
+ * framing, persistence through the one atomic service-role RPC for the verified user (round-1 B1,
+ * round-2 R2-1), abort and the request deadline,
  * sanitized errors, metadata-only spans and audit, the performance delegation (D10) and its
  * conversation link race (B3). Fixtures are fictional.
  */
@@ -185,7 +186,9 @@ function session(
     ...rpc,
   };
   const rpcCalls: Array<[string, Record<string, unknown>]> = [];
-  const callerRpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
+  const callerRpcCalls: Array<string> = [];
+  // R2-1: the atomic persist is a service-role call; the admin mock forwards it here.
+  const persistRpc = async (name: string, args: Record<string, unknown>) => {
     rpcCalls.push([name, args]);
     const planned = rpcResults[name];
     if (Array.isArray(planned)) {
@@ -194,6 +197,10 @@ function session(
       return next ?? PERSISTED;
     }
     return planned ?? { data: null, error: null };
+  };
+  const callerRpc = vi.fn(async (name: string) => {
+    callerRpcCalls.push(name);
+    return { data: null, error: null };
   });
   const built: Record<string, Array<Builder>> = {};
   const from = vi.fn((table: string) => {
@@ -207,7 +214,7 @@ function session(
     error: null,
     supabase: { from, rpc: callerRpc },
   });
-  lastSession = { from, built, rpcCalls };
+  lastSession = { from, built, rpcCalls, callerRpcCalls, persistRpc };
   return lastSession;
 }
 
@@ -218,7 +225,11 @@ function adminClient(rpc: Record<string, Result> = {}, tables: Record<string, Re
     ...rpc,
   };
   const built: Record<string, Array<Builder>> = {};
-  mocks.admin.rpc = vi.fn(async (name: string) => results[name] ?? { data: null, error: null });
+  mocks.admin.rpc = vi.fn(async (name: string, args: Record<string, unknown> = {}) =>
+    name === 'persist_unified_turn'
+      ? lastSession.persistRpc(name, args)
+      : (results[name] ?? { data: null, error: null })
+  );
   const tableResults: Record<string, Result> = {
     knowledge_sources: { data: [{ id: KNOWLEDGE_ID, access_level: 'all' }], error: null },
     ...tables,
@@ -273,6 +284,7 @@ function outcome(overrides: Partial<TurnOutcome> = {}): TurnOutcome {
     },
     usage: { inputTokens: 120, outputTokens: 30 },
     model: 'fictional-model-1',
+    knowledgeAccess: 'all',
     ...overrides,
   };
 }
@@ -326,14 +338,20 @@ function rpcCall(name: string): Record<string, unknown> | undefined {
   return call?.[1] as Record<string, unknown> | undefined;
 }
 
-/** The caller-session RPC calls (the atomic persist runs as the caller, B1). */
+/** The persist calls (one service-role RPC for the verified user, R2-1). */
 function persistCalls(): Array<Record<string, unknown>> {
   return lastSession.rpcCalls
     .filter(([name]) => name === 'persist_unified_turn')
     .map(([, args]) => args);
 }
 
-let lastSession: ReturnType<typeof session> = { from: vi.fn(), built: {}, rpcCalls: [] };
+let lastSession: ReturnType<typeof session> = {
+  from: vi.fn(),
+  built: {},
+  rpcCalls: [],
+  callerRpcCalls: [],
+  persistRpc: async () => PERSISTED,
+};
 
 function spanStrings(): string {
   return JSON.stringify(recorded.map((entry) => entry.args));
@@ -493,7 +511,7 @@ describe('v2 turn stream', () => {
     vi.unstubAllEnvs();
   });
 
-  it('frames meta first and done last, and persists turn and answer in one caller RPC', async () => {
+  it('frames meta first and done last, and persists turn and answer in one service-role RPC for the verified user', async () => {
     const { built } = session();
     adminClient();
     const response = await ask({ message: QUESTION });
@@ -516,15 +534,18 @@ describe('v2 turn stream', () => {
       usesBsb: false,
     });
 
-    // B1: no direct turn insert, no service-role write: one call through the caller's session.
+    // B1/R2-1: no direct turn insert; one service-role call for the verified user, none from the
+    // caller's session.
     expect(
       (built.unified_ai_turns ?? []).flatMap((builder) => builder.calls).map(([method]) => method)
     ).not.toContain('insert');
     expect(mocks.admin.rpc.mock.calls.map(([name]) => name)).not.toContain(
       'persist_unified_turn_answer'
     );
+    expect(lastSession.callerRpcCalls).not.toContain('persist_unified_turn');
     expect(persistCalls()).toEqual([
       {
+        p_user_id: USER_ID,
         p_turn_id: meta.turnId,
         p_thread_id: THREAD_ID,
         p_question: QUESTION,
@@ -726,46 +747,62 @@ describe('v2 turn stream', () => {
     });
   });
 
-  it('stores the highest knowledge access level among the sources (B4)', async () => {
+  it('stamps the knowledge access level the turn retrieved, with no lookup after generation (R2-5)', async () => {
     session();
-    adminClient(
+    const adminBuilt = adminClient(
       {},
-      {
-        knowledge_sources: { data: [{ id: KNOWLEDGE_ID, access_level: 'admin' }], error: null },
-      }
+      // A reclassification after retrieval must not change the stamp.
+      { knowledge_sources: { data: [{ id: KNOWLEDGE_ID, access_level: 'all' }], error: null } }
     );
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all', 'admin'],
       includeBsb: false,
     });
+    turnYielding(answerEvents, outcome({ knowledgeAccess: 'admin' }));
     await (await ask({ message: QUESTION })).text();
     expect(persistCalls()[0]?.p_knowledge_access).toBe('admin');
+    expect(adminBuilt.knowledge_sources).toBeUndefined();
 
-    // A lookup error fails closed to the caller's widest level.
-    session();
-    adminClient({}, { knowledge_sources: { data: null, error: { code: 'XX000' } } });
-    await (await ask({ message: QUESTION })).text();
-    expect(persistCalls()[0]?.p_knowledge_access).toBe('admin');
-
-    // An answer listing retrieved titles without sources (catalog) takes the whole scope.
     session();
     adminClient();
-    turnYielding(
-      answerEvents,
-      outcome({ intent: 'catalog', sources: [], citations: [], valid: [] })
-    );
-    await (await ask({ message: QUESTION })).text();
-    expect(persistCalls()[0]?.p_knowledge_access).toBe('admin');
-
-    // A fixed reply stores the lowest level.
-    session();
-    adminClient();
-    turnYielding(
-      answerEvents,
-      outcome({ intent: 'chitchat', sources: [], citations: [], valid: [] })
-    );
+    turnYielding(answerEvents, outcome({ knowledgeAccess: 'all' }));
     await (await ask({ message: QUESTION })).text();
     expect(persistCalls()[0]?.p_knowledge_access).toBe('all');
+  });
+
+  it('never sends meeting-note refs for a caller outside the BSB gate (R2-1)', async () => {
+    session();
+    adminClient();
+    mocks.resolveRetrievalScope.mockResolvedValue({
+      allowedAccessLevels: ['all', 'admin'],
+      includeBsb: false,
+    });
+    turnYielding(
+      answerEvents,
+      outcome({
+        bsbRefs: [{ sourceId: NOTE_ID, version: '2026-01-01T00:00:00.000Z', revision: 1 }],
+      })
+    );
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(persistCalls()).toEqual([]);
+    expect(frames.some((frame) => frame.type === 'done')).toBe(false);
+    expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'internal' });
+  });
+
+  it('stores a finished answer as aborted when the client left before the write (S)', async () => {
+    session();
+    adminClient();
+    const controller = new AbortController();
+    mocks.runRagTurn.mockImplementation(async function* () {
+      for (const event of answerEvents) yield event;
+      // The client leaves after the last frame, before the turn returns.
+      controller.abort();
+      return outcome();
+    });
+    const response = await ask({ message: QUESTION }, controller.signal);
+    await response.text().catch(() => '');
+    await vi.waitFor(() => expect(persistCalls()).toHaveLength(1));
+    expect(persistCalls()[0]?.p_status).toBe('aborted');
   });
 
   it('stops at the request deadline, persists as aborted and ends with a timeout frame (S2)', async () => {
@@ -929,9 +966,17 @@ describe('v2 performance turns (D10)', () => {
         calls.some(([method]) => method === 'update')
           ? { data: [], error: null }
           : calls.some(
-                ([method, args]) => method === 'select' && args[0] === 'performance_conversation_id'
+                ([method, args]) =>
+                  method === 'select' && String(args[0]).startsWith('performance_conversation_id')
               )
-            ? { data: { performance_conversation_id: WINNER_CONVERSATION }, error: null }
+            ? {
+                data: {
+                  performance_conversation_id: WINNER_CONVERSATION,
+                  closing_at: null,
+                  deleted_at: null,
+                },
+                error: null,
+              }
             : { data: threadRow, error: null },
     });
     adminClient();
@@ -949,6 +994,47 @@ describe('v2 performance turns (D10)', () => {
       conversation: { id: string };
     };
     expect(prepared.conversation.id).toBe(WINNER_CONVERSATION);
+  });
+
+  it('soft-deletes its own conversation and stores nothing when the thread is being deleted (R2-4)', async () => {
+    const { built } = session('admin', {
+      unified_ai_threads: (calls) =>
+        calls.some(([method]) => method === 'update')
+          ? { data: [], error: null }
+          : calls.some(
+                ([method, args]) =>
+                  method === 'select' && String(args[0]).startsWith('performance_conversation_id')
+              )
+            ? {
+                data: {
+                  performance_conversation_id: null,
+                  closing_at: '2026-12-12T00:00:00.000Z',
+                  deleted_at: null,
+                },
+                error: null,
+              }
+            : { data: threadRow, error: null },
+    });
+    adminClient();
+    const frames = await events(await ask({ message: 'How did the fictional team reflect?' }));
+    expect(frames.at(-1)).toMatchObject({ type: 'error' });
+    expect(frames.some((frame) => frame.type === 'done')).toBe(false);
+    expect(mocks.softDeleteConversation).toHaveBeenCalledWith(
+      expect.anything(),
+      INSIGHT_CONVERSATION
+    );
+    expect(mocks.createInsightAnswerStream).not.toHaveBeenCalled();
+    expect(persistCalls()).toEqual([]);
+    // The link refuses a closing or deleted thread.
+    const linkCalls = (built.unified_ai_threads ?? [])
+      .map((builder) => builder.calls)
+      .find((calls) => calls.some(([method]) => method === 'update'));
+    expect(linkCalls).toEqual(
+      expect.arrayContaining([
+        ['is', ['closing_at', null]],
+        ['is', ['deleted_at', null]],
+      ])
+    );
   });
 
   it('checks for an abort before any reflection work (S3)', async () => {

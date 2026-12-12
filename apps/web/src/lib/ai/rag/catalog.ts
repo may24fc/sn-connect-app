@@ -38,6 +38,7 @@ const knowledgeRowSchema = z.object({
   description: z.string().nullable(),
   tags: z.array(z.string()).nullable(),
   updated_at: z.string(),
+  access_level: z.string().nullable().optional(),
 });
 
 const noteRowSchema = z.object({
@@ -62,6 +63,8 @@ export interface CatalogDocument {
   description: string | null;
   tags: Array<string>;
   updatedAt: string;
+  /** R2-5: the level the title was read at. */
+  accessLevel: string | null;
 }
 
 export interface Catalog {
@@ -116,6 +119,7 @@ function parseDocuments(data: unknown): Array<CatalogDocument> {
               description: parsed.data.description,
               tags: parsed.data.tags ?? [],
               updatedAt: parsed.data.updated_at,
+              accessLevel: parsed.data.access_level ?? null,
             },
           ]
         : []
@@ -177,7 +181,7 @@ export async function loadCatalog(deps: {
 }): Promise<Catalog> {
   const docsQuery = deps.supabase
     .from('knowledge_sources')
-    .select('title, description, tags, updated_at', { count: 'exact' })
+    .select('title, description, tags, updated_at, access_level', { count: 'exact' })
     .in('access_level', [...deps.scope.allowedAccessLevels])
     // The retrieval RPC's lifecycle filters, applied here too (not left to RLS).
     .eq('is_active', true)

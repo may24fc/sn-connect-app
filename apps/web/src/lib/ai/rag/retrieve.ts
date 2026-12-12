@@ -45,6 +45,8 @@ const rpcRowSchema = z.object({
   vector_rank: nullableInt,
   fts_rank: nullableInt,
   rrf_score: z.number(),
+  /** R2-5: `match_unified_chunks_v2` adds the knowledge source's level from the same statement. */
+  source_access_level: z.string().nullable().optional(),
 });
 
 /** Parses RPC rows; any malformed row is dropped rather than trusted. */
@@ -72,6 +74,7 @@ export function parseRetrievedRows(rows: unknown): Array<RetrievedChunk> {
       vectorRank: r.vector_rank,
       ftsRank: r.fts_rank,
       rrfScore: r.rrf_score,
+      accessLevel: r.source_access_level ?? null,
     });
   }
   return chunks;
@@ -109,7 +112,7 @@ export function rpcSearch(admin: SupabaseClient): SearchFn {
     const sourceIds = request.sourceIds
       ?.filter((id) => uuid.safeParse(id).success)
       .slice(0, MAX_SCOPED_SOURCE_IDS);
-    const query = admin.rpc('match_unified_chunks', {
+    const query = admin.rpc('match_unified_chunks_v2', {
       query_embedding: JSON.stringify(request.embedding),
       query_text: request.queryText.slice(0, 2_000),
       allowed_access_levels: [...request.scope.allowedAccessLevels],
@@ -288,6 +291,7 @@ export function toContextSources(chunks: ReadonlyArray<RetrievedChunk>): Array<C
     endOffset: chunk.endOffset,
     sha256: chunk.contentSha256,
     ...(chunk.driveFileId ? { driveFileId: chunk.driveFileId } : {}),
+    ...(chunk.kind === 'knowledge' ? { accessLevel: chunk.accessLevel ?? null } : {}),
   }));
 }
 

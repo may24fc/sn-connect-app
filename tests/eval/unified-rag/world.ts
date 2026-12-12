@@ -334,10 +334,12 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     return pool.flatMap((entry) => {
       const rank = ranks.get(entry.chunk.chunkId);
       if (!rank) return [];
-      const { accessLevel: _a, embedding: _e, tokenSet: _t, ...base } = entry.chunk;
+      const { accessLevel, embedding: _e, tokenSet: _t, ...base } = entry.chunk;
       return [
         {
           ...base,
+          // match_unified_chunks_v2 returns each knowledge source's level (R2-5).
+          ...(base.kind === 'knowledge' ? { accessLevel } : {}),
           // The RPC returns a non-finite similarity as NULL.
           similarity: Number.isFinite(rank.cos) ? rank.cos : null,
           vectorRank: rank.vr,

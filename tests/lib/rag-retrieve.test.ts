@@ -97,7 +97,7 @@ describe('rpcSearch', () => {
   it('passes only the scope-derived access levels and BSB flag, and valid source ids', async () => {
     const fake = fakeSupabase({
       tables: {},
-      rpcs: { match_unified_chunks: () => ({ data: [], error: null }) },
+      rpcs: { match_unified_chunks_v2: () => ({ data: [], error: null }) },
     });
     await rpcSearch(fake.client)({
       embedding: [0.1, 0.2],
@@ -118,7 +118,7 @@ describe('rpcSearch', () => {
     const fake = fakeSupabase({
       tables: {},
       rpcs: {
-        match_unified_chunks: () => ({
+        match_unified_chunks_v2: () => ({
           data: null,
           error: { code: '22023', message: 'echo of the query' },
         }),
