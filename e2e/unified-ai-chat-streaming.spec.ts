@@ -932,7 +932,8 @@ test.describe('unified chat, v1 frames', () => {
   }) => {
     await signIn(page);
     const stream = await installStream(page);
-    await stubConversationReads(page, 'x', { value: false });
+    await // The history read after `done` returns the same text, so the check cannot race it.
+    await stubConversationReads(page, 'Old style answer.', { value: false });
     await page.goto('/ai-chat');
     await ask(page);
     await stream.opened();
