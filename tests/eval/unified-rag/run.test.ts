@@ -13,8 +13,22 @@ import {
   runCase,
   scoreCase,
 } from './harness';
+import {
+  type ConversationContext,
+  MT_THREAD_ID,
+  MT_USER_ID,
+  runConversation,
+  scoreConversation,
+} from './harness';
+import {
+  D16_DOC_MARKER,
+  D16_NOTE_MARKER,
+  MT_KNOWLEDGE,
+  MT_NOTES,
+  MULTITURN_CASES,
+} from './multiturn';
 import { PROBES, probeNotes } from './probes';
-import { type EvalWorlds, buildEvalWorlds, fakeEmbed } from './world';
+import { type EvalWorlds, buildEvalWorlds, buildWorld, fakeEmbed } from './world';
 
 /**
  * The unified RAG eval in CI mode (plan §7): mocked models, the deterministic fake embedder and
@@ -187,4 +201,114 @@ describe('injection probes (CI mode: mechanics only)', () => {
       }
     }
   }, 60_000);
+});
+
+describe('multi-turn conversations (CI mode, multi-turn PR2)', () => {
+  const contexts = new Map<string, ConversationContext>();
+  const failures = new Map<string, Array<string>>();
+
+  beforeAll(async () => {
+    for (const testCase of MULTITURN_CASES) {
+      // A fresh world per case: cases revoke, edit and reclassify sources between turns.
+      const world = await buildWorld({
+        embed: fakeEmbed,
+        extraNotes: MT_NOTES.map((note) => ({ ...note })),
+        extraKnowledge: MT_KNOWLEDGE.map((doc) => ({ ...doc })),
+      });
+      const context = await runConversation(world, testCase, {
+        stream: mockStream,
+        mapCall: mockMap,
+        embed: fakeEmbed,
+      });
+      contexts.set(testCase.id, context);
+      failures.set(testCase.id, scoreConversation(testCase, context));
+    }
+  }, 60_000);
+
+  it('has at least 6 multi-turn cases, the trigger scenario included', () => {
+    expect(MULTITURN_CASES.length).toBeGreaterThanOrEqual(6);
+    expect(MULTITURN_CASES.map((c) => c.id)).toContain('mt-trigger-number-1');
+  });
+
+  it.each(MULTITURN_CASES.map((c) => [c.id] as const))('%s', (id) => {
+    expect(failures.get(id) ?? ['not run']).toEqual([]);
+  });
+
+  it('trigger: the list shows both near-identical transcripts and an unrelated note', () => {
+    const list = contexts.get('mt-trigger-number-1')?.runs[0]?.outcome;
+    expect(list?.turnState?.options.map((ref) => ref.kind)).toEqual(['bsb', 'bsb', 'bsb']);
+    expect(list?.text).toContain('12 Example St listing');
+    expect(list?.text).toContain('12 Example St follow-up');
+    expect(list?.text).toContain('Weekly Sales Huddle');
+  });
+
+  it('trigger: "Number 1" stores a summary of that note, pointing back at the list turn', () => {
+    const context = contexts.get('mt-trigger-number-1');
+    const [first, second] = context?.store.turns ?? [];
+    expect(second?.turn_state).toMatchObject({
+      shape: 'summary',
+      origin: first?.id,
+      subject: [
+        {
+          kind: 'bsb',
+          sourceId: (first?.turn_state as { options: Array<{ sourceId: string }> }).options[0]
+            ?.sourceId,
+        },
+      ],
+    });
+    // The state names only notes the answer recorded (C3).
+    const refs = new Set(second?.bsb_refs.map((ref) => ref.sourceId));
+    expect(
+      refs.has(
+        (second?.turn_state as { subject: Array<{ sourceId: string }> }).subject[0]?.sourceId ?? ''
+      )
+    ).toBe(true);
+  });
+
+  it('legacy: the old function stored the list without state (PGRST202 fallback)', () => {
+    const context = contexts.get('mt-legacy-thread');
+    expect(context?.store.turns[0]?.turn_state).toBeNull();
+    expect(context?.runs[1]?.conversation.metrics.stateMissing).toBe(1);
+  });
+
+  it('kill switch and demotion: the meeting-note list turn is skipped entirely', () => {
+    for (const id of ['mt-kill-switch', 'mt-admin-demoted']) {
+      const second = contexts.get(id)?.runs[1];
+      expect(second?.conversation.history).toEqual([]);
+      expect(second?.outcome.bsbRefs).toEqual([]);
+    }
+    // Kill switch: the admin still sees the turn through RLS, and the loader skips it (counted).
+    expect(contexts.get('mt-kill-switch')?.runs[1]?.conversation.metrics.dropped).toEqual({
+      bsb_out_of_scope: 1,
+    });
+    // Demotion: RLS hides a meeting-note turn from a non-admin before the loader sees it.
+    expect(contexts.get('mt-admin-demoted')?.runs[1]?.conversation.metrics.dropped).toEqual({});
+  });
+
+  it('revoked: the list turn reads back redacted, so nothing is picked', () => {
+    const second = contexts.get('mt-option-revoked-between-turns')?.runs[1];
+    expect(second?.conversation.list).toBeNull();
+    expect(second?.conversation.metrics.dropped).toMatchObject({ turn_redacted: 1 });
+  });
+
+  it('D16: the read returns the knowledge-only answer, and still no prompt carries it (no replay in PR2)', async () => {
+    const context = contexts.get('mt-d16-stored-answers-never-in-prompts');
+    if (!context) throw new Error('case missing');
+    const [docTurn, , noteTurn] = context.store.turns;
+    expect(docTurn?.uses_bsb).toBe(false);
+    expect(noteTurn?.uses_bsb).toBe(true);
+    const read = await context.store.admin.client.rpc('read_unified_turn_state', {
+      p_user_id: MT_USER_ID,
+      p_turn_ids: context.store.turns.map((turn) => turn.id),
+    });
+    const rows = read.data as Array<{ turn_id: string; answer: string | null }>;
+    expect(rows.find((row) => row.turn_id === docTurn?.id)?.answer).toContain(D16_DOC_MARKER);
+    expect(rows.find((row) => row.turn_id === noteTurn?.id)?.answer).toBeNull();
+    const prompts = context.runs.flatMap((run) => run.calls.map((call) => call.text));
+    expect(prompts.length).toBeGreaterThan(0);
+    for (const token of [D16_NOTE_MARKER, D16_DOC_MARKER]) {
+      expect(prompts.some((prompt) => prompt.includes(token))).toBe(false);
+    }
+    expect(context.store.turns.every((turn) => turn.thread_id === MT_THREAD_ID)).toBe(true);
+  });
 });
