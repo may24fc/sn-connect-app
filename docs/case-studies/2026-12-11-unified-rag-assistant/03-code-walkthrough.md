@@ -901,7 +901,7 @@ scope retrieval uses (role, confirmed email, active account, kill switch off). T
 note the answer used gets the live Drive check, once per request and in parallel. Prose can't be
 split by source, so one failed note hides the whole answer:
 
-Source: apps/web/src/lib/ai/rag/reload.ts:184-193
+Source: apps/web/src/lib/ai/rag/reload.ts:324-333
 ```ts
     const liveNotes = answer.bsbRefs.map((ref) => notes.get(refKey(ref)) ?? null);
     if (answer.redacted || liveNotes.some((note) => note === null)) {
@@ -978,7 +978,7 @@ Source: supabase/migrations/20261212000002_unified_rag_turn_atomic_persist.sql:1
 The server retries only when no database code came back, which means the response, not the
 write, was lost:
 
-Source: apps/web/src/lib/ai/rag/persist.ts:125-130
+Source: apps/web/src/lib/ai/rag/persist.ts:131-136
 ```ts
     logDbError('persist_unified_turn', error);
     lastCode = dbErrorCode(error);
@@ -1048,7 +1048,7 @@ generic notice instead of the answer.
 - S1: the reload has its own budget, pages through turns and runs at most six live checks at once.
 - S2: a 52-second deadline stops generation early enough to store the turn and say `timeout`:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:541-555
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:569-583
 ```ts
       const deadline = setTimeout(
         () => {
