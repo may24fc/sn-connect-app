@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * D16: v2 reload. The live gate is mocked; the read RPC, the snapshot-set RPC and RLS reads are
  * fakes. Round 1 adds the final set re-check (B2), the access-level redaction (B4), the check
- * concurrency and signal (S1) and the purge notice (S4). Fictional ids.
+ * concurrency and signal (S1) and the purge notice (S4). Round 2 (R2-3) replaces the B2 union
+ * re-check with ONE final per-answer verdict statement. Fictional ids.
  */
 
 const mocks = vi.hoisted(() => ({ gateBsbNotes: vi.fn() }));
@@ -49,14 +50,21 @@ function clients(options: {
   readError?: unknown;
   knowledge?: Array<unknown>;
   insight?: Array<unknown>;
-  /** The snapshot-set statement (B2); every set is eligible by default. */
-  eligible?: (snapshots: Array<Snapshot>) => Result;
+  /** The final per-answer verdict (R2-3), per set; every set is eligible by default. */
+  eligible?: (snapshots: Array<Snapshot>) => boolean;
+  verdictError?: unknown;
 }) {
   const answer = (name: string, args: Record<string, unknown>): Result => {
-    if (name === 'bsb_sources_snapshot_eligible') {
-      return options.eligible
-        ? options.eligible(args.p_snapshots as Array<Snapshot>)
-        : { data: true, error: null };
+    if (name === 'bsb_snapshot_set_verdicts') {
+      if (options.verdictError) return { data: null, error: options.verdictError };
+      const sets = args.p_sets as Array<{ key: string; snapshots: Array<Snapshot> }>;
+      return {
+        data: sets.map((set) => ({
+          set_key: set.key,
+          eligible: options.eligible ? options.eligible(set.snapshots) : true,
+        })),
+        error: null,
+      };
     }
     return options.readError
       ? { data: null, error: options.readError }
@@ -304,7 +312,7 @@ describe('loadV2Answers (D16)', () => {
     expect(logged).not.toContain(LEAK_MARKER);
   });
 
-  it('re-checks the exact snapshot set last, after a held Drive check (B2)', async () => {
+  it('judges every answer in one final statement, after a held Drive check (R2-3)', async () => {
     // Note B's live check is held open; note A is revoked meanwhile; then B's check answers.
     let releaseB: () => void = () => undefined;
     const bHeld = new Promise<void>((resolve) => {
@@ -333,7 +341,7 @@ describe('loadV2Answers (D16)', () => {
       ],
       eligible: (snapshots) => {
         order.push(`set:${snapshots.length}`);
-        return { data: !(revokedA && snapshots.some((s) => s.id === NOTE_A)), error: null };
+        return !(revokedA && snapshots.some((s) => s.id === NOTE_A));
       },
     });
     const pending = loadV2Answers(
@@ -346,21 +354,83 @@ describe('loadV2Answers (D16)', () => {
     const result = await pending;
     expect(result.get(id(1))).toMatchObject({ content: V2_REDACTED_NOTICE, redacted: true });
     expect(result.get(id(2))?.redacted).toBe(false);
-    // The union first, after every gate; then each answer's own set.
+    // One statement, after every gate, with one set per answer.
+    const verdictCalls = c.rpc.mock.calls.filter(([name]) => name === 'bsb_snapshot_set_verdicts');
+    expect(verdictCalls).toHaveLength(1);
     expect(order.indexOf('set:2')).toBeGreaterThan(order.indexOf('gate:2'));
-    expect(order.filter((entry) => entry.startsWith('set:'))).toEqual(['set:2', 'set:2', 'set:1']);
+    expect(order.filter((entry) => entry.startsWith('set:'))).toEqual(['set:2', 'set:1']);
   });
 
-  it('redacts when the snapshot re-check fails, logging only the code (B2)', async () => {
+  it('judges more than 50 snapshots in the same one statement, revoked mid-batch (R2-3)', async () => {
+    // 3 answers x 20 notes = 60 distinct snapshots: more than one snapshot-set call could take.
+    const refs = Array.from({ length: 60 }, (_, index) => ({
+      sourceId: id(600 + index),
+      version: '2026-11-24T02:01:16.986Z',
+      revision: 1,
+    }));
+    const revokedNote = refs[0]?.sourceId as string;
+    const heldNote = refs[59]?.sourceId as string;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let revoked = false;
+    const gated: Array<string> = [];
+    mocks.gateBsbNotes.mockImplementation(
+      async (_deps: unknown, notes: Array<{ sourceId: string }>) => {
+        const note = notes[0] as { sourceId: string };
+        if (note.sourceId === heldNote) await held;
+        gated.push(note.sourceId);
+        return {
+          live: new Map([[note.sourceId, { sourceId: note.sourceId, title: 'Fictional note' }]]),
+          dropped: new Map(),
+        };
+      }
+    );
     const c = clients({
-      rows: [stored(1, { citations: [bsbCitation(1, refA)], bsb_refs: [refA] })],
-      eligible: () => ({ data: null, error: { code: '57014', message: LEAK_MARKER } }),
+      rows: [0, 1, 2].map((group) =>
+        stored(group + 1, {
+          citations: [bsbCitation(1, refs[group * 20] as typeof refA)],
+          bsb_refs: refs.slice(group * 20, group * 20 + 20),
+        })
+      ),
+      eligible: (snapshots) => !(revoked && snapshots.some((s) => s.id === revokedNote)),
+    });
+    const pending = loadV2Answers(
+      { supabase: c.supabase, admin: c.admin, scope: scope(true), canSeePerformance: false },
+      [1, 2, 3].map((n) => turn(n, { uses_bsb: true }))
+    );
+    // The first note passed its live check long ago; it is revoked while the last batch is held.
+    await vi.waitFor(() => expect(gated).toContain(revokedNote));
+    await vi.waitFor(() => expect(gated.length).toBeGreaterThanOrEqual(54));
+    revoked = true;
+    release();
+    const result = await pending;
+    expect(result.get(id(1))).toMatchObject({ content: V2_REDACTED_NOTICE, redacted: true });
+    expect(result.get(id(2))?.redacted).toBe(false);
+    expect(result.get(id(3))?.redacted).toBe(false);
+    const verdictCalls = c.rpc.mock.calls.filter(([name]) => name === 'bsb_snapshot_set_verdicts');
+    expect(verdictCalls).toHaveLength(1);
+    expect(c.rpc.mock.calls.map(([name]) => name)).not.toContain('bsb_sources_snapshot_eligible');
+  });
+
+  it('redacts every answer with notes when the final verdict fails, logging only the code (R2-3)', async () => {
+    const c = clients({
+      rows: [
+        stored(1, { citations: [bsbCitation(1, refA)], bsb_refs: [refA] }),
+        stored(2, { citations: [bsbCitation(1, refB)], bsb_refs: [refB] }),
+        stored(3),
+      ],
+      knowledge: [{ id: DOC, title: 'Fictional handbook' }],
+      verdictError: { code: '57014', message: LEAK_MARKER },
     });
     const result = await loadV2Answers(
       { supabase: c.supabase, admin: c.admin, scope: scope(true), canSeePerformance: false },
-      [turn(1, { uses_bsb: true })]
+      [turn(1, { uses_bsb: true }), turn(2, { uses_bsb: true }), turn(3)]
     );
     expect(result.get(id(1))?.content).toBe(V2_REDACTED_NOTICE);
+    expect(result.get(id(2))?.content).toBe(V2_REDACTED_NOTICE);
+    expect(result.get(id(3))?.redacted).toBe(false);
     const logged = JSON.stringify(errorSpy.mock.calls);
     expect(logged).toContain('57014');
     expect(logged).not.toContain(LEAK_MARKER);

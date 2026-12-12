@@ -24,6 +24,12 @@ import type { StreamSource } from './stream-events';
  * - S1: live checks run at most RELOAD_CHECK_CONCURRENCY at a time, and the request's signal
  *   cancels database and Drive work.
  * - S4: a reflection answer erased by the 30-day purge reloads as the retention notice.
+ *
+ * Round 2 (R2-3) replaced the B2 union re-check and its per-answer fallback (which awaited more
+ * batches after earlier verdicts were final) with ONE statement, `bsb_snapshot_set_verdicts`,
+ * that returns a verdict per answer. It runs after every other async step of the response, for
+ * every answer on the page (v2 and legacy, see the reload route), and if it fails every answer
+ * with meeting-note refs is redacted.
  */
 
 export const V2_REDACTED_NOTICE =
@@ -74,10 +80,28 @@ function refKey(ref: { sourceId: string; version: string; revision: number }): s
   return `${ref.sourceId}:${ref.version}:${ref.revision}`;
 }
 
-type NoteRef = { sourceId: string; version: string; revision: number };
+export type NoteRef = { sourceId: string; version: string; revision: number };
+
+/** One answer's exact note snapshots, judged together by the final verdict. */
+export interface NoteCheck {
+  key: string;
+  refs: ReadonlyArray<NoteRef>;
+}
+
+/** v2 answers with every check done except the final per-answer note verdict. */
+export interface PreparedV2Answers {
+  answers: Map<string, V2Answer>;
+  checks: Array<NoteCheck>;
+}
+
+/** Limits of `bsb_snapshot_set_verdicts`; a larger request is refused and fails closed. */
+const VERDICT_SETS_MAX = 200;
+const VERDICT_SNAPSHOTS_MAX = 5000;
+
+export const v2CheckKey = (turnId: string) => `v2:${turnId}`;
 
 /** Runs `work` over `items`, at most `limit` at a time. */
-async function inBatches<T>(
+export async function inBatches<T>(
   items: ReadonlyArray<T>,
   limit: number,
   work: (item: T) => Promise<void>
@@ -109,47 +133,50 @@ async function checkNotes(
   return checked;
 }
 
-/** One statement over an exact snapshot set; any error or refusal is false. */
-async function snapshotSetEligible(
-  deps: ReloadDeps,
-  refs: ReadonlyArray<NoteRef>
-): Promise<boolean> {
-  if (refs.length === 0) return true;
-  if (refs.length > SNAPSHOT_SET_MAX) return false;
-  const call = deps.admin.rpc('bsb_sources_snapshot_eligible', {
-    p_snapshots: refs.map((ref) => ({
-      id: ref.sourceId,
-      revision: ref.revision,
-      version: ref.version,
-    })),
-  });
-  const { data, error } = await (deps.signal ? call.abortSignal(deps.signal) : call);
-  if (error) {
-    logDbError('reload_snapshot_recheck', error);
-    return false;
-  }
-  return data === true;
-}
-
 /**
- * B2: the last step before answers are returned. One statement for every snapshot shown in this
- * response; when it says no (or the set is too large), each answer's own set is checked so one
- * revoked note redacts only the answers that used it. Returns the turn ids to redact.
+ * R2-3: the last database statement of a reload. One call returns a verdict per check (an
+ * answer's exact snapshot set: still the same revision, still eligible now). Returns the keys to
+ * redact: those refused, and every key when the call fails, is refused or is cancelled.
  */
-async function recheckSnapshots(
-  deps: ReloadDeps,
-  answers: ReadonlyArray<StoredAnswer>
+export async function finalNoteVerdicts(
+  admin: SupabaseClient,
+  checks: ReadonlyArray<NoteCheck>,
+  signal?: AbortSignal
 ): Promise<Set<string>> {
-  const withNotes = answers.filter((answer) => answer.bsbRefs.length > 0);
-  const failed = new Set<string>();
-  if (withNotes.length === 0) return failed;
-  const union = new Map<string, NoteRef>();
-  for (const answer of withNotes) for (const ref of answer.bsbRefs) union.set(refKey(ref), ref);
-  if (await snapshotSetEligible(deps, [...union.values()])) return failed;
-  await inBatches(withNotes, RELOAD_CHECK_CONCURRENCY, async (answer) => {
-    if (!(await snapshotSetEligible(deps, answer.bsbRefs))) failed.add(answer.turnId);
-  });
-  return failed;
+  const all = new Set(checks.map((check) => check.key));
+  if (checks.length === 0) return all;
+  const snapshots = checks.reduce((sum, check) => sum + check.refs.length, 0);
+  if (
+    checks.length > VERDICT_SETS_MAX ||
+    snapshots > VERDICT_SNAPSHOTS_MAX ||
+    checks.some((check) => check.refs.length === 0 || check.refs.length > SNAPSHOT_SET_MAX)
+  ) {
+    return all;
+  }
+  try {
+    const call = admin.rpc('bsb_snapshot_set_verdicts', {
+      p_sets: checks.map((check) => ({
+        key: check.key,
+        snapshots: check.refs.map((ref) => ({
+          id: ref.sourceId,
+          revision: ref.revision,
+          version: ref.version,
+        })),
+      })),
+    });
+    const { data, error } = await (signal ? call.abortSignal(signal) : call);
+    if (error || !Array.isArray(data)) {
+      if (error) logDbError('reload_final_verdict', error);
+      return all;
+    }
+    const redact = new Set(all);
+    for (const row of data as Array<{ set_key?: unknown; eligible?: unknown }>) {
+      if (typeof row.set_key === 'string' && row.eligible === true) redact.delete(row.set_key);
+    }
+    return redact;
+  } catch {
+    return all;
+  }
 }
 
 /** B4: the reader's current knowledge level, from the scope derived on the server. */
@@ -206,11 +233,16 @@ async function performanceAnswers(
   return answers;
 }
 
-export async function loadV2Answers(
+/**
+ * Every v2 check except the final note verdict. The caller runs `finalNoteVerdicts` over
+ * `checks` (with any other answers on the page) as its last async step, then `applyNoteVerdicts`.
+ */
+export async function prepareV2Answers(
   deps: ReloadDeps,
   turns: ReadonlyArray<V2TurnRow>
-): Promise<Map<string, V2Answer>> {
+): Promise<PreparedV2Answers> {
   const result = new Map<string, V2Answer>();
+  const checks: Array<NoteCheck> = [];
   // Step 0: a turn that used notes is read only behind the full caller gate.
   const readable = turns.filter((turn) => !turn.uses_bsb || deps.scope.includeBsb);
   for (const turn of turns) {
@@ -252,13 +284,6 @@ export async function loadV2Answers(
       readable.flatMap((turn) => (turn.performance_message_id ? [turn.performance_message_id] : []))
     ),
   ]);
-  // B2: last, with nothing awaited after it. Answers whose notes already failed are redacted
-  // anyway; the rest are re-checked together.
-  const revoked = await recheckSnapshots(
-    deps,
-    usable.filter((answer) => answer.bsbRefs.every((ref) => notes.get(refKey(ref)) != null))
-  );
-  if (deps.signal?.aborted) throw new ReloadError();
 
   for (const turn of readable) {
     if (!turn.performance_message_id && turn.performance_purged_at) {
@@ -297,7 +322,7 @@ export async function loadV2Answers(
       continue;
     }
     const liveNotes = answer.bsbRefs.map((ref) => notes.get(refKey(ref)) ?? null);
-    if (answer.redacted || revoked.has(answer.turnId) || liveNotes.some((note) => note === null)) {
+    if (answer.redacted || liveNotes.some((note) => note === null)) {
       result.set(turn.id, {
         content: V2_REDACTED_NOTICE,
         citations: [],
@@ -329,6 +354,36 @@ export async function loadV2Answers(
       status: turn.status,
       redacted: false,
     });
+    if (answer.bsbRefs.length > 0) checks.push({ key: v2CheckKey(turn.id), refs: answer.bsbRefs });
+  }
+  return { answers: result, checks };
+}
+
+/** Redacts every prepared answer whose final note verdict was not a yes. */
+export function applyNoteVerdicts(
+  prepared: PreparedV2Answers,
+  redact: ReadonlySet<string>
+): Map<string, V2Answer> {
+  const result = new Map(prepared.answers);
+  for (const [turnId, answer] of prepared.answers) {
+    if (!redact.has(v2CheckKey(turnId))) continue;
+    result.set(turnId, {
+      content: V2_REDACTED_NOTICE,
+      citations: [],
+      status: answer.status,
+      redacted: true,
+    });
   }
   return result;
+}
+
+/** A reload of v2 answers alone: prepare, one final verdict, apply. */
+export async function loadV2Answers(
+  deps: ReloadDeps,
+  turns: ReadonlyArray<V2TurnRow>
+): Promise<Map<string, V2Answer>> {
+  const prepared = await prepareV2Answers(deps, turns);
+  const redact = await finalNoteVerdicts(deps.admin, prepared.checks, deps.signal);
+  if (deps.signal?.aborted) throw new ReloadError();
+  return applyNoteVerdicts(prepared, redact);
 }

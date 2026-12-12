@@ -9,12 +9,17 @@ const mocks = vi.hoisted(() => ({
   getConversation: vi.fn(),
   enforceRateLimit: vi.fn(),
   softDeleteConversation: vi.fn(),
+  gateBsbNotes: vi.fn(),
+  admin: { from: vi.fn(), rpc: vi.fn() },
+  callerRpc: vi.fn(),
 }));
 
 vi.mock('@/app/api/ai/_lib', () => ({
   getAuthedSupabase: mocks.getAuthedSupabase,
-  getAdminClient: () => ({ from: vi.fn() }),
+  getAdminClient: () => mocks.admin,
   isAiAdmin: (role: string) => role === 'admin' || role === 'super_admin',
+  getAllowedKnowledgeAccessLevels: (role: string) =>
+    role === 'admin' || role === 'super_admin' ? ['all', 'admin'] : ['all'],
 }));
 vi.mock('@/app/api/performance/_lib', () => ({
   isPerformanceAdmin: (role: string) => role === 'admin' || role === 'super_admin',
@@ -23,6 +28,10 @@ vi.mock('@/app/api/ai/chat/route', () => ({ POST: mocks.answerKnowledge }));
 vi.mock('@/app/api/bsb/chat/route', () => ({ POST: mocks.answerBsb }));
 vi.mock('@/app/api/performance/insights/chat/route', () => ({ POST: mocks.answerPerformance }));
 vi.mock('@/lib/ai/unified-bsb', () => ({ rehydrateBsbReference: mocks.rehydrate }));
+vi.mock('@/lib/ai/rag/bsb-live', async (importActual) => ({
+  ...(await importActual<typeof import('@/lib/ai/rag/bsb-live')>()),
+  gateBsbNotes: mocks.gateBsbNotes,
+}));
 vi.mock('@/lib/audit', () => ({ logActivity: vi.fn() }));
 vi.mock('@/lib/api/rate-limit', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/api/rate-limit')>()),
@@ -117,10 +126,44 @@ function session(role = 'admin', results: Record<string, Result> = {}) {
     user: { id: 'user-1', email: 'admin@example.com', email_confirmed_at: '2026-01-01T00:00:00Z' },
     role,
     error: null,
-    supabase: { from },
+    supabase: { from, rpc: mocks.callerRpc },
   });
   return { from, queries };
 }
+
+type Snapshot = { id: string; revision: number; version: string };
+
+/** The service-role client: the v2 read RPC and the final per-answer verdict (R2-3). */
+function adminRpc(
+  options: {
+    rows?: Array<unknown>;
+    eligible?: (snapshots: Array<Snapshot>) => boolean;
+    verdictError?: unknown;
+  } = {}
+) {
+  const answer = (name: string, args: Record<string, unknown>): Result => {
+    if (name === 'bsb_snapshot_set_verdicts') {
+      if (options.verdictError) return { data: null, error: options.verdictError };
+      const sets = args.p_sets as Array<{ key: string; snapshots: Array<Snapshot> }>;
+      return {
+        data: sets.map((set) => ({
+          set_key: set.key,
+          eligible: options.eligible ? options.eligible(set.snapshots) : true,
+        })),
+        error: null,
+      };
+    }
+    if (name === 'read_unified_turn_answers_v2') return { data: options.rows ?? [], error: null };
+    return { data: null, error: null };
+  };
+  mocks.admin.rpc = vi.fn((name: string, args: Record<string, unknown>) => {
+    const pending = Promise.resolve().then(() => answer(name, args));
+    return Object.assign(pending, { abortSignal: vi.fn(() => pending) });
+  });
+  mocks.admin.from = vi.fn(() => query({ data: [], error: null }));
+}
+
+const LEGACY_SNAPSHOT = { sourceId: SOURCE_ID, revision: 3, version: '2026-11-20T00:00:00.000Z' };
 
 function sse(events: unknown[]) {
   return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
@@ -315,6 +358,7 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     vi.unstubAllEnvs();
     vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
     mocks.enforceRateLimit.mockResolvedValue(null);
+    adminRpc();
   });
 
   it('re-shows an approved note only after a live access recheck', async () => {
@@ -327,6 +371,7 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
         exactQuote: 'Exact quote',
         context: 'bsb',
       },
+      snapshot: LEGACY_SNAPSHOT,
     });
     const { response, body } = await load();
     expect(response.status).toBe(200);
@@ -360,6 +405,7 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     mocks.rehydrate.mockResolvedValue({
       text: 'The approved note states: fictional quote',
       source: { id: `bsb-${SOURCE_ID}`, sourceId: SOURCE_ID, sourceName: 'Meeting' },
+      snapshot: LEGACY_SNAPSHOT,
     });
     const { body } = await load();
     expect(mocks.rehydrate).not.toHaveBeenCalled();
@@ -382,6 +428,16 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     );
     mocks.enforceRateLimit.mockResolvedValueOnce(new Response(null, { status: 429 }));
     expect((await read('')).status).toBe(429);
+  });
+
+  it("answers 404 for a thread that is not the caller's before spending the budget (R2-6)", async () => {
+    session('super_admin', { unified_ai_threads: { data: null, error: null } });
+    mocks.enforceRateLimit.mockResolvedValue(new Response(null, { status: 429 }));
+    const response = await loadThread(new Request(`http://localhost/x/${OTHER_ID}`), {
+      params: Promise.resolve({ context: 'unified', id: OTHER_ID }),
+    });
+    expect(response.status).toBe(404);
+    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
   });
 
   it('pages turns newest first and returns a cursor for the older page (S1)', async () => {
@@ -420,7 +476,198 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
   });
 });
 
-describe('DELETE /api/ai/unified-chat/conversations/unified/[id] (B3)', () => {
+describe('reload: one final verdict for v2 and legacy answers on the same page (R2-3)', () => {
+  const V2_TURN = '88888888-8888-4888-8888-888888888888';
+  const LEGACY_TURN = '99999999-9999-4999-8999-999999999999';
+  const NOTE_V2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const V2_REF = { sourceId: NOTE_V2, version: '2026-11-24T02:01:16.986Z', revision: 2 };
+  const V2_ANSWER = 'Fictional v2 answer from a note [1].';
+
+  const page = [
+    {
+      id: LEGACY_TURN,
+      question: 'What did the fictional meeting decide?',
+      context_used: 'combined',
+      created_at: '2026-12-04T01:00:00Z',
+      knowledge_answer: 'Policy answer [1]',
+      knowledge_sources: [{ id: 1, sourceName: 'Policy', context: 'knowledge' }],
+      performance_answer: null,
+      bsb_source_id: SOURCE_ID,
+      bsb_fact_id: 'f1',
+      bsb_citation_number: 2,
+      answer_version: 1,
+      intent: null,
+      status: 'complete',
+      uses_bsb: false,
+      performance_message_id: null,
+      performance_purged_at: null,
+    },
+    {
+      id: V2_TURN,
+      question: 'What did the fictional note say?',
+      context_used: 'bsb',
+      created_at: '2026-12-04T02:00:00Z',
+      knowledge_answer: null,
+      knowledge_sources: [],
+      performance_answer: null,
+      bsb_source_id: null,
+      bsb_fact_id: null,
+      bsb_citation_number: null,
+      answer_version: 2,
+      intent: 'lookup',
+      status: 'complete',
+      uses_bsb: true,
+      performance_message_id: null,
+      performance_purged_at: null,
+    },
+  ];
+  const storedV2 = {
+    turn_id: V2_TURN,
+    answer: V2_ANSWER,
+    citations: [
+      {
+        n: 1,
+        kind: 'bsb',
+        sourceId: NOTE_V2,
+        chunkIndex: 1,
+        revision: V2_REF.revision,
+        version: V2_REF.version,
+        start: 0,
+        end: 10,
+        sha256: 'a'.repeat(64),
+      },
+    ],
+    model: 'fictional-model-1',
+    created_at: '2026-12-04T02:00:00Z',
+    redacted: false,
+    redaction_reason: null,
+    bsb_refs: [V2_REF],
+    knowledge_access: 'all',
+  };
+
+  function holdable() {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { held, release: () => release() };
+  }
+
+  function liveV2(hold?: Promise<void>) {
+    mocks.gateBsbNotes.mockImplementation(
+      async (_deps: unknown, notes: Array<{ sourceId: string }>) => {
+        if (hold) await hold;
+        const note = notes[0] as { sourceId: string };
+        return {
+          live: new Map([[note.sourceId, { sourceId: note.sourceId, title: 'Fictional note' }]]),
+          dropped: new Map(),
+        };
+      }
+    );
+  }
+
+  async function reload() {
+    session('super_admin', { unified_ai_turns: { data: [...page].reverse(), error: null } });
+    const response = await loadThread(new Request(`http://localhost/x/${THREAD_ID}`), {
+      params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
+    });
+    const body = (await response.json()) as { data: { messages: Array<Record<string, unknown>> } };
+    const answerOf = (turnId: string) =>
+      body.data.messages.find((message) => message.id === `${turnId}:answer`);
+    return { response, legacy: answerOf(LEGACY_TURN), v2: answerOf(V2_TURN), body };
+  }
+
+  const verdictCalls = () =>
+    mocks.admin.rpc.mock.calls.filter(([name]) => name === 'bsb_snapshot_set_verdicts');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllEnvs();
+    vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
+    mocks.enforceRateLimit.mockResolvedValue(null);
+  });
+
+  it('redacts the v2 answer whose note is revoked while the legacy check is held', async () => {
+    const legacyHold = holdable();
+    let revoked = false;
+    mocks.rehydrate.mockImplementation(async () => {
+      await legacyHold.held;
+      return {
+        text: 'The approved note states: fictional legacy quote',
+        source: { id: `bsb-${SOURCE_ID}`, sourceId: SOURCE_ID, sourceName: 'Meeting' },
+        snapshot: LEGACY_SNAPSHOT,
+      };
+    });
+    liveV2();
+    adminRpc({
+      rows: [storedV2],
+      eligible: (snapshots) => !(revoked && snapshots.some((s) => s.id === NOTE_V2)),
+    });
+    const pending = reload();
+    // The v2 note passed its live check; it is revoked while the legacy check is still held.
+    await vi.waitFor(() => expect(mocks.gateBsbNotes).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.rehydrate).toHaveBeenCalled());
+    revoked = true;
+    legacyHold.release();
+    const { response, legacy, v2, body } = await pending;
+    expect(response.status).toBe(200);
+    expect(v2).toMatchObject({ redacted: true, sources: [] });
+    expect(JSON.stringify(body)).not.toContain(V2_ANSWER);
+    expect(legacy?.redacted).toBeUndefined();
+    expect(String(legacy?.content)).toContain('fictional legacy quote');
+    // One statement, after both, with one set per answer.
+    expect(verdictCalls()).toHaveLength(1);
+    const sets = verdictCalls()[0]?.[1].p_sets as Array<{ key: string }>;
+    expect(sets.map((set) => set.key).sort()).toEqual(
+      [`legacy:${SOURCE_ID}:f1`, `v2:${V2_TURN}`].sort()
+    );
+  });
+
+  it('redacts the legacy excerpt whose note is revoked while a v2 check is held', async () => {
+    const v2Hold = holdable();
+    let revoked = false;
+    mocks.rehydrate.mockResolvedValue({
+      text: 'The approved note states: fictional legacy quote',
+      source: { id: `bsb-${SOURCE_ID}`, sourceId: SOURCE_ID, sourceName: 'Meeting' },
+      snapshot: LEGACY_SNAPSHOT,
+    });
+    liveV2(v2Hold.held);
+    adminRpc({
+      rows: [storedV2],
+      eligible: (snapshots) => !(revoked && snapshots.some((s) => s.id === SOURCE_ID)),
+    });
+    const pending = reload();
+    await vi.waitFor(() => expect(mocks.rehydrate).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.gateBsbNotes).toHaveBeenCalled());
+    revoked = true;
+    v2Hold.release();
+    const { legacy, v2, body } = await pending;
+    expect(legacy).toMatchObject({ content: 'Policy answer [1]', redacted: true });
+    expect(JSON.stringify(body)).not.toContain('fictional legacy quote');
+    expect(v2?.redacted).toBeUndefined();
+    expect(v2?.content).toBe(V2_ANSWER);
+    expect(verdictCalls()).toHaveLength(1);
+  });
+
+  it('redacts every answer with meeting-note content when the final verdict fails', async () => {
+    mocks.rehydrate.mockResolvedValue({
+      text: 'The approved note states: fictional legacy quote',
+      source: { id: `bsb-${SOURCE_ID}`, sourceId: SOURCE_ID, sourceName: 'Meeting' },
+      snapshot: LEGACY_SNAPSHOT,
+    });
+    liveV2();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    adminRpc({ rows: [storedV2], verdictError: { code: '57014', message: 'fictional detail' } });
+    const { legacy, v2, body } = await reload();
+    errorSpy.mockRestore();
+    expect(v2).toMatchObject({ redacted: true });
+    expect(legacy).toMatchObject({ content: 'Policy answer [1]', redacted: true });
+    expect(JSON.stringify(body)).not.toContain('fictional legacy quote');
+    expect(JSON.stringify(body)).not.toContain(V2_ANSWER);
+  });
+});
+
+describe('DELETE /api/ai/unified-chat/conversations/unified/[id] (B3, R2-4)', () => {
   const LINKED = '55555555-5555-4555-8555-555555555555';
   const ORPHAN = '66666666-6666-4666-8666-666666666666';
 
@@ -428,44 +675,70 @@ describe('DELETE /api/ai/unified-chat/conversations/unified/[id] (B3)', () => {
     vi.clearAllMocks();
     vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
     mocks.softDeleteConversation.mockResolvedValue(undefined);
+    adminRpc();
   });
 
-  it('soft-deletes every Insights conversation the turns point at, not only the linked one', async () => {
-    session('admin', {
-      unified_ai_threads: {
-        data: thread({ knowledge_conversation_id: null, performance_conversation_id: LINKED }),
-        error: null,
-      },
-      unified_ai_turns: {
-        data: [{ performance_message_id: 'message-1' }, { performance_message_id: 'message-2' }],
-        error: null,
-      },
-      performance_insight_messages: {
-        data: [{ conversation_id: LINKED }, { conversation_id: ORPHAN }],
-        error: null,
-      },
-    });
-    const response = await deleteThread(new Request(`http://localhost/x/${THREAD_ID}`), {
+  const remove = () =>
+    deleteThread(new Request(`http://localhost/x/${THREAD_ID}`), {
       params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
     });
-    expect(response.status).toBe(204);
-    const deleted = mocks.softDeleteConversation.mock.calls.map(([, id]) => id).sort();
-    expect(deleted).toEqual([LINKED, ORPHAN].sort());
-  });
 
-  it('keeps the thread when a conversation delete fails, so a retry can finish', async () => {
+  it('closes the thread first, then soft-deletes every conversation the close returned', async () => {
+    const order: Array<string> = [];
+    mocks.callerRpc.mockImplementation(async (name: string) => {
+      order.push(name);
+      return { data: [LINKED, ORPHAN], error: null };
+    });
+    mocks.softDeleteConversation.mockImplementation(async (_client: unknown, id: string) => {
+      order.push(`soft:${id}`);
+    });
     const { queries } = session('admin', {
       unified_ai_threads: {
         data: thread({ knowledge_conversation_id: null, performance_conversation_id: LINKED }),
         error: null,
       },
-      unified_ai_turns: { data: [], error: null },
+    });
+    const response = await remove();
+    expect(response.status).toBe(204);
+    expect(mocks.callerRpc).toHaveBeenCalledWith('close_unified_thread', {
+      p_thread_id: THREAD_ID,
+    });
+    expect(order[0]).toBe('close_unified_thread');
+    const deleted = mocks.softDeleteConversation.mock.calls.map(([, id]) => id).sort();
+    expect(deleted).toEqual([LINKED, ORPHAN].sort());
+    // The thread's turns are not re-read: the close returned the ids in its own transaction.
+    expect(queries.unified_ai_turns).toBeUndefined();
+    expect(queries.performance_insight_messages).toBeUndefined();
+  });
+
+  it('keeps the thread when a conversation delete fails, so a retry can finish', async () => {
+    mocks.callerRpc.mockResolvedValue({ data: [LINKED], error: null });
+    const { queries } = session('admin', {
+      unified_ai_threads: {
+        data: thread({ knowledge_conversation_id: null, performance_conversation_id: LINKED }),
+        error: null,
+      },
     });
     mocks.softDeleteConversation.mockRejectedValue(new Error('fictional failure'));
-    const response = await deleteThread(new Request(`http://localhost/x/${THREAD_ID}`), {
-      params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
-    });
+    const response = await remove();
     expect(response.status).toBe(500);
+    expect(mocks.callerRpc).toHaveBeenCalledWith('close_unified_thread', expect.anything());
+    const threadUpdates = (queries.unified_ai_threads ?? []).filter(
+      (builder) => builder.update?.mock.calls.length
+    );
+    expect(threadUpdates).toHaveLength(0);
+  });
+
+  it('fails without deleting anything when the close fails', async () => {
+    mocks.callerRpc.mockResolvedValue({ data: null, error: { code: '57014' } });
+    const { queries } = session('admin', {
+      unified_ai_threads: {
+        data: thread({ knowledge_conversation_id: null, performance_conversation_id: LINKED }),
+        error: null,
+      },
+    });
+    expect((await remove()).status).toBe(500);
+    expect(mocks.softDeleteConversation).not.toHaveBeenCalled();
     const threadUpdates = (queries.unified_ai_threads ?? []).filter(
       (builder) => builder.update?.mock.calls.length
     );

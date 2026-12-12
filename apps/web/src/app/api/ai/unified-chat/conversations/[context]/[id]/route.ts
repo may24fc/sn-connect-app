@@ -2,7 +2,15 @@ import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib'
 import { isPerformanceAdmin } from '@/app/api/performance/_lib';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import { isBsbGenerationDisabled } from '@/lib/ai/rag/flags';
-import { type V2TurnRow, loadV2Answers } from '@/lib/ai/rag/reload';
+import {
+  type NoteCheck,
+  RELOAD_CHECK_CONCURRENCY,
+  type V2TurnRow,
+  applyNoteVerdicts,
+  finalNoteVerdicts,
+  inBatches,
+  prepareV2Answers,
+} from '@/lib/ai/rag/reload';
 import { resolveRetrievalScope } from '@/lib/ai/rag/scope';
 import type { StreamSource } from '@/lib/ai/rag/stream-events';
 import { composeUnifiedAnswer, withCitation } from '@/lib/ai/unified-answer';
@@ -159,6 +167,42 @@ async function canSeeApprovedNotes(auth: Authed): Promise<boolean> {
   return data?.status === 'active';
 }
 
+type LegacyNote = Awaited<ReturnType<typeof rehydrateBsbReference>>;
+
+const legacyNoteKey = (turn: TurnRow): string | null =>
+  turn.answer_version !== 2 && turn.bsb_source_id && turn.bsb_fact_id
+    ? `${turn.bsb_source_id}:${turn.bsb_fact_id}`
+    : null;
+const legacyCheckKey = (noteKey: string) => `legacy:${noteKey}`;
+
+/**
+ * Legacy turns' note excerpts: one Google check per distinct note per request, never from stored
+ * text, a few at a time; only for a caller who passes the BSB chat gate. Null means withheld.
+ */
+async function legacyNoteChecks(
+  auth: Authed,
+  turns: ReadonlyArray<TurnRow>
+): Promise<Map<string, LegacyNote>> {
+  const notes = new Map<string, LegacyNote>();
+  const wanted = new Map<string, { sourceId: string; factId: string }>();
+  for (const turn of turns) {
+    const key = legacyNoteKey(turn);
+    if (key && turn.bsb_source_id && turn.bsb_fact_id) {
+      wanted.set(key, { sourceId: turn.bsb_source_id, factId: turn.bsb_fact_id });
+    }
+  }
+  if (wanted.size === 0 || !(await canSeeApprovedNotes(auth))) return notes;
+  const admin = getAdminClient();
+  await inBatches([...wanted], RELOAD_CHECK_CONCURRENCY, async ([key, ref]) => {
+    try {
+      notes.set(key, await rehydrateBsbReference(admin, ref.sourceId, ref.factId));
+    } catch {
+      notes.set(key, null);
+    }
+  });
+  return notes;
+}
+
 async function loadUnifiedHistory(
   auth: Authed,
   thread: ThreadRow,
@@ -242,27 +286,34 @@ async function loadUnifiedHistory(
 
   const v2Turns: V2TurnRow[] = turnRows.filter((turn) => turn.answer_version === 2);
   // D16: v2 answers come only through read_unified_turn_answers, behind the full caller gate.
-  let v2Answers: Awaited<ReturnType<typeof loadV2Answers>> = new Map();
-  if (v2Turns.length) {
-    // The scope (the full caller gate) is derived before the service-role client exists.
-    const scope = await resolveRetrievalScope(auth);
-    v2Answers = await loadV2Answers(
-      {
-        supabase: auth.supabase,
-        admin: getAdminClient(),
-        scope,
-        canSeePerformance: isPerformanceAdmin(auth.role),
-        signal,
-      },
-      v2Turns
-    );
+  // The scope (the full caller gate) is derived before the service-role client exists.
+  const prepareV2 = async () =>
+    v2Turns.length
+      ? prepareV2Answers(
+          {
+            supabase: auth.supabase,
+            admin: getAdminClient(),
+            scope: await resolveRetrievalScope(auth),
+            canSeePerformance: isPerformanceAdmin(auth.role),
+            signal,
+          },
+          v2Turns
+        )
+      : { answers: new Map(), checks: [] };
+  const [prepared, legacyNotes] = await Promise.all([
+    prepareV2(),
+    legacyNoteChecks(auth, turnRows),
+  ]);
+
+  // R2-3: the last async step of the response. One statement judges every answer on the page
+  // that shows meeting-note content, v2 and legacy, at the same moment; a failure redacts them all.
+  const checks: Array<NoteCheck> = [...prepared.checks];
+  for (const [key, note] of legacyNotes) {
+    if (note) checks.push({ key: legacyCheckKey(key), refs: [note.snapshot] });
   }
-  const needsNotes = turnRows.some(
-    (turn) => turn.answer_version !== 2 && (turn.bsb_source_id || turn.bsb_fact_id)
-  );
-  const notesAllowed = needsNotes && (await canSeeApprovedNotes(auth));
-  const admin = notesAllowed ? getAdminClient() : null;
-  const noteChecks = new Map<string, ReturnType<typeof rehydrateBsbReference>>();
+  const redact = await finalNoteVerdicts(getAdminClient(), checks, signal);
+  if (signal.aborted) throw new Error('Unable to load conversation');
+  const v2Answers = applyNoteVerdicts(prepared, redact);
 
   for (const turn of turnRows) {
     messages.push({
@@ -293,15 +344,9 @@ async function loadUnifiedHistory(
     }
     const knowledgeSources = Array.isArray(turn.knowledge_sources) ? turn.knowledge_sources : [];
     const hadNote = Boolean(turn.bsb_source_id || turn.bsb_fact_id);
-    let note: Awaited<ReturnType<typeof rehydrateBsbReference>> = null;
-    if (hadNote && admin && turn.bsb_source_id && turn.bsb_fact_id) {
-      // Google checks run once per note per request, never from stored text.
-      const key = `${turn.bsb_source_id}:${turn.bsb_fact_id}`;
-      if (!noteChecks.has(key)) {
-        noteChecks.set(key, rehydrateBsbReference(admin, turn.bsb_source_id, turn.bsb_fact_id));
-      }
-      note = await noteChecks.get(key)!;
-    }
+    const key = legacyNoteKey(turn);
+    const checked = key ? (legacyNotes.get(key) ?? null) : null;
+    const note = checked && key && !redact.has(legacyCheckKey(key)) ? checked : null;
     const citation = turn.bsb_citation_number ?? knowledgeSources.length + 1;
     const content = composeUnifiedAnswer({
       knowledgeAnswer: turn.knowledge_answer,
@@ -332,12 +377,13 @@ export async function GET(request: Request, route: RouteContext) {
   if (context === 'unified') {
     const page = parsePage(request);
     if (!page) return NextResponse.json({ error: 'Invalid page' }, { status: 400 });
-    // S1: a reload runs live note checks and Drive reads, so it has its own budget.
-    const limited = await enforceRateLimit(RATE_LIMITS.unifiedChatReload, auth.user.id);
-    if (limited) return limited;
     try {
+      // R2-6: ownership first, so a thread that isn't the caller's is a 404 whatever the budget.
       const thread = await loadThread(auth, id);
       if (!thread) return notFound();
+      // S1: a reload runs live note checks and Drive reads, so it has its own budget.
+      const limited = await enforceRateLimit(RATE_LIMITS.unifiedChatReload, auth.user.id);
+      if (limited) return limited;
       const { messages, nextCursor } = await loadUnifiedHistory(auth, thread, page, request.signal);
       return NextResponse.json(
         {
@@ -425,34 +471,20 @@ export async function PATCH(request: Request, route: RouteContext) {
   return NextResponse.json({ data });
 }
 
-/** The linked Insights conversation plus every one a turn's answer pointer lives in (B3). */
-async function referencedConversations(auth: Authed, thread: ThreadRow): Promise<Array<string>> {
-  const ids = new Set<string>();
-  if (thread.performance_conversation_id) ids.add(thread.performance_conversation_id);
-  const { data: turns, error } = await auth.supabase
-    .from('unified_ai_turns')
-    .select('performance_message_id')
-    .eq('thread_id', thread.id)
-    .not('performance_message_id', 'is', null);
-  if (error) throw new Error('Unable to load turns');
-  const messageIds = [
-    ...new Set(
-      ((turns ?? []) as Array<{ performance_message_id: string | null }>).flatMap((turn) =>
-        turn.performance_message_id ? [turn.performance_message_id] : []
-      )
-    ),
-  ];
-  for (let index = 0; index < messageIds.length; index += 200) {
-    const { data, error: messagesError } = await auth.supabase
-      .from('performance_insight_messages')
-      .select('conversation_id')
-      .in('id', messageIds.slice(index, index + 200));
-    if (messagesError) throw new Error('Unable to load answers');
-    for (const row of (data ?? []) as Array<{ conversation_id: string }>) {
-      ids.add(row.conversation_id);
-    }
-  }
-  return [...ids];
+/**
+ * R2-4: closes the thread to new links and turns, then returns the linked Insights conversation
+ * plus every one a turn's answer pointer lives in (B3), in one transaction. A reflection request
+ * that is mid-flight either linked before this (and is collected) or is refused afterwards.
+ * Null when the thread is not the caller's live thread.
+ */
+async function closeThread(auth: Authed, threadId: string): Promise<Array<string> | null> {
+  const { data, error } = await auth.supabase.rpc('close_unified_thread', {
+    p_thread_id: threadId,
+  });
+  if (error) throw new Error('Unable to close thread');
+  if (data === null) return null;
+  if (!Array.isArray(data)) throw new Error('Unable to close thread');
+  return (data as unknown[]).filter((id): id is string => typeof id === 'string');
 }
 
 export async function DELETE(_request: Request, route: RouteContext) {
@@ -468,6 +500,13 @@ export async function DELETE(_request: Request, route: RouteContext) {
     return NextResponse.json({ error: 'Unable to delete conversation' }, { status: 500 });
   }
   if (!thread) return notFound();
+  let referenced: Array<string> | null;
+  try {
+    referenced = await closeThread(auth, thread.id);
+  } catch {
+    return NextResponse.json({ error: 'Unable to delete conversation' }, { status: 500 });
+  }
+  if (!referenced) return notFound();
   const deletedAt = new Date().toISOString();
 
   // Linked conversations go first so a partial failure leaves the thread visible for a retry.
@@ -487,7 +526,7 @@ export async function DELETE(_request: Request, route: RouteContext) {
     try {
       // B3: every Insights conversation the thread's turns point at, not only the linked one
       // (a lost link race or an earlier purge can leave answers in another conversation).
-      const ids = await referencedConversations(auth, thread);
+      const ids = referenced;
       performanceConversations = ids.length;
       // Same soft delete as the reflection endpoint, so the 30-day erase still applies.
       for (const conversationId of ids) {
