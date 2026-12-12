@@ -1,6 +1,10 @@
 import type { Page } from '@playwright/test';
 import { owned } from './ai-chat-owner';
-import { STREAM_ERROR_MESSAGES, streamEventSchema } from '../apps/web/src/lib/ai/rag/stream-events';
+import {
+  STREAM_ERROR_MESSAGES,
+  type StreamEvent,
+  encodeStreamEvent,
+} from '../apps/web/src/lib/ai/rag/stream-events';
 import { expect, test } from './fixtures';
 
 /**
@@ -34,7 +38,7 @@ const ANSWER_PARTS = [
 
 type Frame = Record<string, unknown>;
 type StreamHandle = {
-  /** A v2 frame, checked against the server's own schema before it is sent. */
+  /** A v2 frame, written by the server's own encoder (which validates it) as the route would. */
   frame: (event: Frame) => Promise<void>;
   /** A frame sent as written: v1 frames and deliberately invalid ones. */
   raw: (event: Frame) => Promise<void>;
@@ -46,7 +50,8 @@ type StreamHandle = {
 
 interface SseWindow {
   __sse: {
-    frame: (event: Frame) => void;
+    /** Writes already-encoded SSE text. */
+    write: (text: string) => void;
     end: () => void;
     drop: () => void;
     isOpen: () => boolean;
@@ -81,7 +86,7 @@ async function installStream(page: Page): Promise<StreamHandle> {
     (window as unknown as SseWindow).__sse = {
       bodies,
       isOpen: () => controller !== null,
-      frame: (event) => controller?.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)),
+      write: (text) => controller?.enqueue(encoder.encode(text)),
       end: () => controller?.close(),
       drop: () => controller?.error(new TypeError('network error')),
     };
@@ -110,14 +115,17 @@ async function installStream(page: Page): Promise<StreamHandle> {
     };
   });
   return {
-    // Success-path fixtures go through the real schema, so a contract change fails the test here.
+    // Success-path fixtures are the server's own bytes, so a contract change fails the test here.
     frame: (event) =>
       page.evaluate(
-        (value) => (window as unknown as SseWindow).__sse.frame(value),
-        streamEventSchema.parse(event) as Frame
+        (text) => (window as unknown as SseWindow).__sse.write(text),
+        encodeStreamEvent(event as StreamEvent)
       ),
     raw: (event) =>
-      page.evaluate((value) => (window as unknown as SseWindow).__sse.frame(value), event),
+      page.evaluate(
+        (text) => (window as unknown as SseWindow).__sse.write(text),
+        `data: ${JSON.stringify(event)}\n\n`
+      ),
     end: () => page.evaluate(() => (window as unknown as SseWindow).__sse.end()),
     drop: () => page.evaluate(() => (window as unknown as SseWindow).__sse.drop()),
     opened: async () => {
