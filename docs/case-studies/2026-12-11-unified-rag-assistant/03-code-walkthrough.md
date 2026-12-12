@@ -1250,3 +1250,30 @@ requests.
   period or opened a performance link. The route's request schema must accept them.
 - A reloaded v2 turn needs `answerVersion: 2`, `sources: StreamSource[]` and optionally
   `validCitations`; without the last, every source number is treated as valid.
+
+### PR5 review round 1: what changed and why
+
+- **`done` is the save receipt.** The server persists the turn between `citations-final` and
+  `done`, so a validated answer is not yet a saved one. The client now selects the thread and
+  refetches only on a `done` whose ids match the stream's `meta`. If the stream ends earlier, the
+  answer stays visible as "Not saved" with a fixed message, and no read is started that could
+  replace the local exchange with a history that does not contain it.
+- **One protocol per response.** An empty `sources` list is valid in v1 and v2, so it used to
+  flip the stream to v2. It now decides nothing; the first frame that belongs to only one
+  protocol does, and frames of the other are ignored. v1 frames are checked against their real
+  shapes instead of one loose object.
+- **A finalized answer is frozen.** Late deltas, sources, a second `citations-final` and late v1
+  text change nothing.
+- **Text and link policy switch together.** Parsing is throttled only while the answer is a draft.
+  Before, a validated answer could render its old throttled text under the new policy for one
+  throttle interval, which could show a live link the server had just replaced.
+- **Links never come from a guess.** Only a whitespace-delimited token that is a complete http(s)
+  URL registers; `(https://x.test/a)` or `https://x.test/a.` register nothing. The same rule now
+  covers v1 and saved answers, using the source name only.
+- **Meeting notes without a citation.** A catalog reply lists notes without citing one, so the
+  citation check missed it. The server's `usesBsb` flag, read from `meta`, `done` and reloaded
+  turns, joins the check. The client takes the flag from the frame beside the strict event, so the
+  shared schema stays PR4's to change.
+- **An open thread keeps its period.** The server uses the period a thread started with, so the
+  control shows that read-only and the request no longer sends a period for a saved thread.
+

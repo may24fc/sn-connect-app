@@ -569,6 +569,20 @@ is. The spec covers:
 - Layer: `ui-mocked` only. The v2 route does not exist behind the flag yet, so no real-stack
   run applies until PR4 lands.
 
+### PR5 review round 1
+
+| File | Layer | What it pins down |
+|---|---|---|
+| `apps/web/src/lib/sse/read-sse-stream.test.ts` | unit | LF, CRLF and CR events; a CRLF split at every position; a CR ending one chunk and its LF opening the next; a multibyte character split across chunks; a trailing event |
+| `apps/web/src/app/(app)/ai-chat/streamFrames.test.ts` | unit | v1 frames checked against real shapes; an empty `sources` list is protocol-neutral; `usesBsb` carried on `meta`/`done` only |
+| `apps/web/src/app/(app)/ai-chat/answerStream.test.ts` | unit | A finalized answer ignores late sources, a second `citations-final`, a late status and a late delta; link tokens never guessed; `usesBsb` read on reload; `markUnsaved` |
+| `apps/web/src/app/(app)/ai-chat/AssistantAnswer.test.tsx` | unit (renderer) | No link is live during a draft; only the allowed link after validation; no link survives a replaced draft (fails if the throttle is left on); v1 answers use the same allow-list |
+| `apps/web/src/app/(app)/ai-chat/conversationMessages.test.ts` | unit | An uncited answer with `usesBsb` is evicted when its thread is left |
+| `e2e/unified-ai-chat-streaming.spec.ts` | ui-mocked | 12 new browser tests: a missing, mismatched or early `done`; frozen answers; Stop before the queued frame; a saved thread's period; an empty v1 sources frame; criterion 14 for v2 threads |
+
+Mutation checks: removing the `usesBsb` check made both meeting-note switch tests fail, and turning
+the draft-only throttle off made the replaced-draft renderer test fail.
+
 ### How to run
 
 ```bash
