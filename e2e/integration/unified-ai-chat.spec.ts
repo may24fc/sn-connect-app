@@ -103,10 +103,7 @@ test.describe('unified thread ownership', { tag: '@real-stack' }, () => {
     await expectNoTurns(othersId);
   });
 
-  test('an own soft-deleted thread is not found and stays untouched', async ({
-    page,
-    loginAs,
-  }) => {
+  test('an own soft-deleted thread is not found and stays untouched', async ({ page, loginAs }) => {
     const deletedId = await seedThread(E2E_ACCOUNTS.super_admin, true);
     await loginAs('super_admin');
     const response = await page.request.post('/api/ai/unified-chat', {

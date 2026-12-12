@@ -61,10 +61,7 @@ test.describe('knowledge chat through the unified route', { tag: '@real-stack' }
     expect(response.status()).toBe(400);
   });
 
-  test('the retired legacy-conversation import is rejected with 400', async ({
-    page,
-    loginAs,
-  }) => {
+  test('the retired legacy-conversation import is rejected with 400', async ({ page, loginAs }) => {
     await loginAs('super_admin');
     const response = await page.request.post('/api/ai/unified-chat', {
       data: { message: 'What is the leave policy?', conversationId: crypto.randomUUID() },

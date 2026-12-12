@@ -54,7 +54,9 @@ test.describe('BSB intake and source authorization', { tag: '@real-stack' }, () 
     expect((await request.get('/api/bsb/sources')).status()).toBe(403);
     expect((await request.get('/api/cron/bsb-intake')).status()).toBe(401);
     expect(
-      (await request.post('/api/ai/unified-chat', { data: { message: 'What was decided?' } })).status()
+      (
+        await request.post('/api/ai/unified-chat', { data: { message: 'What was decided?' } })
+      ).status()
     ).toBe(401);
     await loginAs('employee');
     expect((await page.request.get('/api/bsb/sources')).status()).toBe(403);

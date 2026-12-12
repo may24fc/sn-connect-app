@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { getAdminClient, getAuthedSupabase } from '@/app/api/ai/_lib';
 import { isPerformanceAdmin } from '@/app/api/performance/_lib';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
+import { TURN_DEADLINE_MS } from '@/lib/ai/rag/deadline';
 import {
   OUT_OF_SCOPE_REPLY,
   fastIntentCall,
@@ -27,7 +28,6 @@ import {
 } from '@/lib/ai/rag/stream-events';
 import { type TurnOutcome, openAiEmbed, runRagTurn, turnSpanAttributes } from '@/lib/ai/rag/turn';
 import type { CitationRecord } from '@/lib/ai/rag/types';
-import { TURN_DEADLINE_MS } from '@/lib/ai/rag/deadline';
 import { RATE_LIMITS, consumeRateLimit, tooManyRequestsResponse } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
 import { logSafeError, safeErrorForSpan } from '@/lib/observability/safe-error';
