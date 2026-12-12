@@ -72,7 +72,22 @@ describe('streamCompletion', () => {
     expect(events).toEqual([
       { type: 'text_delta', text: 'Hello' },
       { type: 'text_delta', text: ' te' },
-      { type: 'error', error: STREAM_INCOMPLETE_ERROR },
+      { type: 'error', error: STREAM_INCOMPLETE_ERROR, code: 'stream_incomplete' },
+    ]);
+  });
+
+  it('carries the provider status and code on a failed request, for safe logging', async () => {
+    create.mockRejectedValue(
+      Object.assign(new Error('The model does not exist'), { status: 404, code: 'model_not_found' })
+    );
+    const events = await collect(streamCompletion({ systemPrompt: 'p', messages: [] }));
+    expect(events).toEqual([
+      {
+        type: 'error',
+        error: 'The model does not exist',
+        status: 404,
+        code: 'model_not_found',
+      },
     ]);
   });
 

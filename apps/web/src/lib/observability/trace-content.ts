@@ -59,6 +59,11 @@ const TRACEABLE_ERROR_NAMES: ReadonlySet<string> = new Set([
   'UnprocessableEntityError',
   'InternalServerError',
   'PostgrestError',
+  // Unified RAG failures: fixed messages, and a database or provider code at most.
+  'RetrievalError',
+  'SummaryLookupError',
+  'CatalogError',
+  'ProviderStreamError',
 ]);
 
 /** The most specific allow-listed class name of an error, or `Error` when there is none. */

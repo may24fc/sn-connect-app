@@ -102,9 +102,12 @@ export function topicBsbRefs(groups: ReadonlyArray<{ chunk: RetrievedChunk }>): 
 }
 
 export class CatalogError extends Error {
-  constructor() {
+  /** The database error code, or `too_many_notes` (safe to log). */
+  readonly code: string | undefined;
+  constructor(code?: unknown) {
     super('Catalog unavailable');
     this.name = 'CatalogError';
+    this.code = typeof code === 'string' ? code : undefined;
   }
 }
 
@@ -201,13 +204,14 @@ export async function loadCatalog(deps: {
     : null;
 
   const [docs, notes] = await Promise.all([docsQuery, notesQuery]);
-  if (docs.error) throw new CatalogError();
+  if (docs.error) throw new CatalogError(docs.error.code);
 
   const items = parseDocuments(docs.data);
   let noteSummary: Catalog['notes'] = null;
   if (notes) {
-    if (notes.error) throw new CatalogError();
-    if (Array.isArray(notes.data) && notes.data.length > CATALOG_SCAN_MAX) throw new CatalogError();
+    if (notes.error) throw new CatalogError(notes.error.code);
+    if (Array.isArray(notes.data) && notes.data.length > CATALOG_SCAN_MAX)
+      throw new CatalogError('too_many_notes');
     noteSummary = summarizeNotes(notes.data, deps.now?.() ?? new Date());
   }
 
