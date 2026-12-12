@@ -20,7 +20,7 @@ const HIDDEN_DOC = id(102);
 const NOTE_A = id(201);
 const NOTE_B = id(202);
 const MESSAGE = id(301);
-const SECRET = 'fictional-db-detail';
+const LEAK_MARKER = 'fictional-db-detail';
 
 type Result = { data: unknown; error: unknown };
 
@@ -208,7 +208,7 @@ describe('loadV2Answers (D16)', () => {
   });
 
   it('treats a gate exception as a failed note', async () => {
-    mocks.gateBsbNotes.mockRejectedValue(new Error(SECRET));
+    mocks.gateBsbNotes.mockRejectedValue(new Error(LEAK_MARKER));
     const c = clients({
       rows: [stored(1, { citations: [bsbCitation(1, refA)], bsb_refs: [refA] })],
     });
@@ -266,7 +266,7 @@ describe('loadV2Answers (D16)', () => {
 
   it('fails the reload on a read error and logs only the code', async () => {
     const c = clients({
-      readError: { code: '42501', message: SECRET, details: SECRET, hint: SECRET },
+      readError: { code: '42501', message: LEAK_MARKER, details: LEAK_MARKER, hint: LEAK_MARKER },
     });
     await expect(
       loadV2Answers(
@@ -276,6 +276,6 @@ describe('loadV2Answers (D16)', () => {
     ).rejects.toBeInstanceOf(ReloadError);
     const logged = JSON.stringify(errorSpy.mock.calls);
     expect(logged).toContain('42501');
-    expect(logged).not.toContain(SECRET);
+    expect(logged).not.toContain(LEAK_MARKER);
   });
 });

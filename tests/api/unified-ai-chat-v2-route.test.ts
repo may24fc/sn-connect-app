@@ -104,7 +104,7 @@ const INSIGHT_CONVERSATION = '60000000-0000-4000-8000-000000000006';
 const INSIGHT_MESSAGE = '70000000-0000-4000-8000-000000000007';
 const QUESTION = 'What does the fictional travel policy say about trains?';
 const ANSWER = 'Trains are second class on the fictional policy [1].';
-const SECRET = 'upstream-secret-detail';
+const LEAK_MARKER = 'upstream-secret-detail';
 
 type Result = { data: unknown; error: unknown };
 type Builder = Record<string, ReturnType<typeof vi.fn>> & {
@@ -549,13 +549,13 @@ describe('v2 turn stream', () => {
   it('spends the BSB chat limit through the RPC and fails closed on an error', async () => {
     session();
     adminClient({
-      consume_bsb_chat_limit: { data: null, error: { code: 'XX000', message: SECRET } },
+      consume_bsb_chat_limit: { data: null, error: { code: 'XX000', message: LEAK_MARKER } },
     });
     await (await ask({ message: QUESTION })).text();
     const deps = mocks.runRagTurn.mock.calls[0]?.[0] as { consumeBsbLimit: () => Promise<boolean> };
     await expect(deps.consumeBsbLimit()).resolves.toBe(false);
     expect(rpcCall('consume_bsb_chat_limit')).toEqual({ p_user_id: USER_ID });
-    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(LEAK_MARKER);
   });
 
   it('persists an aborted turn as aborted, passes the request signal, and sends no done', async () => {
@@ -579,7 +579,7 @@ describe('v2 turn stream', () => {
     adminClient();
     mocks.runRagTurn.mockImplementation(async function* () {
       yield { type: 'status', phase: 'searching', label: 'Searching…' } as StreamEvent;
-      throw new Error(`${SECRET} ${QUESTION}`);
+      throw new Error(`${LEAK_MARKER} ${QUESTION}`);
     });
     const frames = await events(await ask({ message: QUESTION }));
     expect(frames.at(-1)).toEqual({
@@ -587,9 +587,9 @@ describe('v2 turn stream', () => {
       code: 'internal',
       message: 'Something went wrong while answering. Please try again.',
     });
-    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(SECRET);
-    expect(spanStrings()).not.toContain(SECRET);
-    expect(JSON.stringify(mocks.logActivity.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(LEAK_MARKER);
+    expect(spanStrings()).not.toContain(LEAK_MARKER);
+    expect(JSON.stringify(mocks.logActivity.mock.calls)).not.toContain(LEAK_MARKER);
   });
 
   it('logs only the code on a persistence error, removes the turn and sends an error frame', async () => {
@@ -599,9 +599,9 @@ describe('v2 turn stream', () => {
         data: null,
         error: {
           code: '22023',
-          message: SECRET,
+          message: LEAK_MARKER,
           details: `Failing row contains (${ANSWER})`,
-          hint: SECRET,
+          hint: LEAK_MARKER,
         },
       },
     });
@@ -610,7 +610,7 @@ describe('v2 turn stream', () => {
     expect(frames.some((frame) => frame.type === 'done')).toBe(false);
     const logged = JSON.stringify(errorSpy.mock.calls);
     expect(logged).toContain('22023');
-    expect(logged).not.toContain(SECRET);
+    expect(logged).not.toContain(LEAK_MARKER);
     expect(logged).not.toContain(ANSWER);
     const deleted = adminBuilt.unified_ai_turns?.flatMap((builder) => builder.calls) ?? [];
     expect(deleted.some(([method]) => method === 'delete')).toBe(true);
