@@ -56,6 +56,11 @@ describe('citation chips', () => {
     expect(el.textContent).not.toContain('7');
   });
 
+  it('puts one space between chips that follow each other and none between a chip and punctuation', () => {
+    const el = renderAnswer('Claim [1, 2][3].', { valid: new Set([1, 2, 3]) });
+    expect(el.textContent).toBe('Claim 1 2 3.');
+  });
+
   it('treats a marker that parses as a reference link (a [n]: url definition) as a marker', () => {
     const el = renderAnswer(
       'See [1] and [5].\n\n[1]: https://example.test/a\n[5]: https://x.test',

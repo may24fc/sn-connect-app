@@ -73,6 +73,15 @@ function dropTrailingSpace(parts: Array<MdNode>): void {
   if (last?.type === 'text' && last.value?.endsWith(' ')) last.value = last.value.slice(0, -1);
 }
 
+/**
+ * Chips that follow each other (`[1, 2]`, `[1][2]`) are separated by one space, so they read as two
+ * chips. A chip next to text gets no margin of its own, which keeps it flush against punctuation.
+ */
+function pushChip(parts: Array<MdNode>, chip: MdNode): void {
+  if (parts[parts.length - 1]?.type === 'citationChip') parts.push(textNode(' '));
+  parts.push(chip);
+}
+
 function rewriteText(
   value: string,
   options: RemarkCitationsOptions,
@@ -96,7 +105,7 @@ function rewriteText(
     if (kept.length === 0) {
       dropTrailingSpace(parts);
     } else if (allowChips) {
-      for (const n of kept) parts.push(chipNode(n, options));
+      for (const n of kept) pushChip(parts, chipNode(n, options));
     } else {
       parts.push(textNode(`[${kept.join(', ')}]`));
     }
@@ -135,7 +144,7 @@ function transform(
     if (isNumericShortcut(child)) {
       const n = Number((child.identifier ?? '').trim());
       if (valid.has(n) && allowChips) {
-        next.push(chipNode(n, options));
+        pushChip(next, chipNode(n, options));
         continue;
       }
       if (!valid.has(n)) {

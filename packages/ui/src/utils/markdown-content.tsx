@@ -171,7 +171,7 @@ function citationChip(
       variant="secondary"
       size={null}
       onClick={() => onChipClick?.(Number((props as Record<string, unknown>)[CHIP_ATTRIBUTE]))}
-      className="ml-0.5 h-5 min-w-5 rounded px-1.5 align-baseline text-[11px] font-medium leading-none shadow-none"
+      className="h-5 min-w-5 rounded px-1.5 align-baseline text-xs font-medium leading-none tabular-nums shadow-none"
     >
       {children}
     </Button>

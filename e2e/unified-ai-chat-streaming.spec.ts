@@ -660,3 +660,54 @@ test('screenshot: the reflection period popover and the stopped state, 390', asy
   await expect(chat(page).getByText('Stopped', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('stopped-390.png') });
 });
+
+test.describe('citation chip typography', () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test('a chip sits flush against the punctuation that follows it', async ({ page }, testInfo) => {
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, cleanedAnswer, { value: false });
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    await streamDraft(page, stream);
+    await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+    await expect(chips(page)).toHaveCount(2);
+
+    const gap = await chips(page)
+      .first()
+      .evaluate((chip) => {
+        const next = chip.nextSibling;
+        if (!next || next.nodeType !== Node.TEXT_NODE) return Number.NaN;
+        const range = document.createRange();
+        range.setStart(next, 0);
+        range.setEnd(next, 1);
+        return range.getBoundingClientRect().left - chip.getBoundingClientRect().right;
+      });
+    const margins = await chips(page).evaluateAll((cs) =>
+      cs.map((chip) => getComputedStyle(chip).marginLeft)
+    );
+    expect(margins).toEqual(['0px', '0px']);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(0.5);
+
+    // The chip uses the app's `text-xs` step (the draft note's size), not a one-off pixel size.
+    const [chipSize, stepSize] = await chips(page)
+      .first()
+      .evaluate((chip) => {
+        const probe = document.createElement('span');
+        probe.className = 'text-xs';
+        document.body.append(probe);
+        const step = getComputedStyle(probe).fontSize;
+        probe.remove();
+        return [getComputedStyle(chip).fontSize, step];
+      });
+    expect(chipSize).toBe(stepSize);
+
+    await chat(page)
+      .locator('p')
+      .filter({ hasText: 'Employees get ten days of leave' })
+      .screenshot({ path: testInfo.outputPath('chip-before-punctuation.png') });
+  });
+});
