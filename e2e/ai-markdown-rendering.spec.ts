@@ -111,10 +111,10 @@ for (const theme of ['light', 'dark'] as const) {
                 role: 'assistant',
                 context: 'knowledge',
                 content: answer,
-                // A link is live only when its URL is in a source of the turn (D12/D13). No
-                // marker is validated, so `[1]` stays literal text as the spec expects.
+                // A link is live only when its URL is in a source of the turn (D12/D13), and a
+                // validated `[1]` is a chip, not literal text.
                 answerVersion: 2,
-                validCitations: [],
+                validCitations: [1],
                 sources: [
                   {
                     n: 1,
@@ -151,7 +151,8 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(conversation.locator('ol li > ul > li')).toHaveCount(2);
       await expect(conversation.locator('pre')).toContainText('Leave balance');
       await expect(conversation.locator('blockquote')).toContainText('five business days');
-      await expect(conversation.getByText(/carry over \[1\]/)).toBeVisible();
+      await expect(conversation.getByText(/unused days carry over/)).toBeVisible();
+      await expect(conversation.getByRole('button', { name: /^Source 1/ })).toBeVisible();
       const external = conversation.getByRole('link', { name: 'full policy' });
       await expect(external).toHaveAttribute('target', '_blank');
       await expect(external).toHaveAttribute('rel', 'noopener noreferrer');
