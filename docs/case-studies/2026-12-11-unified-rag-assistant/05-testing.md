@@ -580,6 +580,13 @@ is. The spec covers:
 | `apps/web/src/app/(app)/ai-chat/conversationMessages.test.ts` | unit | An uncited answer with `usesBsb` is evicted when its thread is left |
 | `e2e/unified-ai-chat-streaming.spec.ts` | ui-mocked | 12 new browser tests: a missing, mismatched or early `done`; frozen answers; Stop before the queued frame; a saved thread's period; an empty v1 sources frame; criterion 14 for v2 threads |
 
+Paged reload (added after PR4 started paging): `conversationMessages.test.ts` gained 7 tests (a fake
+of the route with the same cursor rule: 51 turns in two requests with nothing lost; a page boundary
+inside a three-way timestamp tie keeps every turn in server order; a stuck cursor stops and a
+repeated id is dropped; the page cap sets the "only the most recent" flag; a later page from another
+account fails the read; a failed later page fails it; a thread with no cursor takes one request),
+and the streaming spec has a mocked 51-turn thread whose boundary falls inside a timestamp tie.
+
 Mutation checks: removing the `usesBsb` check made both meeting-note switch tests fail, and turning
 the draft-only throttle off made the replaced-draft renderer test fail.
 

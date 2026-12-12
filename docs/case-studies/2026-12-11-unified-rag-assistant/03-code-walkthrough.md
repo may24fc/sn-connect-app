@@ -1277,3 +1277,18 @@ requests.
 - **An open thread keeps its period.** The server uses the period a thread started with, so the
   control shows that read-only and the request no longer sends a period for a saved thread.
 
+### PR5 and the paged reload
+
+PR4's reload endpoint returns a thread in pages, newest first, with an opaque `nextCursor` over
+`(created_at, id)`. A client that reads one page shows the newest 50 turns and silently drops the
+rest, and the legacy history that comes with the oldest page. PR5 follows the cursor inside the one
+query function that backs the cache, so nothing else about the screen changes: the cache entry
+still holds the whole thread from one fetch generation, every revalidation re-reads (and
+re-redacts) every page, and a thread that holds meeting notes is still evicted as a whole. Each
+older page goes in front of the newer ones in the order the server sent it, so turns that share a
+timestamp are never re-sorted by time. A cursor that does not move stops the loop, a page from
+another account fails the read, and a failed later page fails the read instead of showing a
+partial thread. One read follows at most 10 pages; past that, a line says only the most recent
+messages are shown. A "load earlier" control would have meant keeping older pages outside the
+cache, which a revalidation could not refresh.
+

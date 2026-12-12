@@ -1190,4 +1190,74 @@ test.describe('unified chat, switching v2 threads', () => {
     release();
     await expect(chat(page).getByText('Catalog: three notes.')).toBeVisible();
   });
+
+  test('a 51-turn thread loads every page, in order, across a timestamp tie', async ({ page }) => {
+    const long = { ...alpha, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', title: 'Long thread' };
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: owned({ data: [long, alpha] }) })
+    );
+    // Turn 00 and turn 01 share a timestamp, and the first page boundary falls between them.
+    const turns = Array.from({ length: 51 }, (_, index) => {
+      const n = String(index).padStart(2, '0');
+      return {
+        id: `00000000-0000-4000-8000-0000000000${n}`,
+        n,
+        createdAt: `2026-01-01T00:${String(Math.max(index, 1)).padStart(2, '0')}:00.000Z`,
+      };
+    });
+    const requests: string[] = [];
+    await page.route(`**/api/ai/unified-chat/conversations/unified/${long.id}**`, (route) => {
+      const url = new URL(route.request().url());
+      requests.push(url.search);
+      const before = url.searchParams.get('before');
+      let upper = turns.length;
+      if (before) {
+        const cursor = JSON.parse(Buffer.from(before, 'base64url').toString('utf8')) as {
+          c: string;
+          i: string;
+        };
+        upper = turns.findIndex((turn) => turn.createdAt === cursor.c && turn.id === cursor.i);
+      }
+      const start = Math.max(0, upper - 50);
+      const slice = turns.slice(start, upper);
+      const oldest = slice[0];
+      return route.fulfill({
+        json: owned({
+          data: {
+            context: 'unified',
+            conversation: long,
+            messages: slice.flatMap((turn) => [
+              { id: `${turn.id}:question`, role: 'user', content: `Question ${turn.n}` },
+              {
+                id: `${turn.id}:answer`,
+                role: 'assistant',
+                content: `Answer ${turn.n}`,
+                answerVersion: 2,
+                sources: [],
+                validCitations: [],
+              },
+            ]),
+            nextCursor:
+              start > 0 && oldest
+                ? Buffer.from(JSON.stringify({ c: oldest.createdAt, i: oldest.id })).toString(
+                    'base64url'
+                  )
+                : null,
+          },
+        }),
+      });
+    });
+    await page.goto('/ai-chat');
+    await open(page, long);
+    await expect(chat(page).getByText('Answer 50', { exact: true })).toBeVisible();
+    // Both pages are in the thread, oldest first, with nothing dropped at the tie.
+    const questions = chat(page).getByText(/^Question \d\d$/);
+    await expect(questions).toHaveCount(51);
+    const texts = await questions.allTextContents();
+    expect(texts).toEqual(turns.map((turn) => `Question ${turn.n}`));
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toBe('');
+    expect(requests[1]).toContain('before=');
+    await expect(chat(page).getByTestId('history-capped')).toHaveCount(0);
+  });
 });
