@@ -253,14 +253,26 @@ describe('state shape', () => {
     ['a plain answer', base, true],
     ['an options list with an origin', { ...list, origin: uuid }, true],
     ['a topic list', { ...list, shape: 'topic', pending: 'lookup' }, true],
-    ['a summary subject', { ...base, shape: 'summary', subject: [{ kind: 'bsb', sourceId: uuid }] }, true],
+    [
+      'a summary subject',
+      { ...base, shape: 'summary', subject: [{ kind: 'bsb', sourceId: uuid }] },
+      true,
+    ],
     ['eight options', { ...list, options: Array(8).fill(ref) }, true],
     ['an extra top-level key', { ...base, title: 'Alex Rivera' }, false],
     ['an extra ref key', { ...list, options: [{ ...ref, title: 'Alex Rivera' }] }, false],
-    ['a BSB version in the ref', { ...list, options: [{ ...ref, kind: 'bsb', version: '1' }] }, false],
+    [
+      'a BSB version in the ref',
+      { ...list, options: [{ ...ref, kind: 'bsb', version: '1' }] },
+      false,
+    ],
     ['free text as the shape', { ...base, shape: 'Alex Rivera listing' }, false],
     ['free text as the pending action', { ...list, pending: 'summarize Alex Rivera' }, false],
-    ['a name as the source id', { ...list, options: [{ kind: 'bsb', sourceId: 'Alex Rivera' }] }, false],
+    [
+      'a name as the source id',
+      { ...list, options: [{ kind: 'bsb', sourceId: 'Alex Rivera' }] },
+      false,
+    ],
     ['an uppercase UUID', { ...list, options: [{ ...ref, sourceId: uuid.toUpperCase() }] }, false],
     ['an unknown ref kind', { ...list, options: [{ ...ref, kind: 'note' }] }, false],
     ['a ref that is a string', { ...list, options: [uuid] }, false],
@@ -320,7 +332,10 @@ describe('persist_unified_turn_v2', () => {
     expect(refused.error?.code).toBe('22023');
     expect(refused.error?.message).toMatch(/must be in the meeting-note refs/);
 
-    const a = args(threadId, { ...base, p_turn_state: optionsState([bsbRef(listed), knowledgeRef()]) });
+    const a = args(threadId, {
+      ...base,
+      p_turn_state: optionsState([bsbRef(listed), knowledgeRef()]),
+    });
     expect(await persistOk(a)).toEqual({ stored: true, purge_reason: null, replayed: false });
     expect((await readOne(a.p_turn_id))?.turn_state).toEqual(a.p_turn_state);
   });
@@ -435,7 +450,12 @@ describe('read_unified_turn_state', () => {
     for (const a of all) await persistOk(a);
 
     const rows = new Map(
-      (await readState(superAdmin.userId, all.map((a) => a.p_turn_id))).map((r) => [r.turn_id, r])
+      (
+        await readState(
+          superAdmin.userId,
+          all.map((a) => a.p_turn_id)
+        )
+      ).map((r) => [r.turn_id, r])
     );
     expect(rows.size).toBe(all.length);
     expect(rows.get(replayable.p_turn_id)).toMatchObject({
@@ -469,8 +489,14 @@ describe('read_unified_turn_state', () => {
     const closingThread = await threadFor(superAdmin);
     const closingTurn = args(closingThread);
     await persistOk(closingTurn);
-    await service.from('unified_ai_threads').update({ deleted_at: at(0) }).eq('id', deletedThread);
-    await service.from('unified_ai_threads').update({ closing_at: at(0) }).eq('id', closingThread);
+    await service
+      .from('unified_ai_threads')
+      .update({ deleted_at: at(0) })
+      .eq('id', deletedThread);
+    await service
+      .from('unified_ai_threads')
+      .update({ closing_at: at(0) })
+      .eq('id', closingThread);
     expect(
       await readState(superAdmin.userId, [deletedTurn.p_turn_id, closingTurn.p_turn_id])
     ).toEqual([]);
