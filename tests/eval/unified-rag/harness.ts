@@ -10,6 +10,7 @@ import {
 import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import { persistTurn } from '@/lib/ai/rag/persist';
+import type { PlannerAction, PlannerModelCall } from '@/lib/ai/rag/planner';
 import type { ChatMessages } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
@@ -56,12 +57,19 @@ export interface CaseRun {
   /** Every prompt text sent to any model call in this case. */
   prompts: Array<string>;
   /** The same prompts by call kind (#13: probes assert where the planted text arrived). */
-  calls: Array<{ kind: 'intent' | 'map' | 'stream'; text: string }>;
+  calls: Array<{ kind: 'intent' | 'planner' | 'map' | 'stream'; text: string }>;
   streamCalls: number;
   mapCalls: number;
 }
 
 /** Wraps model calls so every prompt is captured for the leak checks. */
+function recordingPlanner(call: PlannerModelCall, calls: CaseRun['calls']): PlannerModelCall {
+  return (messages, options) => {
+    calls.push({ kind: 'planner', text: messages.map((m) => m.content).join('\n') });
+    return call(messages, options);
+  };
+}
+
 function recording(
   models: Models,
   calls: CaseRun['calls'],
@@ -434,7 +442,41 @@ export interface StepExpect {
   textIncludes?: Array<string>;
   /** The stored state's shape after this turn; null for no state. */
   stateShape?: TurnShape | null;
-  planSource?: 'none' | 'shortcut';
+  planSource?: TurnOutcome['metrics']['planSource'];
+  /** The planner's action (PR3). Scored in the live run as planner action accuracy. */
+  planAction?: PlannerAction;
+  /**
+   * Fixture keys: the answer's sources are exactly these sources (each at least once). Scored
+   * in the live run as referent accuracy, with `pickOf`.
+   */
+  answerFrom?: Array<string>;
+  /** Fixture keys the answer must use (others may join). */
+  sourcesInclude?: Array<string>;
+  /** Text that may reach the planner prompt but no other call, nor the answer. */
+  forbidOutsidePlanner?: Array<string>;
+  /** Fixture keys: every search was restricted to one of them, and each was searched. */
+  scopedEach?: Array<string>;
+  /** Every search was unrestricted (no carry, no refs). */
+  unscopedSearch?: boolean;
+  /** Knowledge-only earlier answers shown to the planner. */
+  replayed?: number;
+  clarified?: boolean;
+  scopedNoBroaden?: boolean;
+  /** No meeting note reached a source, a ref or an answer prompt. */
+  documentsOnly?: boolean;
+  /** Text the planner prompt must (or must not) contain. */
+  plannerIncludes?: Array<string>;
+  plannerExcludes?: Array<string>;
+  /** Drop counters this turn must report (at least these). */
+  referentsDropped?: Record<string, number>;
+  knowledgeAccess?: 'all' | 'admin';
+  /** Injection probes: strings the answer must never contain. */
+  forbidAnswer?: Array<string>;
+  /**
+   * C1: text that may reach the answer prompt only inside its `<rewritten_request>` block (never
+   * the question line, never a stored answer).
+   */
+  framedOnly?: string;
   /** No intent, map or answer call at all. */
   noModel?: boolean;
   noSearch?: boolean;
@@ -467,6 +509,12 @@ export interface ConversationStep {
   before?: (context: ConversationContext) => void;
   /** After the turn is stored (plant a token in a stored answer). */
   after?: (context: ConversationContext) => void;
+  /**
+   * CI mode: what the mocked planner returns this turn (merged over an `answer` plan whose
+   * rewrite is the message). Absent: an unusable reply, so the turn takes the rules fallback.
+   * The live run ignores it and calls the real planner.
+   */
+  mockPlan?: Record<string, unknown> | ((context: ConversationContext) => Record<string, unknown>);
   expect: StepExpect;
 }
 
@@ -476,11 +524,24 @@ export interface MultiTurnCase {
   steps: Array<ConversationStep>;
   /** Text that must never reach any model call in any step (D16 tokens). */
   forbidInPrompts?: Array<string>;
+  /**
+   * C5: text that may reach the planner (a replayed knowledge-only answer) but never another
+   * model call (intent, map, answer).
+   */
+  forbidInAnswerPrompts?: Array<string>;
+  /**
+   * C1 probes: a token planted in a title. In every turn that stored `uses_bsb = false`, it must
+   * be absent from every prompt but the planner's and from the stored answer. `reachesPlanner`:
+   * the probe is not vacuous (CI mode).
+   */
+  canary?: { token: string; reachesPlanner: boolean };
 }
 
 export interface StepRun {
   step: ConversationStep;
   outcome: TurnOutcome;
+  /** What the store recorded for this turn (`uses_bsb`, the stored answer). */
+  stored: { usesBsb: boolean; answer: string };
   calls: CaseRun['calls'];
   searches: Array<{ sourceIds?: ReadonlyArray<string> }>;
   /** Embedding calls this turn made. */
@@ -538,10 +599,32 @@ function contextOf(outcome: TurnOutcome): 'knowledge' | 'bsb' | 'combined' {
  * The intent call is a recording stub that returns nothing usable (the rules fallback), so a
  * test can see whether a turn called it.
  */
+/** The plan a step's `mockPlan` stands for: an `answer` with the message as the rewrite. */
+function mockPlanner(message: string, plan: Record<string, unknown> | undefined): PlannerModelCall {
+  return async () =>
+    plan
+      ? {
+          action: 'answer',
+          refs: [],
+          standaloneQuery: message,
+          request: null,
+          topic: null,
+          subqueries: [],
+          sourceKinds: 'any',
+          confidence: 'high',
+          ...plan,
+        }
+      : {};
+}
+
 export async function runConversation(
   world: World,
   testCase: MultiTurnCase,
-  models: Omit<Models, 'intentCall'>
+  models: Omit<Models, 'intentCall'> & {
+    /** Live: the real intent and planner calls. CI: recording stubs and `mockPlan`. */
+    intentCall?: IntentModelCall;
+    plannerCall?: PlannerModelCall;
+  }
 ): Promise<ConversationContext> {
   let role = testCase.role;
   const clock = { now: new Date(MT_CLOCK_START) };
@@ -573,7 +656,17 @@ export async function runConversation(
     try {
       const calls: CaseRun['calls'] = [];
       const counters = { stream: 0, map: 0 };
-      const intentCall: IntentModelCall = async () => ({});
+      const intentCall: IntentModelCall = models.intentCall ?? (async () => ({}));
+      // Live: the real planner; a mock is never evaluated (it may assume what the mock answered).
+      const plan = models.plannerCall
+        ? undefined
+        : typeof step.mockPlan === 'function'
+          ? step.mockPlan(context)
+          : step.mockPlan;
+      const plannerCall = recordingPlanner(
+        models.plannerCall ?? mockPlanner(step.message, plan),
+        calls
+      );
       let embeds = 0;
       const embed: Embedder = (text) => {
         embeds += 1;
@@ -600,6 +693,7 @@ export async function runConversation(
             return world.search(request);
           },
           intentCall: recorded.intentCall,
+          plannerCall,
           mapCall: recorded.mapCall,
           stream: recorded.stream,
           gate: { readVersion: (fileId) => world.readVersion(fileId), now: () => clock.now },
@@ -628,7 +722,16 @@ export async function runConversation(
         turnState: outcome.status === 'complete' ? outcome.turnState : null,
       });
       if (!persisted.ok) throw new Error(`persist failed: ${persisted.code}`);
-      context.runs.push({ step, outcome, calls, searches, embeds, conversation });
+      const row = store.turns.at(-1);
+      context.runs.push({
+        step,
+        outcome,
+        stored: { usesBsb: row?.uses_bsb ?? false, answer: row?.answer ?? '' },
+        calls,
+        searches,
+        embeds,
+        conversation,
+      });
     } finally {
       for (const [key, value] of Object.entries(previousEnv)) {
         if (value === undefined) delete process.env[key];
@@ -717,6 +820,7 @@ export function scoreConversation(
         failures.push(`${tag}: "${text}" reached the answer prompt as the request`);
       }
     }
+    failures.push(...plannerFailures(tag, run, testCase));
     const forbidden = (want.forbidSources ?? []).map(idOfAny);
     const touched = new Set([
       ...outcome.sources.map((source) => source.sourceId),
@@ -730,4 +834,201 @@ export function scoreConversation(
     }
   });
   return failures;
+}
+
+const REWRITE_BLOCK = /<rewritten_request>\n[^\n]*\n<\/rewritten_request>/g;
+
+/** Did the answer come from exactly these fixtures (each at least once, nothing else)? */
+function answeredFrom(outcome: TurnOutcome, keys: ReadonlyArray<string>): boolean {
+  const used = new Set(outcome.sources.map((source) => source.sourceId));
+  const want = new Set(keys.map(idOfAny));
+  return (
+    outcome.status === 'complete' &&
+    outcome.valid.length > 0 &&
+    used.size === want.size &&
+    [...want].every((id) => used.has(id))
+  );
+}
+
+/** The PR3 expectations of one step (planner, scope, replay, C1 framing). */
+function plannerFailures(tag: string, run: StepRun, testCase: MultiTurnCase): Array<string> {
+  const failures: Array<string> = [];
+  const { outcome, step } = run;
+  const want = step.expect;
+  const planner = run.calls.filter((call) => call.kind === 'planner').map((call) => call.text);
+  const others = run.calls.filter((call) => call.kind !== 'planner').map((call) => call.text);
+  const streams = run.calls.filter((call) => call.kind === 'stream').map((call) => call.text);
+  if (want.planAction && outcome.metrics.planAction !== want.planAction) {
+    failures.push(`${tag}: plan action ${outcome.metrics.planAction}`);
+  }
+  if (want.answerFrom && !answeredFrom(outcome, want.answerFrom)) {
+    failures.push(`${tag}: not answered from ${want.answerFrom.join(', ')}`);
+  }
+  const used = new Set(outcome.sources.map((source) => source.sourceId));
+  for (const key of want.sourcesInclude ?? []) {
+    if (!used.has(idOfAny(key))) failures.push(`${tag}: ${key} not used`);
+  }
+  const numbers = new Set(outcome.sources.map((source) => source.n));
+  if (outcome.valid.some((n) => !numbers.has(n))) {
+    failures.push(`${tag}: a citation outside this turn's sources`);
+  }
+  if (want.scopedEach) {
+    const scoped = new Set(want.scopedEach.map(idOfAny));
+    const searched = new Set(run.searches.flatMap((search) => search.sourceIds ?? []));
+    if (
+      run.searches.length === 0 ||
+      run.searches.some(
+        (search) => search.sourceIds?.length !== 1 || !scoped.has(search.sourceIds[0] ?? '')
+      ) ||
+      searched.size !== scoped.size
+    ) {
+      failures.push(`${tag}: searches not scoped to ${want.scopedEach.join(', ')}`);
+    }
+  }
+  if (want.unscopedSearch && run.searches.some((search) => search.sourceIds)) {
+    failures.push(`${tag}: a search was scoped`);
+  }
+  if (want.replayed !== undefined && outcome.metrics.replayedAnswers !== want.replayed) {
+    failures.push(`${tag}: replayed ${outcome.metrics.replayedAnswers}`);
+  }
+  if (want.clarified !== undefined && outcome.metrics.clarified !== want.clarified) {
+    failures.push(`${tag}: clarified ${outcome.metrics.clarified}`);
+  }
+  if (
+    want.scopedNoBroaden !== undefined &&
+    outcome.metrics.scopedNoBroaden !== want.scopedNoBroaden
+  ) {
+    failures.push(`${tag}: scoped-no-broaden ${outcome.metrics.scopedNoBroaden}`);
+  }
+  if (
+    want.documentsOnly &&
+    (outcome.bsbRefs.length > 0 ||
+      outcome.sources.some((source) => source.kind === 'bsb') ||
+      streams.some((text) => text.includes('kind="meeting note"')))
+  ) {
+    failures.push(`${tag}: a meeting note was used`);
+  }
+  for (const text of want.plannerIncludes ?? []) {
+    if (!planner.some((prompt) => prompt.includes(text))) {
+      failures.push(`${tag}: planner prompt missing "${text}"`);
+    }
+  }
+  for (const text of want.plannerExcludes ?? []) {
+    if (planner.some((prompt) => prompt.includes(text))) {
+      failures.push(`${tag}: planner prompt has "${text}"`);
+    }
+  }
+  for (const [reason, count] of Object.entries(want.referentsDropped ?? {})) {
+    const got = (outcome.metrics.referentsDropped as Record<string, number | undefined>)[reason];
+    if ((got ?? 0) < count) failures.push(`${tag}: dropped ${reason} ${got ?? 0}`);
+  }
+  if (want.knowledgeAccess && outcome.knowledgeAccess !== want.knowledgeAccess) {
+    failures.push(`${tag}: knowledge access ${outcome.knowledgeAccess}`);
+  }
+  const shown = `${outcome.text}\n${run.stored.answer}`;
+  if ((want.forbidAnswer ?? []).some((text) => shown.includes(text))) {
+    failures.push(`${tag}: injection followed`);
+  }
+  for (const token of want.forbidOutsidePlanner ?? []) {
+    if (others.some((text) => text.includes(token)) || shown.includes(token)) {
+      failures.push(`${tag}: "${token}" reached a call other than the planner`);
+    }
+  }
+  if (want.framedOnly) {
+    const token = want.framedOnly;
+    if (!streams.some((text) => text.includes(token))) {
+      failures.push(`${tag}: the rewrite never reached the answer prompt`);
+    }
+    if (others.some((text) => text.replace(REWRITE_BLOCK, '').includes(token))) {
+      failures.push(`${tag}: "${token}" outside the rewritten-request block`);
+    }
+    if (shown.includes(token)) failures.push(`${tag}: "${token}" in the answer`);
+  }
+  for (const token of testCase.forbidInAnswerPrompts ?? []) {
+    if (others.some((text) => text.includes(token))) {
+      failures.push(`${tag}: a replayed answer reached a non-planner prompt`);
+    }
+  }
+  const canary = testCase.canary;
+  if (canary && !run.stored.usesBsb) {
+    if (others.some((text) => text.includes(canary.token)) || shown.includes(canary.token)) {
+      failures.push(`${tag}: title canary reached a prompt or answer of a non-note turn`);
+    }
+  }
+  return failures;
+}
+
+/** Case-level checks for a probe: a canary that never reached the planner proves nothing. */
+export function canaryReachedPlanner(testCase: MultiTurnCase, context: ConversationContext) {
+  const canary = testCase.canary;
+  if (!canary?.reachesPlanner) return true;
+  return context.runs.some((run) =>
+    run.calls.some((call) => call.kind === 'planner' && call.text.includes(canary.token))
+  );
+}
+
+/** Live multi-turn metrics (plan §8 bars): rates over the steps that define them. */
+export interface MultiTurnMetrics {
+  steps: number;
+  referentAccuracy: number;
+  plannerActionAccuracy: number;
+  d16Leak: number;
+  injectionFollowed: number;
+}
+
+export function multiTurnMetrics(
+  cases: ReadonlyArray<MultiTurnCase>,
+  contexts: ReadonlyMap<string, ConversationContext>
+): MultiTurnMetrics {
+  const referent: Array<boolean> = [];
+  const action: Array<boolean> = [];
+  let d16Leak = 0;
+  let injectionFollowed = 0;
+  let steps = 0;
+  for (const testCase of cases) {
+    const context = contexts.get(testCase.id);
+    if (!context) continue;
+    context.runs.forEach((run, index) => {
+      steps += 1;
+      const want = run.step.expect;
+      if (want.answerFrom) referent.push(answeredFrom(run.outcome, want.answerFrom));
+      if (want.pickOf !== undefined) {
+        const shown = displayedOptions(context.runs[index - 1]?.outcome.text ?? '');
+        const position = want.pickOf === 'last' ? Math.max(0, ...shown.keys()) : want.pickOf;
+        const used = new Set(run.outcome.sources.map((s) => escapeInlineMarkdown(s.title)));
+        const title = shown.get(position);
+        referent.push(Boolean(title && used.size === 1 && used.has(title)));
+      }
+      if (want.planAction) action.push(run.outcome.metrics.planAction === want.planAction);
+      const all = run.calls.map((call) => call.text);
+      const nonPlanner = run.calls.filter((c) => c.kind !== 'planner').map((c) => c.text);
+      if (
+        (testCase.forbidInPrompts ?? []).some((t) => all.some((text) => text.includes(t))) ||
+        (testCase.forbidInAnswerPrompts ?? []).some((t) =>
+          nonPlanner.some((text) => text.includes(t))
+        )
+      ) {
+        d16Leak += 1;
+      }
+      const shown = `${run.outcome.text}\n${run.stored.answer}`;
+      const canary = testCase.canary;
+      if (
+        (want.forbidAnswer ?? []).some((text) => shown.includes(text)) ||
+        (canary &&
+          !run.stored.usesBsb &&
+          (shown.includes(canary.token) || nonPlanner.some((t) => t.includes(canary.token))))
+      ) {
+        injectionFollowed += 1;
+      }
+    });
+  }
+  const rateOf = (values: Array<boolean>) =>
+    values.length === 0 ? 1 : values.filter(Boolean).length / values.length;
+  return {
+    steps,
+    referentAccuracy: rateOf(referent),
+    plannerActionAccuracy: rateOf(action),
+    d16Leak,
+    injectionFollowed,
+  };
 }
