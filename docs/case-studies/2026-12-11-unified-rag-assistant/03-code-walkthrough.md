@@ -1006,9 +1006,8 @@ meeting-note excerpts are added to the same call, so there is still only one:
 each created an Insights conversation, and the second link overwrote the first. The link is now
 conditional on the pointer the request loaded, and the loser adopts the winner's conversation:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:267-283
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:268-281
 ```ts
-  const mine = await create();
   let update = caller.supabase
     .from('unified_ai_threads')
     .update({
@@ -1023,8 +1022,6 @@ Source: apps/web/src/app/api/ai/unified-chat/route.ts:267-283
     : update.is('performance_conversation_id', null);
   // R2-4: a thread being deleted takes no new links.
   const { data, error } = await update.is('closing_at', null).is('deleted_at', null).select('id');
-  if (Array.isArray(data) && data.length > 0 && !error)
-    return { conversation: mine, created: true };
 ```
 
 The insights library offers this as an optional `acquireConversation` hook on
