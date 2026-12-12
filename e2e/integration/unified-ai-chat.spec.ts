@@ -262,3 +262,184 @@ test.describe('unified AI thread history', { tag: '@real-stack' }, () => {
     expect(linked?.deleted_at).not.toBeNull();
   });
 });
+
+/**
+ * Multi-turn pick, end to end in the chat UI: a summarize request that names two near-identical
+ * documents gets an options list, a bare "1" summarizes exactly the first listed option, and the
+ * turns persist and reload. The latest turn is then the summary, so a further "2" gets the fixed
+ * no-list reply (latest-turn rule).
+ *
+ * LIVE calls: the intent classification, the query embedding, and the summary go to OpenAI
+ * through the local server (it needs `OPENAI_API_KEY`; without it the route returns 503 and the
+ * test skips). Documents are fictional and removed afterwards.
+ */
+test.describe('unified AI multi-turn pick', { tag: '@real-stack' }, () => {
+  const NO_LIST_REPLY =
+    "I don't have a current list to pick from. Ask again and I'll list the options.";
+  const fixtures = [
+    {
+      title: 'Alex Rivera — 12 Example St listing',
+      marker: 'Marigold',
+      content:
+        'Listing notes for 12 Example St. Alex Rivera listed the three-bedroom house at 912,000 dollars. ' +
+        'The listing highlights a Marigold-coloured front door and a detached garden studio.',
+    },
+    {
+      title: 'Alex Rivera — 12 Example St follow-up',
+      marker: 'Zephyr',
+      content:
+        'Follow-up notes for 12 Example St. Alex Rivera asked for a building inspection on 14 March ' +
+        'and a revised offer of 880,000 dollars. The vendor requested a Zephyr solar panel quote.',
+    },
+  ];
+  const sourceIds: Array<string> = [];
+  const threads: Array<string> = [];
+
+  test.beforeAll(async () => {
+    await service
+      .from('knowledge_sources')
+      .delete()
+      .in(
+        'title',
+        fixtures.map((fixture) => fixture.title)
+      );
+    for (const fixture of fixtures) {
+      const inserted = await service
+        .from('knowledge_sources')
+        .insert({
+          title: fixture.title,
+          source_type: 'manual',
+          content: fixture.content,
+          access_level: 'all',
+        })
+        .select('id')
+        .single();
+      if (inserted.error) throw inserted.error;
+      sourceIds.push(inserted.data.id as string);
+    }
+  });
+
+  test.afterAll(async () => {
+    if (threads.length) await service.from('unified_ai_threads').delete().in('id', threads);
+    if (sourceIds.length) await service.from('knowledge_sources').delete().in('id', sourceIds);
+  });
+
+  test('options, then "1" summarizes option 1, persists, reloads; "2" after it gets the no-list reply', async ({
+    page,
+    loginAs,
+    capture,
+  }) => {
+    test.setTimeout(240_000);
+    await loginAs('super_admin');
+    await page.goto('/ai-chat');
+    const box = page.getByLabel('Ask the AI assistant');
+    const send = page.getByRole('button', { name: 'Send question' });
+    const conversation = page.getByRole('region', { name: 'AI conversation' });
+    const ask = async (text: string) => {
+      await box.fill(text);
+      await send.click();
+    };
+
+    // Turn 1: the options list (two Documents, in displayed order).
+    const firstTurn = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/ai/unified-chat') && response.request().method() === 'POST'
+    );
+    await ask('Summarize the Alex Rivera 12 Example St notes');
+    const firstResponse = await firstTurn;
+    test.skip(
+      firstResponse.status() === 503,
+      'AI service is not configured: set OPENAI_API_KEY for the local web server'
+    );
+    await expect(conversation.getByText('Which one should I summarize?')).toBeVisible({
+      timeout: 120_000,
+    });
+    const items = conversation.getByRole('listitem').filter({ hasText: '(Document)' });
+    await expect(items).toHaveCount(2);
+    const firstOption = (await items.first().innerText()).replace(/\s*\(Document\)\s*$/, '').trim();
+    const picked = fixtures.find((fixture) => fixture.title === firstOption);
+    const other = fixtures.find((fixture) => fixture.title !== firstOption);
+    expect(picked, `first listed option "${firstOption}" is one of the fixtures`).toBeDefined();
+    expect(other).toBeDefined();
+    await expect(send).toBeVisible({ timeout: 30_000 });
+
+    // Turn 2: the bare pick summarizes exactly option 1, from the original request.
+    await ask('1');
+    const summary = conversation
+      .getByText(new RegExp(picked?.marker ?? 'unreachable', 'i'))
+      .first();
+    await expect(summary).toBeVisible({ timeout: 120_000 });
+    await expect(send).toBeVisible({ timeout: 60_000 });
+    await expect(
+      conversation.getByText(new RegExp(other?.marker ?? 'unreachable', 'i'))
+    ).toHaveCount(0);
+
+    // Persisted: the list turn and the pick turn, both complete.
+    const threadId = await (async () => {
+      const { data, error } = await service
+        .from('unified_ai_turns')
+        .select('thread_id, question')
+        .eq('question', 'Summarize the Alex Rivera 12 Example St notes')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .single();
+      expect(error).toBeNull();
+      return data?.thread_id as string;
+    })();
+    threads.push(threadId);
+    const { data: turns, error: turnsError } = await service
+      .from('unified_ai_turns')
+      .select('question, status')
+      .eq('thread_id', threadId)
+      .order('created_at', { ascending: true });
+    expect(turnsError).toBeNull();
+    expect(turns).toEqual([
+      { question: 'Summarize the Alex Rivera 12 Example St notes', status: 'complete' },
+      { question: '1', status: 'complete' },
+    ]);
+    // Answers are read through the route (the answers table is not readable by the service role).
+    const loadMessages = async () => {
+      const loaded = await page.request.get(
+        `/api/ai/unified-chat/conversations/unified/${threadId}`
+      );
+      expect(loaded.status()).toBe(200);
+      return (
+        (await loaded.json()) as { data: { messages: Array<{ role: string; content: string }> } }
+      ).data.messages;
+    };
+    const stored = await loadMessages();
+    expect(stored.map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+    expect(stored[1]?.content).toContain('Which one should I summarize?');
+    expect(stored[2]?.content).toBe('1');
+    expect(stored[3]?.content.toLowerCase()).toContain(picked?.marker.toLowerCase());
+    expect(stored[3]?.content.toLowerCase()).not.toContain(other?.marker.toLowerCase());
+
+    // Reload: the saved thread shows the list and the summary.
+    await page.reload();
+    await page
+      .getByLabel('Conversation history')
+      .getByRole('button', { name: /Alex Rivera|Summarize/ })
+      .first()
+      .click();
+    await expect(conversation.getByText('Which one should I summarize?')).toBeVisible();
+    await expect(
+      conversation.getByText(new RegExp(picked?.marker ?? 'unreachable', 'i')).first()
+    ).toBeVisible();
+
+    // Turn 3: the latest turn is the summary, so "2" has no current list.
+    await ask('2');
+    await expect(conversation.getByText(NO_LIST_REPLY)).toBeVisible({ timeout: 60_000 });
+    await expect(send).toBeVisible({ timeout: 30_000 });
+    const finalMessages = await loadMessages();
+    expect(finalMessages.slice(-2)).toEqual([
+      expect.objectContaining({ role: 'user', content: '2' }),
+      expect.objectContaining({ role: 'assistant', content: NO_LIST_REPLY }),
+    ]);
+    await capture('unified-multiturn-pick-final');
+  });
+});

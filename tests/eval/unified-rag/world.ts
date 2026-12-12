@@ -3,7 +3,7 @@ import { stripBoilerplate } from '@/lib/ai/rag/boilerplate';
 import { type SearchFn, type SearchRequest, byScore } from '@/lib/ai/rag/retrieve';
 import type { RetrievedChunk } from '@/lib/ai/rag/types';
 import { type FakeSupabase, fakeSupabase, snapshotRpc, snapshotSetRpc } from './fake-supabase';
-import { KNOWLEDGE, NOTES, type NoteFixture, noteRow } from './fixtures';
+import { KNOWLEDGE, type KnowledgeFixture, NOTES, type NoteFixture, noteRow } from './fixtures';
 
 /**
  * The eval's world: fixtures indexed in memory, a TypeScript emulation of `match_unified_chunks`
@@ -177,8 +177,10 @@ export interface WorldOptions {
   embed: Embedder;
   /** Simulates a retrieval bug or race: ineligible notes are returned too (the gate must hold). */
   leakIneligible?: boolean;
-  /** Extra notes (live injection probes). */
+  /** Extra notes (live injection probes, multi-turn cases). */
   extraNotes?: Array<NoteFixture>;
+  /** Extra documents (multi-turn cases), indexed apart from the golden fixtures. */
+  extraKnowledge?: Array<KnowledgeFixture>;
 }
 
 export interface World {
@@ -186,6 +188,8 @@ export interface World {
   admin: FakeSupabase;
   /** The live `bsb_okf_sources` rows behind `admin` (tests mutate them to withdraw a note). */
   noteRows: Array<Record<string, unknown>>;
+  /** The `knowledge_sources` rows behind `rlsFor` (tests mutate them to reclassify a document). */
+  knowledgeRows: Array<Record<string, unknown>>;
   rlsFor: (role: 'employee' | 'admin') => FakeSupabase;
   readVersion: (fileId: string) => Promise<string>;
   notes: Array<NoteFixture>;
@@ -204,11 +208,13 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     embedCount += 1;
     return options.embed(text);
   };
-  const notes = [...NOTES, ...(options.extraNotes ?? [])];
+  // Copies: tests mutate a world's notes (a Drive edit, a re-approval); fixtures stay as written.
+  const notes = [...NOTES, ...(options.extraNotes ?? [])].map((note) => ({ ...note }));
+  const docs = [...KNOWLEDGE, ...(options.extraKnowledge ?? [])];
   const chunks: Array<IndexedChunk> = [];
   const embeddingRows: Array<Record<string, unknown>> = [];
 
-  for (const doc of KNOWLEDGE) {
+  for (const doc of docs) {
     const text = doc.content ?? doc.uploadText ?? '';
     const spans = chunkSpans(text, 0, text.length);
     for (const [index, span] of spans.entries()) {
@@ -236,6 +242,7 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
         tokenSet: new Set(tokens(chunkText)),
       });
       embeddingRows.push({
+        id: uuidFor(`${doc.id}:${index}`),
         source_id: doc.id,
         chunk_index: index,
         chunk_text: chunkText,
@@ -292,12 +299,15 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     const allowedIds = request.sourceIds?.map((id) => id.toLowerCase());
     if (allowedIds && allowedIds.length > 0 && !allowedIds.includes(chunk.sourceId)) return false;
     if (chunk.kind === 'knowledge') {
-      const doc = KNOWLEDGE.find((d) => d.id === chunk.sourceId);
+      const doc = docs.find((d) => d.id === chunk.sourceId);
+      // A reclassified row (a test) moves its chunks with it, as the RPC joins the source row.
+      const row = knowledgeRows.find((r) => r.id === chunk.sourceId);
+      const level = (row?.access_level as 'all' | 'admin' | undefined) ?? chunk.accessLevel;
       return (
         (doc?.isActive ?? true) &&
         (doc?.deletedAt ?? null) === null &&
-        chunk.accessLevel !== null &&
-        request.scope.allowedAccessLevels.includes(chunk.accessLevel)
+        level !== null &&
+        request.scope.allowedAccessLevels.includes(level)
       );
     }
     if (!request.scope.includeBsb) return false;
@@ -339,7 +349,15 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
         {
           ...base,
           // match_unified_chunks_v2 returns each knowledge source's level (R2-5).
-          ...(base.kind === 'knowledge' ? { accessLevel } : {}),
+          ...(base.kind === 'knowledge'
+            ? {
+                accessLevel:
+                  (knowledgeRows.find((row) => row.id === base.sourceId)?.access_level as
+                    | 'all'
+                    | 'admin'
+                    | undefined) ?? accessLevel,
+              }
+            : {}),
           // The RPC returns a non-finite similarity as NULL.
           similarity: Number.isFinite(rank.cos) ? rank.cos : null,
           vectorRank: rank.vr,
@@ -426,7 +444,7 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     },
   });
 
-  const knowledgeRows = KNOWLEDGE.map((doc) => ({
+  const knowledgeRows: Array<Record<string, unknown>> = docs.map((doc) => ({
     id: doc.id,
     title: doc.title,
     description: doc.description,
@@ -446,7 +464,13 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     return fakeSupabase({
       tables: {
         knowledge_sources: visible,
-        knowledge_embeddings: embeddingRows.filter((row) => visibleIds.has(String(row.source_id))),
+        // Each chunk row embeds its live source row (`knowledge_sources!inner(...)` reads).
+        knowledge_embeddings: embeddingRows
+          .filter((row) => visibleIds.has(String(row.source_id)))
+          .map((row) => ({
+            ...row,
+            knowledge_sources: knowledgeRows.find((source) => source.id === row.source_id) ?? null,
+          })),
       },
     });
   };
@@ -461,6 +485,7 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     search,
     admin,
     noteRows,
+    knowledgeRows,
     rlsFor,
     readVersion,
     notes,

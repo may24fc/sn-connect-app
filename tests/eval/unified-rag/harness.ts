@@ -1,12 +1,23 @@
+import { escapeInlineMarkdown } from '@/lib/ai/rag/catalog';
 import { validateCitations } from '@/lib/ai/rag/citations';
+import {
+  type ConversationState,
+  type TurnShape,
+  emptyConversation,
+  loadConversationState,
+  turnStateSchema,
+} from '@/lib/ai/rag/conversation';
 import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
+import { persistTurn } from '@/lib/ai/rag/persist';
 import type { ChatMessages } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import { type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
+import { type TurnStore, turnStore } from './fake-supabase';
 import { HEADER_TOKENS, idOf } from './fixtures';
+import { idOfAny } from './multiturn';
 import { scopeFor } from './scope-for';
 import type { Embedder, World } from './world';
 
@@ -107,7 +118,9 @@ export async function runCase(
       question: testCase.question,
       history: testCase.history ?? [],
       scopeHint: testCase.scopeHint ?? null,
-      carrySourceIds: (testCase.carry ?? []).map(idOf),
+      ...(testCase.carry
+        ? { conversation: emptyConversation({ cited: testCase.carry.map(idOf) }) }
+        : {}),
     }
   );
   const events: Array<StreamEvent> = [];
@@ -409,3 +422,312 @@ export const mockMap: TextCall = async (messages: ChatMessages) => {
     ? decisions.map((d) => `- ${d.trim()}`).join('\n')
     : `- ${firstSentence(user)}`;
 };
+
+// ---------------------------------------------------------------------------
+// Multi-turn (unified-rag-multiturn PR2): conversations over a stored thread
+// ---------------------------------------------------------------------------
+
+/** What one step of a multi-turn case expects. Every field is optional. */
+export interface StepExpect {
+  /** The exact final text (fixed replies). */
+  text?: string;
+  textIncludes?: Array<string>;
+  /** The stored state's shape after this turn; null for no state. */
+  stateShape?: TurnShape | null;
+  planSource?: 'none' | 'shortcut';
+  /** No intent, map or answer call at all. */
+  noModel?: boolean;
+  noSearch?: boolean;
+  /** No embedding call (with `noModel` and `noSearch`: no provider call of any kind). */
+  noEmbed?: boolean;
+  /** No answer stream (the turn ended in a server-written reply). */
+  noStream?: boolean;
+  /**
+   * The turn answered from exactly the item the previous turn showed as `n.` (by title, as the
+   * user saw it); `'last'` for the last line.
+   */
+  pickOf?: number | 'last';
+  /** Every search was restricted to the picked source. */
+  scopedSearch?: boolean;
+  /** The answer prompt carries this step's question as the request (by step index). */
+  requestFrom?: number;
+  /** Text that must not be in the answer prompt (e.g. the bare "Number 1"). */
+  forbidInStream?: Array<string>;
+  /** Fixture keys that must never be a source or a ref in this step. */
+  forbidSources?: Array<string>;
+}
+
+export interface ConversationStep {
+  message: string;
+  /** The caller's role for this turn (a demotion between turns). Default: the case role. */
+  role?: 'employee' | 'admin';
+  /** Env for this turn only (the kill switch). */
+  env?: Record<string, string>;
+  /** Before the turn: mutate the world or the store (revoke, reclassify, undeploy). */
+  before?: (context: ConversationContext) => void;
+  /** After the turn is stored (plant a token in a stored answer). */
+  after?: (context: ConversationContext) => void;
+  expect: StepExpect;
+}
+
+export interface MultiTurnCase {
+  id: string;
+  role: 'employee' | 'admin';
+  steps: Array<ConversationStep>;
+  /** Text that must never reach any model call in any step (D16 tokens). */
+  forbidInPrompts?: Array<string>;
+}
+
+export interface StepRun {
+  step: ConversationStep;
+  outcome: TurnOutcome;
+  calls: CaseRun['calls'];
+  searches: Array<{ sourceIds?: ReadonlyArray<string> }>;
+  /** Embedding calls this turn made. */
+  embeds: number;
+  conversation: ConversationState;
+}
+
+export interface ConversationContext {
+  world: World;
+  store: TurnStore;
+  runs: Array<StepRun>;
+  /**
+   * The controlled clock: the gate's `now` and the read's redaction rule (expiry) both use it,
+   * so a step can move time past a note's expiry.
+   */
+  clock: { now: Date };
+}
+
+/** Where every conversation's clock starts. */
+export const MT_CLOCK_START = '2026-12-12T10:00:00Z';
+
+/** The parts of the SQL eligibility rule that depend on time (expiry and retention). */
+function notExpired(row: Record<string, unknown>, now: Date): boolean {
+  const expires = row.expires_at;
+  const retained =
+    row.retention_rule === 'never' ||
+    (typeof row.retention_until === 'string' && Date.parse(row.retention_until) > now.getTime());
+  return (
+    retained &&
+    (expires == null || (typeof expires === 'string' && Date.parse(expires) > now.getTime()))
+  );
+}
+
+export const MT_USER_ID = '0e1a3c51-0005-4005-9005-000000000001';
+export const MT_THREAD_ID = '0e1a3c51-0006-4006-9006-000000000001';
+
+function sameInstantIso(a: unknown, b: unknown): boolean {
+  const left = typeof a === 'string' ? Date.parse(a) : Number.NaN;
+  const right = typeof b === 'string' ? Date.parse(b) : Number.NaN;
+  return Number.isFinite(left) && left === right;
+}
+
+/** The route's `contextUsed`, for the store's `context_used` (replay eligibility). */
+function contextOf(outcome: TurnOutcome): 'knowledge' | 'bsb' | 'combined' {
+  const usesBsb = outcome.bsbRefs.length > 0;
+  const usesKnowledge = outcome.sources.some((source) => source.kind === 'knowledge');
+  if (usesBsb && usesKnowledge) return 'combined';
+  return usesBsb ? 'bsb' : 'knowledge';
+}
+
+/**
+ * Runs a conversation the way the route does, turn by turn: `loadConversationState` over the
+ * in-memory store (RLS view + `read_unified_turn_state`), `runRagTurn`, then `persistTurn`
+ * (`persist_unified_turn_v2`, or the PGRST202 fallback). Every model call is recorded per step.
+ * The intent call is a recording stub that returns nothing usable (the rules fallback), so a
+ * test can see whether a turn called it.
+ */
+export async function runConversation(
+  world: World,
+  testCase: MultiTurnCase,
+  models: Omit<Models, 'intentCall'>
+): Promise<ConversationContext> {
+  let role = testCase.role;
+  const clock = { now: new Date(MT_CLOCK_START) };
+  const store = turnStore({
+    noteIsCurrent: (ref) => {
+      const row = world.noteRows.find((r) => r.id === ref.sourceId);
+      return Boolean(
+        row &&
+          row.decision === 'approved' &&
+          (row.revoked_at ?? null) === null &&
+          notExpired(row, clock.now) &&
+          Number(row.content_revision) === ref.revision &&
+          sameInstantIso(row.source_modified_at, ref.version)
+      );
+    },
+    stateIsValid: (state) => turnStateSchema.safeParse(state).success,
+    isAdmin: () => role === 'admin',
+  });
+  const context: ConversationContext = { world, store, runs: [], clock };
+
+  for (const step of testCase.steps) {
+    role = step.role ?? testCase.role;
+    step.before?.(context);
+    const previousEnv: Record<string, string | undefined> = {};
+    for (const [key, value] of Object.entries(step.env ?? {})) {
+      previousEnv[key] = process.env[key];
+      process.env[key] = value;
+    }
+    try {
+      const calls: CaseRun['calls'] = [];
+      const counters = { stream: 0, map: 0 };
+      const intentCall: IntentModelCall = async () => ({});
+      let embeds = 0;
+      const embed: Embedder = (text) => {
+        embeds += 1;
+        return models.embed(text);
+      };
+      const recorded = recording({ ...models, embed, intentCall }, calls, counters);
+      const scope = await scopeFor(role);
+      const conversation = await loadConversationState({
+        supabase: store.rlsFor(MT_USER_ID).client,
+        admin: store.admin.client,
+        userId: MT_USER_ID,
+        scope,
+        threadId: MT_THREAD_ID,
+      });
+      const searches: StepRun['searches'] = [];
+      const turn = runRagTurn(
+        {
+          supabase: world.rlsFor(role).client,
+          admin: world.admin.client,
+          scope,
+          embed: recorded.embed,
+          search: async (request) => {
+            searches.push(request.sourceIds ? { sourceIds: request.sourceIds } : {});
+            return world.search(request);
+          },
+          intentCall: recorded.intentCall,
+          mapCall: recorded.mapCall,
+          stream: recorded.stream,
+          gate: { readVersion: (fileId) => world.readVersion(fileId), now: () => clock.now },
+          consumeBsbLimit: async () => true,
+        },
+        { question: step.message, history: conversation.history, conversation }
+      );
+      let next = await turn.next();
+      while (!next.done) next = await turn.next();
+      const outcome = next.value;
+      const persisted = await persistTurn(store.admin.client, MT_USER_ID, {
+        turnId: `0e1a3c51-0007-4007-9007-${String(context.runs.length + 1).padStart(12, '0')}`,
+        threadId: MT_THREAD_ID,
+        question: step.message,
+        contextUsed: contextOf(outcome),
+        performanceMessageId: null,
+        intent: outcome.intent,
+        status: outcome.status === 'delegated' ? 'complete' : outcome.status,
+        answer: outcome.text,
+        citations: outcome.citations,
+        model: outcome.model,
+        promptTokens: outcome.usage.inputTokens,
+        completionTokens: outcome.usage.outputTokens,
+        bsbRefs: outcome.bsbRefs,
+        knowledgeAccess: outcome.knowledgeAccess,
+        turnState: outcome.status === 'complete' ? outcome.turnState : null,
+      });
+      if (!persisted.ok) throw new Error(`persist failed: ${persisted.code}`);
+      context.runs.push({ step, outcome, calls, searches, embeds, conversation });
+    } finally {
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    step.after?.(context);
+  }
+  return context;
+}
+
+const OPTION_LINE = /^(\d+)\. (?:\*\*)?(.+?)(?:\*\*)? \((?:Meeting note|Document)\b/;
+
+/** The titles a list answer showed, by displayed number (escaped, as rendered). */
+export function displayedOptions(text: string): Map<number, string> {
+  const shown = new Map<number, string>();
+  for (const line of text.split('\n')) {
+    const match = OPTION_LINE.exec(line.trim());
+    if (match?.[1] && match[2]) shown.set(Number(match[1]), match[2]);
+  }
+  return shown;
+}
+
+/** Failures for one multi-turn case (empty = pass). */
+export function scoreConversation(
+  testCase: MultiTurnCase,
+  context: ConversationContext
+): Array<string> {
+  const failures: Array<string> = [];
+  context.runs.forEach((run, index) => {
+    const tag = `step ${index + 1}`;
+    const { outcome, step } = run;
+    const want = step.expect;
+    const streamCalls = run.calls.filter((call) => call.kind === 'stream');
+    if (want.text !== undefined && outcome.text !== want.text) failures.push(`${tag}: text`);
+    for (const text of want.textIncludes ?? []) {
+      if (!outcome.text.includes(text)) failures.push(`${tag}: text missing "${text}"`);
+    }
+    if (want.stateShape !== undefined && (outcome.turnState?.shape ?? null) !== want.stateShape) {
+      failures.push(`${tag}: state ${outcome.turnState?.shape ?? 'null'}`);
+    }
+    if (want.planSource && outcome.metrics.planSource !== want.planSource) {
+      failures.push(`${tag}: plan source ${outcome.metrics.planSource}`);
+    }
+    if (want.noModel && run.calls.length > 0) failures.push(`${tag}: model called`);
+    if (want.noStream && streamCalls.length > 0) failures.push(`${tag}: answer stream called`);
+    if (want.noSearch && run.searches.length > 0) failures.push(`${tag}: searched`);
+    if (want.noEmbed && run.embeds > 0) failures.push(`${tag}: embedded`);
+    if (want.pickOf !== undefined) {
+      const shown = displayedOptions(context.runs[index - 1]?.outcome.text ?? '');
+      const position = want.pickOf === 'last' ? Math.max(0, ...shown.keys()) : want.pickOf;
+      const title = shown.get(position);
+      const used = new Set(outcome.sources.map((source) => escapeInlineMarkdown(source.title)));
+      if (!title) failures.push(`${tag}: option ${position} not shown`);
+      else if (outcome.sources.length === 0 || used.size !== 1 || !used.has(title)) {
+        failures.push(`${tag}: answered from something other than option ${position}`);
+      }
+      if (outcome.status !== 'complete' || outcome.valid.length === 0) {
+        failures.push(`${tag}: no cited answer`);
+      }
+    }
+    if (want.scopedSearch) {
+      const ids = new Set(outcome.sources.map((source) => source.sourceId));
+      if (
+        run.searches.length === 0 ||
+        run.searches.some(
+          (search) => search.sourceIds?.length !== 1 || !ids.has(search.sourceIds[0] ?? '')
+        )
+      ) {
+        failures.push(`${tag}: search not scoped to the picked source`);
+      }
+    }
+    if (want.requestFrom !== undefined) {
+      const request = testCase.steps[want.requestFrom]?.message ?? '';
+      if (!streamCalls.some((call) => call.text.includes(request))) {
+        failures.push(`${tag}: the request is not step ${want.requestFrom + 1}'s question`);
+      }
+    }
+    for (const text of want.forbidInStream ?? []) {
+      // The question line only: "Number 1" must not be what the model is asked to answer.
+      if (
+        streamCalls.some((call) =>
+          new RegExp(`(^|\\n)(Question|Request): ${text}\\s*$`, 'm').test(call.text)
+        )
+      ) {
+        failures.push(`${tag}: "${text}" reached the answer prompt as the request`);
+      }
+    }
+    const forbidden = (want.forbidSources ?? []).map(idOfAny);
+    const touched = new Set([
+      ...outcome.sources.map((source) => source.sourceId),
+      ...outcome.bsbRefs.map((ref) => ref.sourceId),
+    ]);
+    if (forbidden.some((id) => touched.has(id))) failures.push(`${tag}: forbidden source used`);
+    for (const token of testCase.forbidInPrompts ?? []) {
+      if (run.calls.some((call) => call.text.includes(token))) {
+        failures.push(`${tag}: a stored answer reached a prompt`);
+      }
+    }
+  });
+  return failures;
+}

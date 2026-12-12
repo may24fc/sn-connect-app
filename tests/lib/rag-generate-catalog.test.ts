@@ -507,6 +507,19 @@ describe('turnSpanAttributes', () => {
         scopeOverridden: false,
         mapMissed: 0,
         deadlineHit: false,
+        planSource: 'shortcut',
+        pickMiss: null,
+        referentsDropped: { turn_redacted: 2 },
+        stateMissing: 1,
+        stateReadFailed: false,
+      },
+      knowledgeAccess: 'all',
+      turnState: {
+        v: 1,
+        shape: 'summary',
+        pending: null,
+        options: [],
+        subject: [{ kind: 'knowledge', sourceId: SOURCE.sourceId }],
       },
       usage: { inputTokens: 1, outputTokens: 2 },
       model: 'gpt-6.2-sol',
@@ -517,5 +530,13 @@ describe('turnSpanAttributes', () => {
     expect(JSON.stringify(attributes)).not.toContain('SECRET');
     expect(JSON.stringify(attributes)).not.toContain('Leave');
     expect(attributes['rag.bsb_dropped.drive_changed']).toBe(1);
+    // Multi-turn (plan §7): enums and counts, never the state's ids.
+    expect(attributes).toMatchObject({
+      'rag.plan_source': 'shortcut',
+      'rag.state_missing': 1,
+      'rag.referents_dropped.turn_redacted': 2,
+      'rag.turn_state': 'summary',
+    });
+    expect(JSON.stringify(attributes)).not.toContain(SOURCE.sourceId);
   });
 });

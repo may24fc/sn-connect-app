@@ -1,7 +1,9 @@
 import 'server-only';
+import { isSameInstant } from '@/lib/bsb/okf';
 import { logSafeError } from '@/lib/observability/safe-error';
 import { generateEmbedding } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import {
   type BsbLiveDeps,
   type GateFailure,
@@ -19,6 +21,19 @@ import {
   renderTopicCatalog,
   topicBsbRefs,
 } from './catalog';
+import {
+  type ConversationState,
+  FIXED_TURN_STATE,
+  type NoteSnapshot,
+  type OptionRef,
+  type ReferentDropReason,
+  type TurnState,
+  listState,
+  stateForRefs,
+  stateRef,
+  subjectState,
+} from './conversation';
+import { NO_LIST_REPLY, type NoListReason, type OptionPick, matchOptionPick } from './followup';
 import {
   CHITCHAT_REPLY,
   type GenerateOutcome,
@@ -63,6 +78,7 @@ import {
   renderTargetOptions,
   resolveSummaryTarget,
   runMapPass,
+  targetFromRef,
 } from './summarize';
 import {
   type CitationRecord,
@@ -131,8 +147,12 @@ export interface TurnInput {
   /** Earlier questions in the thread, oldest first (never answers). */
   history: Array<string>;
   scopeHint?: 'performance' | null;
-  /** Source ids cited in the previous turn; tried first for follow-ups. */
-  carrySourceIds?: Array<string>;
+  /**
+   * What earlier turns left (`loadConversationState`): the previous turn's cited sources (tried
+   * first for follow-ups, #7), the live option list (the pick shortcut) and the subject. Absent
+   * on a first turn.
+   */
+  conversation?: Pick<ConversationState, 'cited' | 'list' | 'subject' | 'metrics'>;
   signal?: AbortSignal;
 }
 
@@ -158,6 +178,11 @@ export interface TurnOutcome {
    * counts as `admin`. Persisted and compared with the reader's level on reload (B4).
    */
   knowledgeAccess: KnowledgeAccess;
+  /**
+   * The text-free state stored with the answer (plan §4.1): what a later turn can refer back to.
+   * Null on errors and aborts. Meeting-note refs are always a subset of `bsbRefs` (C3).
+   */
+  turnState: TurnState | null;
   /** Counts and enum labels only, safe for spans. */
   metrics: {
     candidates: number;
@@ -173,6 +198,19 @@ export interface TurnOutcome {
     scopeOverridden: boolean;
     mapMissed: number;
     deadlineHit: boolean;
+    /**
+     * `shortcut`: a bare pick decided on the message alone, with no intent or planner call (C2).
+     * `none`: the normal path.
+     */
+    planSource: 'none' | 'shortcut';
+    /** Why a bare pick found nothing to pick (enum), when it did. */
+    pickMiss: NoListReason | null;
+    /** Earlier turns or refs left out of this turn's context, by reason (loading, C3 filter). */
+    referentsDropped: Partial<Record<ReferentDropReason | 'state_filtered', number>>;
+    /** Earlier turns that carried no stored state (legacy). */
+    stateMissing: number;
+    /** The state read failed and the turn ran with earlier questions only. */
+    stateReadFailed: boolean;
   };
   usage: { inputTokens: number; outputTokens: number };
   model: string | null;
@@ -194,6 +232,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
     refused: null,
     bsbRefs: [],
     knowledgeAccess: 'all',
+    turnState: FIXED_TURN_STATE,
     metrics: {
       candidates: 0,
       selected: 0,
@@ -203,6 +242,11 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       scopeOverridden: false,
       mapMissed: 0,
       deadlineHit: false,
+      planSource: 'none',
+      pickMiss: null,
+      referentsDropped: {},
+      stateMissing: 0,
+      stateReadFailed: false,
     },
     usage: { inputTokens: 0, outputTokens: 0 },
     model: null,
@@ -375,7 +419,9 @@ async function* answerFromSources(
   /** Server-authored text shown above the model's answer (#6: partial coverage). */
   preface?: string | null,
   /** Replaces the answer when the final gate withholds the request. */
-  withheldReply: string = WITHHELD_REPLY
+  withheldReply: string = WITHHELD_REPLY,
+  /** What the answer is about (plan §4.1); a replaced answer stores a fixed state instead. */
+  state: TurnState = subjectState('answer', [])
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   throwIfAborted(input.signal);
   drawsOn(outcome, sources);
@@ -415,6 +461,10 @@ async function* answerFromSources(
     removedCount: generated.removedCount,
     markerCount: generated.markerCount,
     bsbRefs: bsbRefsOf(sources),
+    turnState:
+      generated.status === 'complete' && !generated.uncited && !generated.withheld
+        ? state
+        : FIXED_TURN_STATE,
     usage: generated.usage,
     model: generated.model,
   };
@@ -531,7 +581,7 @@ async function* retrieveFor(
     return selectLookupChunks(dropWeakNoteChunks(hits));
   };
 
-  const carry = input.history.length > 0 ? (input.carrySourceIds ?? []) : [];
+  const carry = input.history.length > 0 ? (input.conversation?.cited ?? []) : [];
   if (carry.length > 0) {
     const scoped = yield* selectAndGate(deps, input, outcome, await search(carry));
     if (usable(scoped)) return scoped;
@@ -630,7 +680,11 @@ async function loadSummaryText(
   target: TitleCandidate
 ): Promise<SummaryText | null> {
   throwIfAborted(input.signal);
-  if (target.kind !== 'bsb') return loadKnowledgeText(deps.supabase, target);
+  if (target.kind !== 'bsb') {
+    return loadKnowledgeText(deps.supabase, target, deps.scope.allowedAccessLevels);
+  }
+  // A picked note from stored state: only with BSB scope (the loader would refuse anyway).
+  if (!deps.scope.includeBsb) return null;
   const loaded = await loadBsbText(gateDeps(deps, input), target);
   throwIfAborted(input.signal);
   if (!loaded) return null;
@@ -656,7 +710,9 @@ async function* mapReduceSummary(
   input: TurnInput,
   outcome: TurnOutcome,
   source: ContextSource,
-  driveFileId: string | undefined
+  driveFileId: string | undefined,
+  request: string,
+  state: TurnState
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   // Sections that start together (one batch) share one in-flight check: one bounded Drive read
   // and one DB statement per note per handoff, not per section.
@@ -696,9 +752,10 @@ async function* mapReduceSummary(
     input,
     outcome,
     [source],
-    buildReducePassMessages(input.question, source.title, mapped),
+    buildReducePassMessages(request, source.title, mapped),
     coverageNote(mapped),
-    NOT_AVAILABLE_REPLY
+    NOT_AVAILABLE_REPLY,
+    state
   );
 }
 
@@ -718,10 +775,31 @@ async function* summarizeTurn(
     // B1/S5: note titles shown here passed the live gate and record their refs.
     outcome.bsbRefs = resolution.options.flatMap((option) => (option.ref ? [option.ref] : []));
     drawsOn(outcome, resolution.options);
+    // Plan §4.1: the options in displayed order, so "2" means the second line (no text stored).
+    outcome.turnState = listState(
+      'options',
+      'summarize',
+      resolution.options.map((option) => stateRef(option.kind, option.sourceId))
+    );
     return yield* fixed(outcome, renderTargetOptions(resolution.options, escapeInlineMarkdown));
   }
+  return yield* summarizeTarget(deps, input, outcome, resolution.target, input.question);
+}
 
-  const target = resolution.target;
+/**
+ * Summarizes one resolved target: a title match, or a picked option (no title resolution, M6).
+ * `request` is what the summary answers: the user's question, or for a pick the list's origin
+ * question (never "Number 1", never model text). The target's text goes through the gated
+ * loaders either way.
+ */
+async function* summarizeTarget(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  target: TitleCandidate,
+  request: string,
+  origin?: string
+): AsyncGenerator<StreamEvent, TurnOutcome> {
   yield {
     type: 'status',
     phase: target.kind === 'bsb' ? 'checking' : 'reading',
@@ -731,17 +809,27 @@ async function* summarizeTurn(
   if (!loaded) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
 
   const source = loaded.source;
+  const state = subjectState('summary', [stateRef(source.kind, source.sourceId)], origin);
   if (needsMapReduce(source.text)) {
-    return yield* mapReduceSummary(deps, input, outcome, source, loaded.driveFileId);
+    return yield* mapReduceSummary(
+      deps,
+      input,
+      outcome,
+      source,
+      loaded.driveFileId,
+      request,
+      state
+    );
   }
   return yield* answerFromSources(
     deps,
     input,
     outcome,
     [source],
-    buildSinglePassMessages(input.question, source),
+    buildSinglePassMessages(request, source),
     null,
-    NOT_AVAILABLE_REPLY
+    NOT_AVAILABLE_REPLY,
+    state
   );
 }
 
@@ -834,6 +922,14 @@ async function* topicCatalogTurn(
     outcome,
     groups.map((group) => group.chunk)
   );
+  // Plan §4.1: the numbered groups, in rendered order; picking one looks it up.
+  if (groups.length > 0) {
+    outcome.turnState = listState(
+      'topic',
+      'lookup',
+      groups.map((group) => stateRef(group.chunk.kind, group.chunk.sourceId))
+    );
+  }
   return yield* fixed(outcome, renderTopicCatalog(topic, groups));
 }
 
@@ -880,11 +976,310 @@ async function* lookupTurn(
       sources,
       history: input.history,
       ...(intent.intent === 'compare' ? { instruction: COMPARE_INSTRUCTION } : {}),
-    })
+    }),
+    null,
+    WITHHELD_REPLY,
+    intent.intent === 'compare'
+      ? subjectState(
+          'compare',
+          sources.map((source) => stateRef(source.kind, source.sourceId))
+        )
+      : subjectState('answer', [])
   );
 }
 
+/**
+ * Item 4 (review round 1): a picked document is used only if the caller's own RLS client can read
+ * it right now, with the scope's access levels and the lifecycle filters (as `loadKnowledgeText`).
+ */
+async function readCallerDocument(
+  deps: TurnDeps,
+  input: TurnInput,
+  sourceId: string
+): Promise<{ title: string; accessLevel: string | null } | null> {
+  let query = deps.supabase
+    .from('knowledge_sources')
+    .select('id, title, access_level')
+    .eq('id', sourceId)
+    .in('access_level', [...deps.scope.allowedAccessLevels])
+    .eq('is_active', true)
+    .is('deleted_at', null);
+  if (input.signal) query = query.abortSignal(input.signal);
+  const { data, error } = await query.maybeSingle();
+  throwIfAborted(input.signal);
+  if (error || !data) return null;
+  const row = data as { title?: unknown; access_level?: unknown };
+  return {
+    title: typeof row.title === 'string' ? row.title : 'Untitled',
+    accessLevel: typeof row.access_level === 'string' ? row.access_level : null,
+  };
+}
+
+async function callerCanReadDocument(
+  deps: TurnDeps,
+  input: TurnInput,
+  sourceId: string
+): Promise<boolean> {
+  return (await readCallerDocument(deps, input, sourceId)) !== null;
+}
+
+/**
+ * Review r3: an abstention on a document pick names the document only with a title the caller's
+ * RLS returns now (never a search-result title); if it can't be read, the title-free reply.
+ */
+function documentPickAbstention(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  sourceId: string
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  return (async function* () {
+    outcome.abstained = true;
+    const doc = await readCallerDocument(deps, input, sourceId);
+    if (!doc) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+    drawsOn(outcome, [{ kind: 'knowledge', accessLevel: doc.accessLevel }]);
+    return yield* fixed(outcome, abstentionAnswer([doc.title]));
+  })();
+}
+
+const rlsChunkSchema = z.object({
+  id: z.string(),
+  chunk_text: z.string(),
+  knowledge_sources: z.object({
+    title: z.string(),
+    access_level: z.string().nullable().optional(),
+  }),
+});
+
+/**
+ * Review r2: on a document pick the TEXT given to the model is read through the caller's RLS, not
+ * the service-role search. One statement re-reads the selected chunk rows, joined (inner) to an
+ * active, not-deleted source whose level is in the scope; each chunk takes that text, title and
+ * level. A chunk the caller can't read now is dropped. A read error drops everything (fail closed).
+ */
+async function rereadDocumentChunks(
+  deps: TurnDeps,
+  input: TurnInput,
+  sourceId: string,
+  chunks: ReadonlyArray<RetrievedChunk>
+): Promise<Array<RetrievedChunk>> {
+  const ids = chunks.filter((chunk) => chunk.kind === 'knowledge').map((chunk) => chunk.chunkId);
+  if (ids.length === 0) return [];
+  let query = deps.supabase
+    .from('knowledge_embeddings')
+    .select('id, chunk_text, knowledge_sources!inner(title, access_level)')
+    .eq('source_id', sourceId)
+    .in('id', ids)
+    .in('knowledge_sources.access_level', [...deps.scope.allowedAccessLevels])
+    .eq('knowledge_sources.is_active', true)
+    .is('knowledge_sources.deleted_at', null);
+  if (input.signal) query = query.abortSignal(input.signal);
+  const { data, error } = await query;
+  throwIfAborted(input.signal);
+  if (error) {
+    logSafeError('unified_rag', 'reread document chunks', error);
+    return [];
+  }
+  const rows = new Map<string, z.infer<typeof rlsChunkSchema>>();
+  for (const raw of Array.isArray(data) ? data : []) {
+    const row = rlsChunkSchema.safeParse(raw);
+    if (row.success) rows.set(row.data.id, row.data);
+  }
+  return chunks.flatMap((chunk) => {
+    const row = chunk.kind === 'knowledge' ? rows.get(chunk.chunkId) : undefined;
+    if (!row) return [];
+    return [
+      {
+        ...chunk,
+        chunkText: row.chunk_text,
+        sourceTitle: row.knowledge_sources.title,
+        accessLevel: row.knowledge_sources.access_level ?? null,
+      },
+    ];
+  });
+}
+
+/** A chunk of a meeting note at exactly the snapshot a list showed. */
+function atSnapshot(chunk: RetrievedChunk, snapshot: NoteSnapshot): boolean {
+  return (
+    chunk.sourceRevision === snapshot.revision &&
+    isSameInstant(chunk.sourceVersion, snapshot.version)
+  );
+}
+
+/**
+ * Whether a picked topic-list entry may be used at all, checked before any provider call: a
+ * document through the caller's RLS (item 4); a meeting note only with BSB scope and through the
+ * full gate at exactly the snapshot the list showed (item 2). A newer revision is `stale_chunk`.
+ */
+async function pickedEntryAvailable(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  ref: OptionRef
+): Promise<boolean> {
+  if (ref.kind === 'knowledge') return callerCanReadDocument(deps, input, ref.sourceId);
+  const snapshot = deps.scope.includeBsb ? ref.snapshot : undefined;
+  if (!snapshot) return false;
+  const { live, dropped } = await gateBsbNotes(gateDeps(deps, input), [
+    { sourceId: ref.sourceId, version: snapshot.version, revision: snapshot.revision },
+  ]);
+  countDrops(outcome, dropped);
+  throwIfAborted(input.signal);
+  return live.has(ref.sourceId);
+}
+
+/**
+ * A picked topic-list entry: a lookup scoped to that one source, with the list's origin question
+ * (M6). M7: no broadening; a weak scoped result abstains. The entry is checked first
+ * (`pickedEntryAvailable`); only chunks of that entry survive the search (a meeting note's only at
+ * the shown snapshot), and they go through the same gate, quota and final gate as any lookup.
+ */
+async function* scopedLookup(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  ref: OptionRef,
+  request: string,
+  origin: string
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  if (ref.kind === 'bsb') {
+    yield { type: 'status', phase: 'checking', label: 'Checking meeting notes are current' };
+  }
+  if (!(await pickedEntryAvailable(deps, input, outcome, ref))) {
+    return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+  }
+  yield { type: 'status', phase: 'searching', label: 'Searching documents' };
+  const embedding = await deps.embed(request, input.signal);
+  throwIfAborted(input.signal);
+  const hits = await deps.search({
+    embedding,
+    queryText: request,
+    scope: deps.scope,
+    sourceIds: [ref.sourceId],
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  throwIfAborted(input.signal);
+  outcome.metrics.candidates = hits.length;
+  const fromEntry = hits.filter(
+    (hit) =>
+      hit.kind === ref.kind &&
+      hit.sourceId.toLowerCase() === ref.sourceId &&
+      (hit.kind !== 'bsb' || (ref.snapshot !== undefined && atSnapshot(hit, ref.snapshot)))
+  );
+  if (ref.kind === 'bsb' && fromEntry.length < hits.length) {
+    outcome.metrics.bsbDropped.stale_chunk =
+      (outcome.metrics.bsbDropped.stale_chunk ?? 0) + (hits.length - fromEntry.length);
+  }
+  const retrieved = yield* selectAndGate(
+    deps,
+    input,
+    outcome,
+    selectLookupChunks(dropWeakNoteChunks(fromEntry))
+  );
+  const charged = usable(retrieved)
+    ? await chargeBsbLimit(deps, input, outcome, retrieved.chunks)
+    : [];
+  const rechecked = await recheckAfterQuota(deps, input, outcome, charged);
+  throwIfAborted(input.signal);
+  // A document's text comes from the caller's RLS read, never the search (review r2).
+  const chunks =
+    ref.kind === 'knowledge' && rechecked.length > 0
+      ? await rereadDocumentChunks(deps, input, ref.sourceId, rechecked)
+      : rechecked;
+  outcome.metrics.selected = chunks.length;
+  if (rechecked.length > 0 && chunks.length === 0) {
+    // The caller lost access since the entry check: no text and no title from the search.
+    outcome.abstained = true;
+    return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+  }
+  if (chunks.length === 0 || shouldAbstain(chunks)) {
+    // Every title on a document pick comes from a caller-RLS read (review r3).
+    if (ref.kind === 'knowledge') {
+      return yield* documentPickAbstention(deps, input, outcome, ref.sourceId);
+    }
+    outcome.abstained = true;
+    drawsOn(outcome, documentChunks(retrieved));
+    return yield* fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
+  }
+  const sources = toContextSources(chunks);
+  return yield* answerFromSources(
+    deps,
+    input,
+    outcome,
+    sources,
+    buildAnswerMessages({ question: request, sources, history: input.history }),
+    null,
+    WITHHELD_REPLY,
+    subjectState('answer', [], origin)
+  );
+}
+
+/**
+ * C2: a bare pick. With a live list it runs the list's pending action on exactly that option;
+ * without one it is a fixed reply with no provider call. No intent call, no title resolution, no
+ * planner (the summary or answer itself still uses the generation model). A meeting-note option
+ * runs only at the snapshot the list showed.
+ */
+async function* pickTurn(
+  deps: TurnDeps,
+  input: TurnInput,
+  pick: OptionPick,
+  outcome: TurnOutcome
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  outcome.metrics.planSource = 'shortcut';
+  if (pick.type === 'no_list') {
+    outcome.metrics.pickMiss = pick.reason;
+    return yield* fixed(outcome, NO_LIST_REPLY);
+  }
+  const { ref, list } = pick;
+  if (list.pending === 'summarize') {
+    outcome.intent = 'summarize';
+    if (ref.kind === 'bsb' && !ref.snapshot) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
+    return yield* summarizeTarget(
+      deps,
+      input,
+      outcome,
+      targetFromRef(ref),
+      list.request,
+      list.originTurnId
+    );
+  }
+  outcome.intent = 'lookup';
+  return yield* scopedLookup(deps, input, outcome, ref, list.request, list.originTurnId);
+}
+
+/**
+ * Runs one turn, then settles its stored state: none unless the turn completed (errors, aborts,
+ * delegation), and meeting-note refs only where the answer records the note (C3).
+ */
 export async function* runRagTurn(
+  deps: TurnDeps,
+  input: TurnInput
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const outcome = yield* runTurn(deps, input);
+  const loaded = input.conversation?.metrics;
+  const settled = stateForRefs(
+    outcome.status === 'complete' ? outcome.turnState : null,
+    outcome.bsbRefs
+  );
+  const referentsDropped = {
+    ...(loaded?.dropped ?? {}),
+  } as TurnOutcome['metrics']['referentsDropped'];
+  if (settled.filtered > 0) referentsDropped.state_filtered = settled.filtered;
+  return {
+    ...outcome,
+    turnState: settled.state,
+    metrics: {
+      ...outcome.metrics,
+      referentsDropped,
+      stateMissing: loaded?.stateMissing ?? 0,
+      stateReadFailed: loaded?.stateReadFailed ?? false,
+    },
+  };
+}
+
+async function* runTurn(
   deps: TurnDeps,
   input: TurnInput
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
@@ -897,6 +1292,23 @@ export async function* runRagTurn(
     });
     outcome.refused = 'pii';
     return yield* fixed(outcome, PII_REFUSAL);
+  }
+
+  // C2: a bare pick is decided on the message alone, before the intent call (which it skips).
+  const pick = matchOptionPick(input.question, input.conversation?.list ?? null);
+  if (pick) {
+    const outcome = emptyOutcome({
+      intent: 'lookup',
+      standaloneQuery: input.question,
+      subqueries: [],
+      source: 'rules',
+    });
+    try {
+      throwIfAborted(input.signal);
+      return yield* pickTurn(deps, input, pick, outcome);
+    } catch (error) {
+      return yield* turnFailed(input, outcome, error);
+    }
   }
 
   let intent: IntentResult;
@@ -945,21 +1357,34 @@ export async function* runRagTurn(
 
     return yield* lookupTurn(deps, input, intent, outcome);
   } catch (error) {
-    // Retrieval, catalog or gate failures: a fixed error frame, never the upstream text. The
-    // log keeps the class and database code only, so production says which step failed.
+    return yield* turnFailed(input, outcome, error);
+  }
+}
+
+/**
+ * Retrieval, catalog or gate failures: a fixed error frame, never the upstream text. The log
+ * keeps the class and database code only, so production says which step failed.
+ */
+function turnFailed(
+  input: TurnInput,
+  outcome: TurnOutcome,
+  error: unknown
+): Generator<StreamEvent, TurnOutcome> {
+  return (function* () {
     const aborted = input.signal?.aborted === true;
-    if (!aborted) logSafeError('unified_rag', `turn ${intent.intent}`, error);
+    if (!aborted) logSafeError('unified_rag', `turn ${outcome.intent}`, error);
     yield streamErrorEvent(aborted ? 'aborted' : 'unavailable');
-    // No final answer text on error (S1): nothing partial is persisted or cited.
+    // No final answer text or state on error (S1): nothing partial is persisted or cited.
     return {
       ...outcome,
-      status: aborted ? 'aborted' : 'error',
+      status: aborted ? ('aborted' as const) : ('error' as const),
       text: '',
       valid: [],
       citations: [],
       bsbRefs: [],
+      turnState: null,
     };
-  }
+  })();
 }
 
 /**
@@ -987,12 +1412,20 @@ export function turnSpanAttributes(
     'rag.scope_overridden': outcome.metrics.scopeOverridden,
     'rag.map_missed': outcome.metrics.mapMissed,
     'rag.map_deadline_hit': outcome.metrics.deadlineHit,
+    'rag.plan_source': outcome.metrics.planSource,
+    'rag.state_missing': outcome.metrics.stateMissing,
+    'rag.state_read_failed': outcome.metrics.stateReadFailed,
+    'rag.turn_state': outcome.turnState?.shape ?? 'none',
     'gen_ai.usage.input_tokens': outcome.usage.inputTokens,
     'gen_ai.usage.output_tokens': outcome.usage.outputTokens,
   };
   if (outcome.model) attributes['gen_ai.request.model'] = outcome.model;
   for (const [reason, count] of Object.entries(outcome.metrics.bsbDropped)) {
     if (typeof count === 'number') attributes[`rag.bsb_dropped.${reason}`] = count;
+  }
+  if (outcome.metrics.pickMiss) attributes['rag.pick_miss'] = outcome.metrics.pickMiss;
+  for (const [reason, count] of Object.entries(outcome.metrics.referentsDropped)) {
+    if (typeof count === 'number') attributes[`rag.referents_dropped.${reason}`] = count;
   }
   return attributes;
 }

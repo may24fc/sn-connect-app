@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadConversationState } from '../../apps/web/src/lib/ai/rag/conversation';
+import { persistTurn } from '../../apps/web/src/lib/ai/rag/persist';
+import { resolveRetrievalScope } from '../../apps/web/src/lib/ai/rag/scope';
 import { parseOkfV02 } from '../../apps/web/src/lib/bsb/okf';
 import { anonClient, serviceClient, signInAs } from './local-supabase';
 import { SqlSession } from './sql-session';
@@ -901,5 +904,119 @@ describe('every purge path clears the stored state', () => {
     }
     expect(drained).toBe(true);
     expect(await raw(a.p_turn_id)).toEqual({ state: 'NULL', reason: 'thread_retention' });
+  }, 60_000);
+});
+
+describe('multi-turn PR2: the TypeScript writer and reader agree with the database', () => {
+  async function scopeOf(as: Account, role: string) {
+    return resolveRetrievalScope({
+      supabase: as.client,
+      user: { id: as.userId, email: 'fixture@example.test', email_confirmed_at: at(-86_400_000) },
+      role,
+    });
+  }
+
+  it('persistTurn stores a list state that loadConversationState reads back as a live list', async () => {
+    const listing = await insertNote('pr2-listing');
+    const followUp = await insertNote('pr2-follow-up');
+    const doc = knowledgeRef();
+    const threadId = await threadFor(superAdmin);
+    const question = 'Summarize a document that involves Alex Rivera. What are the main points?';
+    const turnId = randomUUID();
+    const state = optionsState([bsbRef(listing), bsbRef(followUp), doc]);
+    const written = await persistTurn(service, superAdmin.userId, {
+      turnId,
+      threadId,
+      question,
+      contextUsed: 'bsb',
+      performanceMessageId: null,
+      intent: 'summarize',
+      status: 'complete',
+      answer: 'Fictional options answer.',
+      citations: [],
+      model: 'fixture-model',
+      promptTokens: 1,
+      completionTokens: 1,
+      bsbRefs: noteRefs(listing, followUp),
+      knowledgeAccess: 'all',
+      turnState: state as Parameters<typeof persistTurn>[2]['turnState'],
+    });
+    expect(written).toMatchObject({ ok: true, stored: true, withState: true });
+
+    const scope = await scopeOf(superAdmin, 'super_admin');
+    expect(scope.includeBsb).toBe(true);
+    const deps = {
+      supabase: superAdmin.client,
+      admin: service,
+      userId: superAdmin.userId,
+      scope,
+      threadId,
+    };
+    const loaded = await loadConversationState(deps);
+    expect(loaded.history).toEqual([question]);
+    expect(loaded.list).toMatchObject({
+      turnId,
+      turnsAgo: 0,
+      shape: 'options',
+      pending: 'summarize',
+      request: question,
+      originTurnId: turnId,
+    });
+    // Note options carry the snapshot the database recorded in `bsb_refs` (review r1, item 2).
+    const options = loaded.list?.options ?? [];
+    expect(
+      options.map((option) => option && { kind: option.kind, sourceId: option.sourceId })
+    ).toEqual(state.options);
+    for (const [index, note] of [listing, followUp].entries()) {
+      expect(options[index]?.snapshot?.revision).toBe(note.revision);
+      expect(Date.parse(options[index]?.snapshot?.version ?? '')).toBe(Date.parse(note.version));
+    }
+    expect(options[2]?.snapshot).toBeUndefined();
+    expect(loaded.metrics).toEqual({ stateMissing: 0, stateReadFailed: false, dropped: {} });
+
+    // A revocation purges the answer (it recorded the note): the list is gone, the question stays.
+    expect(
+      (
+        await service
+          .from('bsb_okf_sources')
+          .update({ revoked_at: new Date().toISOString() })
+          .eq('id', listing.id)
+      ).error
+    ).toBeNull();
+    const after = await loadConversationState(deps);
+    expect(after.history).toEqual([question]);
+    expect(after.list).toBeNull();
+    expect(after.metrics.dropped).toEqual({ turn_redacted: 1 });
+  }, 60_000);
+
+  it('a stateless write (the PGRST202 fallback shape) reads back as a legacy turn', async () => {
+    const threadId = await threadFor(superAdmin);
+    const written = await persistTurn(service, superAdmin.userId, {
+      turnId: randomUUID(),
+      threadId,
+      question: 'Fictional earlier question?',
+      contextUsed: 'knowledge',
+      performanceMessageId: null,
+      intent: 'lookup',
+      status: 'complete',
+      answer: 'Fictional answer.',
+      citations: [],
+      model: 'fixture-model',
+      promptTokens: 1,
+      completionTokens: 1,
+      bsbRefs: [],
+      knowledgeAccess: 'all',
+      turnState: null,
+    });
+    expect(written).toMatchObject({ ok: true, withState: false });
+    const loaded = await loadConversationState({
+      supabase: superAdmin.client,
+      admin: service,
+      userId: superAdmin.userId,
+      scope: await scopeOf(superAdmin, 'super_admin'),
+      threadId,
+    });
+    expect(loaded.list).toBeNull();
+    expect(loaded.metrics.stateMissing).toBe(1);
   }, 60_000);
 });

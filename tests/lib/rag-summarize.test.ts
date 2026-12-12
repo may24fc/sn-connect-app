@@ -405,7 +405,17 @@ describe('#9 and S5: resolving a summary target', () => {
     });
     expect(await resolveSummaryTarget(d, 'Staff Leave Policy')).toEqual({ type: 'not_found' });
     const target = { kind: 'knowledge' as const, sourceId: docId(1), title: 'x', score: 1 };
-    expect(await loadKnowledgeText(d.supabase, target)).toBeNull();
+    expect(await loadKnowledgeText(d.supabase, target, ['all', 'admin'])).toBeNull();
+  });
+
+  it('loads a document only at a level the scope allows (C4: ids from stored state)', async () => {
+    const { deps: d } = await deps({
+      docs: [doc(1, 'Board Pay Review', { access_level: 'admin', content: 'Board pay text.' })],
+    });
+    const target = { kind: 'knowledge' as const, sourceId: docId(1), title: 'x', score: 1 };
+    expect(await loadKnowledgeText(d.supabase, target, ['all'])).toBeNull();
+    const loaded = await loadKnowledgeText(d.supabase, target, ['all', 'admin']);
+    expect(loaded?.source.accessLevel).toBe('admin');
   });
 
   it('adds hybrid candidates by content, offered but never resolved on content alone', async () => {

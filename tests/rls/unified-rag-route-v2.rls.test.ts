@@ -173,10 +173,16 @@ function outcome(overrides: Record<string, unknown>) {
       scopeOverridden: false,
       mapMissed: 0,
       deadlineHit: false,
+      planSource: 'none',
+      pickMiss: null,
+      referentsDropped: {},
+      stateMissing: 0,
+      stateReadFailed: false,
     },
     usage: { inputTokens: 10, outputTokens: 5 },
     model: 'fixture-model',
     knowledgeAccess: 'all',
+    turnState: { v: 1, shape: 'answer', pending: null, options: [], subject: [] },
     ...overrides,
   };
 }

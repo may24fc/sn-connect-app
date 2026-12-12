@@ -1,3 +1,4 @@
+import { type OptionList, emptyConversation } from '@/lib/ai/rag/conversation';
 import { type StreamFn, WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { RetrievalError } from '@/lib/ai/rag/retrieve';
 import { type StreamEvent, type StreamSource, encodeStreamEvent } from '@/lib/ai/rag/stream-events';
@@ -364,7 +365,7 @@ describe('#7: the evidence threshold, broadening and the BSB limit', () => {
       question: 'What was decided about the toddler nap time?',
       history: ['What happened with the kitchen refit?'],
       // B4 was edited in Drive after approval: it fails the live check.
-      carrySourceIds: [idOf('B4')],
+      conversation: emptyConversation({ cited: [idOf('B4')] }),
     });
     expect(search).toHaveBeenCalledTimes(2);
     expect(search.mock.calls[0]?.[0].sourceIds).toEqual([idOf('B4')]);
@@ -1082,5 +1083,504 @@ describe('R2-5: knowledge access is stamped from what the turn retrieved', () =>
       history: [],
     });
     expect(outcome.knowledgeAccess).toBe('all');
+  });
+});
+
+describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
+  const ORIGIN = '0e1a3c51-5555-4555-9555-000000000001';
+  const REQUEST = 'Summarize the leave or the ops notes. What are the main points?';
+  /** The literal C2 reply (not imported: the test pins the user-facing text). */
+  const NO_LIST_TEXT =
+    "I don't have a current list to pick from. Ask again and I'll list the options.";
+  /** B1 as the list showed it (its recorded `bsb_refs` snapshot). */
+  const B1_SHOWN = { version: '2026-03-10T09:00:00+00:00', revision: 3 };
+  const B1_NEXT = '2026-12-12T07:00:00+00:00';
+
+  /** One part of the snapshot changes at a time, so each comparison is tested on its own. */
+  type SnapshotChange = 'revision' | 'version';
+  const SNAPSHOT_CHANGES: Array<SnapshotChange> = ['revision', 'version'];
+
+  /**
+   * B1 re-approved since the list was shown, eligible now: a new content revision at the same
+   * Drive version, or a new Drive version at the same revision. Returns the new snapshot.
+   */
+  function reapproveB1(change: SnapshotChange): { version: string; revision: number } {
+    const next =
+      change === 'revision'
+        ? { version: B1_SHOWN.version, revision: B1_SHOWN.revision + 1 }
+        : { version: B1_NEXT, revision: B1_SHOWN.revision };
+    Object.assign(noteRowOf('B1'), {
+      content_revision: next.revision,
+      source_modified_at: next.version,
+    });
+    const note = world.notes.find((n) => n.id === idOf('B1'));
+    if (note) note.driveVersion = next.version;
+    return next;
+  }
+
+  function list(overrides: Partial<OptionList> = {}): OptionList {
+    return {
+      turnId: ORIGIN,
+      turnsAgo: 0,
+      shape: 'options',
+      pending: 'summarize',
+      options: [
+        { kind: 'knowledge', sourceId: idOf('K1') },
+        { kind: 'bsb', sourceId: idOf('B1'), snapshot: B1_SHOWN },
+      ],
+      request: REQUEST,
+      originTurnId: ORIGIN,
+      ...overrides,
+    };
+  }
+
+  function withList(question: string, options: Partial<OptionList> | null = {}): TurnInput {
+    return {
+      question,
+      history: [REQUEST],
+      conversation: emptyConversation({ list: options === null ? null : list(options) }),
+    };
+  }
+
+  /** Every provider call a turn can make, counted. */
+  function counted() {
+    return {
+      embed: vi.fn((text: string, _signal?: AbortSignal) => fakeEmbed(text)),
+      search: vi.fn((request: Parameters<World['search']>[0]) => world.search(request)),
+      stream: vi.fn(mockStream),
+      mapCall: vi.fn(mockMap),
+      intentCall: vi.fn(async () => ({})),
+    };
+  }
+
+  function expectNoProviderCall(spy: ReturnType<typeof counted>): void {
+    expect(spy.embed).not.toHaveBeenCalled();
+    expect(spy.search).not.toHaveBeenCalled();
+    expect(spy.stream).not.toHaveBeenCalled();
+    expect(spy.mapCall).not.toHaveBeenCalled();
+    expect(spy.intentCall).not.toHaveBeenCalled();
+  }
+
+  it('summarizes exactly the picked note with the origin question, and no intent call', async () => {
+    const spy = counted();
+    const { outcome } = await drainTurn(await depsFor('admin', spy), withList('Number 2'));
+    expect(spy.intentCall).not.toHaveBeenCalled();
+    expect(spy.search).not.toHaveBeenCalled();
+    expect(outcome.intent).toBe('summarize');
+    expect(outcome.metrics.planSource).toBe('shortcut');
+    expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('B1')]);
+    const prompt = JSON.stringify(spy.stream.mock.calls[0]?.[0].messages);
+    expect(prompt).toContain('What are the main points?');
+    expect(prompt).not.toContain('Number 2');
+    expect(outcome.turnState).toEqual({
+      v: 1,
+      shape: 'summary',
+      pending: null,
+      options: [],
+      subject: [{ kind: 'bsb', sourceId: idOf('B1') }],
+      origin: ORIGIN,
+    });
+  });
+
+  it('summarizes a picked document through the RLS loader', async () => {
+    const { outcome } = await drainTurn(await depsFor('employee'), withList('the first one'));
+    expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('K1')]);
+    expect(outcome.status).toBe('complete');
+  });
+
+  it.each([
+    ['no list', null],
+    ['an older list', { turnsAgo: 1 }],
+    ['out of range', { options: [{ kind: 'knowledge' as const, sourceId: idOf('K1') }] }],
+    [
+      'an entry out of scope',
+      { options: [null, { kind: 'knowledge' as const, sourceId: idOf('K1') }] },
+    ],
+  ])('gives the fixed no-list reply with no search or model call: %s', async (_label, options) => {
+    const spy = counted();
+    const message =
+      _label === 'out of range' ? '3' : _label === 'an entry out of scope' ? '#1' : '1';
+    const { outcome } = await drainTurn(await depsFor('admin', spy), withList(message, options));
+    expect(outcome.text).toBe(NO_LIST_TEXT);
+    // Item 3: no provider call of any kind (no embedding, search, generation, map or intent).
+    expectNoProviderCall(spy);
+    expect(outcome.metrics.planSource).toBe('shortcut');
+    expect(outcome.turnState?.shape).toBe('fixed');
+  });
+
+  it('never summarizes a picked note for a reader without BSB scope', async () => {
+    const spy = counted();
+    const { outcome } = await drainTurn(await depsFor('employee', spy), withList('2'));
+    expect(outcome.text).toContain('not available to you right now');
+    expect(spy.stream).not.toHaveBeenCalled();
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('never summarizes a picked note revoked since the list was shown', async () => {
+    Object.assign(noteRowOf('B1'), { revoked_at: '2026-12-11T00:00:00Z' });
+    const spy = counted();
+    const { outcome } = await drainTurn(await depsFor('admin', spy), withList('option 2'));
+    expect(outcome.text).toContain('not available to you right now');
+    expect(spy.stream).not.toHaveBeenCalled();
+    expect(outcome.turnState?.shape).toBe('fixed');
+  });
+
+  it('looks a picked topic entry up, scoped to that source only (no broadening)', async () => {
+    const spy = counted();
+    const { outcome } = await drainTurn(
+      await depsFor('employee', spy),
+      withList('1', {
+        shape: 'topic',
+        pending: 'lookup',
+        options: [{ kind: 'knowledge', sourceId: idOf('K1') }],
+        request: 'What do you know about annual leave?',
+      })
+    );
+    expect(spy.search).toHaveBeenCalledTimes(1);
+    expect(spy.search.mock.calls[0]?.[0].sourceIds).toEqual([idOf('K1')]);
+    expect(outcome.intent).toBe('lookup');
+    expect(outcome.sources.every((source) => source.sourceId === idOf('K1'))).toBe(true);
+    expect(outcome.turnState).toMatchObject({ shape: 'answer', origin: ORIGIN });
+  });
+
+  describe('rule: a pick runs only against the meeting-note snapshot that was shown', () => {
+    it.each(SNAPSHOT_CHANGES)(
+      'summary pick: a note re-approved since the state read (new %s) is not available',
+      async (change) => {
+        reapproveB1(change);
+        const spy = counted();
+        const { outcome } = await drainTurn(await depsFor('admin', spy), withList('Number 2'));
+        expect(outcome.text).toContain('not available to you right now');
+        expect(spy.stream).not.toHaveBeenCalled();
+        expect(spy.mapCall).not.toHaveBeenCalled();
+        expect(outcome.bsbRefs).toEqual([]);
+      }
+    );
+
+    it('summary pick: a note option with no recorded snapshot is never loaded', async () => {
+      const spy = counted();
+      const { outcome } = await drainTurn(
+        await depsFor('admin', spy),
+        withList('2', {
+          options: [
+            { kind: 'knowledge', sourceId: idOf('K1') },
+            { kind: 'bsb', sourceId: idOf('B1') },
+          ],
+        })
+      );
+      expect(outcome.text).toContain('not available to you right now');
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
+
+    const topicB1 = (snapshot: { version: string; revision: number } = B1_SHOWN) => ({
+      shape: 'topic' as const,
+      pending: 'lookup' as const,
+      options: [{ kind: 'bsb' as const, sourceId: idOf('B1'), snapshot }],
+      request: 'What was decided about nap time in the toddler room?',
+    });
+
+    it('topic pick: answers from the note at the shown snapshot', async () => {
+      const spy = counted();
+      const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
+      expect(outcome.status).toBe('complete');
+      expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('B1')]);
+      expect(outcome.bsbRefs).toEqual([{ sourceId: idOf('B1'), ...B1_SHOWN }]);
+      expect(spy.intentCall).not.toHaveBeenCalled();
+    });
+
+    it.each(SNAPSHOT_CHANGES)(
+      'topic pick: a note re-approved since the state read (new %s) is not available',
+      async (change) => {
+        reapproveB1(change);
+        const spy = counted();
+        const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
+        expect(outcome.text).toContain('not available to you right now');
+        expect(outcome.metrics.bsbDropped).toEqual({ stale_chunk: 1 });
+        expectNoProviderCall(spy);
+      }
+    );
+
+    it.each(SNAPSHOT_CHANGES)(
+      'topic pick: a re-approval (new %s) after the check never answers from it',
+      async (change) => {
+        // The entry check passes at the shown snapshot; then the note is re-approved and the index
+        // returns chunks of the new revision, which the live gate alone would accept.
+        const shown = await world.search({
+          embedding: await fakeEmbed('nap time toddler room'),
+          queryText: 'nap time toddler room',
+          scope: await scopeFor('admin'),
+          sourceIds: [idOf('B1')],
+        });
+        expect(shown.length).toBeGreaterThan(0);
+        const search = vi.fn(async () => {
+          const next = reapproveB1(change);
+          return shown.map((chunk) => ({
+            ...chunk,
+            sourceRevision: next.revision,
+            sourceVersion: next.version,
+          }));
+        });
+        const spy = { ...counted(), search };
+        const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(outcome.sources).toEqual([]);
+        expect(outcome.bsbRefs).toEqual([]);
+        expect(spy.stream).not.toHaveBeenCalled();
+        expect(outcome.metrics.bsbDropped.stale_chunk).toBe(shown.length);
+      }
+    );
+  });
+
+  it("topic pick of a note keeps only that note's chunks from the search", async () => {
+    let returned: Awaited<ReturnType<World['search']>> = [];
+    const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+      const { sourceIds: _ignored, ...unscoped } = request;
+      returned = await world.search(unscoped);
+      return returned;
+    });
+    const { outcome } = await drainTurn(
+      await depsFor('admin', { search }),
+      withList('1', {
+        shape: 'topic',
+        pending: 'lookup',
+        options: [{ kind: 'bsb', sourceId: idOf('B1'), snapshot: B1_SHOWN }],
+        request: 'What was decided about nap time, annual leave and sunscreen?',
+      })
+    );
+    expect(returned.some((chunk) => chunk.sourceId !== idOf('B1'))).toBe(true);
+    expect(outcome.sources.length).toBeGreaterThan(0);
+    expect(new Set(outcome.sources.map((source) => source.sourceId))).toEqual(
+      new Set([idOf('B1')])
+    );
+    expect(outcome.status).toBe('complete');
+    expect(outcome.citations.length).toBeGreaterThan(0);
+    expect(new Set(outcome.citations.map((citation) => citation.sourceId))).toEqual(
+      new Set([idOf('B1')])
+    );
+  });
+
+  describe('rule: a picked document is used only if the caller can read it through RLS now', () => {
+    const topicK1 = {
+      shape: 'topic' as const,
+      pending: 'lookup' as const,
+      options: [{ kind: 'knowledge' as const, sourceId: idOf('K1') }],
+      request: 'What do you know about annual leave?',
+    };
+
+    it('a document made admin-only between the state read and retrieval is not available', async () => {
+      const row = world.knowledgeRows.find((r) => r.id === idOf('K1'));
+      if (row) row.access_level = 'admin';
+      // The service-role search still returns it (it was read before the change).
+      const adminScope = await scopeFor('admin');
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) =>
+        world.search({ ...request, scope: adminScope })
+      );
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(outcome.text).toContain('not available to you right now');
+      expect(outcome.sources).toEqual([]);
+      expectNoProviderCall(spy);
+    });
+
+    it('keeps only chunks of the picked document from the search', async () => {
+      let returned: Awaited<ReturnType<World['search']>> = [];
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+        const { sourceIds: _ignored, ...unscoped } = request;
+        returned = await world.search(unscoped);
+        return returned;
+      });
+      const { outcome } = await drainTurn(
+        await depsFor('employee', { search }),
+        withList('1', { ...topicK1, request: 'How much annual leave and sunscreen?' })
+      );
+      expect(search).toHaveBeenCalledTimes(1);
+      // The search returned a competing source, and it was filtered out.
+      expect(returned.some((chunk) => chunk.sourceId !== idOf('K1'))).toBe(true);
+      expect(returned.some((chunk) => chunk.sourceId === idOf('K1'))).toBe(true);
+      expect(outcome.sources.length).toBeGreaterThan(0);
+      expect(new Set(outcome.sources.map((source) => source.sourceId))).toEqual(
+        new Set([idOf('K1')])
+      );
+      // The completed answer cites the picked document.
+      expect(outcome.status).toBe('complete');
+      expect(outcome.citations.length).toBeGreaterThan(0);
+      expect(new Set(outcome.citations.map((citation) => citation.sourceId))).toEqual(
+        new Set([idOf('K1')])
+      );
+    });
+
+    it('review r2: access lost after the entry check: no admin-only text reaches any model', async () => {
+      const row = world.knowledgeRows.find((r) => r.id === idOf('K1'));
+      const adminScope = await scopeFor('admin');
+      let searchText: Array<string> = [];
+      // The entry check passes; then the document becomes admin-only while the service-role
+      // search, which already ran, still returns its chunks.
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+        const hits = await world.search({ ...request, scope: adminScope });
+        if (row) row.access_level = 'admin';
+        searchText = hits.map((hit) => hit.chunkText);
+        return hits;
+      });
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(searchText.length).toBeGreaterThan(0);
+      expect(outcome.text).toContain('not available to you right now');
+      expect(outcome.sources).toEqual([]);
+      expect(spy.stream).not.toHaveBeenCalled();
+      expect(spy.mapCall).not.toHaveBeenCalled();
+      const prompts = JSON.stringify([spy.stream.mock.calls, spy.mapCall.mock.calls]);
+      for (const text of searchText) expect(prompts).not.toContain(text.slice(0, 40));
+      expect(outcome.text).not.toContain('Staff Leave Policy');
+    });
+
+    it('review r3: weak hits while access changes: no search-derived title in the reply', async () => {
+      const row = world.knowledgeRows.find((r) => r.id === idOf('K1'));
+      const adminScope = await scopeFor('admin');
+      const SEARCH_TITLE = 'SEARCH-ONLY-TITLE-7731';
+      // Weak evidence only (no full-text hit, low similarity), so the RLS text re-read is skipped;
+      // the document becomes admin-only during the search.
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+        const hits = await world.search({ ...request, scope: adminScope });
+        if (row) row.access_level = 'admin';
+        return hits.map((hit) => ({
+          ...hit,
+          sourceTitle: SEARCH_TITLE,
+          ftsRank: null,
+          similarity: 0.05,
+        }));
+      });
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(outcome.abstained).toBe(true);
+      expect(outcome.text).toContain('not available to you right now');
+      expect(outcome.text).not.toContain(SEARCH_TITLE);
+      expect(outcome.text).not.toContain('Staff Leave Policy');
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
+
+    it('review r3: a weak result names the document by its RLS-read title only', async () => {
+      const SEARCH_TITLE = 'SEARCH-ONLY-TITLE-7731';
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) =>
+        (await world.search(request)).map((hit) => ({
+          ...hit,
+          sourceTitle: SEARCH_TITLE,
+          ftsRank: null,
+          similarity: 0.05,
+        }))
+      );
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(outcome.abstained).toBe(true);
+      expect(outcome.text).toContain('Staff Leave Policy');
+      expect(outcome.text).not.toContain(SEARCH_TITLE);
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
+
+    it('review r2: the model gets the RLS-read text, never the search result text', async () => {
+      const MARKER = 'SEARCH-ONLY-TEXT-8812';
+      const search = vi.fn(async (request: Parameters<World['search']>[0]) =>
+        (await world.search(request)).map((hit) => ({
+          ...hit,
+          chunkText: `${MARKER} ${hit.chunkText}`,
+        }))
+      );
+      const spy = { ...counted(), search };
+      const { outcome } = await drainTurn(await depsFor('employee', spy), withList('1', topicK1));
+      expect(outcome.status).toBe('complete');
+      expect(outcome.sources.length).toBeGreaterThan(0);
+      expect(spy.stream).toHaveBeenCalled();
+      expect(JSON.stringify(spy.stream.mock.calls)).not.toContain(MARKER);
+      expect(outcome.sources.some((source) => source.text.includes(MARKER))).toBe(false);
+    });
+
+    it('review r2: a failed RLS chunk read uses no text (fail closed)', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const rls = world.rlsFor('employee').client;
+      const supabase = {
+        ...rls,
+        from: (table: string) =>
+          table === 'knowledge_embeddings'
+            ? fakeSupabase({ tables: {}, failingTables: ['knowledge_embeddings'] }).client.from(
+                table
+              )
+            : rls.from(table),
+      } as unknown as TurnDeps['supabase'];
+      const spy = counted();
+      const { outcome } = await drainTurn(
+        await depsFor('employee', { ...spy, supabase }),
+        withList('1', topicK1)
+      );
+      errors.mockRestore();
+      expect(outcome.text).toContain('not available to you right now');
+      expect(spy.stream).not.toHaveBeenCalled();
+    });
+  });
+
+  it('stores the options of an ambiguous summary in displayed order', async () => {
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: 'Summarize the meeting',
+      history: [],
+    });
+    expect(outcome.turnState?.shape).toBe('options');
+    if (outcome.turnState?.shape !== 'options') return;
+    expect(outcome.turnState.pending).toBe('summarize');
+    const noteOptions = outcome.turnState.options.filter((ref) => ref.kind === 'bsb');
+    for (const ref of noteOptions) {
+      expect(outcome.bsbRefs.map((r) => r.sourceId)).toContain(ref.sourceId);
+    }
+  });
+
+  it('stores a topic list as a lookup list, and an answer as answer', async () => {
+    const topic = await drainTurn(await depsFor('employee'), {
+      question: 'What do you know about sunscreen?',
+      history: [],
+    });
+    expect(topic.outcome.turnState).toMatchObject({ shape: 'topic', pending: 'lookup' });
+    expect(topic.outcome.turnState?.options.length).toBeGreaterThan(0);
+    const answer = await drainTurn(await depsFor('employee'), {
+      question: 'How often should sunscreen be reapplied?',
+      history: [],
+    });
+    expect(answer.outcome.turnState).toEqual({
+      v: 1,
+      shape: 'answer',
+      pending: null,
+      options: [],
+      subject: [],
+    });
+  });
+
+  it('stores no state for a failed turn', async () => {
+    const search: World['search'] = async () => {
+      throw new RetrievalError('XX000');
+    };
+    const { outcome } = await drainTurn(await depsFor('employee', { search }), {
+      question: 'How often should sunscreen be reapplied?',
+      history: [],
+    });
+    expect(outcome.status).toBe('error');
+    expect(outcome.turnState).toBeNull();
+  });
+
+  it('reports the shortcut and the loaded counters on the span, as enums and counts', async () => {
+    const { turnSpanAttributes } = await import('@/lib/ai/rag/turn');
+    const { outcome } = await drainTurn(await depsFor('admin'), {
+      question: '1',
+      history: [],
+      conversation: emptyConversation({
+        metrics: { stateMissing: 2, stateReadFailed: false, dropped: { turn_redacted: 1 } },
+      }),
+    });
+    const attributes = turnSpanAttributes(outcome);
+    expect(attributes).toMatchObject({
+      'rag.plan_source': 'shortcut',
+      'rag.pick_miss': 'no_list',
+      'rag.state_missing': 2,
+      'rag.referents_dropped.turn_redacted': 1,
+      'rag.turn_state': 'fixed',
+    });
+    expect(JSON.stringify(attributes)).not.toContain(NO_LIST_TEXT);
   });
 });

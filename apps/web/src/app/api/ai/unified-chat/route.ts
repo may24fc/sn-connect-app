@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { getAdminClient, getAuthedSupabase } from '@/app/api/ai/_lib';
 import { isPerformanceAdmin } from '@/app/api/performance/_lib';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
+import { FIXED_TURN_STATE, type TurnState, loadConversationState } from '@/lib/ai/rag/conversation';
 import { TURN_DEADLINE_MS } from '@/lib/ai/rag/deadline';
 import {
   OUT_OF_SCOPE_REPLY,
@@ -15,7 +16,6 @@ import {
   type PersistStatus,
   logDbError,
   persistTurn,
-  readTurnAnswers,
 } from '@/lib/ai/rag/persist';
 import { DEFAULT_REFLECTION_MONTHS_BACK } from '@/lib/ai/rag/reflection-period';
 import { rpcSearch } from '@/lib/ai/rag/retrieve';
@@ -63,13 +63,14 @@ export const maxDuration = 60;
  * After the gates the response is an SSE stream of events (`lib/ai/rag/stream-events.ts`): `meta`
  * first, then what `runRagTurn` yields, then `done`. The turn and its answer are stored in
  * one transaction through `persist_unified_turn` (service role only; the admin client calls it
- * after the gates and the function re-checks thread ownership). Spans, audit rows and logs carry
- * metadata only. The BSB kill switch (`AI_BSB_GENERATION_DISABLED`) lives in `resolveRetrievalScope`.
+ * after the gates and the function re-checks thread ownership; since multi-turn PR2 the call is
+ * `persist_unified_turn_v2` with the turn's text-free state). Earlier turns come in through
+ * `loadConversationState` (questions, the previous turn's sources, a live option list). Spans,
+ * audit rows and logs carry metadata only. The BSB kill switch (`AI_BSB_GENERATION_DISABLED`) lives in `resolveRetrievalScope`.
  */
 
 const ROUTE = '/api/ai/unified-chat';
 const TIMING_SCOPE = 'unified_rag';
-const HISTORY_QUESTIONS = 6;
 const NO_REFLECTIONS_REPLY = 'No reflections are available for this month or the months before it.';
 
 const tracer = getLangWatchTracer('sn-connect-unified-rag');
@@ -140,48 +141,6 @@ function currentMonth(): string {
   return `${parts.find((part) => part.type === 'year')?.value}-${parts.find((part) => part.type === 'month')?.value}`;
 }
 
-/** Earlier questions in the thread (oldest first, never answers) and the last turn's sources. */
-async function loadThreadContext(
-  caller: Caller,
-  admin: SupabaseClient,
-  scope: RetrievalScope,
-  threadId: string
-): Promise<{ history: Array<string>; carrySourceIds: Array<string> }> {
-  const { data, error } = await caller.supabase
-    .from('unified_ai_turns')
-    .select('id, question, answer_version, uses_bsb')
-    .eq('thread_id', threadId)
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
-    .limit(HISTORY_QUESTIONS);
-  if (error) {
-    logDbError('load_thread_history', error);
-    return { history: [], carrySourceIds: [] };
-  }
-  const rows = (data ?? []) as Array<{
-    id: string;
-    question: string;
-    answer_version: number;
-    uses_bsb: boolean;
-  }>;
-  const history = rows.map((row) => row.question).reverse();
-  const last = rows[0];
-  // D16: answers that used meeting notes are read only behind the full caller gate, which the
-  // scope already encodes (and the kill switch turns off).
-  if (!last || last.answer_version !== 2 || (last.uses_bsb && !scope.includeBsb)) {
-    return { history, carrySourceIds: [] };
-  }
-  const answers = await readTurnAnswers(admin, [last.id]);
-  const stored = answers?.get(last.id);
-  if (!stored || stored.redacted) return { history, carrySourceIds: [] };
-  const carry = new Set<string>();
-  for (const citation of stored.citations) {
-    if (citation.kind === 'bsb' && !scope.includeBsb) continue;
-    carry.add(citation.sourceId);
-  }
-  return { history, carrySourceIds: [...carry] };
-}
-
 function contextUsed(
   outcome: Pick<TurnOutcome, 'sources' | 'bsbRefs'>
 ): 'knowledge' | 'bsb' | 'combined' {
@@ -204,6 +163,8 @@ interface TurnRecord {
   contextUsed: 'knowledge' | 'bsb' | 'performance' | 'combined';
   performanceMessageId: string | null;
   knowledgeAccess: KnowledgeAccess;
+  /** Stored only with a completed answer (plan §4.1). */
+  turnState: TurnState | null;
 }
 
 /**
@@ -221,14 +182,19 @@ async function storeTurn(
   threadId: string,
   question: string,
   record: TurnRecord
-): Promise<{ ok: boolean; stored: boolean; replayed: boolean }> {
+): Promise<{ ok: boolean; stored: boolean; replayed: boolean; withState: boolean }> {
   if (record.bsbRefs.length > 0 && !scope.includeBsb) {
-    return { ok: false, stored: false, replayed: false };
+    return { ok: false, stored: false, replayed: false, withState: false };
   }
-  const result = await persistTurn(admin, caller.user.id, { ...record, threadId, question });
+  const result = await persistTurn(admin, caller.user.id, {
+    ...record,
+    threadId,
+    question,
+    turnState: record.status === 'complete' ? record.turnState : null,
+  });
   return result.ok
-    ? { ok: true, stored: result.stored, replayed: result.replayed }
-    : { ok: false, stored: false, replayed: false };
+    ? { ok: true, stored: result.stored, replayed: result.replayed, withState: result.withState }
+    : { ok: false, stored: false, replayed: false, withState: false };
 }
 
 /** Parses the Insights library's SSE frames from a byte stream. */
@@ -612,13 +578,30 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
       span.setAttribute('rag.rate_limit_failed_open', args.limiterFailedOpen);
       let ttftMs: number | null = null;
       let audit: Record<string, string | number | boolean | null> = {};
-      let persisted = { ok: false, stored: false, replayed: false };
+      let persisted = { ok: false, stored: false, replayed: false, withState: false };
 
       try {
         send({ type: 'meta', threadId: thread.id, turnId });
         const scopeHint =
           input.scopeHint ?? (input.context === 'performance' ? 'performance' : null);
-        const context = await loadThreadContext(caller, admin, scope, thread.id);
+        // Plan §4.1: earlier questions plus the stored state; a failed state read degrades to
+        // questions only, a failed turn read to a first turn.
+        const contextStartedAt = startTiming();
+        const conversation = await loadConversationState({
+          supabase: caller.supabase,
+          admin,
+          userId: caller.user.id,
+          scope,
+          threadId: thread.id,
+          signal: abort.signal,
+        });
+        recordTiming({
+          scope: TIMING_SCOPE,
+          layer: 'db',
+          operation: 'context',
+          route: ROUTE,
+          startedAt: contextStartedAt,
+        });
 
         const turn = runRagTurn(
           {
@@ -642,9 +625,9 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           },
           {
             question: input.message,
-            history: context.history,
+            history: conversation.history,
             scopeHint,
-            carrySourceIds: context.carrySourceIds,
+            conversation,
             signal: abort.signal,
           }
         );
@@ -707,6 +690,8 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             contextUsed: 'performance',
             performanceMessageId: result.messageId,
             knowledgeAccess: 'all',
+            // A reflection answer leaves nothing a later turn can pick or refer to.
+            turnState: FIXED_TURN_STATE,
           };
         } else {
           record = {
@@ -723,6 +708,7 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             performanceMessageId: null,
             // R2-5: stamped from what was retrieved, inside the turn; no lookup after generation.
             knowledgeAccess: outcome.knowledgeAccess,
+            turnState: outcome.turnState,
           };
         }
         clearTimeout(deadline);
@@ -736,6 +722,7 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
         span.setAttribute('rag.persisted', persisted.ok);
         span.setAttribute('rag.stored', persisted.stored);
         span.setAttribute('rag.persist_replayed', persisted.replayed);
+        span.setAttribute('rag.state_stored', persisted.withState);
         span.setAttribute('rag.timed_out', timedOut);
         audit = {
           intent: record.intent,
@@ -753,6 +740,14 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           persisted: persisted.ok,
           stored: persisted.stored,
           ttft_ms: ttftMs === null ? null : Math.round(ttftMs),
+          // Multi-turn (plan §7): enums and counts only.
+          plan_source: outcome.metrics.planSource,
+          referents_dropped: Object.values(outcome.metrics.referentsDropped).reduce<number>(
+            (sum, value) => sum + (value ?? 0),
+            0
+          ),
+          state_missing: outcome.metrics.stateMissing,
+          state_stored: persisted.withState,
           timed_out: timedOut,
           limiter_failed_open: args.limiterFailedOpen,
         };
