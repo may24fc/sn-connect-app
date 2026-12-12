@@ -22,6 +22,9 @@
 -- =============================================================================
 
 SET LOCAL lock_timeout = '5s';
+-- pgvector lives in `public` on the local stack and may live in `extensions` elsewhere (as in
+-- 20261211000002): the type is written unqualified and resolved through this path.
+SET LOCAL search_path = public, extensions;
 
 ALTER TABLE public.unified_ai_turn_answers
   ADD COLUMN payload_sha256 text
@@ -311,7 +314,7 @@ GRANT EXECUTE ON FUNCTION public.bsb_snapshot_set_verdicts(jsonb) TO service_rol
 -- R2-5: retrieval with each knowledge source's access level.
 -- -----------------------------------------------------------------------------
 CREATE FUNCTION public.match_unified_chunks_v2(
-  query_embedding public.vector,
+  query_embedding vector,
   query_text text,
   allowed_access_levels text[],
   include_bsb boolean DEFAULT false,
@@ -349,7 +352,7 @@ AS $$
     LEFT JOIN public.knowledge_sources k ON m.kind = 'knowledge' AND k.id = m.source_id;
 $$;
 
-REVOKE ALL ON FUNCTION public.match_unified_chunks_v2(public.vector, text, text[], boolean, uuid[])
+REVOKE ALL ON FUNCTION public.match_unified_chunks_v2(vector, text, text[], boolean, uuid[])
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.match_unified_chunks_v2(public.vector, text, text[], boolean, uuid[])
+GRANT EXECUTE ON FUNCTION public.match_unified_chunks_v2(vector, text, text[], boolean, uuid[])
   TO service_role;

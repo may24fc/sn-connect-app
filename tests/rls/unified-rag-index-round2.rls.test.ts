@@ -185,6 +185,8 @@ describe('pgvector schema (R2-B1)', () => {
         expect.arrayContaining([
           'bsb_note_index_stage',
           'match_unified_chunks',
+          // PR4 round 2: takes a vector argument; must resolve it through `extensions` too.
+          'match_unified_chunks_v2',
           'unified_rag_match_chunks_core',
         ])
       );
