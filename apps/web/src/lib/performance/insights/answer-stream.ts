@@ -44,6 +44,18 @@ export type InsightAnswerStreamParams = {
   pseudonymizer: InsightPseudonymizer;
   /** Injected in tests; defaults to the OpenAI streaming helper. */
   generate?: GenerateAnswer;
+  /**
+   * Called once the answer is persisted, before the stream closes, even after a client abort
+   * (frames stop then, so the unified assistant can't learn the message id from `done`).
+   */
+  onSettled?: (result: InsightAnswerSettled) => Promise<void>;
+};
+
+export type InsightAnswerSettled = {
+  messageId: string | null;
+  outcome: InsightMessageStatus;
+  persistFailed: boolean;
+  usage: Usage;
 };
 
 type CollectedAnswer = {
@@ -270,6 +282,18 @@ export function createInsightAnswerStream(
 
       send(finalEvent(collected, persisted));
       recordQuery(params, collected, outcome, persisted.persistFailed);
+      if (params.onSettled) {
+        try {
+          await params.onSettled({
+            messageId: persisted.messageId,
+            outcome,
+            persistFailed: persisted.persistFailed,
+            usage: collected.usage,
+          });
+        } catch {
+          // The caller handles its own failures; the insight answer is already saved.
+        }
+      }
 
       params.requestSignal.removeEventListener('abort', abortUpstream);
       try {
