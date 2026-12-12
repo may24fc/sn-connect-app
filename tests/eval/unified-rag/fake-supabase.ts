@@ -242,7 +242,10 @@ export interface TurnStoreOptions {
 
 export interface TurnStore {
   turns: Array<StoredTurnRow>;
-  /** Service-role client: `persist_unified_turn_v2`, `persist_unified_turn`, `read_unified_turn_state`. */
+  /**
+   * Service-role client: `persist_unified_turn_v2`, `persist_unified_turn`,
+   * `read_unified_turn_state`, and the id-only latest-turn read of `unified_ai_turns`.
+   */
   admin: FakeSupabase;
   /** The caller's RLS view of `unified_ai_turns` (meeting-note turns hidden from non-admins). */
   rlsFor: (userId: string) => FakeSupabase;
@@ -308,7 +311,8 @@ export function turnStore(options: TurnStoreOptions): TurnStore {
   };
 
   const admin = fakeSupabase({
-    tables: {},
+    // Service role sees every turn (the latest-turn id read); the same array, so it stays current.
+    tables: { unified_ai_turns: turns as unknown as Array<Row> },
     rpcs: {
       persist_unified_turn_v2: (args) =>
         v2Deployed

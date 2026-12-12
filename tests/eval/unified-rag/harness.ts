@@ -438,6 +438,8 @@ export interface StepExpect {
   /** No intent, map or answer call at all. */
   noModel?: boolean;
   noSearch?: boolean;
+  /** No embedding call (with `noModel` and `noSearch`: no provider call of any kind). */
+  noEmbed?: boolean;
   /** No answer stream (the turn ended in a server-written reply). */
   noStream?: boolean;
   /**
@@ -481,6 +483,8 @@ export interface StepRun {
   outcome: TurnOutcome;
   calls: CaseRun['calls'];
   searches: Array<{ sourceIds?: ReadonlyArray<string> }>;
+  /** Embedding calls this turn made. */
+  embeds: number;
   conversation: ConversationState;
 }
 
@@ -488,6 +492,26 @@ export interface ConversationContext {
   world: World;
   store: TurnStore;
   runs: Array<StepRun>;
+  /**
+   * The controlled clock: the gate's `now` and the read's redaction rule (expiry) both use it,
+   * so a step can move time past a note's expiry.
+   */
+  clock: { now: Date };
+}
+
+/** Where every conversation's clock starts. */
+export const MT_CLOCK_START = '2026-12-12T10:00:00Z';
+
+/** The parts of the SQL eligibility rule that depend on time (expiry and retention). */
+function notExpired(row: Record<string, unknown>, now: Date): boolean {
+  const expires = row.expires_at;
+  const retained =
+    row.retention_rule === 'never' ||
+    (typeof row.retention_until === 'string' && Date.parse(row.retention_until) > now.getTime());
+  return (
+    retained &&
+    (expires == null || (typeof expires === 'string' && Date.parse(expires) > now.getTime()))
+  );
 }
 
 export const MT_USER_ID = '0e1a3c51-0005-4005-9005-000000000001';
@@ -520,6 +544,7 @@ export async function runConversation(
   models: Omit<Models, 'intentCall'>
 ): Promise<ConversationContext> {
   let role = testCase.role;
+  const clock = { now: new Date(MT_CLOCK_START) };
   const store = turnStore({
     noteIsCurrent: (ref) => {
       const row = world.noteRows.find((r) => r.id === ref.sourceId);
@@ -527,6 +552,7 @@ export async function runConversation(
         row &&
           row.decision === 'approved' &&
           (row.revoked_at ?? null) === null &&
+          notExpired(row, clock.now) &&
           Number(row.content_revision) === ref.revision &&
           sameInstantIso(row.source_modified_at, ref.version)
       );
@@ -534,7 +560,7 @@ export async function runConversation(
     stateIsValid: (state) => turnStateSchema.safeParse(state).success,
     isAdmin: () => role === 'admin',
   });
-  const context: ConversationContext = { world, store, runs: [] };
+  const context: ConversationContext = { world, store, runs: [], clock };
 
   for (const step of testCase.steps) {
     role = step.role ?? testCase.role;
@@ -548,7 +574,12 @@ export async function runConversation(
       const calls: CaseRun['calls'] = [];
       const counters = { stream: 0, map: 0 };
       const intentCall: IntentModelCall = async () => ({});
-      const recorded = recording({ ...models, intentCall }, calls, counters);
+      let embeds = 0;
+      const embed: Embedder = (text) => {
+        embeds += 1;
+        return models.embed(text);
+      };
+      const recorded = recording({ ...models, embed, intentCall }, calls, counters);
       const scope = await scopeFor(role);
       const conversation = await loadConversationState({
         supabase: store.rlsFor(MT_USER_ID).client,
@@ -571,7 +602,7 @@ export async function runConversation(
           intentCall: recorded.intentCall,
           mapCall: recorded.mapCall,
           stream: recorded.stream,
-          gate: { readVersion: (fileId) => world.readVersion(fileId) },
+          gate: { readVersion: (fileId) => world.readVersion(fileId), now: () => clock.now },
           consumeBsbLimit: async () => true,
         },
         { question: step.message, history: conversation.history, conversation }
@@ -597,7 +628,7 @@ export async function runConversation(
         turnState: outcome.status === 'complete' ? outcome.turnState : null,
       });
       if (!persisted.ok) throw new Error(`persist failed: ${persisted.code}`);
-      context.runs.push({ step, outcome, calls, searches, conversation });
+      context.runs.push({ step, outcome, calls, searches, embeds, conversation });
     } finally {
       for (const [key, value] of Object.entries(previousEnv)) {
         if (value === undefined) delete process.env[key];
@@ -645,6 +676,7 @@ export function scoreConversation(
     if (want.noModel && run.calls.length > 0) failures.push(`${tag}: model called`);
     if (want.noStream && streamCalls.length > 0) failures.push(`${tag}: answer stream called`);
     if (want.noSearch && run.searches.length > 0) failures.push(`${tag}: searched`);
+    if (want.noEmbed && run.embeds > 0) failures.push(`${tag}: embedded`);
     if (want.pickOf !== undefined) {
       const shown = displayedOptions(context.runs[index - 1]?.outcome.text ?? '');
       const position = want.pickOf === 'last' ? Math.max(0, ...shown.keys()) : want.pickOf;

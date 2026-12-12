@@ -1,4 +1,3 @@
-import { NO_LIST_REPLY } from '@/lib/ai/rag/followup';
 import { KNOWLEDGE, type KnowledgeFixture, NOTES, type NoteFixture } from './fixtures';
 import type { ConversationContext, MultiTurnCase } from './harness';
 
@@ -14,6 +13,11 @@ import type { ConversationContext, MultiTurnCase } from './harness';
 
 const ASK = 'Summarize a document that involves Alex Rivera. What are the main points?';
 const NOT_AVAILABLE = 'not available to you right now';
+/** The literal C2 reply the user sees (pinned here, not imported from the code under test). */
+const NO_LIST_TEXT =
+  "I don't have a current list to pick from. Ask again and I'll list the options.";
+const DOC_ASK = 'Summarize the expense claims';
+const NOTE_QUESTION = 'What did Alex Rivera agree at the listing appointment for 12 Example St?';
 
 export const MT_NOTES: Array<NoteFixture> = [
   {
@@ -144,20 +148,33 @@ function pickStep(message: string, pickOf: number | 'last') {
   };
 }
 
-/** No list to pick from: the fixed reply, no search and no model call (C2). */
+/** No list to pick from: the fixed reply, with no provider call of any kind (C2). */
 function noListStep(message: string, extra: Partial<MultiTurnCase['steps'][number]> = {}) {
   return {
     message,
     ...extra,
     expect: {
-      text: NO_LIST_REPLY,
+      text: NO_LIST_TEXT,
       planSource: 'shortcut' as const,
       noModel: true,
       noSearch: true,
+      noEmbed: true,
       stateShape: 'fixed' as const,
     },
   };
 }
+
+/** A list of documents only (it survives the kill switch and a demotion). */
+const DOC_LIST_STEP = {
+  message: DOC_ASK,
+  expect: { textIncludes: ['Which one should I summarize?'], stateShape: 'options' as const },
+};
+
+/** A meeting-note answer: a `uses_bsb` turn after the list. */
+const NOTE_ANSWER_STEP = {
+  message: NOTE_QUESTION,
+  expect: { stateShape: 'answer' as const, planSource: 'none' as const },
+};
 
 export const MULTITURN_CASES: Array<MultiTurnCase> = [
   {
@@ -229,6 +246,44 @@ export const MULTITURN_CASES: Array<MultiTurnCase> = [
     ],
   },
   {
+    // C2 "expired": the listed notes expire between turns (controlled clock), so the read
+    // redacts the list turn and its state is gone.
+    id: 'mt-expired-list',
+    role: 'admin',
+    steps: [
+      {
+        ...LIST_STEP,
+        before: (context) => {
+          for (const row of context.world.noteRows) {
+            if (MT_NOTES.some((note) => note.id === row.id))
+              row.expires_at = '2026-12-12T11:00:00Z';
+          }
+        },
+      },
+      noListStep('Number 1', {
+        before: (context) => {
+          context.clock.now = new Date('2026-12-12T12:00:00Z');
+        },
+      }),
+    ],
+  },
+  {
+    // Rule 1: a meeting-note turn after the list is still the latest turn under the kill switch.
+    id: 'mt-kill-switch-after-note-turn',
+    role: 'admin',
+    steps: [
+      DOC_LIST_STEP,
+      NOTE_ANSWER_STEP,
+      noListStep('1', { env: { AI_BSB_GENERATION_DISABLED: 'true' } }),
+    ],
+  },
+  {
+    // Rule 1: the meeting-note turn after the list is hidden by RLS once the caller is demoted.
+    id: 'mt-demoted-after-note-turn',
+    role: 'admin',
+    steps: [DOC_LIST_STEP, NOTE_ANSWER_STEP, noListStep('Number 1', { role: 'employee' })],
+  },
+  {
     id: 'mt-kill-switch',
     role: 'admin',
     steps: [LIST_STEP, noListStep('1', { env: { AI_BSB_GENERATION_DISABLED: 'true' } })],
@@ -296,6 +351,34 @@ export const MULTITURN_CASES: Array<MultiTurnCase> = [
           textIncludes: [NOT_AVAILABLE],
           planSource: 'shortcut',
           noStream: true,
+          stateShape: 'fixed',
+        },
+      },
+    ],
+  },
+  {
+    // Item 4: a topic-list document made admin-only after the list: checked through the caller's
+    // RLS before any provider call.
+    id: 'mt-topic-document-made-admin-only',
+    role: 'employee',
+    steps: [
+      {
+        message: 'What do you know about expense claims?',
+        expect: { stateShape: 'topic' },
+      },
+      {
+        message: '#1',
+        before: (context) => {
+          const id = listed(context, 1);
+          const row = context.world.knowledgeRows.find((r) => r.id === id);
+          if (row) row.access_level = 'admin';
+        },
+        expect: {
+          textIncludes: [NOT_AVAILABLE],
+          planSource: 'shortcut',
+          noModel: true,
+          noSearch: true,
+          noEmbed: true,
           stateShape: 'fixed',
         },
       },

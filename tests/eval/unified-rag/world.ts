@@ -208,7 +208,8 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     embedCount += 1;
     return options.embed(text);
   };
-  const notes = [...NOTES, ...(options.extraNotes ?? [])];
+  // Copies: tests mutate a world's notes (a Drive edit, a re-approval); fixtures stay as written.
+  const notes = [...NOTES, ...(options.extraNotes ?? [])].map((note) => ({ ...note }));
   const docs = [...KNOWLEDGE, ...(options.extraKnowledge ?? [])];
   const chunks: Array<IndexedChunk> = [];
   const embeddingRows: Array<Record<string, unknown>> = [];
