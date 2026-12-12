@@ -848,7 +848,7 @@ The plan fixes the order: parse, auth, role, thread ownership, API key, rate lim
 comes before the key and the limits, so a foreign thread id gets the same `404` whatever the
 server's state, and probing someone else's thread can't spend or reveal a budget:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:475-486
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:492-503
 ```ts
   if (!process.env.OPENAI_API_KEY) {
     return NextResponse.json({ error: 'AI is not configured' }, { status: 503 });
@@ -877,7 +877,7 @@ re-checks that the thread is the caller's and that the full meeting-note gate st
 refusal rolls the whole transaction back, so a reload never shows a question with a missing
 answer and there is no cleanup to forget. The route only decides whether it may ask:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:205-215
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:222-232
 ```ts
   question: string,
   record: TurnRecord
@@ -903,7 +903,7 @@ scope retrieval uses (role, confirmed email, active account, kill switch off). T
 note the answer used gets the live Drive check, once per request and in parallel. Prose can't be
 split by source, so one failed note hides the whole answer:
 
-Source: apps/web/src/lib/ai/rag/reload.ts:324-333
+Source: apps/web/src/lib/ai/rag/reload.ts:367-376
 ```ts
     const liveNotes = answer.bsbRefs.map((ref) => notes.get(refKey(ref)) ?? null);
     if (answer.redacted || liveNotes.some((note) => note === null)) {
@@ -1006,7 +1006,7 @@ meeting-note excerpts are added to the same call, so there is still only one:
 each created an Insights conversation, and the second link overwrote the first. The link is now
 conditional on the pointer the request loaded, and the loser adopts the winner's conversation:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:268-281
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:285-298
 ```ts
   let update = caller.supabase
     .from('unified_ai_threads')
@@ -1040,7 +1040,7 @@ generic notice instead of the answer.
 - S1: the reload has its own budget, pages through turns and runs at most six live checks at once.
 - S2: a 52-second deadline stops generation early enough to store the turn and say `timeout`:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:569-583
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:586-600
 ```ts
       const deadline = setTimeout(
         () => {
@@ -1079,7 +1079,7 @@ re-checks the thread owner and, for meeting-note refs, the full admin gate (role
 confirmed email). A replay also has to be the same write. The first call stores a sha256 of the
 canonical payload, and a retry with a different payload is refused:
 
-Source: supabase/migrations/20261212000003_unified_rag_turn_persist_hardening.sql:130-137
+Source: supabase/migrations/20261212000003_unified_rag_turn_persist_hardening.sql:133-140
 ```sql
     IF v_existing.user_id <> p_user_id OR v_existing.thread_id <> p_thread_id OR NOT v_existing.has_answer THEN
       RAISE EXCEPTION 'persist_unified_turn: turn id already used' USING ERRCODE = 'unique_violation';
@@ -1105,11 +1105,11 @@ awaited after earlier answers' verdicts were already final, and legacy note exce
 checked at all. Reload now prepares v2 answers and legacy excerpts in parallel and then makes one
 statement that returns a verdict per answer:
 
-Source: apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts:303-316
+Source: apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts:317-330
 ```ts
   const [prepared, legacyNotes] = await Promise.all([
     prepareV2(),
-    legacyNoteChecks(auth, turnRows),
+    legacyNoteChecks(auth, turnRows, limit),
   ]);
 
   // R2-3: the last async step of the response. One statement judges every answer on the page
@@ -1374,12 +1374,12 @@ fall back to. The route accepts the field only so that a client that still sends
 `threadId` keeps working (it is ignored then). Alone, with no thread, it is rejected with `400`
 before the route authenticates:
 
-Source: apps/web/src/app/api/ai/unified-chat/route.ts:446-449
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:463-466
 ```ts
   const input = parsed.data;
-  // Legacy (pre-unified) conversations can't be continued (they stay readable); with a thread id
-  // the field is ignored.
-  if (input.conversationId && !input.threadId) return invalid();
+  // Legacy (pre-unified) conversations are read-only (they stay readable); with a thread id the
+  // field is ignored.
+  if (input.conversationId && !input.threadId) return legacyConversationReadOnly();
 ```
 
 Those conversations stay readable and listed. Sending a new message into one is the PR5 client's
