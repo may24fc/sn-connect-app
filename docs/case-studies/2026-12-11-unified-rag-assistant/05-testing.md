@@ -348,6 +348,21 @@ Results:
   files and 325 tests.
 - **Static checks:** `pnpm typecheck` passes in all workspaces, and `pnpm precheck` passed.
 
+### PR2 follow-up in production
+
+The follow-up merged as #89 (`01ca2a67`). The production migration dry run listed exactly
+`20261211000008`, `20261211000009` and `20261211000010`, which were then applied. The owner ran
+the production steps and reported counts only (no note ids, titles or text):
+
+| Step | Result |
+|---|---|
+| Backfill retry (`:apply`) | 1 note selected (63,572 characters, 22 chunks), indexed |
+| `--verify` dry run | 580 checked, 580 valid, 0 invalid |
+
+A 22-chunk note is about a third of a note at the 200,000-character cap, so request size was not
+the cause of the original `write_failed`. The cause stays unknown, and it was one of the transient
+classes (statement or lock timeout, gateway, network) that the new failure classes now name.
+
 ### How to run
 
 ```bash
