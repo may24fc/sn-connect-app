@@ -525,3 +525,53 @@ The code mutation was restored from a copy and checked with `grep` and `git diff
   restored afterwards) all pass.
 - Biome has no errors on the changed files. The new migration isn't a Biome file. In existing
   files, Biome's suggested diffs were applied by hand, and only to lines this round wrote.
+
+## PR5 · The streaming UI
+
+### Tests added
+
+| File | Layer | Tests | What it pins down |
+|---|---|---|---|
+| `packages/ui/src/utils/remark-citations.test.tsx` | unit (renderer) | 13 | Chips for valid numbers only; markers literal while `valid` is null; code spans and fenced blocks untouched; combined `[1, 2]`; a marker that is a definition reference; no chip inside a link; `onSelect` from a chip click; an absurd number is ignored; the link policy (inert, allow-list, default) |
+| `apps/web/src/app/(app)/ai-chat/streamFrames.test.ts` | unit | 9 | v2 events and v1 frames through one reader; a v1 frame that shares a `type` with a v2 event falls through to the v1 schema; unknown and malformed frames are skipped; frames split across chunks |
+| `apps/web/src/app/(app)/ai-chat/deltaBatcher.test.ts` | unit | 9 | One delivery per frame however many deltas arrive; a non-delta frame flushes first; order is kept; `cancel` drops the buffer; the timeout fallback without `requestAnimationFrame` |
+| `apps/web/src/app/(app)/ai-chat/answerStream.test.ts` | unit | 21 | The draft lifecycle: status only before content, sources, `citations-final` filtered to known source numbers, `replaceText` applied whole, error and early end clear the draft, Stop keeps and labels it; kind labels; link allow-list extraction |
+| `e2e/unified-ai-chat-streaming.spec.ts` | ui-mocked | 20 | Below |
+
+### The browser spec
+
+The page's `fetch` is replaced with a stream the test controls frame by frame, so each state can
+be held and inspected. That makes the order of events deterministic, which a live model never
+is. The spec covers:
+
+- The full flow: "Thinking…" until the first delta, a status line, a draft with literal
+  markers and the draft note, then chips, Sources with kind badges and the link policy after
+  `citations-final`.
+- `replaceText` abstention, and brackets inside a code span.
+- Failure states: an error frame, a dropped stream, a network failure, and Stop, including the
+  one-request regression.
+- A late status frame that must not replace text already shown.
+- The engine selector and badge are gone; the popover's period reaches the request body; no
+  period is sent until one is chosen; a `?context=` deep link becomes a `scopeHint`.
+- v1 `content` frames still stream, and reduced motion removes the shimmer animation.
+- Eight screenshot runs (light and dark, 1440 and 390 wide: waiting, draft, final with
+  Sources) and one at 390 for the popover and the stopped state. They were opened and checked
+  by eye: the highlighted source row, chip spacing, the draft note, no horizontal scroll.
+
+`e2e/bsb-okf.spec.ts` lost its engine-selector steps and now asserts the selector is absent.
+
+### Results
+
+- Unit: 52 new tests, all passing. Browser: 20 of 20 in `ui-mocked`, in about 1.8 minutes.
+- The first client navigation to `/ai-chat` waits for `next dev` to compile the route (16 s on
+  the base commit, 21 s here). It sat at the 15 s default assertion timeout, so `bsb-okf` was
+  flaky on both. The assertion now waits up to 60 s. This was a timing limit, not a logic change.
+- Layer: `ui-mocked` only. The v2 route does not exist behind the flag yet, so no real-stack
+  run applies until PR4 lands.
+
+### How to run
+
+```bash
+pnpm exec vitest run packages/ui/src/utils/remark-citations.test.tsx "apps/web/src/app/(app)/ai-chat"
+pnpm exec playwright test e2e/unified-ai-chat-streaming.spec.ts
+```
