@@ -69,6 +69,8 @@ One append-only migration, `20261212000006_unified_rag_turn_state.sql`. All new 
 
 ### The state
 
+Illustrative (not from the repo):
+
 ```json
 {
   "v": 1,
