@@ -8,7 +8,7 @@ Plan written 2026-12-12 (planner, Opus) and reviewed by a consultant (plan §12 
 
 PR1 (schema) is merged (#100) and its migration `20261212000006` is applied in production and locally.
 
-PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-rag-multiturn-pr2-state`, committed locally, not pushed. Next: code-reviewer and security-reviewer-2, then the real-stack smoke (options turn → "1" → summary, persisted and reloaded), then the PR.
+PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-rag-multiturn-pr2-state`, committed locally, not pushed. Review round 1 fixed. Next: re-check of the round-1 deltas, then the real-stack smoke (options turn → "1" → summary, persisted and reloaded), then the PR.
 
 ## Tasks
 
@@ -27,6 +27,7 @@ PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-ra
 
 ### Deferred
 - [ ] Drop the old 15-argument `persist_unified_turn` - C4; resume when PR2 has been stable in production.
+- [ ] Re-check the caller's meeting-note eligibility mid-request (pre-existing, review r1 item 5) - the scope (role, active, confirmed email, kill switch) is resolved once per request (`route.ts:491`); the snapshot checks take no caller (`bsb-live.ts:148`, `:320`; `20261211000004:16`, `20261211000005:23`), and the only SQL caller gate is inline in `persist_unified_turn_v2` (`20261212000006:333`). Today's resolved-summary path (`turn.ts:675`–`687`, `finalGate` `turn.ts:375`) has the same window as the pick paths. Needs a migration adding a caller-eligibility function, called before the `sources` frame and each model handoff on every path; resume as its own small PR.
 
 ## Validation
 
@@ -47,6 +48,17 @@ Unit, route and mocked eval, plus two rls files against the local stack (`202612
 | `npx vitest run --config vitest.rls.config.ts tests/rls/unified-rag-route-v2.rls.test.ts` | 25/25 (the real route now persists through v2) |
 | `pnpm typecheck` | Pass |
 | `pnpm precheck` | Pass |
+
+#### Review round 1 (2026-12-12, implementer)
+
+Fixes for code-reviewer and security-reviewer-2 on `ed9fae57` (ADR rows "PR2 review r1 · …"). Each fix has tests that fail when its guarded line is reverted: a mutation run reverted 15 guarded lines one at a time, and each revert failed at least one targeted test.
+
+| Command | Result |
+|---|---|
+| `npx vitest run tests/lib/rag-conversation.test.ts` | 45/45 (9 new: latest turn hidden by demotion, kill switch after a note turn, failed latest read, latest stays previous, missing snapshot, origin in and out of the window stamped admin, failed origin state read, omitted state row) |
+| `npx vitest run tests/lib/rag-turn.test.ts` | 75/75 (7 new: re-approved note on summary and topic picks, a re-approval after the entry check, no snapshot, document made admin-only before retrieval, only the picked document's chunks; no-list picks assert no embedding, search, generation, map or intent call) |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 41/41 (4 new: hidden latest turn, lost response then PGRST202 never falls back, purged → `state_stored` false, kept → true) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 75/75 (4 new cases: expired list on a controlled clock, kill switch and demotion after a note turn, topic document made admin-only; literal no-list text; embedding calls recorded) |
 
 Multi-turn eval cases (`tests/eval/unified-rag/multiturn.ts`, fictional): trigger ("Number 1" after the Alex Rivera list), "2", "the second one", "the last one", "option 1 please", out of range, option revoked between turns, option edited in Drive between turns, kill switch, admin demoted, legacy thread (stored through the PGRST202 fallback), "1" with no history, document options picked by an employee, document made admin-only between turns, topic-list pick (scoped search), D16 (tokens planted in a stored meeting-note answer and a stored knowledge-only answer never reach any prompt; the read does return the knowledge-only one).
 
@@ -97,5 +109,6 @@ The new RLS file covers:
   - `readTurnState` lives in `conversation.ts` (an import cycle otherwise);
   - multi-turn cases are a TypeScript module with their own world, not `golden.json` `turns[]`;
   - `regateReferents` and `labelReferents` are built and tested but not called until PR3; replayable answers are not derived (C5).
+- 2026-12-12: PR2 review round 1 fixed (implementer, Opus). A pick or carry uses only the thread's actual latest turn (service-role id read, positions before exclusions); picks run at the shown meeting-note snapshot (`bsb_refs`); topic-list documents are checked through caller RLS before retrieval; origins get the same exclusions; no legacy fallback after a lost response; `state_stored` needs `stored = true`; docs say "no extra classification call". Item 5 (caller eligibility mid-request) needs a migration, so it is documented as a pre-existing follow-up (Deferred).
 
   Open: the real-stack smoke; PR3 (planner).
