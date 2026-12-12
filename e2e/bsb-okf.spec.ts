@@ -58,7 +58,8 @@ test('approval register and unified BSB chat render on desktop and mobile', asyn
       .getByRole('region', { name: 'BSB Approval Register' })
       .screenshot({ path: testInfo.outputPath(`bsb-register-${width}.png`) });
     await page.getByRole('link', { name: 'Open AI assistant' }).click();
-    await expect(page).toHaveURL(/\/ai-chat$/);
+    // The first client navigation to /ai-chat waits for next dev to compile the route (~15-25 s).
+    await expect(page).toHaveURL(/\/ai-chat$/, { timeout: 60_000 });
     // Auto routing replaced the source selector (D20): there is nothing to pick.
     await expect(page.getByRole('combobox', { name: 'Choose AI sources' })).toHaveCount(0);
     await expect(page.getByLabel('Ask the AI assistant')).toBeVisible();
