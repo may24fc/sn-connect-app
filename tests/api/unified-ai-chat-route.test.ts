@@ -363,7 +363,7 @@ describe('the retired v1 path', () => {
     vi.stubEnv('OPENAI_API_KEY', 'test-key');
     session();
     adminClient();
-    mocks.enforceRateLimit.mockResolvedValue(null);
+    mocks.consumeRateLimit.mockResolvedValue(ALLOWED);
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all'],
       includeBsb: false,
