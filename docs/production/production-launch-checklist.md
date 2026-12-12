@@ -57,7 +57,7 @@ Do not go live until these are resolved:
 5. Email and credential recovery are validated.
 
 6. AI provider decision is finalized.
-   - The live app code currently uses OpenAI in [apps/web/src/app/api/ai/chat/route.ts](../apps/web/src/app/api/ai/chat/route.ts) and [apps/web/src/app/api/ai/suggestions/route.ts](../apps/web/src/app/api/ai/suggestions/route.ts).
+   - The live app code currently uses OpenAI in [apps/web/src/app/api/ai/unified-chat/route.ts](../../apps/web/src/app/api/ai/unified-chat/route.ts) and [apps/web/src/app/api/ai/suggestions/route.ts](../apps/web/src/app/api/ai/suggestions/route.ts).
    - Package docs still mention Anthropic in [packages/ai/README.md](../packages/ai/README.md).
 
 ## Phase 1: Pre-Launch Decision
