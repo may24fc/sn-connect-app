@@ -53,12 +53,18 @@ test.describe('BSB intake and source authorization', { tag: '@real-stack' }, () 
   }) => {
     expect((await request.get('/api/bsb/sources')).status()).toBe(403);
     expect((await request.get('/api/cron/bsb-intake')).status()).toBe(401);
+    expect(
+      (await request.post('/api/ai/unified-chat', { data: { message: 'What was decided?' } })).status()
+    ).toBe(401);
     await loginAs('employee');
     expect((await page.request.get('/api/bsb/sources')).status()).toBe(403);
-    const chat = await page.request.post('/api/bsb/chat', {
-      data: { messages: [{ role: 'user', content: 'What was decided?' }] },
+    // The unified chat is the only chat route (PR6): an employee is stopped at the role gate
+    // before any retrieval, and the refusal says nothing about meeting notes.
+    const chat = await page.request.post('/api/ai/unified-chat', {
+      data: { message: 'What was decided in the BSB meeting?' },
     });
-    expect(chat.status()).toBe(404);
+    expect(chat.status()).toBe(403);
+    expect(await chat.text()).not.toMatch(/bsb|meeting note|approved note/i);
   });
 
   test('returns approved metadata and intake status to a super-admin without source text', async ({
