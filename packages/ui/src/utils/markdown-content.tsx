@@ -5,8 +5,10 @@ import * as React from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AppLink } from '../primitives/app-link';
+import { Button } from '../primitives/button';
 import { cn } from './cn';
 import { remarkLiteralCitations, remarkSoftBreaks } from './markdown-plugins';
+import { type RemarkCitationsOptions, remarkCitations } from './remark-citations';
 
 /**
  * AI answers can echo documents and meeting notes, so the markdown is untrusted:
@@ -128,10 +130,53 @@ export function toSafeHref(href: string | undefined): SafeHref | null {
 const linkClassName =
   'font-medium text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary dark:text-primary-300 dark:decoration-primary-300/50 dark:hover:decoration-primary-300';
 
+function renderLink(href: string | undefined, children: React.ReactNode): React.ReactNode {
+  const safe = toSafeHref(href);
+  if (!safe) return <span>{children}</span>;
+  if (safe.kind === 'internal') {
+    return (
+      // No prefetch: merely displaying an answer must never fire a request.
+      <AppLink href={safe.href} prefetch={false} className={linkClassName}>
+        {children}
+      </AppLink>
+    );
+  }
+  return (
+    <a
+      href={safe.href}
+      className={linkClassName}
+      {...(safe.kind === 'external' ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+    >
+      {children}
+    </a>
+  );
+}
+
 const headingBase = 'font-semibold tracking-tight text-foreground';
 
 // Module-level so the streaming path (many renders per second) reuses the same objects.
-const remarkPlugins = [remarkGfm, remarkLiteralCitations, remarkSoftBreaks];
+type RemarkPlugins = NonNullable<React.ComponentProps<typeof ReactMarkdown>['remarkPlugins']>;
+const remarkPlugins: RemarkPlugins = [remarkGfm, remarkLiteralCitations, remarkSoftBreaks];
+
+const CHIP_ATTRIBUTE = 'data-citation';
+
+/** The chip `remarkCitations` marks with `data-citation`; `onChipClick` is wired per instance. */
+function citationChip(
+  onChipClick: ((n: number) => void) | null
+): NonNullable<Components['button']> {
+  return ({ node: _node, children, className: _className, type: _type, ...props }) => (
+    <Button
+      {...props}
+      type="button"
+      variant="secondary"
+      size={null}
+      onClick={() => onChipClick?.(Number((props as Record<string, unknown>)[CHIP_ATTRIBUTE]))}
+      className="ml-0.5 h-5 min-w-5 rounded px-1.5 align-baseline text-[11px] font-medium leading-none shadow-none"
+    >
+      {children}
+    </Button>
+  );
+}
 
 const components: Components = {
   h1: ({ node: _node, ...props }) => (
@@ -236,30 +281,51 @@ const components: Components = {
   td: ({ node: _node, ...props }) => (
     <td className="min-w-[6rem] px-3 py-2 text-left align-top" {...props} />
   ),
-  a: ({ node: _node, href, children }) => {
-    const safe = toSafeHref(href);
-    if (!safe) return <span>{children}</span>;
-    if (safe.kind === 'internal') {
-      return (
-        // No prefetch: merely displaying an answer must never fire a request.
-        <AppLink href={safe.href} prefetch={false} className={linkClassName}>
-          {children}
-        </AppLink>
-      );
-    }
-    return (
-      <a
-        href={safe.href}
-        className={linkClassName}
-        {...(safe.kind === 'external' ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
-      >
-        {children}
-      </a>
-    );
-  },
+  a: ({ node: _node, href, children }) => renderLink(href, children),
   // Never fetch a remote image; show its alt text instead.
   img: ({ alt }) => (alt ? <span>{alt}</span> : null),
+  // Raw HTML is never rendered, so the only buttons in an answer are the citation chips that
+  // `remarkCitations` produces.
+  button: citationChip(null),
 };
+
+/**
+ * How links in an answer are treated. Left unset, every link that passes `toSafeHref` is live.
+ * - `'inert'`: no link is live (a draft that has not been checked yet);
+ * - `{ allowedHrefs }`: only a link whose exact href is in the set is live. The unified assistant
+ *   passes the URLs that appear in a source sent for the turn, so a model cannot add a link of its
+ *   own (the same rule as for citations).
+ * Anything not live renders as its link text.
+ */
+export type MarkdownLinkPolicy = 'inert' | { allowedHrefs: ReadonlySet<string> };
+
+/** Citation chips (see `remarkCitations`). `valid: null` leaves markers as literal text. */
+export interface MarkdownCitations {
+  valid: ReadonlySet<number> | null;
+  onSelect: (n: number) => void;
+  labelFor?: ((n: number) => string) | undefined;
+}
+
+function componentsFor(
+  policy: MarkdownLinkPolicy | undefined,
+  onChipClick: ((n: number) => void) | null
+): Components {
+  if (!(policy || onChipClick)) return components;
+  return {
+    ...components,
+    ...(policy
+      ? {
+          a: ({ node: _node, href, children }) =>
+            policy !== 'inert' && href !== undefined && policy.allowedHrefs.has(href.trim()) ? (
+              renderLink(href, children)
+            ) : (
+              <span>{children}</span>
+            ),
+        }
+      : {}),
+    ...(onChipClick ? { button: citationChip(onChipClick) } : {}),
+  };
+}
 
 export interface MarkdownContentProps {
   content: string;
@@ -275,6 +341,10 @@ export interface MarkdownContentProps {
    * when its new height is in the DOM. Chats use it to keep the latest line in view.
    */
   onRender?: (() => void) | undefined;
+  /** Turns validated `[n]` markers into clickable chips; see `MarkdownCitations`. */
+  citations?: MarkdownCitations | undefined;
+  /** Restricts which links are live; see `MarkdownLinkPolicy`. */
+  linkPolicy?: MarkdownLinkPolicy | undefined;
 }
 
 export const STREAMING_PARSE_MS = 120;
@@ -314,10 +384,31 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   className,
   streaming = false,
   onRender,
+  citations,
+  linkPolicy,
 }: MarkdownContentProps): React.ReactNode {
   const parsedContent = useThrottledContent(content, streaming);
   const onRenderRef = React.useRef(onRender);
   onRenderRef.current = onRender;
+  // The chip click handler is read through a ref so a new callback each render does not re-parse.
+  const citationsRef = React.useRef(citations);
+  citationsRef.current = citations;
+  const hasCitations = citations !== undefined;
+  const validNumbers = citations?.valid ?? null;
+  const labelFor = citations?.labelFor;
+  const plugins = React.useMemo((): RemarkPlugins => {
+    if (!hasCitations) return remarkPlugins;
+    const options: RemarkCitationsOptions = { valid: validNumbers, labelFor };
+    return [remarkGfm, [remarkCitations, options], remarkLiteralCitations, remarkSoftBreaks];
+  }, [hasCitations, validNumbers, labelFor]);
+  const onChipClick = React.useMemo(
+    () => (hasCitations ? (n: number) => citationsRef.current?.onSelect(n) : null),
+    [hasCitations]
+  );
+  const componentMap = React.useMemo(
+    () => componentsFor(linkPolicy, onChipClick),
+    [linkPolicy, onChipClick]
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only when the displayed text changes; the callback is read from a ref
   React.useEffect(() => {
@@ -326,11 +417,11 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   // Memoized so renders between throttled parses reuse the element and skip re-parsing.
   const rendered = React.useMemo(
     () => (
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+      <ReactMarkdown remarkPlugins={plugins} components={componentMap}>
         {parsedContent}
       </ReactMarkdown>
     ),
-    [parsedContent]
+    [parsedContent, plugins, componentMap]
   );
 
   return (
