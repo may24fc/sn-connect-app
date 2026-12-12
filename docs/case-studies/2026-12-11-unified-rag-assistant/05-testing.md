@@ -643,19 +643,21 @@ ignores `conversationId`).
 ### Results
 
 - Focused unit tests (the unified route, history route and rate limit files): 31 passed.
-- `pnpm test:affected` (before the second rebase): 59 files, 723 tests passed.
-- Full unit suite (`vitest run`) on the branch rebased onto `main`: 278 files passed, 1 skipped,
-  2,717 tests passed, 1 skipped (the local-stack pricing lookup). Note: `pnpm test` starts Vitest in watch mode, so a
-  scripted run never exits on its own.
+- `pnpm test:affected` on the branch rebased onto `main` after PR5: 54 files, 648 tests passed (it did
+  not fall back to the full run, so the full suite was not repeated; its last full run, 278 files and
+  2,717 tests, was on the branch rebased onto PR4).
 - `pnpm typecheck`: all workspaces pass. `pnpm precheck`: passed after a Biome format fix.
 - `next build` (production, webpack, separate dist dir): exit 0, with
   `/api/ai/unified-chat` and its two conversation routes in the route list and neither deleted
   route.
-- Real-stack specs: pending on the final base (held until the owner clears the machine lane); see
-  the tracker for the run record.
+- Real-stack specs on the final base: 18 of 20 passed in the first run; the other two timed out at
+  120 s in a login page load and a first compile while the machine was busy, and passed when rerun
+  alone, so all 20 pass. PR5's mocked `unified-ai-chat-streaming.spec.ts`: 44 passed.
+- The launch-gate live eval is recorded separately: see
+  [eval-results.md](../../features/unified-rag-assistant/eval-results.md).
 
 ### Not run, by design
 
-No live eval, no production command. The streaming real-stack test sends one real question to
+PR6 ran no live eval and no production command. The streaming real-stack test sends one real question to
 OpenAI only when the local server has a key, the same as the spec it replaces.
 
