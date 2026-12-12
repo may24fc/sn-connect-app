@@ -10,9 +10,11 @@ import {
   fixedAnswer,
 } from '@/lib/ai/rag/generate';
 import {
+  type KnowledgeAccess,
   type PersistStatus,
+  knowledgeAccessFor,
   logDbError,
-  persistTurnAnswer,
+  persistTurn,
   readTurnAnswers,
 } from '@/lib/ai/rag/persist';
 import { rpcSearch } from '@/lib/ai/rag/retrieve';
@@ -25,11 +27,10 @@ import {
 } from '@/lib/ai/rag/stream-events';
 import { type TurnOutcome, openAiEmbed, runRagTurn, turnSpanAttributes } from '@/lib/ai/rag/turn';
 import type { CitationRecord } from '@/lib/ai/rag/types';
-import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
+import { RATE_LIMITS, consumeRateLimit, tooManyRequestsResponse } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
+import { logSafeError, safeErrorForSpan } from '@/lib/observability/safe-error';
 import { appendServerTiming, recordTiming, startTiming } from '@/lib/observability/timing';
-import { isTraceContentEnabled } from '@/lib/observability/trace-content';
-import { recordTraceException } from '@/lib/observability/traced-span';
 import {
   type InsightAnswerSettled,
   createInsightAnswerStream,
@@ -38,6 +39,7 @@ import { INSIGHT_MODEL } from '@/lib/performance/insights/config';
 import {
   type InsightConversation,
   getConversation,
+  softDeleteConversation,
 } from '@/lib/performance/insights/conversations';
 import { checkInsightRateLimit, prepareInsightTurn } from '@/lib/performance/insights/turn';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
@@ -53,32 +55,40 @@ import { z } from 'zod';
  * API key 503 → rate limits 429. A foreign thread gets 404 before any key or limit check.
  *
  * After the gates the response is an SSE stream of v2 events (`lib/ai/rag/stream-events.ts`):
- * `meta` first, then what `runRagTurn` yields, then `done`. The turn row is inserted through the
- * caller's RLS client (ownership proof), and the answer is stored only through
- * `persist_unified_turn_answer` (D15). Spans, audit rows and logs carry metadata only.
+ * `meta` first, then what `runRagTurn` yields, then `done`. The turn and its answer are stored in
+ * one transaction through `persist_unified_turn`, called with the caller's own session (ownership
+ * comes from `auth.uid()`, D15). Spans, audit rows and logs carry metadata only.
  */
 
 const ROUTE = '/api/ai/unified-chat';
 const TIMING_SCOPE = 'unified_rag';
 const HISTORY_QUESTIONS = 6;
 const NO_REFLECTIONS_REPLY = 'No reflections are available for this month or the months before it.';
+/**
+ * S2: the route's `maxDuration` is 60 s. Generation stops here, which leaves about 8 s to store
+ * the turn, write the audit row and close the stream before the platform kills the invocation.
+ */
+export const TURN_DEADLINE_MS = 52_000;
 
 const tracer = getLangWatchTracer('sn-connect-unified-rag');
 
 export const v2InputSchema = z
   .object({
     message: z.string().trim().min(1).max(2000),
-    threadId: z.string().uuid().optional(),
-    scopeHint: z.enum(['performance']).optional(),
+    threadId: z.string().uuid().nullish(),
+    scopeHint: z.enum(['performance']).nullish(),
     /** v1 selector, accepted until PR5 removes it (D20); only `performance` has an effect. */
-    context: z.enum(['auto', 'knowledge', 'bsb', 'performance']).optional(),
-    /** v1 legacy-conversation import; v2 threads only (rejected below). */
-    conversationId: z.string().uuid().optional(),
+    context: z.enum(['auto', 'knowledge', 'bsb', 'performance']).nullish(),
+    /**
+     * v1 legacy-conversation id. The PR5 client sends it alongside `threadId`, where it is
+     * ignored; on its own (continuing a pre-unified conversation) v2 refuses it below.
+     */
+    conversationId: z.string().uuid().nullish(),
     periodKey: z
       .string()
       .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
-      .optional(),
-    monthsBack: z.number().int().min(0).max(6).optional(),
+      .nullish(),
+    monthsBack: z.number().int().min(0).max(6).nullish(),
   })
   .strict();
 
@@ -175,49 +185,24 @@ interface TurnRecord {
   bsbRefs: TurnOutcome['bsbRefs'];
   contextUsed: 'knowledge' | 'bsb' | 'performance' | 'combined';
   performanceMessageId: string | null;
+  knowledgeAccess: KnowledgeAccess;
 }
 
 /**
- * Inserts the turn through the caller's RLS client (the insert policy is the ownership proof),
- * then stores the answer through the RPC. A turn whose answer couldn't be stored is removed, so
- * a reload never shows a question with a silently missing answer.
+ * B1: one database call stores the turn and its answer together, through the caller's own
+ * session. Either both exist or neither does, and a retry after a lost response returns the first
+ * write's result instead of a second turn.
  */
-async function persistTurn(
+async function storeTurn(
   caller: Caller,
-  admin: SupabaseClient,
   threadId: string,
   question: string,
   record: TurnRecord
-): Promise<{ ok: boolean; stored: boolean }> {
-  const { error: insertError } = await caller.supabase.from('unified_ai_turns').insert({
-    id: record.turnId,
-    thread_id: threadId,
-    user_id: caller.user.id,
-    question,
-    context_used: record.contextUsed,
-    performance_message_id: record.performanceMessageId,
-  });
-  if (insertError) {
-    logDbError('insert_unified_turn', insertError);
-    return { ok: false, stored: false };
-  }
-  const persisted = await persistTurnAnswer(admin, record);
-  if (!persisted.ok) {
-    const { error: cleanupError } = await admin
-      .from('unified_ai_turns')
-      .delete()
-      .eq('id', record.turnId)
-      .eq('user_id', caller.user.id);
-    if (cleanupError) logDbError('delete_unpersisted_turn', cleanupError);
-    return { ok: false, stored: false };
-  }
-  const { error: touchError } = await caller.supabase
-    .from('unified_ai_threads')
-    .update({ updated_at: new Date().toISOString() })
-    .eq('id', threadId)
-    .eq('user_id', caller.user.id);
-  if (touchError) logDbError('touch_unified_thread', touchError);
-  return { ok: true, stored: persisted.stored };
+): Promise<{ ok: boolean; stored: boolean; replayed: boolean }> {
+  const result = await persistTurn(caller.supabase, { ...record, threadId, question });
+  return result.ok
+    ? { ok: true, stored: result.stored, replayed: result.replayed }
+    : { ok: false, stored: false, replayed: false };
 }
 
 /** Parses the insight library's v1 SSE frames from a byte stream. */
@@ -261,6 +246,52 @@ interface PerformanceResult {
 }
 
 /**
+ * B3: links a new Insights conversation to the thread with a compare-and-set on the pointer the
+ * request loaded. Two first reflection questions in one thread can race; the loser soft-deletes
+ * its own (still empty) conversation and continues in the winner's.
+ */
+async function linkConversation(
+  caller: Caller,
+  thread: Thread,
+  create: () => Promise<InsightConversation>
+): Promise<{ conversation: InsightConversation; created: boolean }> {
+  const mine = await create();
+  let update = caller.supabase
+    .from('unified_ai_threads')
+    .update({
+      performance_conversation_id: mine.id,
+      period_key: mine.periodKey,
+      months_back: mine.monthsBack,
+    })
+    .eq('id', thread.id)
+    .eq('user_id', caller.user.id);
+  update = thread.performance_conversation_id
+    ? update.eq('performance_conversation_id', thread.performance_conversation_id)
+    : update.is('performance_conversation_id', null);
+  const { data, error } = await update.select('id');
+  if (error) {
+    // The turn still points at the answer, so thread deletion finds this conversation.
+    logDbError('link_performance_conversation', error);
+    return { conversation: mine, created: true };
+  }
+  if (Array.isArray(data) && data.length > 0) return { conversation: mine, created: true };
+
+  const { data: current, error: readError } = await caller.supabase
+    .from('unified_ai_threads')
+    .select('performance_conversation_id')
+    .eq('id', thread.id)
+    .eq('user_id', caller.user.id)
+    .maybeSingle();
+  if (readError) logDbError('read_performance_link', readError);
+  const winnerId = (current as { performance_conversation_id: string | null } | null)
+    ?.performance_conversation_id;
+  const winner = winnerId ? await getConversation(caller.supabase, winnerId) : null;
+  if (!winner) return { conversation: mine, created: true };
+  await softDeleteConversation(caller.supabase, mine.id);
+  return { conversation: winner, created: false };
+}
+
+/**
  * D10: a performance turn runs alone through the Insights library (RLS reads, pseudonymized
  * names, the insight tables and their 30-day purge, the insight rate limits). The unified turn
  * keeps only a pointer to the insight answer.
@@ -274,6 +305,14 @@ async function* performanceTurn(
   requestStartedAt: number
 ): AsyncGenerator<StreamEvent, PerformanceResult> {
   const none = { inputTokens: 0, outputTokens: 0 };
+  const abortedResult: PerformanceResult = {
+    status: 'aborted',
+    answer: '',
+    messageId: null,
+    usage: none,
+    model: null,
+    outcome: 'failed',
+  };
   if (!isPerformanceAdmin(caller.role)) {
     yield* fixedAnswer(OUT_OF_SCOPE_REPLY);
     return {
@@ -286,6 +325,8 @@ async function* performanceTurn(
     };
   }
 
+  // S3: a client that already left costs nothing more (no limit read, no question row).
+  if (signal.aborted) return abortedResult;
   const limit = await checkInsightRateLimit(admin, caller.user.id);
   if (!limit.allowed) {
     yield streamErrorEvent('rate_limited');
@@ -305,6 +346,7 @@ async function* performanceTurn(
     : null;
 
   yield { type: 'status', phase: 'reading', label: 'Reading reflections…' };
+  if (signal.aborted) return abortedResult;
   const prepared = await prepareInsightTurn({
     supabase: caller.supabase,
     supabaseAdmin: admin,
@@ -318,6 +360,7 @@ async function* performanceTurn(
     requestStartedAt,
     route: ROUTE,
     timingScope: TIMING_SCOPE,
+    acquireConversation: (create) => linkConversation(caller, thread, create),
   });
   if (!prepared.ok) {
     yield* fixedAnswer(NO_REFLECTIONS_REPLY);
@@ -329,19 +372,6 @@ async function* performanceTurn(
       model: null,
       outcome: 'no_reflections',
     };
-  }
-
-  if (prepared.conversation.id !== thread.performance_conversation_id) {
-    const { error } = await caller.supabase
-      .from('unified_ai_threads')
-      .update({
-        performance_conversation_id: prepared.conversation.id,
-        period_key: prepared.conversation.periodKey,
-        months_back: prepared.conversation.monthsBack,
-      })
-      .eq('id', thread.id)
-      .eq('user_id', caller.user.id);
-    if (error) logDbError('link_performance_conversation', error);
   }
 
   let settled: InsightAnswerSettled | null = null;
@@ -390,8 +420,8 @@ export async function handleUnifiedChatV2(request: NextRequest): Promise<Respons
   const parsed = v2InputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return invalid();
   const input = parsed.data;
-  // Legacy (pre-unified) conversations continue on v1 only.
-  if (input.conversationId) return invalid();
+  // Legacy (pre-unified) conversations continue on v1 only; with a thread id it is ignored.
+  if (input.conversationId && !input.threadId) return invalid();
 
   const auth = await getAuthedSupabase();
   if (auth.error || !auth.user)
@@ -421,10 +451,14 @@ export async function handleUnifiedChatV2(request: NextRequest): Promise<Respons
     return NextResponse.json({ error: 'AI is not configured' }, { status: 503 });
   }
 
-  const limited =
-    (await enforceRateLimit(RATE_LIMITS.unifiedChat, caller.user.id)) ??
-    (await enforceRateLimit(RATE_LIMITS.unifiedChatDaily, caller.user.id));
-  if (limited) return limited;
+  // S5: the limiter fails open (an outage must not take the assistant down); each failure is
+  // logged by code and counted on the turn span.
+  let limiterFailedOpen = 0;
+  for (const policy of [RATE_LIMITS.unifiedChat, RATE_LIMITS.unifiedChatDaily]) {
+    const result = await consumeRateLimit(policy, caller.user.id);
+    if (result.failedOpen) limiterFailedOpen += 1;
+    if (!result.allowed) return tooManyRequestsResponse(result.retryAfterSeconds);
+  }
 
   if (!thread) {
     const { data, error } = await caller.supabase
@@ -464,7 +498,16 @@ export async function handleUnifiedChatV2(request: NextRequest): Promise<Respons
   });
   appendServerTiming(headers, 'unified_gates', gatesMs, 'Gates');
 
-  const body = streamTurn({ caller, admin, scope, thread, input, request, requestStartedAt });
+  const body = streamTurn({
+    caller,
+    admin,
+    scope,
+    thread,
+    input,
+    request,
+    requestStartedAt,
+    limiterFailedOpen,
+  });
   return new Response(body, { headers });
 }
 
@@ -476,23 +519,43 @@ interface StreamTurnArgs {
   input: V2Input;
   request: NextRequest;
   requestStartedAt: number;
+  limiterFailedOpen: number;
 }
 
 function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
   const { caller, admin, scope, thread, input, request, requestStartedAt } = args;
   const turnId = randomUUID();
+  // Aborted by a client disconnect or by the request deadline (S2); `clientGone` tells them apart.
   const abort = new AbortController();
-  const onAbort = () => abort.abort();
-  if (request.signal.aborted) abort.abort();
+  let clientGone = false;
+  let timedOut = false;
+  const onAbort = () => {
+    clientGone = true;
+    abort.abort();
+  };
+  if (request.signal.aborted) onAbort();
   else request.signal.addEventListener('abort', onAbort, { once: true });
   const encoder = new TextEncoder();
-  const captureContent = isTraceContentEnabled();
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       let open = true;
-      const send = (event: StreamEvent) => {
-        if (!open || abort.signal.aborted) return;
+      let terminalSent = false;
+      const deadline = setTimeout(
+        () => {
+          timedOut = true;
+          abort.abort();
+        },
+        Math.max(0, TURN_DEADLINE_MS - (performance.now() - requestStartedAt))
+      );
+      const send = (rawEvent: StreamEvent) => {
+        if (!open || clientGone || terminalSent) return;
+        // The turn reports a stop as `aborted`; past the deadline the client is told why.
+        const event: StreamEvent =
+          timedOut && rawEvent.type === 'error' && rawEvent.code === 'aborted'
+            ? streamErrorEvent('timeout')
+            : rawEvent;
+        if (event.type === 'error' || event.type === 'done') terminalSent = true;
         try {
           controller.enqueue(encoder.encode(encodeStreamEvent(event)));
         } catch {
@@ -504,9 +567,10 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
       span.setAttribute('langwatch.thread.id', thread.id);
       span.setAttribute('rag.turn_id', turnId);
       span.setAttribute('rag.include_bsb', scope.includeBsb);
+      span.setAttribute('rag.rate_limit_failed_open', args.limiterFailedOpen);
       let ttftMs: number | null = null;
       let audit: Record<string, string | number | boolean | null> = {};
-      let persisted = { ok: false, stored: false };
+      let persisted = { ok: false, stored: false, replayed: false };
 
       try {
         send({ type: 'meta', threadId: thread.id, turnId });
@@ -600,6 +664,7 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             bsbRefs: [],
             contextUsed: 'performance',
             performanceMessageId: result.messageId,
+            knowledgeAccess: 'all',
           };
         } else {
           record = {
@@ -614,12 +679,17 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             bsbRefs: outcome.bsbRefs,
             contextUsed: contextUsed(outcome),
             performanceMessageId: null,
+            knowledgeAccess: await knowledgeAccessFor(admin, scope, outcome),
           };
         }
+        clearTimeout(deadline);
+        if (timedOut && record.status !== 'error') record = { ...record, status: 'aborted' };
 
-        persisted = await persistTurn(caller, admin, thread.id, input.message, record);
+        persisted = await storeTurn(caller, thread.id, input.message, record);
         span.setAttribute('rag.persisted', persisted.ok);
         span.setAttribute('rag.stored', persisted.stored);
+        span.setAttribute('rag.persist_replayed', persisted.replayed);
+        span.setAttribute('rag.timed_out', timedOut);
         audit = {
           intent: record.intent,
           status: record.status,
@@ -636,27 +706,34 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           persisted: persisted.ok,
           stored: persisted.stored,
           ttft_ms: ttftMs === null ? null : Math.round(ttftMs),
+          timed_out: timedOut,
+          limiter_failed_open: args.limiterFailedOpen,
         };
 
-        if (!persisted.ok) {
+        if (timedOut) {
+          send(streamErrorEvent('timeout'));
+        } else if (!persisted.ok) {
           if (record.status === 'complete') send(streamErrorEvent('internal'));
         } else if (record.status === 'complete') {
-          send({ type: 'done', threadId: thread.id, turnId });
+          // Only after the transactional write committed (B1); PR5 matches the `meta` turn id.
+          send({ type: 'done', threadId: thread.id, turnId, usesBsb: record.bsbRefs.length > 0 });
         }
       } catch (error) {
-        // Never the upstream message: a fixed frame, a sanitized span exception, and a log line
-        // with no error text.
-        recordTraceException(span, error, captureContent);
-        console.error('[unified-rag] turn failed', {
-          name: error instanceof Error ? error.name : 'unknown',
-        });
-        send(streamErrorEvent(abort.signal.aborted ? 'aborted' : 'internal'));
+        // B6: never the error text, even with trace content capture on: the span gets the error
+        // class only and the log line the class plus a database code or HTTP status.
+        span.recordException(safeErrorForSpan(error));
+        logSafeError('unified-rag', 'turn', error);
+        send(
+          streamErrorEvent(timedOut ? 'timeout' : abort.signal.aborted ? 'aborted' : 'internal')
+        );
         audit = {
           ...audit,
           status: abort.signal.aborted ? 'aborted' : 'error',
           persisted: persisted.ok,
+          timed_out: timedOut,
         };
       } finally {
+        clearTimeout(deadline);
         const totalMs = recordTiming({
           scope: TIMING_SCOPE,
           layer: 'api',

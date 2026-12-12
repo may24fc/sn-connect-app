@@ -133,6 +133,30 @@ describe('createInsightAnswerStream onSettled', () => {
     expect(settled[0]).toMatchObject({ messageId: MESSAGE_ID, outcome: 'aborted' });
   });
 
+  it('starts aborted when the request signal is already aborted (S3)', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const seen: Array<boolean> = [];
+    const settled: Array<InsightAnswerSettled> = [];
+    await drain(
+      createInsightAnswerStream(
+        params(
+          controller.signal,
+          async function* ({ signal }) {
+            seen.push(signal.aborted);
+            yield { type: 'text_delta', text: 'Should not stream.' };
+          },
+          async (result) => {
+            settled.push(result);
+          }
+        )
+      )
+    );
+    // The model call sees a cancelled signal; nothing is generated or billed past it.
+    expect(seen.every((aborted) => aborted)).toBe(true);
+    expect(settled[0]?.outcome).toBe('aborted');
+  });
+
   it('closes the stream even when onSettled throws', async () => {
     const body = await drain(
       createInsightAnswerStream(

@@ -1,10 +1,13 @@
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '@/app/api/ai/_lib';
 import { isPerformanceAdmin } from '@/app/api/performance/_lib';
 import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
+import { isBsbGenerationDisabled } from '@/lib/ai/rag/flags';
 import { type V2TurnRow, loadV2Answers } from '@/lib/ai/rag/reload';
 import { resolveRetrievalScope } from '@/lib/ai/rag/scope';
+import type { StreamSource } from '@/lib/ai/rag/stream-events';
 import { composeUnifiedAnswer, withCitation } from '@/lib/ai/unified-answer';
 import { rehydrateBsbReference } from '@/lib/ai/unified-bsb';
+import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
 import {
   getConversation,
@@ -45,6 +48,7 @@ type TurnRow = {
   status: string;
   uses_bsb: boolean;
   performance_message_id: string | null;
+  performance_purged_at: string | null;
 };
 type HistoryMessage = {
   id: string;
@@ -57,6 +61,14 @@ type HistoryMessage = {
   redacted?: boolean;
   /** 2 for answers from the v2 pipeline (citations are `{n, kind, sourceId, title, locator}`). */
   version?: 2;
+  /** The PR5 contract for v2 turns: the same name and shapes the stream uses. */
+  answerVersion?: 2;
+  /** Exactly the stream's `StreamSource` shape; empty when the answer is redacted. */
+  sources?: StreamSource[];
+  /** The citation numbers still shown, like `citations-final.valid`. */
+  validCitations?: number[];
+  /** Meeting-note content reached the answer (cited or not); redaction still applies first. */
+  usesBsb?: boolean;
 };
 
 const notFound = () => NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
@@ -65,6 +77,46 @@ const THREAD_COLUMNS =
   'id, title, created_at, updated_at, knowledge_conversation_id, performance_conversation_id, ' +
   'legacy_knowledge_cutoff_at, legacy_performance_cutoff_at, period_key, months_back';
 const REDACTED_NOTE = 'This approved meeting note excerpt is no longer available to you.';
+const TURN_COLUMNS =
+  'id, question, context_used, created_at, knowledge_answer, knowledge_sources, performance_answer, ' +
+  'bsb_source_id, bsb_fact_id, bsb_citation_number, answer_version, intent, status, uses_bsb, ' +
+  'performance_message_id, performance_purged_at';
+
+/**
+ * S1: a reload pages through turns, newest page first. `before` is the opaque cursor from the
+ * previous page's `nextCursor`; legacy (pre-unified) messages come with the oldest page only.
+ */
+const RELOAD_PAGE_DEFAULT = 50;
+const RELOAD_PAGE_MAX = 100;
+const pageSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(RELOAD_PAGE_MAX).default(RELOAD_PAGE_DEFAULT),
+  before: z.string().max(200).optional(),
+});
+const cursorSchema = z.object({ c: z.string().datetime({ offset: true }), i: z.string().uuid() });
+type Page = { limit: number; before: { createdAt: string; id: string } | null };
+
+function encodeCursor(turn: Pick<TurnRow, 'created_at' | 'id'>): string {
+  return Buffer.from(JSON.stringify({ c: turn.created_at, i: turn.id })).toString('base64url');
+}
+
+function parsePage(request: Request): Page | null {
+  const url = new URL(request.url);
+  const parsed = pageSchema.safeParse({
+    limit: url.searchParams.get('limit') ?? undefined,
+    before: url.searchParams.get('before') ?? undefined,
+  });
+  if (!parsed.success) return null;
+  if (!parsed.data.before) return { limit: parsed.data.limit, before: null };
+  let decoded: unknown = null;
+  try {
+    decoded = JSON.parse(Buffer.from(parsed.data.before, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  const cursor = cursorSchema.safeParse(decoded);
+  if (!cursor.success) return null;
+  return { limit: parsed.data.limit, before: { createdAt: cursor.data.c, id: cursor.data.i } };
+}
 
 async function authorize(): Promise<Authed | NextResponse> {
   const auth = await getAuthedSupabase();
@@ -96,6 +148,8 @@ async function loadThread(auth: Authed, id: string): Promise<ThreadRow | null> {
 
 /** Mirrors the BSB chat gate: an approved note is only re-shown to an active, verified admin. */
 async function canSeeApprovedNotes(auth: Authed): Promise<boolean> {
+  // B5: the kill switch hides legacy note excerpts too, not only v2 answers.
+  if (isBsbGenerationDisabled()) return false;
   if (!isAiAdmin(auth.role) || !auth.user.email || !auth.user.email_confirmed_at) return false;
   const { data } = await auth.supabase
     .from('users')
@@ -105,17 +159,46 @@ async function canSeeApprovedNotes(auth: Authed): Promise<boolean> {
   return data?.status === 'active';
 }
 
-async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<HistoryMessage[]> {
+async function loadUnifiedHistory(
+  auth: Authed,
+  thread: ThreadRow,
+  page: Page,
+  signal: AbortSignal
+): Promise<{ messages: HistoryMessage[]; nextCursor: string | null }> {
   const messages: HistoryMessage[] = [];
 
-  if (thread.knowledge_conversation_id && thread.legacy_knowledge_cutoff_at) {
+  let turnQuery = auth.supabase
+    .from('unified_ai_turns')
+    .select(TURN_COLUMNS)
+    .eq('thread_id', thread.id)
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(page.limit + 1)
+    .abortSignal(signal);
+  if (page.before) {
+    const { createdAt, id } = page.before;
+    turnQuery = turnQuery.or(
+      `created_at.lt."${createdAt}",and(created_at.eq."${createdAt}",id.lt.${id})`
+    );
+  }
+  const { data: turns, error } = await turnQuery;
+  if (error) throw new Error('Unable to load conversation');
+  const newestFirst = (turns ?? []) as unknown as TurnRow[];
+  const hasMore = newestFirst.length > page.limit;
+  const turnRows = newestFirst.slice(0, page.limit).reverse();
+  const oldest = turnRows[0];
+  const nextCursor = hasMore && oldest ? encodeCursor(oldest) : null;
+
+  // Legacy messages predate every turn, so they belong to the oldest page only.
+  if (!hasMore && thread.knowledge_conversation_id && thread.legacy_knowledge_cutoff_at) {
     const { data, error } = await auth.supabase
       .from('ai_messages')
       .select('id, role, content, citations, created_at')
       .eq('conversation_id', thread.knowledge_conversation_id)
       .is('deleted_at', null)
       .lt('created_at', thread.legacy_knowledge_cutoff_at)
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: true })
+      .abortSignal(signal);
     if (error) throw new Error('Unable to load conversation');
     for (const row of (data ?? []) as Array<{
       id: string;
@@ -137,6 +220,7 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
   }
 
   if (
+    !hasMore &&
     thread.performance_conversation_id &&
     thread.legacy_performance_cutoff_at &&
     isPerformanceAdmin(auth.role)
@@ -156,17 +240,6 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
   }
   messages.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
-  const { data: turns, error } = await auth.supabase
-    .from('unified_ai_turns')
-    .select(
-      'id, question, context_used, created_at, knowledge_answer, knowledge_sources, performance_answer, bsb_source_id, bsb_fact_id, bsb_citation_number, answer_version, intent, status, uses_bsb, performance_message_id'
-    )
-    .eq('thread_id', thread.id)
-    .order('created_at', { ascending: true })
-    .order('id', { ascending: true });
-  if (error) throw new Error('Unable to load conversation');
-
-  const turnRows = (turns ?? []) as unknown as TurnRow[];
   const v2Turns: V2TurnRow[] = turnRows.filter((turn) => turn.answer_version === 2);
   // D16: v2 answers come only through read_unified_turn_answers, behind the full caller gate.
   let v2Answers: Awaited<ReturnType<typeof loadV2Answers>> = new Map();
@@ -179,6 +252,7 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
         admin: getAdminClient(),
         scope,
         canSeePerformance: isPerformanceAdmin(auth.role),
+        signal,
       },
       v2Turns
     );
@@ -199,15 +273,20 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
     });
     if (turn.answer_version === 2) {
       const answer = v2Answers.get(turn.id);
+      const sources = answer?.citations ?? [];
       messages.push({
         id: `${turn.id}:answer`,
         role: 'assistant',
         createdAt: turn.created_at,
         context: turn.context_used,
         content: answer?.content ?? '',
-        citations: answer?.citations ?? [],
+        citations: sources,
         status: answer?.status ?? turn.status,
         version: 2,
+        answerVersion: 2,
+        sources,
+        validCitations: sources.map((source) => source.n),
+        usesBsb: turn.uses_bsb,
         ...(answer?.redacted ? { redacted: true } : {}),
       });
       continue;
@@ -240,10 +319,10 @@ async function loadUnifiedHistory(auth: Authed, thread: ThreadRow): Promise<Hist
       ...(redacted ? { redacted: true } : {}),
     });
   }
-  return messages;
+  return { messages, nextCursor };
 }
 
-export async function GET(_request: Request, route: RouteContext) {
+export async function GET(request: Request, route: RouteContext) {
   const auth = await authorize();
   if (auth instanceof NextResponse) return auth;
   const params = await resolveParams(route);
@@ -251,13 +330,23 @@ export async function GET(_request: Request, route: RouteContext) {
   const { context, id } = params;
 
   if (context === 'unified') {
+    const page = parsePage(request);
+    if (!page) return NextResponse.json({ error: 'Invalid page' }, { status: 400 });
+    // S1: a reload runs live note checks and Drive reads, so it has its own budget.
+    const limited = await enforceRateLimit(RATE_LIMITS.unifiedChatReload, auth.user.id);
+    if (limited) return limited;
     try {
       const thread = await loadThread(auth, id);
       if (!thread) return notFound();
-      const messages = await loadUnifiedHistory(auth, thread);
+      const { messages, nextCursor } = await loadUnifiedHistory(auth, thread, page, request.signal);
       return NextResponse.json(
         {
-          data: { context, conversation: { id: thread.id, title: thread.title }, messages },
+          data: {
+            context,
+            conversation: { id: thread.id, title: thread.title },
+            messages,
+            nextCursor,
+          },
           ownerId: auth.user.id,
         },
         { headers: { 'Cache-Control': 'no-store' } }
@@ -336,6 +425,36 @@ export async function PATCH(request: Request, route: RouteContext) {
   return NextResponse.json({ data });
 }
 
+/** The linked Insights conversation plus every one a turn's answer pointer lives in (B3). */
+async function referencedConversations(auth: Authed, thread: ThreadRow): Promise<Array<string>> {
+  const ids = new Set<string>();
+  if (thread.performance_conversation_id) ids.add(thread.performance_conversation_id);
+  const { data: turns, error } = await auth.supabase
+    .from('unified_ai_turns')
+    .select('performance_message_id')
+    .eq('thread_id', thread.id)
+    .not('performance_message_id', 'is', null);
+  if (error) throw new Error('Unable to load turns');
+  const messageIds = [
+    ...new Set(
+      ((turns ?? []) as Array<{ performance_message_id: string | null }>).flatMap((turn) =>
+        turn.performance_message_id ? [turn.performance_message_id] : []
+      )
+    ),
+  ];
+  for (let index = 0; index < messageIds.length; index += 200) {
+    const { data, error: messagesError } = await auth.supabase
+      .from('performance_insight_messages')
+      .select('conversation_id')
+      .in('id', messageIds.slice(index, index + 200));
+    if (messagesError) throw new Error('Unable to load answers');
+    for (const row of (data ?? []) as Array<{ conversation_id: string }>) {
+      ids.add(row.conversation_id);
+    }
+  }
+  return [...ids];
+}
+
 export async function DELETE(_request: Request, route: RouteContext) {
   const auth = await authorize();
   if (auth instanceof NextResponse) return auth;
@@ -363,10 +482,17 @@ export async function DELETE(_request: Request, route: RouteContext) {
     if (error)
       return NextResponse.json({ error: 'Unable to delete conversation' }, { status: 500 });
   }
-  if (thread.performance_conversation_id && isPerformanceAdmin(auth.role)) {
+  let performanceConversations = 0;
+  if (isPerformanceAdmin(auth.role)) {
     try {
+      // B3: every Insights conversation the thread's turns point at, not only the linked one
+      // (a lost link race or an earlier purge can leave answers in another conversation).
+      const ids = await referencedConversations(auth, thread);
+      performanceConversations = ids.length;
       // Same soft delete as the reflection endpoint, so the 30-day erase still applies.
-      await softDeleteConversation(auth.supabase, thread.performance_conversation_id);
+      for (const conversationId of ids) {
+        await softDeleteConversation(auth.supabase, conversationId);
+      }
     } catch {
       return NextResponse.json({ error: 'Unable to delete conversation' }, { status: 500 });
     }
@@ -386,7 +512,8 @@ export async function DELETE(_request: Request, route: RouteContext) {
     recordId: thread.id,
     metadata: {
       had_knowledge_conversation: Boolean(thread.knowledge_conversation_id),
-      had_performance_conversation: Boolean(thread.performance_conversation_id),
+      had_performance_conversation: performanceConversations > 0,
+      performance_conversations: performanceConversations,
     },
   });
   return new NextResponse(null, { status: 204 });

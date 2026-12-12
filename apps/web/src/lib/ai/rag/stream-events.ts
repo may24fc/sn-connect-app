@@ -93,7 +93,15 @@ export const streamEventSchema = z.discriminatedUnion('type', [
       replaceText: z.string().max(2_000).optional(),
     })
     .strict(),
-  z.object({ type: z.literal('done'), threadId: uuid, turnId: uuid }).strict(),
+  /**
+   * Sent only after the turn and its answer were committed (B1), with the `meta` turn id. On a
+   * persistence failure the stream ends with an `error` frame instead. `usesBsb` is true when
+   * meeting-note content reached the answer, cited or not (catalog titles and summary options
+   * included).
+   */
+  z
+    .object({ type: z.literal('done'), threadId: uuid, turnId: uuid, usesBsb: z.boolean() })
+    .strict(),
   z
     .object({
       type: z.literal('error'),

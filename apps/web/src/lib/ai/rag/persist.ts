@@ -1,16 +1,20 @@
 import 'server-only';
+import { logSafeError, safeErrorFields } from '@/lib/observability/safe-error';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import type { RetrievalScope } from './scope';
 import type { RagIntent } from './stream-events';
+import type { TurnOutcome } from './turn';
 import type { CitationRecord } from './types';
 
 /**
- * D15: v2 answers are written only through `persist_unified_turn_answer` and read only through
- * `read_unified_turn_answers` (service role; no role can touch the answer tables directly). Call
- * both only after proving through the caller's RLS client that they own the turns.
+ * D15: v2 turns are written only through `persist_unified_turn` (one transaction: the turn row
+ * and its answer, owned by the caller's own session, idempotent on the turn id) and read only
+ * through `read_unified_turn_answers_v2` (service role, after the caller proved through RLS that
+ * they own the turns). No role can touch the answer tables directly.
  *
- * Database errors are logged by code only (D15, PR4 gate): PostgREST `details` and `hint` can
- * echo row values, so they never reach logs or responses.
+ * Database errors are logged by class and code only: PostgREST `message`, `details` and `hint`
+ * can echo row values, so they never reach logs or responses.
  */
 
 /** Matches the RPC's `p_model` check; anything else is stored as `none`. */
@@ -19,9 +23,14 @@ const MODEL_PATTERN = /^[A-Za-z0-9._:-]{1,100}$/;
 export const ANSWER_MAX_CHARS = 20_000;
 
 export type PersistStatus = 'complete' | 'aborted' | 'error';
+export type KnowledgeAccess = 'all' | 'admin';
 
-export interface PersistAnswerInput {
+export interface PersistTurnInput {
   turnId: string;
+  threadId: string;
+  question: string;
+  contextUsed: 'knowledge' | 'bsb' | 'performance' | 'combined';
+  performanceMessageId: string | null;
   intent: RagIntent;
   status: PersistStatus;
   answer: string;
@@ -30,21 +39,22 @@ export interface PersistAnswerInput {
   promptTokens: number;
   completionTokens: number;
   bsbRefs: ReadonlyArray<{ sourceId: string; version: string; revision: number }>;
+  /** B4: the highest knowledge access level among the sources the answer was built from. */
+  knowledgeAccess: KnowledgeAccess;
 }
 
-export type PersistAnswerResult =
-  | { ok: true; stored: boolean; purgeReason: string | null }
+export type PersistTurnResult =
+  | { ok: true; stored: boolean; purgeReason: string | null; replayed: boolean }
   | { ok: false; code: string };
 
 /** A database error as a code (or a fixed label), never its message, details or hint. */
 export function dbErrorCode(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && /^[A-Za-z0-9_]{1,20}$/.test(code) ? code : 'unknown';
+  return safeErrorFields(error).code ?? 'unknown';
 }
 
-/** Logs a database failure by code only. */
+/** Logs a database failure by class and code only. */
 export function logDbError(operation: string, error: unknown): void {
-  console.error(`[unified-rag] ${operation} failed`, { code: dbErrorCode(error) });
+  logSafeError('unified-rag', operation, error);
 }
 
 function tokenCount(value: number): number {
@@ -54,14 +64,28 @@ function tokenCount(value: number): number {
 const persistRowSchema = z.object({
   stored: z.boolean(),
   purge_reason: z.string().nullable(),
+  replayed: z.boolean(),
 });
 
-export async function persistTurnAnswer(
-  admin: SupabaseClient,
-  input: PersistAnswerInput
-): Promise<PersistAnswerResult> {
-  const { data, error } = await admin.rpc('persist_unified_turn_answer', {
+/** Attempts in total when the response is lost (no database error code): the RPC is idempotent. */
+export const PERSIST_ATTEMPTS = 3;
+
+/**
+ * Stores the turn and its answer in one call through the caller's own session. A response lost
+ * in transit (an error without a database code) is retried with the same turn id: the database
+ * returns the first write's result instead of writing again. An error with a code is final; the
+ * transaction rolled back, so neither the turn nor the answer exists.
+ */
+export async function persistTurn(
+  caller: SupabaseClient,
+  input: PersistTurnInput
+): Promise<PersistTurnResult> {
+  const args = {
     p_turn_id: input.turnId,
+    p_thread_id: input.threadId,
+    p_question: input.question,
+    p_context_used: input.contextUsed,
+    p_performance_message_id: input.performanceMessageId,
     p_intent: input.intent,
     p_status: input.status,
     p_answer: input.answer.slice(0, ANSWER_MAX_CHARS),
@@ -74,17 +98,79 @@ export async function persistTurnAnswer(
       version,
       revision,
     })),
-  });
+    p_knowledge_access: input.knowledgeAccess,
+  };
+  let lastCode = 'unknown';
+  for (let attempt = 1; attempt <= PERSIST_ATTEMPTS; attempt += 1) {
+    let data: unknown = null;
+    let error: unknown = null;
+    try {
+      ({ data, error } = await caller.rpc('persist_unified_turn', args));
+    } catch (thrown) {
+      error = thrown;
+    }
+    if (!error) {
+      const row = persistRowSchema.safeParse(Array.isArray(data) ? data[0] : data);
+      if (!row.success) {
+        logDbError('persist_unified_turn', { code: 'bad_shape' });
+        return { ok: false, code: 'bad_shape' };
+      }
+      return {
+        ok: true,
+        stored: row.data.stored,
+        purgeReason: row.data.purge_reason,
+        replayed: row.data.replayed,
+      };
+    }
+    logDbError('persist_unified_turn', error);
+    lastCode = dbErrorCode(error);
+    // A database answer is final; only a lost response is worth repeating.
+    if (lastCode !== 'unknown') return { ok: false, code: lastCode };
+  }
+  return { ok: false, code: lastCode };
+}
+
+/**
+ * B4: the highest knowledge access level among everything the answer could have drawn on.
+ * Knowledge sources that entered the prompt are looked up (a missing or unreadable row counts as
+ * `admin`). An answer with no sources that is built from retrieved titles (catalog, abstention,
+ * summary options) takes the caller's whole scope. Fixed replies are `all`. Fails closed to the
+ * scope's maximum on a lookup error.
+ */
+export async function knowledgeAccessFor(
+  admin: SupabaseClient,
+  scope: Pick<RetrievalScope, 'allowedAccessLevels'>,
+  outcome: Pick<TurnOutcome, 'intent' | 'sources' | 'refused'>
+): Promise<KnowledgeAccess> {
+  const scopeMax: KnowledgeAccess = scope.allowedAccessLevels.includes('admin') ? 'admin' : 'all';
+  const ids = [
+    ...new Set(
+      outcome.sources.filter((source) => source.kind === 'knowledge').map((s) => s.sourceId)
+    ),
+  ];
+  if (ids.length === 0) {
+    const fixedReply =
+      outcome.refused !== null ||
+      outcome.intent === 'chitchat' ||
+      outcome.intent === 'out_of_scope' ||
+      outcome.intent === 'performance';
+    return fixedReply || outcome.sources.length > 0 ? 'all' : scopeMax;
+  }
+  const { data, error } = await admin
+    .from('knowledge_sources')
+    .select('id, access_level')
+    .in('id', ids);
   if (error) {
-    logDbError('persist_unified_turn_answer', error);
-    return { ok: false, code: dbErrorCode(error) };
+    logDbError('knowledge_access_lookup', error);
+    return scopeMax;
   }
-  const row = persistRowSchema.safeParse(Array.isArray(data) ? data[0] : data);
-  if (!row.success) {
-    logDbError('persist_unified_turn_answer', { code: 'bad_shape' });
-    return { ok: false, code: 'bad_shape' };
-  }
-  return { ok: true, stored: row.data.stored, purgeReason: row.data.purge_reason };
+  const levels = new Map(
+    ((data ?? []) as Array<{ id: string; access_level: string | null }>).map((row) => [
+      row.id,
+      row.access_level,
+    ])
+  );
+  return ids.every((id) => levels.get(id) === 'all') ? 'all' : 'admin';
 }
 
 const bsbRefSchema = z.object({
@@ -122,6 +208,7 @@ const readRowSchema = z.object({
   redacted: z.boolean(),
   redaction_reason: z.string().nullable(),
   bsb_refs: z.array(bsbRefSchema).catch([]),
+  knowledge_access: z.enum(['all', 'admin']).nullable().catch(null),
 });
 
 export interface StoredAnswer {
@@ -131,6 +218,8 @@ export interface StoredAnswer {
   redacted: boolean;
   redactionReason: string | null;
   bsbRefs: Array<{ sourceId: string; version: string; revision: number }>;
+  /** B4: the highest knowledge level the answer drew on. Unknown (older rows) counts as admin. */
+  knowledgeAccess: KnowledgeAccess;
 }
 
 /** At most this many turn ids per RPC call (the function's own cap). */
@@ -143,14 +232,17 @@ export const READ_BATCH = 200;
  */
 export async function readTurnAnswers(
   admin: SupabaseClient,
-  turnIds: ReadonlyArray<string>
+  turnIds: ReadonlyArray<string>,
+  signal?: AbortSignal
 ): Promise<Map<string, StoredAnswer> | null> {
   const answers = new Map<string, StoredAnswer>();
   for (let index = 0; index < turnIds.length; index += READ_BATCH) {
     const batch = turnIds.slice(index, index + READ_BATCH);
-    const { data, error } = await admin.rpc('read_unified_turn_answers', { p_turn_ids: batch });
+    let query = admin.rpc('read_unified_turn_answers_v2', { p_turn_ids: batch });
+    if (signal) query = query.abortSignal(signal);
+    const { data, error } = await query;
     if (error) {
-      logDbError('read_unified_turn_answers', error);
+      logDbError('read_unified_turn_answers_v2', error);
       return null;
     }
     for (const raw of Array.isArray(data) ? data : []) {
@@ -167,6 +259,7 @@ export async function readTurnAnswers(
         redacted: row.data.redacted,
         redactionReason: row.data.redaction_reason,
         bsbRefs: row.data.bsb_refs,
+        knowledgeAccess: row.data.knowledge_access ?? 'admin',
       });
     }
   }

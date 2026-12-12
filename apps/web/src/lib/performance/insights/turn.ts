@@ -77,6 +77,14 @@ export interface PrepareInsightTurnInput {
   requestStartedAt: number;
   route: string;
   timingScope: string;
+  /**
+   * Only used when `existing` is null. Receives the default creator and returns the conversation
+   * this turn should use: a caller that links conversations elsewhere (the unified thread) can
+   * create one, try to link it atomically, and adopt a concurrent winner instead (B3).
+   */
+  acquireConversation?: (
+    create: () => Promise<InsightConversation>
+  ) => Promise<{ conversation: InsightConversation; created: boolean }>;
 }
 
 export type PreparedInsightTurn =
@@ -131,15 +139,25 @@ export async function prepareInsightTurn(
     null;
 
   const persistStartedAt = startTiming();
-  const conversation =
-    existing ??
-    (await createConversation(supabase, {
+  const create = () =>
+    createConversation(supabase, {
       userId: input.userId,
       kind: input.evaluationKind,
       periodKey,
       monthsBack,
       title: insightConversationTitle(input.question),
-    }));
+    });
+  let conversation: InsightConversation;
+  let created: boolean;
+  if (existing) {
+    conversation = existing;
+    created = false;
+  } else if (input.acquireConversation) {
+    ({ conversation, created } = await input.acquireConversation(create));
+  } else {
+    conversation = await create();
+    created = true;
+  }
   await insertMessage(supabase, {
     conversationId: conversation.id,
     userId: input.userId,
@@ -164,7 +182,7 @@ export async function prepareInsightTurn(
       supabaseAdmin,
       userId: input.userId,
       conversation,
-      created: existing === null,
+      created,
       question: input.question,
       rendered,
       systemPrompt,

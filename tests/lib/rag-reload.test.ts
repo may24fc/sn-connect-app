@@ -1,12 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** D16: v2 reload. The live gate is mocked; the read RPC and RLS reads are fakes. Fictional ids. */
+/**
+ * D16: v2 reload. The live gate is mocked; the read RPC, the snapshot-set RPC and RLS reads are
+ * fakes. Round 1 adds the final set re-check (B2), the access-level redaction (B4), the check
+ * concurrency and signal (S1) and the purge notice (S4). Fictional ids.
+ */
 
 const mocks = vi.hoisted(() => ({ gateBsbNotes: vi.fn() }));
-vi.mock('@/lib/ai/rag/bsb-live', () => ({ gateBsbNotes: mocks.gateBsbNotes }));
+vi.mock('@/lib/ai/rag/bsb-live', async (importActual) => ({
+  ...(await importActual<typeof import('@/lib/ai/rag/bsb-live')>()),
+  gateBsbNotes: mocks.gateBsbNotes,
+}));
 
 import {
+  RELOAD_CHECK_CONCURRENCY,
   ReloadError,
+  V2_ACCESS_NOTICE,
   V2_PERFORMANCE_GONE,
   V2_REDACTED_NOTICE,
   loadV2Answers,
@@ -26,23 +35,38 @@ type Result = { data: unknown; error: unknown };
 
 function table(result: Result) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'in', 'eq', 'is']) builder[method] = vi.fn(() => builder);
+  for (const method of ['select', 'in', 'eq', 'is', 'abortSignal'])
+    builder[method] = vi.fn(() => builder);
   // biome-ignore lint/suspicious/noThenProperty: Supabase query builders are awaitable.
   builder.then = (resolve: (value: Result) => unknown) => Promise.resolve(result).then(resolve);
   return builder;
 }
+
+type Snapshot = { id: string; revision: number; version: string };
 
 function clients(options: {
   rows?: Array<unknown>;
   readError?: unknown;
   knowledge?: Array<unknown>;
   insight?: Array<unknown>;
+  /** The snapshot-set statement (B2); every set is eligible by default. */
+  eligible?: (snapshots: Array<Snapshot>) => Result;
 }) {
-  const rpc = vi.fn(async () =>
-    options.readError
+  const answer = (name: string, args: Record<string, unknown>): Result => {
+    if (name === 'bsb_sources_snapshot_eligible') {
+      return options.eligible
+        ? options.eligible(args.p_snapshots as Array<Snapshot>)
+        : { data: true, error: null };
+    }
+    return options.readError
       ? { data: null, error: options.readError }
-      : { data: options.rows ?? [], error: null }
-  );
+      : { data: options.rows ?? [], error: null };
+  };
+  // Awaitable like a PostgREST builder, with `abortSignal`.
+  const rpc = vi.fn((name: string, args: Record<string, unknown>) => {
+    const pending = Promise.resolve().then(() => answer(name, args));
+    return Object.assign(pending, { abortSignal: vi.fn(() => pending) });
+  });
   const from = vi.fn((name: string) =>
     table({
       data: name === 'knowledge_sources' ? (options.knowledge ?? []) : (options.insight ?? []),
@@ -87,6 +111,7 @@ function stored(n: number, overrides: Record<string, unknown> = {}) {
     redacted: false,
     redaction_reason: null,
     bsb_refs: [],
+    knowledge_access: 'all',
     ...overrides,
   };
 }
@@ -134,7 +159,7 @@ describe('loadV2Answers (D16)', () => {
       { supabase: c.supabase, admin: c.admin, scope: scope(false), canSeePerformance: false },
       [turn(1), turn(2, { uses_bsb: true })]
     );
-    expect(c.rpc).toHaveBeenCalledWith('read_unified_turn_answers', { p_turn_ids: [id(1)] });
+    expect(c.rpc).toHaveBeenCalledWith('read_unified_turn_answers_v2', { p_turn_ids: [id(1)] });
     expect(result.get(id(2))).toEqual({
       content: V2_REDACTED_NOTICE,
       citations: [],
@@ -277,5 +302,174 @@ describe('loadV2Answers (D16)', () => {
     const logged = JSON.stringify(errorSpy.mock.calls);
     expect(logged).toContain('42501');
     expect(logged).not.toContain(LEAK_MARKER);
+  });
+
+  it('re-checks the exact snapshot set last, after a held Drive check (B2)', async () => {
+    // Note B's live check is held open; note A is revoked meanwhile; then B's check answers.
+    let releaseB: () => void = () => undefined;
+    const bHeld = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    let revokedA = false;
+    const order: Array<string> = [];
+    mocks.gateBsbNotes.mockImplementation(
+      async (_deps: unknown, notes: Array<{ sourceId: string }>) => {
+        const note = notes[0] as { sourceId: string };
+        if (note.sourceId === NOTE_B) await bHeld;
+        order.push(`gate:${note.sourceId.slice(-1)}`);
+        return {
+          live: new Map([[note.sourceId, { sourceId: note.sourceId, title: 'Fictional note' }]]),
+          dropped: new Map(),
+        };
+      }
+    );
+    const c = clients({
+      rows: [
+        stored(1, {
+          citations: [bsbCitation(1, refA), bsbCitation(2, refB)],
+          bsb_refs: [refA, refB],
+        }),
+        stored(2, { citations: [bsbCitation(1, refB)], bsb_refs: [refB] }),
+      ],
+      eligible: (snapshots) => {
+        order.push(`set:${snapshots.length}`);
+        return { data: !(revokedA && snapshots.some((s) => s.id === NOTE_A)), error: null };
+      },
+    });
+    const pending = loadV2Answers(
+      { supabase: c.supabase, admin: c.admin, scope: scope(true), canSeePerformance: false },
+      [turn(1, { uses_bsb: true }), turn(2, { uses_bsb: true })]
+    );
+    await vi.waitFor(() => expect(order).toContain('gate:1'));
+    revokedA = true;
+    releaseB();
+    const result = await pending;
+    expect(result.get(id(1))).toMatchObject({ content: V2_REDACTED_NOTICE, redacted: true });
+    expect(result.get(id(2))?.redacted).toBe(false);
+    // The union first, after every gate; then each answer's own set.
+    expect(order.indexOf('set:2')).toBeGreaterThan(order.indexOf('gate:2'));
+    expect(order.filter((entry) => entry.startsWith('set:'))).toEqual(['set:2', 'set:2', 'set:1']);
+  });
+
+  it('redacts when the snapshot re-check fails, logging only the code (B2)', async () => {
+    const c = clients({
+      rows: [stored(1, { citations: [bsbCitation(1, refA)], bsb_refs: [refA] })],
+      eligible: () => ({ data: null, error: { code: '57014', message: LEAK_MARKER } }),
+    });
+    const result = await loadV2Answers(
+      { supabase: c.supabase, admin: c.admin, scope: scope(true), canSeePerformance: false },
+      [turn(1, { uses_bsb: true })]
+    );
+    expect(result.get(id(1))?.content).toBe(V2_REDACTED_NOTICE);
+    const logged = JSON.stringify(errorSpy.mock.calls);
+    expect(logged).toContain('57014');
+    expect(logged).not.toContain(LEAK_MARKER);
+  });
+
+  it('withholds an answer built from admin-only knowledge from a demoted reader (B4)', async () => {
+    const rows = [
+      stored(1, { knowledge_access: 'admin' }),
+      // Rows written before the column existed count as admin.
+      stored(2, { knowledge_access: null }),
+      stored(3),
+    ];
+    const c = clients({ rows, knowledge: [{ id: DOC, title: 'Fictional handbook' }] });
+    const turns = [turn(1), turn(2), turn(3)];
+    const asAdmin = await loadV2Answers(
+      { supabase: c.supabase, admin: c.admin, scope: scope(true), canSeePerformance: false },
+      turns
+    );
+    expect(asAdmin.get(id(1))?.redacted).toBe(false);
+
+    const demoted = await loadV2Answers(
+      { supabase: c.supabase, admin: c.admin, scope: scope(false), canSeePerformance: false },
+      turns
+    );
+    for (const n of [1, 2]) {
+      expect(demoted.get(id(n))).toEqual({
+        content: V2_ACCESS_NOTICE,
+        citations: [],
+        status: 'complete',
+        redacted: true,
+      });
+    }
+    expect(demoted.get(id(3))).toMatchObject({ content: 'Fictional answer [1] [2].' });
+  });
+
+  it('runs at most six live checks at once and passes the request signal (S1)', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const signals: Array<unknown> = [];
+    mocks.gateBsbNotes.mockImplementation(
+      async (deps: { signal?: AbortSignal }, notes: Array<{ sourceId: string }>) => {
+        signals.push(deps.signal);
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        inFlight -= 1;
+        const note = notes[0] as { sourceId: string };
+        return {
+          live: new Map([[note.sourceId, { sourceId: note.sourceId, title: 'Fictional note' }]]),
+          dropped: new Map(),
+        };
+      }
+    );
+    const refs = Array.from({ length: 14 }, (_, index) => ({
+      sourceId: id(500 + index),
+      version: '2026-11-24T02:01:16.986Z',
+      revision: 1,
+    }));
+    const c = clients({
+      rows: refs.map((ref, index) =>
+        stored(10 + index, { citations: [bsbCitation(1, ref)], bsb_refs: [ref] })
+      ),
+    });
+    const controller = new AbortController();
+    await loadV2Answers(
+      {
+        supabase: c.supabase,
+        admin: c.admin,
+        scope: scope(true),
+        canSeePerformance: false,
+        signal: controller.signal,
+      },
+      refs.map((_, index) => turn(10 + index, { uses_bsb: true }))
+    );
+    expect(mocks.gateBsbNotes).toHaveBeenCalledTimes(14);
+    expect(peak).toBeLessThanOrEqual(RELOAD_CHECK_CONCURRENCY);
+    expect(signals.every((signal) => signal === controller.signal)).toBe(true);
+  });
+
+  it('fails the reload when the request is cancelled', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const c = clients({ rows: [stored(1)] });
+    await expect(
+      loadV2Answers(
+        {
+          supabase: c.supabase,
+          admin: c.admin,
+          scope: scope(true),
+          canSeePerformance: false,
+          signal: controller.signal,
+        },
+        [turn(1)]
+      )
+    ).rejects.toBeInstanceOf(ReloadError);
+  });
+
+  it('shows the retention notice for a reflection answer the purge erased (S4)', async () => {
+    const c = clients({ rows: [stored(1, { answer: '', citations: [] })] });
+    const result = await loadV2Answers(
+      { supabase: c.supabase, admin: c.admin, scope: scope(false), canSeePerformance: true },
+      [
+        turn(1, {
+          intent: 'performance',
+          performance_message_id: null,
+          performance_purged_at: '2026-12-12T00:00:00Z',
+        }),
+      ]
+    );
+    expect(result.get(id(1))).toMatchObject({ content: V2_PERFORMANCE_GONE, redacted: true });
   });
 });

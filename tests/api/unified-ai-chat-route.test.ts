@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   answerPerformance: vi.fn(),
   rehydrate: vi.fn(),
   getConversation: vi.fn(),
+  enforceRateLimit: vi.fn(),
+  softDeleteConversation: vi.fn(),
 }));
 
 vi.mock('@/app/api/ai/_lib', () => ({
@@ -22,14 +24,21 @@ vi.mock('@/app/api/bsb/chat/route', () => ({ POST: mocks.answerBsb }));
 vi.mock('@/app/api/performance/insights/chat/route', () => ({ POST: mocks.answerPerformance }));
 vi.mock('@/lib/ai/unified-bsb', () => ({ rehydrateBsbReference: mocks.rehydrate }));
 vi.mock('@/lib/audit', () => ({ logActivity: vi.fn() }));
+vi.mock('@/lib/api/rate-limit', async (importActual) => ({
+  ...(await importActual<typeof import('@/lib/api/rate-limit')>()),
+  enforceRateLimit: mocks.enforceRateLimit,
+}));
 vi.mock('@/lib/performance/insights/conversations', () => ({
   getConversation: mocks.getConversation,
   listConversations: vi.fn(async () => ({ conversations: [] })),
   listMessages: vi.fn(async () => []),
-  softDeleteConversation: vi.fn(),
+  softDeleteConversation: mocks.softDeleteConversation,
 }));
 
-import { GET as loadThread } from '@/app/api/ai/unified-chat/conversations/[context]/[id]/route';
+import {
+  DELETE as deleteThread,
+  GET as loadThread,
+} from '@/app/api/ai/unified-chat/conversations/[context]/[id]/route';
 import { GET as listThreads } from '@/app/api/ai/unified-chat/conversations/route';
 import { POST } from '@/app/api/ai/unified-chat/route';
 import type { NextRequest } from 'next/server';
@@ -44,7 +53,19 @@ type Result = { data: unknown; error: unknown };
 /** Chainable stand-in for a PostgREST query that resolves to one canned result. */
 function query(result: Result) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'is', 'lt', 'order', 'limit', 'update']) {
+  for (const method of [
+    'select',
+    'eq',
+    'is',
+    'lt',
+    'in',
+    'not',
+    'or',
+    'order',
+    'limit',
+    'update',
+    'abortSignal',
+  ]) {
     builder[method] = vi.fn(() => builder);
   }
   builder.insert = vi.fn(() => builder);
@@ -291,7 +312,9 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
+    mocks.enforceRateLimit.mockResolvedValue(null);
   });
 
   it('re-shows an approved note only after a live access recheck', async () => {
@@ -330,6 +353,123 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
     const { body } = await load('employee');
     expect(mocks.rehydrate).not.toHaveBeenCalled();
     expect(body.data.messages[1].redacted).toBe(true);
+  });
+
+  it('withholds legacy note excerpts while the BSB kill switch is on (B5)', async () => {
+    vi.stubEnv('AI_BSB_GENERATION_DISABLED', 'true');
+    mocks.rehydrate.mockResolvedValue({
+      text: 'The approved note states: fictional quote',
+      source: { id: `bsb-${SOURCE_ID}`, sourceId: SOURCE_ID, sourceName: 'Meeting' },
+    });
+    const { body } = await load();
+    expect(mocks.rehydrate).not.toHaveBeenCalled();
+    expect(JSON.stringify(body)).not.toContain('fictional quote');
+    expect(body.data.messages[1]).toMatchObject({ content: 'Policy answer [1]', redacted: true });
+  });
+
+  it('spends the reload budget and rejects a malformed page cursor (S1)', async () => {
+    session('super_admin', { unified_ai_turns: { data: [], error: null } });
+    const read = (query: string) =>
+      loadThread(new Request(`http://localhost/x/${THREAD_ID}${query}`), {
+        params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
+      });
+    expect((await read('?before=not-a-cursor')).status).toBe(400);
+    expect((await read('?limit=500')).status).toBe(400);
+    expect((await read('?limit=10')).status).toBe(200);
+    expect(mocks.enforceRateLimit).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'unified_chat_reload' }),
+      'user-1'
+    );
+    mocks.enforceRateLimit.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    expect((await read('')).status).toBe(429);
+  });
+
+  it('pages turns newest first and returns a cursor for the older page (S1)', async () => {
+    const turns = Array.from({ length: 3 }, (_, index) => ({
+      ...noteTurn,
+      id: `77777777-7777-4777-8777-00000000000${index}`,
+      question: `Fictional question ${index}?`,
+      bsb_source_id: null,
+      bsb_fact_id: null,
+      created_at: `2026-12-04T0${3 - index}:00:00Z`,
+    }));
+    const { queries } = session('super_admin', { unified_ai_turns: { data: turns, error: null } });
+    const response = await loadThread(new Request(`http://localhost/x/${THREAD_ID}?limit=2`), {
+      params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
+    });
+    const body = (await response.json()) as {
+      data: { messages: Array<{ content: string }>; nextCursor: string | null };
+    };
+    // Two of the three (newest), shown oldest first.
+    expect(
+      body.data.messages.map((message) => message.content).filter((c) => c.startsWith('F'))
+    ).toEqual(['Fictional question 1?', 'Fictional question 0?']);
+    expect(body.data.nextCursor).toEqual(expect.any(String));
+    const turnQuery = queries.unified_ai_turns?.[0];
+    expect(turnQuery?.limit).toHaveBeenCalledWith(3);
+    // Legacy messages belong to the oldest page only.
+    expect(queries.ai_messages).toBeUndefined();
+
+    const older = await loadThread(
+      new Request(`http://localhost/x/${THREAD_ID}?limit=2&before=${body.data.nextCursor}`),
+      { params: Promise.resolve({ context: 'unified', id: THREAD_ID }) }
+    );
+    expect(older.status).toBe(200);
+    const orFilter = queries.unified_ai_turns?.at(-1)?.or?.mock.calls[0]?.[0] as string;
+    expect(orFilter).toContain('id.lt.77777777-7777-4777-8777-000000000001');
+  });
+});
+
+describe('DELETE /api/ai/unified-chat/conversations/unified/[id] (B3)', () => {
+  const LINKED = '55555555-5555-4555-8555-555555555555';
+  const ORPHAN = '66666666-6666-4666-8666-666666666666';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
+    mocks.softDeleteConversation.mockResolvedValue(undefined);
+  });
+
+  it('soft-deletes every Insights conversation the turns point at, not only the linked one', async () => {
+    session('admin', {
+      unified_ai_threads: {
+        data: thread({ knowledge_conversation_id: null, performance_conversation_id: LINKED }),
+        error: null,
+      },
+      unified_ai_turns: {
+        data: [{ performance_message_id: 'message-1' }, { performance_message_id: 'message-2' }],
+        error: null,
+      },
+      performance_insight_messages: {
+        data: [{ conversation_id: LINKED }, { conversation_id: ORPHAN }],
+        error: null,
+      },
+    });
+    const response = await deleteThread(new Request(`http://localhost/x/${THREAD_ID}`), {
+      params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
+    });
+    expect(response.status).toBe(204);
+    const deleted = mocks.softDeleteConversation.mock.calls.map(([, id]) => id).sort();
+    expect(deleted).toEqual([LINKED, ORPHAN].sort());
+  });
+
+  it('keeps the thread when a conversation delete fails, so a retry can finish', async () => {
+    const { queries } = session('admin', {
+      unified_ai_threads: {
+        data: thread({ knowledge_conversation_id: null, performance_conversation_id: LINKED }),
+        error: null,
+      },
+      unified_ai_turns: { data: [], error: null },
+    });
+    mocks.softDeleteConversation.mockRejectedValue(new Error('fictional failure'));
+    const response = await deleteThread(new Request(`http://localhost/x/${THREAD_ID}`), {
+      params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
+    });
+    expect(response.status).toBe(500);
+    const threadUpdates = (queries.unified_ai_threads ?? []).filter(
+      (builder) => builder.update?.mock.calls.length
+    );
+    expect(threadUpdates).toHaveLength(0);
   });
 });
 

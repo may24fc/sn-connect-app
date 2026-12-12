@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * PR4: the v2 unified chat handler behind UNIFIED_RAG_PIPELINE. The turn library, scope, limits
  * and insight library are mocked; this covers the route's own job: the gate order, the event
- * framing, persistence through the RPC, abort, sanitized errors, metadata-only spans and audit,
- * and the performance delegation (D10). Fixtures are fictional.
+ * framing, persistence through the one atomic RPC (round-1 B1), abort and the request deadline,
+ * sanitized errors, metadata-only spans and audit, the performance delegation (D10) and its
+ * conversation link race (B3). Fixtures are fictional.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -12,12 +13,13 @@ const mocks = vi.hoisted(() => ({
   admin: { rpc: vi.fn(), from: vi.fn() },
   runRagTurn: vi.fn(),
   resolveRetrievalScope: vi.fn(),
-  enforceRateLimit: vi.fn(),
+  consumeRateLimit: vi.fn(),
   logActivity: vi.fn(),
   checkInsightRateLimit: vi.fn(),
   prepareInsightTurn: vi.fn(),
   createInsightAnswerStream: vi.fn(),
   getConversation: vi.fn(),
+  softDeleteConversation: vi.fn(),
   answerKnowledge: vi.fn(),
 }));
 
@@ -43,7 +45,7 @@ vi.mock('@/lib/ai/rag/turn', async (importActual) => ({
 vi.mock('@/lib/ai/rag/scope', () => ({ resolveRetrievalScope: mocks.resolveRetrievalScope }));
 vi.mock('@/lib/api/rate-limit', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/api/rate-limit')>()),
-  enforceRateLimit: mocks.enforceRateLimit,
+  consumeRateLimit: mocks.consumeRateLimit,
 }));
 vi.mock('@/lib/audit', () => ({ logActivity: mocks.logActivity }));
 vi.mock('@/lib/performance/insights/turn', () => ({
@@ -55,6 +57,7 @@ vi.mock('@/lib/performance/insights/answer-stream', () => ({
 }));
 vi.mock('@/lib/performance/insights/conversations', () => ({
   getConversation: mocks.getConversation,
+  softDeleteConversation: mocks.softDeleteConversation,
 }));
 vi.mock('langwatch/observability', () => {
   class RecordingSpan {
@@ -88,9 +91,10 @@ vi.mock('langwatch/observability', () => {
   };
 });
 
+import { TURN_DEADLINE_MS } from '@/app/api/ai/unified-chat/_v2';
 import { POST } from '@/app/api/ai/unified-chat/route';
 import { OUT_OF_SCOPE_REPLY } from '@/lib/ai/rag/generate';
-import type { StreamEvent } from '@/lib/ai/rag/stream-events';
+import { type StreamEvent, streamErrorEvent } from '@/lib/ai/rag/stream-events';
 import type { TurnOutcome } from '@/lib/ai/rag/turn';
 import { INSIGHT_MODEL } from '@/lib/performance/insights/config';
 import type { NextRequest } from 'next/server';
@@ -105,14 +109,20 @@ const INSIGHT_MESSAGE = '70000000-0000-4000-8000-000000000007';
 const QUESTION = 'What does the fictional travel policy say about trains?';
 const ANSWER = 'Trains are second class on the fictional policy [1].';
 const LEAK_MARKER = 'upstream-secret-detail';
+const WINNER_CONVERSATION = '90000000-0000-4000-8000-000000000009';
+const ALLOWED = { allowed: true, retryAfterSeconds: 0 };
+const DENIED = { allowed: false, retryAfterSeconds: 60 };
 
 type Result = { data: unknown; error: unknown };
+/** A fixed result, or one chosen from the calls the builder received (read at await time). */
+type TableResult = Result | ((calls: Array<[string, Array<unknown>]>) => Result);
 type Builder = Record<string, ReturnType<typeof vi.fn>> & {
   calls: Array<[string, Array<unknown>]>;
 };
 
-function query(result: Result): Builder {
+function query(source: TableResult): Builder {
   const builder = { calls: [] } as unknown as Builder;
+  const result = () => (typeof source === 'function' ? source(builder.calls) : source);
   for (const method of [
     'select',
     'eq',
@@ -123,19 +133,22 @@ function query(result: Result): Builder {
     'update',
     'insert',
     'delete',
+    'not',
+    'or',
+    'abortSignal',
   ]) {
     builder[method] = vi.fn((...args: Array<unknown>) => {
       builder.calls.push([method, args]);
       return builder;
     });
   }
-  builder.maybeSingle = vi.fn(async () => result);
-  builder.single = vi.fn(async () => result);
+  builder.maybeSingle = vi.fn(async () => result());
+  builder.single = vi.fn(async () => result());
   // biome-ignore lint/suspicious/noThenProperty: Supabase query builders are awaitable.
   (builder as Record<string, unknown>).then = (
     resolve: (value: Result) => unknown,
     reject: (reason: unknown) => unknown
-  ) => Promise.resolve(result).then(resolve, reject);
+  ) => Promise.resolve(result()).then(resolve, reject);
   return builder;
 }
 
@@ -146,12 +159,42 @@ const threadRow = {
   months_back: null,
 };
 
-function session(role = 'admin', tables: Record<string, Result> = {}) {
-  const results: Record<string, Result> = {
-    unified_ai_threads: { data: threadRow, error: null },
+const PERSISTED: Result = {
+  data: [{ stored: true, purge_reason: null, replayed: false }],
+  error: null,
+};
+
+/** The thread table: the conditional link update returns the row it changed (B3). */
+function threads(link: Result = { data: [{ id: THREAD_ID }], error: null }): TableResult {
+  return (calls) =>
+    calls.some(([method]) => method === 'update') ? link : { data: threadRow, error: null };
+}
+
+function session(
+  role = 'admin',
+  tables: Record<string, TableResult> = {},
+  rpc: Record<string, Result | Array<Result>> = {}
+) {
+  const results: Record<string, TableResult> = {
+    unified_ai_threads: threads(),
     unified_ai_turns: { data: [], error: null },
     ...tables,
   };
+  const rpcResults: Record<string, Result | Array<Result>> = {
+    persist_unified_turn: PERSISTED,
+    ...rpc,
+  };
+  const rpcCalls: Array<[string, Record<string, unknown>]> = [];
+  const callerRpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
+    rpcCalls.push([name, args]);
+    const planned = rpcResults[name];
+    if (Array.isArray(planned)) {
+      const next = planned.shift();
+      if (next instanceof Error) throw next;
+      return next ?? PERSISTED;
+    }
+    return planned ?? { data: null, error: null };
+  });
   const built: Record<string, Array<Builder>> = {};
   const from = vi.fn((table: string) => {
     const builder = query(results[table] ?? { data: null, error: null });
@@ -162,22 +205,26 @@ function session(role = 'admin', tables: Record<string, Result> = {}) {
     user: { id: USER_ID, email: 'admin@example.test', email_confirmed_at: '2026-01-01T00:00:00Z' },
     role,
     error: null,
-    supabase: { from },
+    supabase: { from, rpc: callerRpc },
   });
-  return { from, built };
+  lastSession = { from, built, rpcCalls };
+  return lastSession;
 }
 
-function adminClient(rpc: Record<string, Result> = {}) {
+function adminClient(rpc: Record<string, Result> = {}, tables: Record<string, Result> = {}) {
   const results: Record<string, Result> = {
-    persist_unified_turn_answer: { data: [{ stored: true, purge_reason: null }], error: null },
-    read_unified_turn_answers: { data: [], error: null },
+    read_unified_turn_answers_v2: { data: [], error: null },
     consume_bsb_chat_limit: { data: true, error: null },
     ...rpc,
   };
   const built: Record<string, Array<Builder>> = {};
   mocks.admin.rpc = vi.fn(async (name: string) => results[name] ?? { data: null, error: null });
+  const tableResults: Record<string, Result> = {
+    knowledge_sources: { data: [{ id: KNOWLEDGE_ID, access_level: 'all' }], error: null },
+    ...tables,
+  };
   mocks.admin.from = vi.fn((table: string) => {
-    const builder = query({ data: null, error: null });
+    const builder = query(tableResults[table] ?? { data: null, error: null });
     built[table] = [...(built[table] ?? []), builder];
     return builder;
   });
@@ -279,6 +326,15 @@ function rpcCall(name: string): Record<string, unknown> | undefined {
   return call?.[1] as Record<string, unknown> | undefined;
 }
 
+/** The caller-session RPC calls (the atomic persist runs as the caller, B1). */
+function persistCalls(): Array<Record<string, unknown>> {
+  return lastSession.rpcCalls
+    .filter(([name]) => name === 'persist_unified_turn')
+    .map(([, args]) => args);
+}
+
+let lastSession: ReturnType<typeof session> = { from: vi.fn(), built: {}, rpcCalls: [] };
+
 function spanStrings(): string {
   return JSON.stringify(recorded.map((entry) => entry.args));
 }
@@ -290,7 +346,7 @@ describe('UNIFIED_RAG_PIPELINE dispatch', () => {
     vi.stubEnv('OPENAI_API_KEY', 'test-key');
     session();
     adminClient();
-    mocks.enforceRateLimit.mockResolvedValue(null);
+    mocks.consumeRateLimit.mockResolvedValue(ALLOWED);
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all'],
       includeBsb: false,
@@ -332,7 +388,7 @@ describe('v2 gates (criterion 9)', () => {
     vi.stubEnv('OPENAI_API_KEY', 'test-key');
     session();
     adminClient();
-    mocks.enforceRateLimit.mockResolvedValue(null);
+    mocks.consumeRateLimit.mockResolvedValue(ALLOWED);
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all'],
       includeBsb: false,
@@ -353,46 +409,61 @@ describe('v2 gates (criterion 9)', () => {
     expect(mocks.getAuthedSupabase).not.toHaveBeenCalled();
   });
 
+  it('accepts the legacy fields the PR5 client sends with a thread id, and ignores them', async () => {
+    const frames = await events(
+      await ask({
+        message: QUESTION,
+        threadId: THREAD_ID,
+        conversationId: '90000000-0000-4000-8000-0000000000aa',
+        context: 'knowledge',
+        scopeHint: null,
+        periodKey: '2026-11',
+        monthsBack: 3,
+      })
+    );
+    expect(frames[0]).toMatchObject({ type: 'meta', threadId: THREAD_ID });
+    expect(frames.at(-1)).toMatchObject({ type: 'done', threadId: THREAD_ID, usesBsb: false });
+    expect(mocks.runRagTurn).toHaveBeenCalledTimes(1);
+  });
+
   it('401 without a session', async () => {
     mocks.getAuthedSupabase.mockResolvedValue({ user: null, role: null, error: 'Unauthorized' });
     expect((await ask({ message: QUESTION })).status).toBe(401);
-    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
   });
 
   it('403 for a role the chat release gate excludes', async () => {
     vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'true');
     expect((await ask({ message: QUESTION })).status).toBe(403);
-    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
   });
 
   it('404 for a foreign thread before the key check and the rate limits', async () => {
     session('admin', { unified_ai_threads: { data: null, error: null } });
     vi.stubEnv('OPENAI_API_KEY', '');
-    mocks.enforceRateLimit.mockResolvedValue(new Response(null, { status: 429 }));
+    mocks.consumeRateLimit.mockResolvedValue(DENIED);
     const response = await ask({ message: QUESTION, threadId: THREAD_ID });
     expect(response.status).toBe(404);
-    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
     expect(mocks.runRagTurn).not.toHaveBeenCalled();
   });
 
   it('503 without an API key, before the rate limits', async () => {
     vi.stubEnv('OPENAI_API_KEY', '');
-    mocks.enforceRateLimit.mockResolvedValue(new Response(null, { status: 429 }));
+    mocks.consumeRateLimit.mockResolvedValue(DENIED);
     expect((await ask({ message: QUESTION, threadId: THREAD_ID })).status).toBe(503);
-    expect(mocks.enforceRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
   });
 
   it('429 from the hourly or the daily limit, before a thread is created', async () => {
     const { built } = session();
-    mocks.enforceRateLimit.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    mocks.consumeRateLimit.mockResolvedValueOnce(DENIED);
     expect((await ask({ message: QUESTION })).status).toBe(429);
-    mocks.enforceRateLimit
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    mocks.consumeRateLimit.mockResolvedValueOnce(ALLOWED).mockResolvedValueOnce(DENIED);
     expect((await ask({ message: QUESTION })).status).toBe(429);
-    const policies = mocks.enforceRateLimit.mock.calls.map(([policy]) => policy.scope);
+    const policies = mocks.consumeRateLimit.mock.calls.map(([policy]) => policy.scope);
     expect(policies).toEqual(['unified_chat', 'unified_chat', 'unified_chat_daily']);
-    expect(mocks.enforceRateLimit.mock.calls.every(([, subject]) => subject === USER_ID)).toBe(
+    expect(mocks.consumeRateLimit.mock.calls.every(([, subject]) => subject === USER_ID)).toBe(
       true
     );
     expect(built.unified_ai_threads ?? []).toHaveLength(0);
@@ -409,7 +480,7 @@ describe('v2 turn stream', () => {
     vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
     vi.stubEnv('OPENAI_API_KEY', 'test-key');
     vi.stubEnv('LANGWATCH_CAPTURE_CONTENT', '');
-    mocks.enforceRateLimit.mockResolvedValue(null);
+    mocks.consumeRateLimit.mockResolvedValue(ALLOWED);
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all'],
       includeBsb: false,
@@ -422,7 +493,7 @@ describe('v2 turn stream', () => {
     vi.unstubAllEnvs();
   });
 
-  it('frames meta first and done last, and persists through the RLS insert and the RPC', async () => {
+  it('frames meta first and done last, and persists turn and answer in one caller RPC', async () => {
     const { built } = session();
     adminClient();
     const response = await ask({ message: QUESTION });
@@ -438,30 +509,38 @@ describe('v2 turn stream', () => {
     ]);
     const meta = frames[0] as { threadId: string; turnId: string };
     expect(meta.threadId).toBe(THREAD_ID);
-    expect(frames.at(-1)).toEqual({ type: 'done', threadId: THREAD_ID, turnId: meta.turnId });
+    expect(frames.at(-1)).toEqual({
+      type: 'done',
+      threadId: THREAD_ID,
+      turnId: meta.turnId,
+      usesBsb: false,
+    });
 
-    const insert = built.unified_ai_turns
-      ?.flatMap((builder) => builder.calls)
-      .find(([method]) => method === 'insert')?.[1][0] as Record<string, unknown>;
-    expect(insert).toEqual({
-      id: meta.turnId,
-      thread_id: THREAD_ID,
-      user_id: USER_ID,
-      question: QUESTION,
-      context_used: 'knowledge',
-      performance_message_id: null,
-    });
-    expect(rpcCall('persist_unified_turn_answer')).toEqual({
-      p_turn_id: meta.turnId,
-      p_intent: 'lookup',
-      p_status: 'complete',
-      p_answer: ANSWER,
-      p_citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 0 }],
-      p_model: 'fictional-model-1',
-      p_prompt_tokens: 120,
-      p_completion_tokens: 30,
-      p_bsb_refs: [],
-    });
+    // B1: no direct turn insert, no service-role write: one call through the caller's session.
+    expect(
+      (built.unified_ai_turns ?? []).flatMap((builder) => builder.calls).map(([method]) => method)
+    ).not.toContain('insert');
+    expect(mocks.admin.rpc.mock.calls.map(([name]) => name)).not.toContain(
+      'persist_unified_turn_answer'
+    );
+    expect(persistCalls()).toEqual([
+      {
+        p_turn_id: meta.turnId,
+        p_thread_id: THREAD_ID,
+        p_question: QUESTION,
+        p_context_used: 'knowledge',
+        p_performance_message_id: null,
+        p_intent: 'lookup',
+        p_status: 'complete',
+        p_answer: ANSWER,
+        p_citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 0 }],
+        p_model: 'fictional-model-1',
+        p_prompt_tokens: 120,
+        p_completion_tokens: 30,
+        p_bsb_refs: [],
+        p_knowledge_access: 'all',
+      },
+    ]);
     // A new thread was created through the caller's client.
     const threadInsert = built.unified_ai_threads
       ?.flatMap((builder) => builder.calls)
@@ -470,7 +549,7 @@ describe('v2 turn stream', () => {
   });
 
   it('records BSB refs and the combined context when notes were used', async () => {
-    const { built } = session();
+    session();
     adminClient();
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all', 'admin'],
@@ -478,12 +557,10 @@ describe('v2 turn stream', () => {
     });
     const refs = [{ sourceId: NOTE_ID, version: '2026-11-24T02:01:16.986Z', revision: 3 }];
     turnYielding(answerEvents, outcome({ bsbRefs: refs }));
-    await (await ask({ message: QUESTION })).text();
-    const insert = built.unified_ai_turns
-      ?.flatMap((builder) => builder.calls)
-      .find(([method]) => method === 'insert')?.[1][0] as Record<string, unknown>;
-    expect(insert.context_used).toBe('combined');
-    expect(rpcCall('persist_unified_turn_answer')?.p_bsb_refs).toEqual(refs);
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(frames.at(-1)).toMatchObject({ type: 'done', usesBsb: true });
+    expect(persistCalls()[0]?.p_context_used).toBe('combined');
+    expect(persistCalls()[0]?.p_bsb_refs).toEqual(refs);
   });
 
   it('replays earlier questions and carries the last v2 turn sources, never its answer', async () => {
@@ -507,7 +584,7 @@ describe('v2 turn stream', () => {
       },
     });
     adminClient({
-      read_unified_turn_answers: {
+      read_unified_turn_answers_v2: {
         data: [
           {
             turn_id: PRIOR_TURN,
@@ -528,7 +605,7 @@ describe('v2 turn stream', () => {
     expect(input.history).toEqual(['First fictional question?', 'Second fictional question?']);
     expect(input.carrySourceIds).toEqual([KNOWLEDGE_ID]);
     expect(JSON.stringify(input)).not.toContain('Earlier fictional answer');
-    expect(rpcCall('read_unified_turn_answers')).toEqual({ p_turn_ids: [PRIOR_TURN] });
+    expect(rpcCall('read_unified_turn_answers_v2')).toEqual({ p_turn_ids: [PRIOR_TURN] });
   });
 
   it('does not read a BSB answer for carry-over when the caller fails the BSB gate', async () => {
@@ -540,7 +617,7 @@ describe('v2 turn stream', () => {
     });
     adminClient();
     await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
-    expect(rpcCall('read_unified_turn_answers')).toBeUndefined();
+    expect(rpcCall('read_unified_turn_answers_v2')).toBeUndefined();
     expect(
       (mocks.runRagTurn.mock.calls[0]?.[1] as { carrySourceIds: unknown }).carrySourceIds
     ).toEqual([]);
@@ -570,8 +647,8 @@ describe('v2 turn stream', () => {
     });
     const response = await ask({ message: QUESTION }, controller.signal);
     await response.text().catch(() => '');
-    await vi.waitFor(() => expect(rpcCall('persist_unified_turn_answer')).toBeDefined());
-    expect(rpcCall('persist_unified_turn_answer')?.p_status).toBe('aborted');
+    await vi.waitFor(() => expect(persistCalls()).toHaveLength(1));
+    expect(persistCalls()[0]?.p_status).toBe('aborted');
   });
 
   it('sanitizes a thrown error: fixed frame, no upstream text in logs, spans or audit', async () => {
@@ -592,19 +669,23 @@ describe('v2 turn stream', () => {
     expect(JSON.stringify(mocks.logActivity.mock.calls)).not.toContain(LEAK_MARKER);
   });
 
-  it('logs only the code on a persistence error, removes the turn and sends an error frame', async () => {
-    const { built } = session();
-    const adminBuilt = adminClient({
-      persist_unified_turn_answer: {
-        data: null,
-        error: {
-          code: '22023',
-          message: LEAK_MARKER,
-          details: `Failing row contains (${ANSWER})`,
-          hint: LEAK_MARKER,
+  it('logs only the code on a persistence error, never retries it, deletes nothing', async () => {
+    const { built } = session(
+      'admin',
+      {},
+      {
+        persist_unified_turn: {
+          data: null,
+          error: {
+            code: '22023',
+            message: LEAK_MARKER,
+            details: `Failing row contains (${ANSWER})`,
+            hint: LEAK_MARKER,
+          },
         },
-      },
-    });
+      }
+    );
+    const adminBuilt = adminClient();
     const frames = await events(await ask({ message: QUESTION }));
     expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'internal' });
     expect(frames.some((frame) => frame.type === 'done')).toBe(false);
@@ -612,10 +693,119 @@ describe('v2 turn stream', () => {
     expect(logged).toContain('22023');
     expect(logged).not.toContain(LEAK_MARKER);
     expect(logged).not.toContain(ANSWER);
-    const deleted = adminBuilt.unified_ai_turns?.flatMap((builder) => builder.calls) ?? [];
-    expect(deleted.some(([method]) => method === 'delete')).toBe(true);
-    expect(deleted).toContainEqual(['eq', ['user_id', USER_ID]]);
-    expect(built.unified_ai_turns).toBeDefined();
+    // B1: the transaction rolled back both rows; there is nothing to clean up and no retry.
+    expect(persistCalls()).toHaveLength(1);
+    expect(adminBuilt.unified_ai_turns).toBeUndefined();
+    const callerTurnWrites = (built.unified_ai_turns ?? [])
+      .flatMap((builder) => builder.calls)
+      .filter(([method]) => method === 'delete' || method === 'insert');
+    expect(callerTurnWrites).toEqual([]);
+  });
+
+  it('retries a lost response with the same turn id and accepts the replayed result (B1)', async () => {
+    session(
+      'admin',
+      {},
+      {
+        persist_unified_turn: [
+          { data: null, error: new TypeError('fetch failed') },
+          { data: [{ stored: true, purge_reason: null, replayed: true }], error: null },
+        ],
+      }
+    );
+    adminClient();
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(frames.at(-1)?.type).toBe('done');
+    const calls = persistCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(recorded).toContainEqual({
+      span: 'unified-rag-turn',
+      method: 'setAttribute',
+      args: ['rag.persist_replayed', true],
+    });
+  });
+
+  it('stores the highest knowledge access level among the sources (B4)', async () => {
+    session();
+    adminClient(
+      {},
+      {
+        knowledge_sources: { data: [{ id: KNOWLEDGE_ID, access_level: 'admin' }], error: null },
+      }
+    );
+    mocks.resolveRetrievalScope.mockResolvedValue({
+      allowedAccessLevels: ['all', 'admin'],
+      includeBsb: false,
+    });
+    await (await ask({ message: QUESTION })).text();
+    expect(persistCalls()[0]?.p_knowledge_access).toBe('admin');
+
+    // A lookup error fails closed to the caller's widest level.
+    session();
+    adminClient({}, { knowledge_sources: { data: null, error: { code: 'XX000' } } });
+    await (await ask({ message: QUESTION })).text();
+    expect(persistCalls()[0]?.p_knowledge_access).toBe('admin');
+
+    // An answer listing retrieved titles without sources (catalog) takes the whole scope.
+    session();
+    adminClient();
+    turnYielding(
+      answerEvents,
+      outcome({ intent: 'catalog', sources: [], citations: [], valid: [] })
+    );
+    await (await ask({ message: QUESTION })).text();
+    expect(persistCalls()[0]?.p_knowledge_access).toBe('admin');
+
+    // A fixed reply stores the lowest level.
+    session();
+    adminClient();
+    turnYielding(
+      answerEvents,
+      outcome({ intent: 'chitchat', sources: [], citations: [], valid: [] })
+    );
+    await (await ask({ message: QUESTION })).text();
+    expect(persistCalls()[0]?.p_knowledge_access).toBe('all');
+  });
+
+  it('stops at the request deadline, persists as aborted and ends with a timeout frame (S2)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session();
+      adminClient();
+      mocks.runRagTurn.mockImplementation(async function* (_deps, input: { signal: AbortSignal }) {
+        yield { type: 'delta', text: 'Partial' } as StreamEvent;
+        await new Promise<void>((resolve) =>
+          input.signal.addEventListener('abort', () => resolve(), { once: true })
+        );
+        yield streamErrorEvent('aborted');
+        return outcome({ status: 'aborted', text: '', citations: [], valid: [] });
+      });
+      const response = await ask({ message: QUESTION });
+      const body = events(response);
+      await vi.advanceTimersByTimeAsync(TURN_DEADLINE_MS);
+      const frames = await body;
+      expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
+      expect(frames.filter((frame) => frame.type === 'error')).toHaveLength(1);
+      expect(persistCalls()[0]?.p_status).toBe('aborted');
+      const audit = mocks.logActivity.mock.calls[0]?.[1] as { metadata: Record<string, unknown> };
+      expect(audit.metadata.timed_out).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts limiter failures on the span and still answers (S5)', async () => {
+    session();
+    adminClient();
+    mocks.consumeRateLimit.mockResolvedValue({ ...ALLOWED, failedOpen: true });
+    const frames = await events(await ask({ message: QUESTION }));
+    expect(frames.at(-1)?.type).toBe('done');
+    expect(recorded).toContainEqual({
+      span: 'unified-rag-turn',
+      method: 'setAttribute',
+      args: ['rag.rate_limit_failed_open', 2],
+    });
   });
 
   it('keeps spans and the audit row to metadata (criterion 12)', async () => {
@@ -643,7 +833,7 @@ describe('v2 performance turns (D10)', () => {
     vi.stubEnv('UNIFIED_RAG_PIPELINE', 'v2');
     vi.stubEnv('AI_CHAT_SUPER_ADMIN_ONLY', 'false');
     vi.stubEnv('OPENAI_API_KEY', 'test-key');
-    mocks.enforceRateLimit.mockResolvedValue(null);
+    mocks.consumeRateLimit.mockResolvedValue(ALLOWED);
     mocks.resolveRetrievalScope.mockResolvedValue({
       allowedAccessLevels: ['all'],
       includeBsb: false,
@@ -661,13 +851,24 @@ describe('v2 performance turns (D10)', () => {
     );
     mocks.checkInsightRateLimit.mockResolvedValue({ allowed: true });
     mocks.getConversation.mockResolvedValue(null);
-    mocks.prepareInsightTurn.mockResolvedValue({
-      ok: true,
-      conversation: { id: INSIGHT_CONVERSATION, periodKey: '2026-11', monthsBack: 3 },
-      contextMs: 1,
-      persistMs: 1,
-      params: { fictional: true },
-    });
+    mocks.softDeleteConversation.mockResolvedValue(undefined);
+    // Like the library: a turn without a conversation acquires one through the caller's hook.
+    mocks.prepareInsightTurn.mockImplementation(
+      async (input: {
+        existing: unknown;
+        acquireConversation?: (
+          create: () => Promise<unknown>
+        ) => Promise<{ conversation: { id: string } }>;
+      }) => {
+        const created = { id: INSIGHT_CONVERSATION, periodKey: '2026-11', monthsBack: 3 };
+        const conversation =
+          input.existing ??
+          (input.acquireConversation
+            ? (await input.acquireConversation(async () => created)).conversation
+            : created);
+        return { ok: true, conversation, contextMs: 1, persistMs: 1, params: { fictional: true } };
+      }
+    );
     mocks.createInsightAnswerStream.mockImplementation(
       (params: { onSettled: (result: unknown) => Promise<void> }) =>
         new ReadableStream<Uint8Array>({
@@ -701,28 +902,96 @@ describe('v2 performance turns (D10)', () => {
     expect(deltas.join('')).toBe('Team A reflected on onboarding.');
     expect(frames.map((frame) => frame.type)).toContain('citations-final');
     expect(frames.at(-1)?.type).toBe('done');
-    const insert = built.unified_ai_turns
-      ?.flatMap((builder) => builder.calls)
-      .find(([method]) => method === 'insert')?.[1][0] as Record<string, unknown>;
-    expect(insert).toMatchObject({
-      context_used: 'performance',
-      performance_message_id: INSIGHT_MESSAGE,
-    });
-    expect(rpcCall('persist_unified_turn_answer')).toMatchObject({
+    expect(persistCalls()[0]).toMatchObject({
+      p_context_used: 'performance',
+      p_performance_message_id: INSIGHT_MESSAGE,
+      p_knowledge_access: 'all',
       p_intent: 'performance',
       p_answer: '',
       p_citations: [],
       p_model: INSIGHT_MODEL,
       p_bsb_refs: [],
     });
-    // The new insight conversation is linked to the thread.
-    const link = built.unified_ai_threads
-      ?.flatMap((builder) => builder.calls)
-      .find(
-        ([method, args]) =>
-          method === 'update' && 'performance_conversation_id' in (args[0] as object)
+    // B3: the new insight conversation is linked only where the pointer is still empty.
+    const link = built.unified_ai_threads?.find((builder) =>
+      builder.calls.some(([method]) => method === 'update')
+    );
+    expect(link?.calls.find(([method]) => method === 'update')?.[1][0]).toMatchObject({
+      performance_conversation_id: INSIGHT_CONVERSATION,
+    });
+    expect(link?.calls).toContainEqual(['is', ['performance_conversation_id', null]]);
+    expect(mocks.softDeleteConversation).not.toHaveBeenCalled();
+  });
+
+  it('adopts the winner when a concurrent first reflection turn linked first (B3)', async () => {
+    session('admin', {
+      unified_ai_threads: (calls) =>
+        calls.some(([method]) => method === 'update')
+          ? { data: [], error: null }
+          : calls.some(
+                ([method, args]) => method === 'select' && args[0] === 'performance_conversation_id'
+              )
+            ? { data: { performance_conversation_id: WINNER_CONVERSATION }, error: null }
+            : { data: threadRow, error: null },
+    });
+    adminClient();
+    const winner = { id: WINNER_CONVERSATION, periodKey: '2026-11', monthsBack: 3 };
+    mocks.getConversation.mockImplementation(async (_client: unknown, id: string) =>
+      id === WINNER_CONVERSATION ? winner : null
+    );
+    const frames = await events(await ask({ message: 'How did the fictional team reflect?' }));
+    expect(frames.at(-1)?.type).toBe('done');
+    expect(mocks.softDeleteConversation).toHaveBeenCalledWith(
+      expect.anything(),
+      INSIGHT_CONVERSATION
+    );
+    const prepared = (await mocks.prepareInsightTurn.mock.results[0]?.value) as {
+      conversation: { id: string };
+    };
+    expect(prepared.conversation.id).toBe(WINNER_CONVERSATION);
+  });
+
+  it('checks for an abort before any reflection work (S3)', async () => {
+    session();
+    adminClient();
+    const controller = new AbortController();
+    controller.abort();
+    const response = await ask(
+      { message: 'How did the fictional team reflect?' },
+      controller.signal
+    );
+    await response.text().catch(() => '');
+    await vi.waitFor(() => expect(persistCalls()).toHaveLength(1));
+    expect(mocks.checkInsightRateLimit).not.toHaveBeenCalled();
+    expect(mocks.prepareInsightTurn).not.toHaveBeenCalled();
+    expect(mocks.createInsightAnswerStream).not.toHaveBeenCalled();
+    expect(persistCalls()[0]?.p_status).toBe('aborted');
+  });
+
+  it('sanitizes a reflection-path error even with trace content capture on (B6)', async () => {
+    vi.stubEnv('LANGWATCH_CAPTURE_CONTENT', 'true');
+    recorded.length = 0;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      session();
+      adminClient();
+      mocks.prepareInsightTurn.mockRejectedValue(
+        Object.assign(new Error(`${LEAK_MARKER} Team A`), { code: '42501' })
       );
-    expect(link?.[1][0]).toMatchObject({ performance_conversation_id: INSIGHT_CONVERSATION });
+      const frames = await events(await ask({ message: 'How did the fictional team reflect?' }));
+      expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'internal' });
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      expect(logged).toContain('42501');
+      expect(logged).not.toContain(LEAK_MARKER);
+      const exceptions = recorded.filter((entry) => entry.method === 'recordException');
+      expect(exceptions).toHaveLength(1);
+      const thrown = exceptions[0]?.args[0] as Error;
+      expect(`${thrown.name} ${thrown.message} ${thrown.stack}`).not.toContain(LEAK_MARKER);
+      expect(thrown.message).toBe('Error (42501)');
+      expect(spanStrings()).not.toContain(LEAK_MARKER);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('answers a non-admin with the fixed out-of-scope reply and never reads reflections', async () => {
@@ -745,6 +1014,6 @@ describe('v2 performance turns (D10)', () => {
     const frames = await events(await ask({ message: 'How did the fictional team reflect?' }));
     expect(frames.at(-1)).toMatchObject({ type: 'error', code: 'rate_limited' });
     expect(mocks.prepareInsightTurn).not.toHaveBeenCalled();
-    expect(rpcCall('persist_unified_turn_answer')?.p_status).toBe('error');
+    expect(persistCalls()[0]?.p_status).toBe('error');
   });
 });

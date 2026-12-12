@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { serviceClient, signInAs } from './local-supabase';
+import { anonClient, serviceClient, signInAs } from './local-supabase';
 
 /**
  * PR4 real-stack checks against the LOCAL stack: the real v2 route handler and the real reload
@@ -11,6 +11,10 @@ import { serviceClient, signInAs } from './local-supabase';
  *
  * Mocked at the boundary only: `runRagTurn` (no model or embedding call; it returns a fabricated
  * outcome over real fixture ids) and the Drive version read used by the reload's live check.
+ *
+ * Round 1 of the PR4 review adds: the atomic, idempotent persist (B1), the final snapshot-set
+ * re-check on reload (B2), the reflection link compare-and-set and thread delete (B3), the
+ * access-level redaction after a demotion (B4) and the purge notice through reload (S4).
  *
  * Fixtures are fictional, inserted here and deleted in afterAll.
  */
@@ -21,6 +25,9 @@ const state = vi.hoisted(() => ({
   outcome: null as unknown,
   scopes: [] as Array<{ allowedAccessLevels: ReadonlyArray<string>; includeBsb: boolean }>,
   drive: new Map<string, string>(),
+  /** Drive reads that wait for the test to release them (B2). */
+  hold: new Map<string, Promise<void>>(),
+  driveCalls: [] as Array<string>,
 }));
 
 vi.mock('@/lib/supabase/server', async () => {
@@ -40,15 +47,26 @@ vi.mock('@/lib/ai/rag/turn', async (importActual) => ({
 }));
 vi.mock('@/lib/bsb/drive', () => ({
   readDocVersion: async (fileId: string) => {
+    state.driveCalls.push(fileId);
+    const held = state.hold.get(fileId);
+    if (held) await held;
     const version = state.drive.get(fileId);
     if (!version) throw new Error('fixture: no such Doc');
     return version;
   },
 }));
 
-import { GET as reload } from '../../apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route';
+import {
+  DELETE as deleteThread,
+  GET as reload,
+} from '../../apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route';
 import { POST } from '../../apps/web/src/app/api/ai/unified-chat/route';
-import { V2_REDACTED_NOTICE } from '../../apps/web/src/lib/ai/rag/reload';
+import {
+  V2_ACCESS_NOTICE,
+  V2_PERFORMANCE_GONE,
+  V2_REDACTED_NOTICE,
+} from '../../apps/web/src/lib/ai/rag/reload';
+import { streamSourceSchema } from '../../apps/web/src/lib/ai/rag/stream-events';
 import { parseOkfV02 } from '../../apps/web/src/lib/bsb/okf';
 
 const service = serviceClient();
@@ -63,6 +81,7 @@ const notes: Array<string> = [];
 const knowledge: Record<'all' | 'admin', string> = { all: '', admin: '' };
 const insightConversations: Array<string> = [];
 const savedEnv: Record<string, string | undefined> = {};
+const createdUserIds: Array<string> = [];
 
 interface Note {
   id: string;
@@ -250,11 +269,52 @@ afterAll(async () => {
     .from('knowledge_sources')
     .delete()
     .in('id', Object.values(knowledge).filter(Boolean));
+  for (const id of createdUserIds) await service.auth.admin.deleteUser(id);
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
 });
+
+/** The persist RPC's arguments for a plain knowledge answer in `threadId`. */
+function persistArgs(threadId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    p_turn_id: randomUUID(),
+    p_thread_id: threadId,
+    p_question: 'Fixture persist question?',
+    p_context_used: 'knowledge',
+    p_performance_message_id: null,
+    p_intent: 'lookup',
+    p_status: 'complete',
+    p_answer: 'Fixture persisted answer.',
+    p_citations: [],
+    p_model: 'fixture-model',
+    p_prompt_tokens: 1,
+    p_completion_tokens: 1,
+    p_bsb_refs: [],
+    p_knowledge_access: 'all',
+    ...overrides,
+  };
+}
+
+async function threadFor(as: { client: SupabaseClient; userId: string }): Promise<string> {
+  const { data, error } = await as.client
+    .from('unified_ai_threads')
+    .insert({ user_id: as.userId, title: 'Round-1 fixture' })
+    .select('id')
+    .single();
+  if (error) throw error;
+  threads.push(data.id as string);
+  return data.id as string;
+}
+
+async function storedAnswer(turnId: string): Promise<Record<string, unknown> | undefined> {
+  const { data, error } = await service.rpc('read_unified_turn_answers_v2', {
+    p_turn_ids: [turnId],
+  });
+  if (error) throw error;
+  return (data as Array<Record<string, unknown>>)[0];
+}
 
 describe('v2 route on the local stack', () => {
   it('persists through the RPC and reloads the answer with readable titles', async () => {
@@ -299,6 +359,19 @@ describe('v2 route on the local stack', () => {
           title: `Route fixture all doc ${runId}`,
         }),
       ],
+    });
+    // The PR5 contract: the stream's own names and strict source shape.
+    const answer = reloaded.answers[0] as Record<string, unknown>;
+    expect(answer).toMatchObject({ answerVersion: 2, validCitations: [1], usesBsb: false });
+    const sources = answer.sources as Array<unknown>;
+    expect(sources).toHaveLength(1);
+    for (const source of sources) expect(streamSourceSchema.parse(source)).toEqual(source);
+    expect(sources[0]).toEqual({
+      n: 1,
+      kind: 'knowledge',
+      sourceId: knowledge.all,
+      title: `Route fixture all doc ${runId}`,
+      locator: expect.any(String),
     });
   });
 
@@ -482,5 +555,323 @@ describe('performance pointer policy (20261212000001)', () => {
       .eq('id', (data as { id: string }).id)
       .single();
     expect(after.data?.performance_message_id).toBeNull();
+  });
+});
+
+describe('atomic, idempotent persist (round-1 B1)', () => {
+  it('a retry after a lost response stores one turn and keeps the first answer', async () => {
+    const threadId = await threadFor(superAdmin);
+    const args = persistArgs(threadId);
+    const first = await superAdmin.client.rpc('persist_unified_turn', args);
+    expect(first.error).toBeNull();
+    expect(first.data).toEqual([{ stored: true, purge_reason: null, replayed: false }]);
+
+    // The response was lost; the server repeats the same call, even with a different body.
+    const retry = await superAdmin.client.rpc('persist_unified_turn', {
+      ...args,
+      p_answer: 'A different body that must not replace the first.',
+    });
+    expect(retry.error).toBeNull();
+    expect(retry.data).toEqual([{ stored: true, purge_reason: null, replayed: true }]);
+
+    const turns = await service.from('unified_ai_turns').select('id').eq('thread_id', threadId);
+    expect(turns.data).toHaveLength(1);
+    expect(await storedAnswer(args.p_turn_id)).toMatchObject({
+      answer: 'Fixture persisted answer.',
+      knowledge_access: 'all',
+    });
+  });
+
+  it('two concurrent calls with one turn id write once', async () => {
+    const threadId = await threadFor(superAdmin);
+    const args = persistArgs(threadId);
+    const results = await Promise.all([
+      superAdmin.client.rpc('persist_unified_turn', args),
+      superAdmin.client.rpc('persist_unified_turn', args),
+    ]);
+    expect(results.map((result) => result.error)).toEqual([null, null]);
+    const replayed = results.map(
+      (result) => (result.data as Array<{ replayed: boolean }>)[0]?.replayed
+    );
+    expect(replayed.sort()).toEqual([false, true]);
+    const turns = await service.from('unified_ai_turns').select('id').eq('thread_id', threadId);
+    expect(turns.data).toHaveLength(1);
+  });
+
+  it('a failure after the turn insert rolls back both rows', async () => {
+    const threadId = await threadFor(superAdmin);
+    // The answer step rejects an unknown status after the turn row was inserted.
+    const args = persistArgs(threadId, { p_status: 'not-a-status' });
+    const failed = await superAdmin.client.rpc('persist_unified_turn', args);
+    expect(failed.error?.code).toBeTruthy();
+    expect(JSON.stringify(failed.error)).not.toContain('Fixture persisted answer.');
+    const turn = await service.from('unified_ai_turns').select('id').eq('id', args.p_turn_id);
+    expect(turn.data).toEqual([]);
+    expect(await storedAnswer(args.p_turn_id)).toBeUndefined();
+    // Nothing half-written blocks a corrected retry with the same id.
+    const corrected = await superAdmin.client.rpc('persist_unified_turn', {
+      ...args,
+      p_status: 'complete',
+    });
+    expect(corrected.data).toEqual([{ stored: true, purge_reason: null, replayed: false }]);
+  });
+
+  it('owns the write through the caller session only', async () => {
+    const threadId = await threadFor(superAdmin);
+    // Another user's thread: nothing is written.
+    const foreign = await employee.client.rpc('persist_unified_turn', persistArgs(threadId));
+    expect(foreign.error?.code).toBe('P0002');
+    // The service role has no session user, and no grant.
+    const asService = await service.rpc('persist_unified_turn', persistArgs(threadId));
+    expect(asService.error).not.toBeNull();
+    // A turn id used in another thread is not replayed into this one.
+    const args = persistArgs(threadId);
+    expect((await superAdmin.client.rpc('persist_unified_turn', args)).error).toBeNull();
+    const otherThread = await threadFor(superAdmin);
+    const reused = await superAdmin.client.rpc('persist_unified_turn', {
+      ...args,
+      p_thread_id: otherThread,
+    });
+    expect(reused.error?.code).toBe('23505');
+    const turns = await service.from('unified_ai_turns').select('id').eq('thread_id', threadId);
+    expect(turns.data).toHaveLength(1);
+  });
+});
+
+describe('reload re-checks and redactions (round-1 B2, B4, S4)', () => {
+  it('redacts when note A is revoked while note B is still being checked (B2)', async () => {
+    const noteA = await insertNote('held-a');
+    const noteB = await insertNote('held-b');
+    state.events = [];
+    state.outcome = outcome({
+      text: 'Fictional two-note answer [1] [2].',
+      citations: [bsbCitation(1, noteA), bsbCitation(2, noteB)],
+      bsbRefs: [noteA, noteB].map((note) => ({
+        sourceId: note.id,
+        version: note.version,
+        revision: note.revision,
+      })),
+    });
+    const { frames } = await ask(superAdmin, { message: 'What did both fixture meetings agree?' });
+    expect(frames.at(-1)).toMatchObject({ type: 'done', usesBsb: true });
+    const threadId = frames[0]?.threadId as string;
+    const before = (await load(superAdmin, threadId)).answers[0];
+    expect(before?.redacted).toBeUndefined();
+    expect(before).toMatchObject({ usesBsb: true, validCitations: [1, 2] });
+
+    let release: () => void = () => undefined;
+    state.hold.set(
+      noteB.fileId,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    );
+    state.driveCalls.length = 0;
+    try {
+      const pending = load(superAdmin, threadId);
+      // Note A's whole live check (Drive and its own statement) finishes while B is held.
+      await vi.waitFor(() => expect(state.driveCalls).toContain(noteA.fileId));
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      await service
+        .from('bsb_okf_sources')
+        .update({ decision: 'revoked', revoked_at: new Date().toISOString() })
+        .eq('id', noteA.id);
+      release();
+      const after = await pending;
+      expect(after.status).toBe(200);
+      expect(after.answers[0]).toMatchObject({
+        content: V2_REDACTED_NOTICE,
+        citations: [],
+        sources: [],
+        validCitations: [],
+        answerVersion: 2,
+        usesBsb: true,
+        redacted: true,
+      });
+    } finally {
+      state.hold.delete(noteB.fileId);
+      release();
+    }
+  });
+
+  it('redacts an admin-only answer for its owner after a demotion (B4)', async () => {
+    const email = `rls-route-demote-${runId}@example.test`;
+    const password = randomUUID();
+    const created = await service.auth.admin.createUser({ email, password, email_confirm: true });
+    if (created.error || !created.data.user) throw created.error ?? new Error('no user');
+    const userId = created.data.user.id;
+    createdUserIds.push(userId);
+    const promote = await service
+      .from('users')
+      .update({ role: 'admin', status: 'active' })
+      .eq('id', userId);
+    expect(promote.error).toBeNull();
+    const client = anonClient();
+    expect((await client.auth.signInWithPassword({ email, password })).error).toBeNull();
+    const demotable = { client, userId };
+
+    state.events = [];
+    state.outcome = outcome({
+      text: 'Fictional admin-only answer [1].',
+      sources: [knowledgeSource(knowledge.admin)],
+      citations: [{ n: 1, kind: 'knowledge', sourceId: knowledge.admin, chunkIndex: 0 }],
+    });
+    const { frames } = await ask(demotable, { message: 'What does the admin fixture say?' });
+    expect(frames.at(-1)?.type).toBe('done');
+    const threadId = frames[0]?.threadId as string;
+    expect(await storedAnswer(turnIdOf(frames))).toMatchObject({ knowledge_access: 'admin' });
+    expect((await load(demotable, threadId)).answers[0]).toMatchObject({
+      content: 'Fictional admin-only answer [1].',
+    });
+
+    const demote = await service.from('users').update({ role: 'employee' }).eq('id', userId);
+    expect(demote.error).toBeNull();
+    const after = await load(demotable, threadId);
+    expect(after.status).toBe(200);
+    expect(after.answers[0]).toMatchObject({
+      content: V2_ACCESS_NOTICE,
+      citations: [],
+      redacted: true,
+    });
+    expect(JSON.stringify(after.answers)).not.toContain('Fictional admin-only answer');
+  });
+
+  it('reloads an erased reflection answer with the retention notice (S4)', async () => {
+    const threadId = await threadFor(superAdmin);
+    const conversation = await service
+      .from('performance_insight_conversations')
+      .insert({
+        user_id: superAdmin.userId,
+        evaluation_kind: 'five_percent',
+        period_key: '2026-11',
+        title: 'Fixture',
+      })
+      .select('id')
+      .single();
+    if (conversation.error) throw conversation.error;
+    insightConversations.push(conversation.data.id as string);
+    const message = await service
+      .from('performance_insight_messages')
+      .insert({
+        conversation_id: conversation.data.id,
+        user_id: superAdmin.userId,
+        role: 'assistant',
+        content: 'Fictional reflection answer.',
+      })
+      .select('id')
+      .single();
+    if (message.error) throw message.error;
+    const args = persistArgs(threadId, {
+      p_context_used: 'performance',
+      p_performance_message_id: message.data.id,
+      p_intent: 'performance',
+      p_answer: '',
+      p_model: 'fixture-model',
+    });
+    expect((await superAdmin.client.rpc('persist_unified_turn', args)).error).toBeNull();
+    expect((await load(superAdmin, threadId)).answers[0]).toMatchObject({
+      content: 'Fictional reflection answer.',
+    });
+
+    // The 30-day erase deletes the message; the FK clears the pointer and the trigger marks it.
+    await service.from('performance_insight_messages').delete().eq('id', message.data.id);
+    const turn = await service
+      .from('unified_ai_turns')
+      .select('performance_message_id, performance_purged_at')
+      .eq('id', args.p_turn_id)
+      .single();
+    expect(turn.data?.performance_message_id).toBeNull();
+    expect(turn.data?.performance_purged_at).toEqual(expect.any(String));
+    const after = await load(superAdmin, threadId);
+    expect(after.answers[0]).toMatchObject({ content: V2_PERFORMANCE_GONE, redacted: true });
+
+    // Browser roles can't clear the marker.
+    await superAdmin.client
+      .from('unified_ai_turns')
+      .update({ performance_purged_at: null })
+      .eq('id', args.p_turn_id);
+    const kept = await service
+      .from('unified_ai_turns')
+      .select('performance_purged_at')
+      .eq('id', args.p_turn_id)
+      .single();
+    expect(kept.data?.performance_purged_at).toEqual(turn.data?.performance_purged_at);
+  });
+});
+
+describe('reflection conversations per thread (round-1 B3)', () => {
+  async function conversationFor(userId: string): Promise<string> {
+    const { data, error } = await service
+      .from('performance_insight_conversations')
+      .insert({
+        user_id: userId,
+        evaluation_kind: 'five_percent',
+        period_key: '2026-11',
+        title: 'Fixture',
+      })
+      .select('id')
+      .single();
+    if (error) throw error;
+    insightConversations.push(data.id as string);
+    return data.id as string;
+  }
+
+  it('links exactly one conversation when two first turns race', async () => {
+    const threadId = await threadFor(superAdmin);
+    const [first, second] = [
+      await conversationFor(superAdmin.userId),
+      await conversationFor(superAdmin.userId),
+    ];
+    const link = (conversationId: string) =>
+      superAdmin.client
+        .from('unified_ai_threads')
+        .update({ performance_conversation_id: conversationId })
+        .eq('id', threadId)
+        .eq('user_id', superAdmin.userId)
+        .is('performance_conversation_id', null)
+        .select('id');
+    const results = await Promise.all([link(first as string), link(second as string)]);
+    expect(results.map((result) => result.error)).toEqual([null, null]);
+    expect(results.map((result) => (result.data ?? []).length).sort()).toEqual([0, 1]);
+  });
+
+  it('thread delete soft-deletes every conversation its turns point at', async () => {
+    const threadId = await threadFor(superAdmin);
+    const linked = await conversationFor(superAdmin.userId);
+    const other = await conversationFor(superAdmin.userId);
+    await superAdmin.client
+      .from('unified_ai_threads')
+      .update({ performance_conversation_id: linked })
+      .eq('id', threadId);
+    const message = await service
+      .from('performance_insight_messages')
+      .insert({
+        conversation_id: other,
+        user_id: superAdmin.userId,
+        role: 'assistant',
+        content: 'Fictional reflection answer.',
+      })
+      .select('id')
+      .single();
+    if (message.error) throw message.error;
+    const args = persistArgs(threadId, {
+      p_context_used: 'performance',
+      p_performance_message_id: message.data.id,
+      p_intent: 'performance',
+      p_answer: '',
+    });
+    expect((await superAdmin.client.rpc('persist_unified_turn', args)).error).toBeNull();
+
+    state.client = superAdmin.client;
+    const response = await deleteThread(new Request(`http://localhost/x/${threadId}`), {
+      params: Promise.resolve({ context: 'unified', id: threadId }),
+    });
+    expect(response.status).toBe(204);
+    const conversations = await service
+      .from('performance_insight_conversations')
+      .select('id, deleted_at')
+      .in('id', [linked, other]);
+    expect(conversations.data).toHaveLength(2);
+    for (const row of conversations.data ?? []) expect(row.deleted_at).not.toBeNull();
   });
 });
