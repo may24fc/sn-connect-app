@@ -260,6 +260,30 @@ export interface StoredTurnState {
 
 /** At most this many turn ids per call (the function's own cap). */
 const STATE_READ_MAX = 200;
+/** B4: a level that wasn't recorded fails closed to the most restricted one. */
+const UNKNOWN_LEVEL: StoredTurnState['knowledgeAccess'] = 'admin';
+
+/** One RPC row, validated; null when it doesn't parse. A redacted row carries no state. */
+function toStoredState(raw: unknown): StoredTurnState | null {
+  const row = stateRowSchema.safeParse(raw);
+  if (!row.success) return null;
+  const { redacted } = row.data;
+  const state = redacted ? null : turnStateSchema.safeParse(row.data.turn_state);
+  const cited = row.data.citations.flatMap((citation) => {
+    const parsed = citationRefSchema.safeParse(citation);
+    return parsed.success && UUID_PATTERN.test(parsed.data.sourceId.toLowerCase())
+      ? [stateRef(parsed.data.kind, parsed.data.sourceId)]
+      : [];
+  });
+  return {
+    turnId: row.data.turn_id.toLowerCase(),
+    redacted,
+    cited,
+    knowledgeAccess: row.data.knowledge_access ?? UNKNOWN_LEVEL,
+    state: state?.success ? state.data : null,
+    answer: redacted ? null : row.data.answer,
+  };
+}
 
 /**
  * `read_unified_turn_state` for the verified user. Returns null on a database error (logged by
@@ -290,22 +314,8 @@ export async function readTurnState(
     return null;
   }
   for (const raw of Array.isArray(data) ? data : []) {
-    const row = stateRowSchema.safeParse(raw);
-    if (!row.success) continue;
-    const state = row.data.redacted ? null : turnStateSchema.safeParse(row.data.turn_state);
-    states.set(row.data.turn_id.toLowerCase(), {
-      turnId: row.data.turn_id.toLowerCase(),
-      redacted: row.data.redacted,
-      cited: row.data.citations.flatMap((citation) => {
-        const parsed = citationRefSchema.safeParse(citation);
-        return parsed.success && UUID_PATTERN.test(parsed.data.sourceId.toLowerCase())
-          ? [stateRef(parsed.data.kind, parsed.data.sourceId)]
-          : [];
-      }),
-      knowledgeAccess: row.data.knowledge_access ?? 'admin',
-      state: state?.success ? state.data : null,
-      answer: row.data.redacted ? null : row.data.answer,
-    });
+    const stored = toStoredState(raw);
+    if (stored) states.set(stored.turnId, stored);
   }
   return states;
 }
@@ -361,6 +371,77 @@ async function originQuestion(
   const row = data as { question?: unknown; uses_bsb?: unknown } | null;
   if (row?.uses_bsb === true && !deps.scope.includeBsb) return null;
   return typeof row?.question === 'string' ? row.question : null;
+}
+
+type KeptTurn = { row: TurnRow; stored: StoredTurnState | null; turnsAgo: number };
+
+/**
+ * Applies the per-turn exclusions after the state read: which turns contribute their state, which
+ * only their question, and which nothing (counted in `dropped`).
+ */
+function classifyTurns(
+  rows: ReadonlyArray<TurnRow>,
+  states: ReadonlyMap<string, StoredTurnState>,
+  scope: RetrievalScope,
+  dropped: ConversationMetrics['dropped']
+): { kept: Array<KeptTurn>; stateMissing: number } {
+  let stateMissing = 0;
+  const kept: Array<KeptTurn> = [];
+  rows.forEach((row, turnsAgo) => {
+    if (row.answer_version !== 2) {
+      stateMissing += 1;
+      kept.push({ row, stored: null, turnsAgo });
+      return;
+    }
+    if (row.status !== 'complete') {
+      count(dropped, 'turn_incomplete');
+      kept.push({ row, stored: null, turnsAgo });
+      return;
+    }
+    const stored = states.get(row.id.toLowerCase()) ?? null;
+    if (stored?.knowledgeAccess === 'admin' && !readerHasAdminLevel(scope)) {
+      count(dropped, 'access_level');
+      return;
+    }
+    if (stored?.redacted) {
+      count(dropped, 'turn_redacted');
+      kept.push({ row, stored: null, turnsAgo });
+      return;
+    }
+    if (!stored?.state) stateMissing += 1;
+    kept.push({ row, stored, turnsAgo });
+  });
+  return { kept, stateMissing };
+}
+
+/** The most recent list within `LIST_WINDOW` turns, with its request, or null. */
+async function findList(
+  deps: ConversationDeps,
+  rows: ReadonlyArray<TurnRow>,
+  kept: ReadonlyArray<KeptTurn>,
+  dropped: ConversationMetrics['dropped']
+): Promise<OptionList | null> {
+  for (const { row, stored, turnsAgo } of kept) {
+    if (turnsAgo >= LIST_WINDOW) return null;
+    const state = stored?.state;
+    if (!state || (state.shape !== 'options' && state.shape !== 'topic')) continue;
+    if (!state.pending || state.options.length === 0) return null;
+    const turnId = row.id.toLowerCase();
+    const originTurnId = state.origin ?? turnId;
+    const request =
+      originTurnId === turnId ? row.question : await originQuestion(deps, rows, originTurnId);
+    if (!request) return null;
+    return {
+      turnId,
+      turnsAgo,
+      shape: state.shape,
+      pending: state.pending,
+      options: state.options.map((ref) => scopedRef(ref, deps.scope, dropped)),
+      request,
+      originTurnId,
+    };
+  }
+  return null;
 }
 
 /**
@@ -421,33 +502,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
     });
   }
 
-  let stateMissing = 0;
-  const kept: Array<{ row: TurnRow; stored: StoredTurnState | null; turnsAgo: number }> = [];
-  rows.forEach((row, turnsAgo) => {
-    if (row.answer_version !== 2) {
-      stateMissing += 1;
-      kept.push({ row, stored: null, turnsAgo });
-      return;
-    }
-    if (row.status !== 'complete') {
-      count(dropped, 'turn_incomplete');
-      kept.push({ row, stored: null, turnsAgo });
-      return;
-    }
-    const stored = states.get(row.id.toLowerCase()) ?? null;
-    if (stored?.knowledgeAccess === 'admin' && !readerHasAdminLevel(deps.scope)) {
-      count(dropped, 'access_level');
-      return;
-    }
-    if (stored?.redacted) {
-      count(dropped, 'turn_redacted');
-      kept.push({ row, stored: null, turnsAgo });
-      return;
-    }
-    if (!stored?.state) stateMissing += 1;
-    kept.push({ row, stored, turnsAgo });
-  });
-
+  const { kept, stateMissing } = classifyTurns(rows, states, deps.scope, dropped);
   const history = kept.map(({ row }) => row.question).reverse();
 
   // Carry (#7): only the immediately previous turn's citations, as before.
@@ -458,37 +513,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
       : []
   );
 
-  let list: OptionList | null = null;
-  const listTurn = kept.find(
-    ({ stored, turnsAgo }) =>
-      turnsAgo < LIST_WINDOW &&
-      (stored?.state?.shape === 'options' || stored?.state?.shape === 'topic')
-  );
-  const listState = listTurn?.stored?.state;
-  if (
-    listTurn &&
-    listState &&
-    (listState.shape === 'options' || listState.shape === 'topic') &&
-    listState.pending &&
-    listState.options.length > 0
-  ) {
-    const originTurnId = listState.origin ?? listTurn.row.id.toLowerCase();
-    const request =
-      originTurnId === listTurn.row.id.toLowerCase()
-        ? listTurn.row.question
-        : await originQuestion(deps, rows, originTurnId);
-    if (request) {
-      list = {
-        turnId: listTurn.row.id.toLowerCase(),
-        turnsAgo: listTurn.turnsAgo,
-        shape: listState.shape,
-        pending: listState.pending,
-        options: listState.options.map((ref) => scopedRef(ref, deps.scope, dropped)),
-        request,
-        originTurnId,
-      };
-    }
-  }
+  const list = await findList(deps, rows, kept, dropped);
 
   const subjectTurn = kept.find(
     ({ stored }) => stored?.state?.shape === 'summary' || stored?.state?.shape === 'compare'
@@ -568,6 +593,50 @@ const knowledgeRowSchema = z.object({
   access_level: z.string().nullable().optional(),
 });
 
+/** Current document titles through RLS, with the scope's levels and the lifecycle filters. */
+async function documentTitles(
+  deps: RegateDeps,
+  ids: ReadonlyArray<string>
+): Promise<Map<string, { title: string; accessLevel: string | null }>> {
+  const titles = new Map<string, { title: string; accessLevel: string | null }>();
+  if (ids.length === 0) return titles;
+  let query = deps.supabase
+    .from('knowledge_sources')
+    .select('id, title, access_level')
+    .in('id', [...ids])
+    .in('access_level', [...deps.scope.allowedAccessLevels])
+    .eq('is_active', true)
+    .is('deleted_at', null);
+  if (deps.gate.signal) query = query.abortSignal(deps.gate.signal);
+  const { data, error } = await query;
+  if (error) {
+    logDbError('regate_knowledge_referents', error);
+    return titles;
+  }
+  for (const raw of Array.isArray(data) ? data : []) {
+    const row = knowledgeRowSchema.safeParse(raw);
+    if (row.success) {
+      titles.set(row.data.id.toLowerCase(), {
+        title: row.data.title,
+        accessLevel: row.data.access_level ?? null,
+      });
+    }
+  }
+  return titles;
+}
+
+function dropReason(
+  ref: StateRef,
+  scope: RetrievalScope,
+  checked: ReadonlyArray<string>,
+  failed: ReadonlyMap<string, GateFailure>
+): ReferentDropReason {
+  if (ref.kind === 'knowledge') return 'knowledge_unavailable';
+  if (!scope.includeBsb) return 'bsb_out_of_scope';
+  if (!checked.includes(ref.sourceId)) return 'cap';
+  return failed.get(ref.sourceId) ?? 'missing';
+}
+
 /**
  * M4: re-gates labelled refs before any title is shown to a model. Documents: one RLS read with
  * the scope's access levels and the lifecycle filters (as `knowledgeTitleCandidates`). Notes:
@@ -596,20 +665,8 @@ export async function regateReferents(
     : [];
   const notesToCheck = noteIds.slice(0, BSB_LIVE_MAX_NOTES);
 
-  const [docs, notes] = await Promise.all([
-    knowledgeIds.length > 0
-      ? (() => {
-          let query = deps.supabase
-            .from('knowledge_sources')
-            .select('id, title, access_level')
-            .in('id', knowledgeIds)
-            .in('access_level', [...deps.scope.allowedAccessLevels])
-            .eq('is_active', true)
-            .is('deleted_at', null);
-          if (deps.gate.signal) query = query.abortSignal(deps.gate.signal);
-          return query;
-        })()
-      : Promise.resolve({ data: [], error: null }),
+  const [docRows, notes] = await Promise.all([
+    documentTitles(deps, knowledgeIds),
     notesToCheck.length > 0
       ? gateBsbNotes(
           deps.gate,
@@ -620,17 +677,6 @@ export async function regateReferents(
           dropped: new Map<string, GateFailure>(),
         }),
   ]);
-  if (docs.error) logDbError('regate_knowledge_referents', docs.error);
-  const docRows = new Map<string, { title: string; accessLevel: string | null }>();
-  for (const raw of docs.error ? [] : Array.isArray(docs.data) ? docs.data : []) {
-    const row = knowledgeRowSchema.safeParse(raw);
-    if (row.success) {
-      docRows.set(row.data.id.toLowerCase(), {
-        title: row.data.title,
-        accessLevel: row.data.access_level ?? null,
-      });
-    }
-  }
 
   const referents: Array<Referent> = [];
   for (const item of labelled) {
@@ -659,10 +705,7 @@ export async function regateReferents(
       });
       continue;
     }
-    if (item.ref.kind === 'knowledge') count(dropped, 'knowledge_unavailable');
-    else if (!deps.scope.includeBsb) count(dropped, 'bsb_out_of_scope');
-    else if (!notesToCheck.includes(sourceId)) count(dropped, 'cap');
-    else count(dropped, notes.dropped.get(sourceId) ?? 'missing');
+    count(dropped, dropReason(item.ref, deps.scope, notesToCheck, notes.dropped));
   }
   return { referents, dropped };
 }
