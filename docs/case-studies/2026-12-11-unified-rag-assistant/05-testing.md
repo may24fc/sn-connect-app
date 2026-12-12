@@ -643,15 +643,16 @@ ignores `conversationId`).
 ### Results
 
 - Focused unit tests (the unified route, history route and rate limit files): 31 passed.
-- `pnpm test:affected`: 54 files, 613 tests passed.
-- Full unit suite (`vitest run`-equivalent): 277 files passed, 1 skipped, 2,679 tests passed, 1
-  skipped (the local-stack pricing lookup). Note: `pnpm test` starts Vitest in watch mode, so a
+- `pnpm test:affected` (before the second rebase): 59 files, 723 tests passed.
+- Full unit suite (`vitest run`) on the branch rebased onto `main`: 278 files passed, 1 skipped,
+  2,717 tests passed, 1 skipped (the local-stack pricing lookup). Note: `pnpm test` starts Vitest in watch mode, so a
   scripted run never exits on its own.
 - `pnpm typecheck`: all workspaces pass. `pnpm precheck`: passed after a Biome format fix.
-- `next build` (production, webpack, separate dist dir): compiled in 2.1 min, exit 0, with
+- `next build` (production, webpack, separate dist dir): exit 0, with
   `/api/ai/unified-chat` and its two conversation routes in the route list and neither deleted
   route.
-- Real-stack specs: see the tracker for the run record.
+- Real-stack specs: pending on the final base (held until the owner clears the machine lane); see
+  the tracker for the run record.
 
 ### Not run, by design
 
