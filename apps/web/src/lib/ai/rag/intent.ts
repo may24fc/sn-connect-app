@@ -57,6 +57,11 @@ const SUMMARIZE =
 const COLLECTION_SUMMARY =
   /\b(?:summari[sz]e|summary|overview|recap|sum up|tl;?dr)\b(?=.*\b(?:all|everything|every|whole|entire|overall)\b)(?=.*\b(?:knowledge|documents?|docs|files|sources|notes|information|info|everything|you (?:have|know|hold|can see|can access))\b)(?!.*\b(?:about|regarding|called|titled|named)\b)/i;
 
+/** A collection-wide summary ("summarize everything you know") is a catalog question (B4). */
+export function isCollectionSummary(question: string): boolean {
+  return COLLECTION_SUMMARY.test(question.trim());
+}
+
 /** "What is the summary of X" / "the summary of X": a named summary phrased as a question. */
 const SUMMARY_OF =
   /^\s*(?:what(?:'s| is)\s+(?:the\s+|a\s+)?|give me\s+(?:the\s+|a\s+)?|the\s+)?summary of\b\s*(.*?)[?.!]*$/i;
@@ -263,7 +268,7 @@ export async function classifyIntent(
     if (!parsed.success) return fromRules(input, rules, 'fallback');
     const out = parsed.data;
     // A collection-wide summary is a catalog question whatever the model says (B4).
-    if (COLLECTION_SUMMARY.test(input.question.trim())) return fromRules(input, rules, 'rules');
+    if (isCollectionSummary(input.question)) return fromRules(input, rules, 'rules');
     return {
       intent: out.intent,
       standaloneQuery: out.standaloneQuery.trim(),

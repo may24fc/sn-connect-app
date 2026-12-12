@@ -9,6 +9,7 @@ import {
   OUT_OF_SCOPE_REPLY,
   fastIntentCall,
   fastMapCall,
+  fastPlannerCall,
   fixedAnswer,
 } from '@/lib/ai/rag/generate';
 import {
@@ -611,6 +612,16 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             embed: openAiEmbed,
             search: rpcSearch(admin),
             intentCall: fastIntentCall,
+            // Plan §4.4: follow-ups (a thread with history, not a bare pick) are planned.
+            plannerCall: fastPlannerCall,
+            timing: (operation, startedAt) =>
+              recordTiming({
+                scope: TIMING_SCOPE,
+                layer: operation === 'plan' ? 'llm' : 'db',
+                operation,
+                route: ROUTE,
+                startedAt,
+              }),
             mapCall: fastMapCall,
             consumeBsbLimit: async () => {
               const { data, error } = await admin.rpc('consume_bsb_chat_limit', {
@@ -742,6 +753,8 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           ttft_ms: ttftMs === null ? null : Math.round(ttftMs),
           // Multi-turn (plan §7): enums and counts only.
           plan_source: outcome.metrics.planSource,
+          plan_action: outcome.metrics.planAction,
+          replayed_answers: outcome.metrics.replayedAnswers,
           referents_dropped: Object.values(outcome.metrics.referentsDropped).reduce<number>(
             (sum, value) => sum + (value ?? 0),
             0

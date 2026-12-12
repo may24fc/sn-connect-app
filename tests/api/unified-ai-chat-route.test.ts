@@ -285,6 +285,14 @@ function outcome(overrides: Partial<TurnOutcome> = {}): TurnOutcome {
       mapMissed: 0,
       deadlineHit: false,
       planSource: 'none',
+      planAction: null,
+      planConfidence: null,
+      planRefs: 0,
+      planFallback: null,
+      referentsOffered: 0,
+      replayedAnswers: 0,
+      clarified: false,
+      scopedNoBroaden: false,
       pickMiss: null,
       referentsDropped: {},
       stateMissing: 0,
@@ -674,8 +682,20 @@ describe('turn stream', () => {
     expect(input.conversation.cited).toEqual([KNOWLEDGE_ID]);
     // The v1 turn has no state.
     expect(input.conversation.metrics.stateMissing).toBe(1);
-    // PR2 replays no answer text anywhere (C5: the planner gets it in PR3).
-    expect(JSON.stringify(input)).not.toContain('Earlier fictional answer');
+    // C5: a knowledge-only answer is carried only as a replay candidate for the planner; the
+    // questions, history and carry never hold answer text.
+    const { replay, ...rest } = input.conversation;
+    expect(replay).toEqual([
+      {
+        turn: 1,
+        text: 'Earlier fictional answer [1]',
+        cited: ['30000000-0000-4000-8000-000000000003'],
+        knowledgeAccess: 'all',
+      },
+    ]);
+    expect(JSON.stringify({ ...input, conversation: rest })).not.toContain(
+      'Earlier fictional answer'
+    );
     // One state read, for the verified user, of the v2 turn only.
     expect(rpcCall('read_unified_turn_state')).toEqual({
       p_user_id: USER_ID,
@@ -1120,6 +1140,38 @@ describe('turn stream', () => {
       expect(metadata).not.toContain(text);
     }
     expect(audit.metadata).toMatchObject({ intent: 'lookup', status: 'complete', persisted: true });
+  });
+
+  it('passes the follow-up planner and the phase timings to the turn; audits the plan as enums', async () => {
+    const { fastPlannerCall } = await import('@/lib/ai/rag/generate');
+    session();
+    adminClient();
+    turnYielding(
+      [],
+      outcome({
+        metrics: {
+          ...outcome().metrics,
+          planSource: 'model',
+          planAction: 'answer',
+          planConfidence: 'high',
+          planRefs: 1,
+          replayedAnswers: 1,
+        },
+      })
+    );
+    await (await ask({ message: QUESTION })).text();
+    const deps = mocks.runRagTurn.mock.calls[0]?.[0] as {
+      plannerCall: unknown;
+      timing: (operation: 'referents' | 'plan', startedAt: number) => void;
+    };
+    expect(deps.plannerCall).toBe(fastPlannerCall);
+    expect(() => deps.timing('plan', performance.now())).not.toThrow();
+    const audit = mocks.logActivity.mock.calls[0]?.[1] as { metadata: Record<string, unknown> };
+    expect(audit.metadata).toMatchObject({
+      plan_source: 'model',
+      plan_action: 'answer',
+      replayed_answers: 1,
+    });
   });
 });
 

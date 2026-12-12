@@ -1122,6 +1122,7 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
     return {
       turnId: ORIGIN,
       turnsAgo: 0,
+      distanceVerified: true,
       shape: 'options',
       pending: 'summarize',
       options: [
