@@ -1,0 +1,662 @@
+import type { Page } from '@playwright/test';
+import { owned } from './ai-chat-owner';
+import { expect, test } from './fixtures';
+
+/**
+ * ui-mocked: the unified chat reading the v2 stream protocol.
+ *
+ * `route.fulfill` can only send a whole body at once, so the answer stream is replaced inside the
+ * page: `fetch('/api/ai/unified-chat', { method: 'POST' })` returns a ReadableStream the test feeds
+ * one frame at a time (and can end, drop, or leave open for Stop). Every other API call is still
+ * stubbed with `page.route`. This proves rendering and interaction only; the server side of the
+ * protocol is covered by the route's own tests.
+ */
+
+const THREAD = '44444444-4444-4444-8444-444444444444';
+const TURN = '55555555-5555-4555-8555-555555555555';
+const DOC = '66666666-6666-4666-8666-666666666666';
+const NOTE = '77777777-7777-4777-8777-777777777777';
+const HANDBOOK = '88888888-8888-4888-8888-888888888888';
+const GUIDE_URL = 'https://docs.example.test/handbook';
+
+const sources = [
+  { n: 1, kind: 'knowledge', sourceId: DOC, title: 'Leave policy', locator: 'Section 2' },
+  { n: 2, kind: 'bsb', sourceId: NOTE, title: 'Team sync, 30 Nov', locator: 'Part 1' },
+  { n: 3, kind: 'knowledge', sourceId: HANDBOOK, title: `Handbook ${GUIDE_URL}`, locator: 'p. 4' },
+];
+
+const ANSWER_PARTS = [
+  'Employees get ten days of leave [1]. ',
+  'The team agreed to review it again [2] and an unsupported claim [9]. ',
+  `Read [the handbook](${GUIDE_URL}) or [another site](https://evil.example.test/phish).`,
+];
+
+type Frame = Record<string, unknown>;
+type StreamHandle = {
+  frame: (event: Frame) => Promise<void>;
+  end: () => Promise<void>;
+  drop: () => Promise<void>;
+  opened: () => Promise<void>;
+  bodies: () => Promise<Array<Record<string, unknown>>>;
+};
+
+interface SseWindow {
+  __sse: {
+    frame: (event: Frame) => void;
+    end: () => void;
+    drop: () => void;
+    isOpen: () => boolean;
+    bodies: Array<Record<string, unknown>>;
+  };
+}
+
+async function signIn(page: Page, theme: 'light' | 'dark' = 'light') {
+  await page.addInitScript((value) => {
+    localStorage.setItem('theme', value);
+    localStorage.setItem(
+      'auth_user',
+      JSON.stringify({
+        id: 'admin-user',
+        name: 'Super Admin User',
+        email: 'super-admin@example.com',
+        role: 'super_admin',
+        accountKind: 'workforce',
+        isOnboardingComplete: true,
+      })
+    );
+  }, theme);
+}
+
+/** Replaces the answer request with a stream the test controls (see the file comment). */
+async function installStream(page: Page): Promise<StreamHandle> {
+  await page.addInitScript(() => {
+    const realFetch = window.fetch.bind(window);
+    const encoder = new TextEncoder();
+    let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const bodies: Array<Record<string, unknown>> = [];
+    (window as unknown as SseWindow).__sse = {
+      bodies,
+      isOpen: () => controller !== null,
+      frame: (event) => controller?.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)),
+      end: () => controller?.close(),
+      drop: () => controller?.error(new TypeError('network error')),
+    };
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const isAnswer =
+        init?.method === 'POST' && new URL(url, location.href).pathname === '/api/ai/unified-chat';
+      if (!isAnswer) return realFetch(input, init);
+      bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      const signal = init?.signal;
+      const stream = new ReadableStream<Uint8Array>({
+        start(started) {
+          controller = started;
+          signal?.addEventListener('abort', () => {
+            try {
+              started.error(new DOMException('The operation was aborted.', 'AbortError'));
+            } catch {
+              /* already closed */
+            }
+          });
+        },
+      });
+      return Promise.resolve(
+        new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      );
+    };
+  });
+  return {
+    frame: (event) =>
+      page.evaluate((value) => (window as unknown as SseWindow).__sse.frame(value), event),
+    end: () => page.evaluate(() => (window as unknown as SseWindow).__sse.end()),
+    drop: () => page.evaluate(() => (window as unknown as SseWindow).__sse.drop()),
+    opened: async () => {
+      await page.waitForFunction(() => (window as unknown as SseWindow).__sse.isOpen());
+    },
+    bodies: () => page.evaluate(() => (window as unknown as SseWindow).__sse.bodies),
+  };
+}
+
+type Persisted = { value: boolean };
+
+async function stubConversationReads(page: Page, answerText: string, persisted: Persisted) {
+  await page.route('**/api/ai/unified-chat/conversations', (route) =>
+    route.fulfill({
+      json: owned({
+        data: persisted.value
+          ? [
+              {
+                id: THREAD,
+                context: 'unified',
+                title: 'How much leave do I get?',
+                updatedAt: '2026-12-12T00:00:00.000Z',
+              },
+            ]
+          : [],
+      }),
+    })
+  );
+  await page.route(`**/api/ai/unified-chat/conversations/unified/${THREAD}`, (route) =>
+    route.fulfill({
+      json: owned({
+        data: {
+          context: 'unified',
+          conversation: { id: THREAD, context: 'unified', title: 'How much leave do I get?' },
+          messages: [
+            { id: 't1:q', role: 'user', content: 'How much leave do I get?' },
+            {
+              id: 't1:a',
+              role: 'assistant',
+              content: answerText,
+              status: 'complete',
+              answerVersion: 2,
+              sources,
+              validCitations: [1, 2],
+            },
+          ],
+        },
+      }),
+    })
+  );
+}
+
+const meta = { type: 'meta', threadId: THREAD, turnId: TURN, intent: 'lookup' };
+const done = { type: 'done', threadId: THREAD, turnId: TURN };
+
+const chat = (page: Page) => page.getByRole('region', { name: 'AI conversation' });
+const thinking = (page: Page) => chat(page).getByRole('status').filter({ hasText: 'Thinking…' });
+const chips = (page: Page) => chat(page).locator('button[data-citation]');
+const ask = async (page: Page, question = 'How much leave do I get?') => {
+  await page.getByLabel('Ask the AI assistant').fill(question);
+  await page.getByRole('button', { name: 'Send question' }).click();
+};
+const cleanedAnswer = ANSWER_PARTS.join('').replace(' and an unsupported claim [9]', '');
+
+/** Streams the whole answer up to (not including) `citations-final`. */
+async function streamDraft(page: Page, stream: StreamHandle) {
+  await stream.frame(meta);
+  await stream.frame({ type: 'status', phase: 'searching', label: 'Searching 3 sources…' });
+  await stream.frame({ type: 'sources', sources });
+  for (const part of ANSWER_PARTS) await stream.frame({ type: 'delta', text: part });
+  await expect(chat(page).getByText('another site')).toBeVisible();
+}
+
+test.describe.configure({ timeout: 120_000 });
+
+test.describe('unified chat, v2 stream', () => {
+  test('shimmer and status line until the first delta, then a draft, then the checked answer', async ({
+    page,
+  }) => {
+    const persisted: Persisted = { value: false };
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, cleanedAnswer, persisted);
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+
+    // Waiting: shimmer text, no spinner, announced once.
+    await expect(thinking(page)).toHaveCount(1);
+    await expect(thinking(page).locator('svg')).toHaveCount(0);
+
+    await stream.frame(meta);
+    await stream.frame({ type: 'status', phase: 'searching', label: 'Searching 3 sources…' });
+    await expect(chat(page).getByText('Searching 3 sources…')).toBeVisible();
+    // The status line uses the same shimmer; both stay until text starts.
+    await expect(thinking(page)).toBeVisible();
+    expect(
+      await chat(page)
+        .getByText('Searching 3 sources…')
+        .evaluate((element) => getComputedStyle(element).animationName)
+    ).toBe('text-shimmer');
+    // Sources are not shown before there is an answer to attach them to.
+    await stream.frame({ type: 'sources', sources });
+    await expect(chat(page).getByRole('button', { name: /^Sources/ })).toHaveCount(0);
+
+    // First delta: the waiting state ends. The text is a visibly provisional draft.
+    await stream.frame({ type: 'delta', text: ANSWER_PARTS[0] ?? '' });
+    await expect(chat(page).getByText('Employees get ten days of leave [1].')).toBeVisible();
+    await expect(thinking(page)).toHaveCount(0);
+    await expect(chat(page).getByText('Searching 3 sources…')).toHaveCount(0);
+    await expect(chat(page).getByTestId('draft-note')).toContainText(
+      'checked when the answer finishes'
+    );
+    await expect(chips(page)).toHaveCount(0);
+
+    // More text arrives progressively; markers and links stay inert while it is a draft.
+    await stream.frame({ type: 'delta', text: ANSWER_PARTS[1] ?? '' });
+    await stream.frame({ type: 'delta', text: ANSWER_PARTS[2] ?? '' });
+    await expect(chat(page).getByText('another site')).toBeVisible();
+    await expect(chat(page).getByText('and an unsupported claim [9]')).toBeVisible();
+    await expect(chat(page).locator('a')).toHaveCount(0);
+    await expect(chips(page)).toHaveCount(0);
+
+    // citations-final: the draft is checked. Valid markers become chips, the rest disappear.
+    await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+    await expect(chips(page)).toHaveCount(2);
+    await expect(chips(page).nth(0)).toHaveAccessibleName('Source 1: Leave policy');
+    // The server removes the marker, not the sentence around it.
+    await expect(chat(page).getByText('[9]')).toHaveCount(0);
+    await expect(chat(page).getByText('and an unsupported claim.')).toBeVisible();
+    await expect(chat(page).getByTestId('draft-note')).toHaveCount(0);
+    // Only the link whose exact URL appears in a source sent this turn is live.
+    await expect(chat(page).locator('a')).toHaveCount(1);
+    await expect(chat(page).getByRole('link', { name: 'the handbook' })).toHaveAttribute(
+      'href',
+      GUIDE_URL
+    );
+    await expect(chat(page).getByRole('link', { name: 'another site' })).toHaveCount(0);
+    await expect(chat(page).getByText('another site')).toBeVisible();
+
+    // The answer's kind label and the Sources list with a badge per kind.
+    await expect(chat(page).getByText('Documents · Meeting notes', { exact: true })).toBeVisible();
+    const toggle = chat(page).getByRole('button', { name: 'Sources (3)' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    // A chip opens the matching source.
+    await chips(page).nth(1).click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const second = chat(page).locator('[data-source-n="2"]');
+    await expect(second).toBeFocused();
+    await expect(second).toContainText('Meeting notes');
+    await expect(second).toContainText('Team sync, 30 Nov');
+    await expect(chat(page).locator('[data-source-n="1"]')).toContainText('Documents');
+
+    // Persist, then finish. The reload (server-confirmed) replaces the local turn with the saved one.
+    persisted.value = true;
+    const reload = page.waitForResponse((response) =>
+      response.url().endsWith(`/conversations/unified/${THREAD}`)
+    );
+    await stream.frame(done);
+    await stream.end();
+    await reload;
+    await expect(
+      chat(page).getByText('Employees get ten days of leave', { exact: false })
+    ).toBeVisible();
+    await expect(chips(page)).toHaveCount(2);
+    await expect(page.getByRole('button', { name: /^How much leave do I get\?/ })).toBeVisible();
+
+    const [body] = await stream.bodies();
+    expect(body).toMatchObject({ message: 'How much leave do I get?', context: 'auto' });
+    expect(body).not.toHaveProperty('scopeHint');
+    expect(body).not.toHaveProperty('threadId');
+  });
+
+  test('send is server-confirmed: no history read while streaming, one after the stream ends', async ({
+    page,
+  }) => {
+    const persisted: Persisted = { value: false };
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, cleanedAnswer, persisted);
+    const reads: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/api/ai/unified-chat/conversations/unified/')) {
+        reads.push(request.url());
+      }
+    });
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    await streamDraft(page, stream);
+    await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+    await expect(chips(page)).toHaveCount(2);
+    expect(reads).toEqual([]);
+
+    persisted.value = true;
+    await stream.frame(done);
+    await stream.end();
+    await expect.poll(() => reads.length).toBeGreaterThan(0);
+    await expect(chips(page)).toHaveCount(2);
+  });
+
+  test('an answer with no valid citation is replaced whole by the server text', async ({
+    page,
+  }) => {
+    const abstention = 'I could not find that in the sources you can access.';
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, abstention, { value: true });
+    await page.goto('/ai-chat');
+    await ask(page, 'What is the parental leave policy in Narnia?');
+    await stream.opened();
+    await stream.frame(meta);
+    await stream.frame({ type: 'delta', text: 'A confident but unsupported answer [7].' });
+    await expect(chat(page).getByText('A confident but unsupported answer')).toBeVisible();
+    await stream.frame({
+      type: 'citations-final',
+      valid: [],
+      removed: [7],
+      replaceText: abstention,
+    });
+    await expect(chat(page).getByText(abstention)).toBeVisible();
+    await expect(chat(page).getByText('A confident but unsupported answer')).toHaveCount(0);
+    await expect(chat(page).getByText('[7]')).toHaveCount(0);
+    await expect(chips(page)).toHaveCount(0);
+    await expect(chat(page).getByTestId('draft-note')).toHaveCount(0);
+    await stream.frame(done);
+    await stream.end();
+  });
+
+  test('a markdown code span keeps its brackets and never becomes a chip', async ({ page }) => {
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, 'x', { value: false });
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    await stream.frame(meta);
+    await stream.frame({ type: 'sources', sources });
+    await stream.frame({
+      type: 'delta',
+      text: 'Cite with `[1]` like this [1].\n\n```\nitems[1] = 2;\n```\n',
+    });
+    await stream.frame({ type: 'citations-final', valid: [1], removed: [] });
+    await expect(chips(page)).toHaveCount(1);
+    await expect(chat(page).locator('p code', { hasText: '[1]' })).toBeVisible();
+    await expect(chat(page).locator('pre')).toContainText('items[1] = 2;');
+    await expect(chat(page).locator('pre button, code button')).toHaveCount(0);
+    await stream.end();
+  });
+
+  test.describe('failure states', () => {
+    test('an error frame clears the draft and shows the fixed server message', async ({ page }) => {
+      await signIn(page);
+      const stream = await installStream(page);
+      await stubConversationReads(page, 'x', { value: false });
+      await page.goto('/ai-chat');
+      await ask(page);
+      await stream.opened();
+      await stream.frame(meta);
+      await stream.frame({ type: 'sources', sources });
+      await stream.frame({ type: 'delta', text: 'Half an answ' });
+      await expect(chat(page).getByText('Half an answ')).toBeVisible();
+      await stream.frame({
+        type: 'error',
+        code: 'timeout',
+        message: 'The answer took too long. Please try again.',
+      });
+      // The server closes the stream after an error frame.
+      await stream.end();
+      await expect(
+        chat(page).getByRole('alert').filter({ hasText: 'took too long' })
+      ).toBeVisible();
+      await expect(chat(page).getByText('Half an answ')).toHaveCount(0);
+      await expect(chat(page).getByText('Answer failed')).toBeVisible();
+      // No sources or chips are shown for an answer that failed.
+      await expect(chat(page).getByRole('button', { name: /^Sources/ })).toHaveCount(0);
+      await expect(chips(page)).toHaveCount(0);
+      // The question comes back for a retry, and the composer is usable again.
+      await expect(page.getByLabel('Ask the AI assistant')).toHaveValue('How much leave do I get?');
+      await expect(page.getByLabel('Ask the AI assistant')).toBeEnabled();
+    });
+
+    test('a stream that ends before citations-final is not treated as an answer', async ({
+      page,
+    }) => {
+      await signIn(page);
+      const stream = await installStream(page);
+      await stubConversationReads(page, 'x', { value: false });
+      await page.goto('/ai-chat');
+      await ask(page);
+      await stream.opened();
+      await stream.frame(meta);
+      await stream.frame({ type: 'delta', text: 'A draft that is cut off [1]' });
+      await expect(chat(page).getByText('A draft that is cut off')).toBeVisible();
+      await stream.end();
+      await expect(
+        page.getByRole('alert').filter({ hasText: 'connection was interrupted' })
+      ).toBeVisible();
+      await expect(chat(page).getByText('A draft that is cut off')).toHaveCount(0);
+      await expect(chat(page).getByText('Answer failed')).toBeVisible();
+      await expect(chips(page)).toHaveCount(0);
+      await expect(page.getByLabel('Ask the AI assistant')).toHaveValue('How much leave do I get?');
+    });
+
+    test('a network failure mid-stream shows a fixed message, not the browser error', async ({
+      page,
+    }) => {
+      await signIn(page);
+      const stream = await installStream(page);
+      await stubConversationReads(page, 'x', { value: false });
+      await page.goto('/ai-chat');
+      await ask(page);
+      await stream.opened();
+      await stream.frame({ type: 'delta', text: 'Partial' });
+      await expect(chat(page).getByText('Partial')).toBeVisible();
+      await stream.drop();
+      await expect(chat(page).getByRole('alert')).toHaveText(
+        'The connection was interrupted. Please try again.'
+      );
+      await expect(chat(page).getByText('Partial')).toHaveCount(0);
+    });
+
+    test('Stop keeps the partial text as a labelled, unchecked draft', async ({ page }) => {
+      await signIn(page);
+      const stream = await installStream(page);
+      await stubConversationReads(page, 'x', { value: false });
+      await page.goto('/ai-chat');
+      await ask(page);
+      await stream.opened();
+      await stream.frame(meta);
+      await stream.frame({ type: 'sources', sources });
+      await stream.frame({ type: 'delta', text: 'Employees get ten days [1] and more' });
+      await expect(chat(page).getByText('Employees get ten days [1] and more')).toBeVisible();
+      await page.getByRole('button', { name: 'Stop answering' }).click();
+      await expect(chat(page).getByText('Stopped', { exact: true })).toBeVisible();
+      await expect(chat(page).getByText('Employees get ten days [1] and more')).toBeVisible();
+      await expect(chat(page).getByTestId('draft-note')).toContainText('unchecked draft');
+      // Never final: no chips, no live links, and no error alert.
+      await expect(chips(page)).toHaveCount(0);
+      await expect(chat(page).getByRole('alert')).toHaveCount(0);
+      await expect(page.getByLabel('Ask the AI assistant')).toBeEnabled();
+      await expect(page.getByRole('button', { name: 'Stop answering' })).toHaveCount(0);
+      // Regression: the click on Stop must not submit the form and send the question again.
+      await expect(page.getByLabel('Ask the AI assistant')).toHaveValue('How much leave do I get?');
+      expect(await stream.bodies()).toHaveLength(1);
+      await expect(
+        chat(page).locator('p').filter({ hasText: 'How much leave do I get?' })
+      ).toHaveCount(1);
+    });
+  });
+
+  test('a late status frame never brings the status line back over written text', async ({
+    page,
+  }) => {
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, 'x', { value: false });
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    await stream.frame({ type: 'delta', text: 'Written' });
+    await stream.frame({ type: 'status', phase: 'writing', label: 'Writing the answer…' });
+    await expect(chat(page).getByText('Written')).toBeVisible();
+    await expect(chat(page).getByText('Writing the answer…')).toHaveCount(0);
+    await stream.end();
+  });
+});
+
+test.describe('unified chat, controls', () => {
+  test('the source selector and the "All available knowledge" badge are gone', async ({ page }) => {
+    await signIn(page);
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: owned({ data: [] }) })
+    );
+    await page.goto('/ai-chat');
+    await expect(page.getByLabel('Ask the AI assistant')).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Choose AI sources' })).toHaveCount(0);
+    await expect(page.getByText('All available knowledge')).toHaveCount(0);
+    await expect(page.getByRole('combobox')).toHaveCount(0);
+  });
+
+  test('the reflection period popover sets the period that is sent with the question', async ({
+    page,
+  }) => {
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, 'x', { value: false });
+    await page.goto('/ai-chat');
+    const trigger = page.getByRole('button', { name: /^Reflection period/ });
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    const popover = page.getByRole('dialog');
+    await popover.getByLabel('Reflection month').fill('2026-10');
+    await popover.getByRole('combobox', { name: 'Earlier months to include' }).click();
+    await page.getByRole('option', { name: '+2 earlier months' }).click();
+    await expect(trigger).toHaveAccessibleName('Reflection period: 2026-10 +2');
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+
+    await ask(page);
+    await stream.opened();
+    const [body] = await stream.bodies();
+    expect(body).toMatchObject({ periodKey: '2026-10', monthsBack: 2, context: 'auto' });
+    await stream.end();
+  });
+
+  test('a question sends no period until the user has chosen one', async ({ page }) => {
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, 'x', { value: false });
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    const [body] = await stream.bodies();
+    expect(body).not.toHaveProperty('periodKey');
+    expect(body).not.toHaveProperty('monthsBack');
+    await stream.end();
+  });
+
+  test('the ?context= deep link becomes a scope hint for the first question', async ({ page }) => {
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, 'x', { value: false });
+    await page.goto('/ai-chat?context=performance&periodKey=2026-11');
+    await ask(page, 'Who is pending?');
+    await stream.opened();
+    const [body] = await stream.bodies();
+    // v1 reads `context`, v2 reads `scopeHint`; the period travels with a reflection hint.
+    expect(body).toMatchObject({
+      scopeHint: 'performance',
+      context: 'performance',
+      periodKey: '2026-11',
+    });
+    await stream.end();
+  });
+});
+
+test.describe('unified chat, v1 stream (until the v1 path is removed)', () => {
+  test('still reads a v1 content frame and keeps a v1 citation list', async ({ page }) => {
+    await signIn(page);
+    await page.route('**/api/ai/unified-chat/conversations', (route) =>
+      route.fulfill({ json: owned({ data: [] }) })
+    );
+    await page.route('**/api/ai/unified-chat', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `${[
+          'data: {"type":"unified_context","context":"knowledge"}',
+          'data: {"type":"sources","sources":[{"id":1,"sourceName":"Leave policy","exactQuote":"Ten days of leave.","context":"knowledge"}]}',
+          'data: {"type":"content","text":"Ten days [1]."}',
+          'data: {"type":"done"}',
+        ].join('\n\n')}\n\n`,
+      })
+    );
+    await page.goto('/ai-chat');
+    await ask(page);
+    await expect(chat(page).getByText('Ten days [1].')).toBeVisible();
+    // A v1 answer is not a draft: no draft note, markers stay literal, the old Sources list works.
+    await expect(chat(page).getByTestId('draft-note')).toHaveCount(0);
+    await expect(chips(page)).toHaveCount(0);
+    await chat(page).getByRole('button', { name: 'Sources (1)' }).click();
+    await expect(chat(page).getByText('Ten days of leave.')).toBeVisible();
+    // The answer's label and the source's own context label.
+    await expect(chat(page).getByText('Knowledge base')).toHaveCount(2);
+  });
+});
+
+test.describe('unified chat, accessibility and motion', () => {
+  test('under reduced motion the waiting and status text are static', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await signIn(page);
+    const stream = await installStream(page);
+    await stubConversationReads(page, 'x', { value: false });
+    await page.goto('/ai-chat');
+    await ask(page);
+    await stream.opened();
+    await stream.frame({ type: 'status', phase: 'searching', label: 'Searching 3 sources…' });
+    for (const label of ['Thinking…', 'Searching 3 sources…']) {
+      const element = chat(page).getByText(label);
+      await expect(element).toBeVisible();
+      const style = await element.evaluate((node) => {
+        const computed = getComputedStyle(node);
+        return { animation: computed.animationName, image: computed.backgroundImage };
+      });
+      expect(style).toEqual({ animation: 'none', image: 'none' });
+    }
+    await stream.frame({ type: 'delta', text: 'Done.' });
+    await stream.end();
+  });
+});
+
+for (const theme of ['light', 'dark'] as const) {
+  for (const [name, size] of [
+    ['1440', { width: 1440, height: 900 }],
+    ['390', { width: 390, height: 844 }],
+  ] as const) {
+    test(`screenshots: draft, final answer and sources, ${theme} ${name}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize(size);
+      await signIn(page, theme);
+      const stream = await installStream(page);
+      await stubConversationReads(page, cleanedAnswer, { value: false });
+      await page.goto('/ai-chat');
+      await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^((?!dark).)*$/);
+      await ask(page);
+      await stream.opened();
+      await stream.frame(meta);
+      await stream.frame({ type: 'status', phase: 'searching', label: 'Searching 3 sources…' });
+      await expect(chat(page).getByText('Searching 3 sources…')).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`1-waiting-${theme}-${name}.png`) });
+
+      await stream.frame({ type: 'sources', sources });
+      for (const part of ANSWER_PARTS) await stream.frame({ type: 'delta', text: part });
+      await expect(chat(page).getByTestId('draft-note')).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`2-draft-${theme}-${name}.png`) });
+
+      await stream.frame({ type: 'citations-final', valid: [1, 2], removed: [9] });
+      await expect(chips(page)).toHaveCount(2);
+      await chips(page).nth(1).click();
+      await expect(chat(page).locator('[data-source-n="2"]')).toBeFocused();
+      await page.screenshot({ path: testInfo.outputPath(`3-final-sources-${theme}-${name}.png`) });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(
+        false
+      );
+      await stream.end();
+    });
+  }
+}
+
+test('screenshot: the reflection period popover and the stopped state, 390', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  const stream = await installStream(page);
+  await stubConversationReads(page, 'x', { value: false });
+  await page.goto('/ai-chat');
+  await page.getByRole('button', { name: /^Reflection period/ }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('period-popover-390.png') });
+  await page.keyboard.press('Escape');
+  await ask(page);
+  await stream.opened();
+  await stream.frame({ type: 'sources', sources });
+  await stream.frame({ type: 'delta', text: 'Employees get ten days [1] and' });
+  await page.getByRole('button', { name: 'Stop answering' }).click();
+  await expect(chat(page).getByText('Stopped', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('stopped-390.png') });
+});

@@ -59,11 +59,8 @@ test('approval register and unified BSB chat render on desktop and mobile', asyn
       .screenshot({ path: testInfo.outputPath(`bsb-register-${width}.png`) });
     await page.getByRole('link', { name: 'Open AI assistant' }).click();
     await expect(page).toHaveURL(/\/ai-chat$/);
-    await page.getByRole('combobox', { name: 'Choose AI sources' }).click();
-    await page.getByRole('option', { name: 'Business Second Brain' }).click();
-    await expect(page.getByRole('region', { name: 'AI conversation' })).toContainText(
-      'Business Second Brain'
-    );
+    // Auto routing replaced the source selector (D20): there is nothing to pick.
+    await expect(page.getByRole('combobox', { name: 'Choose AI sources' })).toHaveCount(0);
     await expect(page.getByLabel('Ask the AI assistant')).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`bsb-${width}.png`) });
   }
