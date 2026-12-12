@@ -5,6 +5,7 @@ import type { Conversation, Message } from './chatTypes';
 import {
   FetchGeneration,
   type FetchedMessages,
+  MAX_HISTORY_PAGES,
   coversTurn,
   messageGenerations,
   messagesQueryFn,
@@ -346,5 +347,178 @@ describe('session guard on the messages read', () => {
       calls[0]?.resolve([turn('u1', 'user')]);
       expect((await run).messages).toHaveLength(1);
     }
+  });
+});
+
+describe('paged unified history', () => {
+  const unified: Conversation = {
+    id: 'u1',
+    context: 'unified',
+    title: 'Long thread',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const cursorOf = (createdAt: string, id: string) => btoa(JSON.stringify({ c: createdAt, i: id }));
+
+  /** A fake of the reload route: newest page first, `(created_at, id)` order, opaque cursor. */
+  function serverOf(turns: Array<{ id: string; createdAt: string }>, limit = 50) {
+    const ordered = [...turns].sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+    );
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(url);
+      const before = new URL(url, 'http://x').searchParams.get('before');
+      let upper = ordered.length;
+      if (before) {
+        const cursor = JSON.parse(atob(before)) as { c: string; i: string };
+        upper = ordered.findIndex((turn) => turn.createdAt === cursor.c && turn.id === cursor.i);
+      }
+      const start = Math.max(0, upper - limit);
+      const page = ordered.slice(start, upper);
+      const oldest = page[0];
+      const messages = page.flatMap((turn) => [
+        { id: `${turn.id}:question`, role: 'user', content: `Q ${turn.id}` },
+        { id: `${turn.id}:answer`, role: 'assistant', content: `A ${turn.id}` },
+      ]);
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            messages,
+            nextCursor: start > 0 && oldest ? cursorOf(oldest.createdAt, oldest.id) : null,
+          },
+          ownerId: 'user-1',
+        }),
+      } as Response;
+    }) as unknown as typeof fetch;
+    return { fetchImpl, urls };
+  }
+
+  const read = (fetchImpl: typeof fetch) =>
+    messagesQueryFn(
+      unified,
+      new FetchGeneration(),
+      fetchImpl
+    )({ signal: new AbortController().signal });
+
+  it('loads every page of a 51-turn thread, oldest first, with one extra request', async () => {
+    const turns = Array.from({ length: 51 }, (_, index) => ({
+      id: `t${String(index).padStart(2, '0')}`,
+      createdAt: `2026-01-01T00:${String(index).padStart(2, '0')}:00.000Z`,
+    }));
+    const { fetchImpl, urls } = serverOf(turns);
+    const { messages, hasEarlier } = await read(fetchImpl);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain('before=');
+    expect(messages).toHaveLength(102);
+    expect(messages[0]?.id).toBe('t00:question');
+    expect(messages[101]?.id).toBe('t50:answer');
+    expect(hasEarlier).toBeUndefined();
+  });
+
+  it('keeps every turn and the server order across a timestamp tie at the page boundary', async () => {
+    // Three turns share one timestamp; the page boundary falls inside the tie.
+    const same = '2026-01-01T00:00:00.000Z';
+    const turns = [
+      { id: 'a', createdAt: '2025-12-31T00:00:00.000Z' },
+      { id: 'b', createdAt: same },
+      { id: 'c', createdAt: same },
+      { id: 'd', createdAt: same },
+      { id: 'e', createdAt: '2026-01-02T00:00:00.000Z' },
+    ];
+    const { fetchImpl, urls } = serverOf(turns, 2);
+    const { messages } = await read(fetchImpl);
+    expect(urls).toHaveLength(3);
+    expect(messages.filter((item) => item.role === 'user').map((item) => item.id)).toEqual([
+      'a:question',
+      'b:question',
+      'c:question',
+      'd:question',
+      'e:question',
+    ]);
+  });
+
+  it('stops when the cursor does not move, and drops a repeated message', async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(url);
+      return {
+        ok: true,
+        json: async () => ({
+          data: { messages: [{ id: 'same', role: 'user', content: 'q' }], nextCursor: 'stuck' },
+          ownerId: 'user-1',
+        }),
+      } as Response;
+    }) as unknown as typeof fetch;
+    const { messages } = await read(fetchImpl);
+    expect(calls).toHaveLength(2);
+    expect(messages).toHaveLength(1);
+  });
+
+  it('caps the pages one read follows and says earlier history is not loaded', async () => {
+    let page = 0;
+    const fetchImpl = (async () => {
+      page += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            messages: [{ id: `m${page}`, role: 'user', content: 'q' }],
+            nextCursor: `cursor-${page}`,
+          },
+          ownerId: 'user-1',
+        }),
+      } as Response;
+    }) as unknown as typeof fetch;
+    const { messages, hasEarlier } = await read(fetchImpl);
+    expect(page).toBe(MAX_HISTORY_PAGES);
+    expect(messages).toHaveLength(MAX_HISTORY_PAGES);
+    expect(hasEarlier).toBe(true);
+  });
+
+  it('fails the whole read if a later page belongs to another account', async () => {
+    let page = 0;
+    const fetchImpl = (async () => {
+      page += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            messages: [{ id: `m${page}`, role: 'user', content: 'q' }],
+            nextCursor: page === 1 ? 'c' : null,
+          },
+          ownerId: page === 1 ? 'user-1' : 'user-2',
+        }),
+      } as Response;
+    }) as unknown as typeof fetch;
+    const guard = createSessionGuard('user-1', async () => undefined);
+    await expect(
+      messagesQueryFn(
+        unified,
+        new FetchGeneration(),
+        fetchImpl,
+        guard
+      )({ signal: new AbortController().signal })
+    ).rejects.toBeInstanceOf(SessionChangedError);
+  });
+
+  it('fails the read, instead of showing a partial thread, when a later page fails', async () => {
+    let page = 0;
+    const fetchImpl = (async () => {
+      page += 1;
+      if (page === 2) return { ok: false, json: async () => ({}) } as Response;
+      return {
+        ok: true,
+        json: async () => ({ data: { messages: [], nextCursor: 'c' }, ownerId: 'user-1' }),
+      } as Response;
+    }) as unknown as typeof fetch;
+    await expect(read(fetchImpl)).rejects.toThrow('Could not load');
+  });
+
+  it('reads a thread without a cursor (legacy contexts) with one request', async () => {
+    const { fetchImpl, urls } = serverOf([{ id: 'only', createdAt: '2026-01-01T00:00:00.000Z' }]);
+    const { messages } = await read(fetchImpl);
+    expect(urls).toHaveLength(1);
+    expect(messages).toHaveLength(2);
   });
 });

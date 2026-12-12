@@ -56,6 +56,7 @@ import {
   sortConversations,
 } from './conversationListMutations';
 import {
+  type FetchedMessages,
   MESSAGES_GC_TIME,
   coversTurn,
   messageGenerations,
@@ -209,7 +210,7 @@ function UnifiedAIChatForUser() {
     ),
     queryFn: activeConversation
       ? messagesQueryFn(activeConversation, generations, undefined, guard)
-      : () => ({ messages: NO_MESSAGES, generation: generations.current() }),
+      : (): FetchedMessages => ({ messages: NO_MESSAGES, generation: generations.current() }),
     retry: retryUnlessSessionChanged,
     enabled: activeConversation !== null,
     staleTime: 0,
@@ -835,6 +836,11 @@ function UnifiedAIChatForUser() {
                   conversations are kept in the conversation list.
                 </p>
               </div>
+            ) : null}
+            {messagesQuery.data?.hasEarlier ? (
+              <p className="text-center text-xs text-muted-foreground" data-testid="history-capped">
+                Only the most recent messages in this conversation are shown.
+              </p>
             ) : null}
             {messages.map((item, index) => (
               <div
