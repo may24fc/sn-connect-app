@@ -32,6 +32,62 @@ let employee: Awaited<ReturnType<typeof signInAs>>;
 let session: SqlSession;
 const threads: Array<string> = [];
 const notes: Array<string> = [];
+const insightConversations: Array<string> = [];
+const createdUserIds: Array<string> = [];
+
+type Account = { client: SupabaseClient; userId: string };
+
+/**
+ * A fictional, active, email-confirmed admin whose role row the test may change (the seeded
+ * accounts are shared, so they are never demoted). Deleted in afterAll.
+ */
+async function fictionalAdmin(tag: string): Promise<Account> {
+  const email = `rls-turn-state-${tag}-${runId}@example.test`;
+  const password = randomUUID();
+  const created = await service.auth.admin.createUser({ email, password, email_confirm: true });
+  if (created.error || !created.data.user) throw created.error ?? new Error('no user');
+  const userId = created.data.user.id;
+  createdUserIds.push(userId);
+  await setRole(userId, 'admin');
+  expect(
+    (await service.from('users').update({ status: 'active' }).eq('id', userId)).error
+  ).toBeNull();
+  const client = anonClient();
+  expect((await client.auth.signInWithPassword({ email, password })).error).toBeNull();
+  return { client, userId };
+}
+
+async function setRole(userId: string, role: 'admin' | 'employee') {
+  expect((await service.from('users').update({ role }).eq('id', userId)).error).toBeNull();
+}
+
+/** The user's own reflection answer, as the route-v2 pointer fixtures create it. */
+async function insightMessage(userId: string): Promise<string> {
+  const conversation = await service
+    .from('performance_insight_conversations')
+    .insert({
+      user_id: userId,
+      evaluation_kind: 'five_percent',
+      period_key: '2026-11',
+      title: 'Fixture',
+    })
+    .select('id')
+    .single();
+  if (conversation.error) throw conversation.error;
+  insightConversations.push(conversation.data.id as string);
+  const message = await service
+    .from('performance_insight_messages')
+    .insert({
+      conversation_id: conversation.data.id,
+      user_id: userId,
+      role: 'assistant',
+      content: 'Fictional reflection answer.',
+    })
+    .select('id')
+    .single();
+  if (message.error) throw message.error;
+  return message.data.id as string;
+}
 
 type Ref = { kind: 'knowledge' | 'bsb'; sourceId: string };
 type TurnState = {
@@ -107,7 +163,7 @@ async function insertNote(key: string, overrides: Record<string, unknown> = {}):
   };
 }
 
-async function threadFor(as: { client: SupabaseClient; userId: string }): Promise<string> {
+async function threadFor(as: Account): Promise<string> {
   const { data, error } = await as.client
     .from('unified_ai_threads')
     .insert({ user_id: as.userId, title: 'Turn-state fixture' })
@@ -190,7 +246,11 @@ beforeAll(async () => {
 afterAll(async () => {
   await session?.close();
   if (threads.length) await service.from('unified_ai_threads').delete().in('id', threads);
+  if (insightConversations.length) {
+    await service.from('performance_insight_conversations').delete().in('id', insightConversations);
+  }
   if (notes.length) await service.from('bsb_okf_sources').delete().in('id', notes);
+  for (const id of createdUserIds) await service.auth.admin.deleteUser(id);
 });
 
 describe('privileges', () => {
@@ -285,13 +345,49 @@ describe('state shape', () => {
     ['options on an answer', { ...base, options: [ref] }, false],
     ['a pending action on a summary', { ...base, shape: 'summary', pending: 'summarize' }, false],
     ['an array', [base], false],
+    ['options that are an object', { ...list, options: {} }, false],
+    ['a JSON null shape', { ...base, shape: null }, false],
+    ['a JSON null state', null, false],
   ];
 
-  it.each(cases)('validator: %s -> %s', async (_name, state, expected) => {
+  // Refs that are not exactly {kind, sourceId} with both present and valid. A missing key once
+  // made the ref check evaluate to NULL and pass; each must now be refused in both arrays.
+  const malformedRefs: Array<[string, unknown]> = [
+    ['a missing kind', { sourceId: uuid }],
+    ['a missing sourceId', { kind: 'knowledge' }],
+    ['an empty object', {}],
+    ['a null kind', { kind: null, sourceId: uuid }],
+    ['a null sourceId', { kind: 'bsb', sourceId: null }],
+    ['a numeric sourceId', { kind: 'knowledge', sourceId: 7 }],
+  ];
+  const malformedStates: Array<[string, unknown]> = malformedRefs.flatMap(([name, bad]) => [
+    [`options: ${name}`, { ...list, options: [ref, bad] }],
+    [`subject: ${name}`, { ...base, shape: 'summary', subject: [bad] }],
+  ]);
+
+  const isValid = async (state: unknown) => {
     const { out } = await session.run(
-      `SELECT public.unified_rag_turn_state_is_valid($state$${JSON.stringify(state)}$state$::jsonb)::text;`
+      `SELECT coalesce(public.unified_rag_turn_state_is_valid($state$${JSON.stringify(state)}$state$::jsonb)::text, 'NULL');`
     );
-    expect(out.split('\n').pop()).toBe(String(expected));
+    return out.split('\n').pop();
+  };
+
+  it.each(cases)('validator: %s -> %s', async (_name, state, expected) => {
+    expect(await isValid(state)).toBe(String(expected));
+  });
+
+  it.each(malformedStates)('validator refuses (never NULL) %s', async (_name, state) => {
+    expect(await isValid(state)).toBe('false');
+  });
+
+  it('persist refuses every malformed ref with the fixed message', async () => {
+    const threadId = await threadFor(superAdmin);
+    for (const [name, state] of malformedStates) {
+      const a = args(threadId, { p_turn_state: state });
+      const { error } = await persistV2(a);
+      expect(error?.message, name).toBe('persist_unified_turn_v2: invalid turn state');
+      expect(await readState(superAdmin.userId, [a.p_turn_id]), name).toEqual([]);
+    }
   });
 
   it('persist refuses an invalid state with a fixed message and writes nothing', async () => {
@@ -338,6 +434,66 @@ describe('persist_unified_turn_v2', () => {
     });
     expect(await persistOk(a)).toEqual({ stored: true, purge_reason: null, replayed: false });
     expect((await readOne(a.p_turn_id))?.turn_state).toEqual(a.p_turn_state);
+  });
+
+  it('applies the same rule to the subject, independently of the options', async () => {
+    const [listed, unlisted] = [await insertNote('subj-listed'), await insertNote('subj-unlisted')];
+    const threadId = await threadFor(superAdmin);
+    const base = { p_context_used: 'bsb', p_intent: 'summarize', p_bsb_refs: noteRefs(listed) };
+    const summary = (subject: Array<Ref>) => ({ ...answerState(subject), shape: 'summary' });
+    const refused = await persistV2(
+      args(threadId, { ...base, p_turn_state: summary([bsbRef(unlisted)]) })
+    );
+    expect(refused.error?.message).toMatch(/must be in the meeting-note refs/);
+    const compare = { ...answerState([bsbRef(listed), bsbRef(unlisted)]), shape: 'compare' };
+    const refusedCompare = await persistV2(args(threadId, { ...base, p_turn_state: compare }));
+    expect(refusedCompare.error?.message).toMatch(/must be in the meeting-note refs/);
+    await persistOk(args(threadId, { ...base, p_turn_state: summary([bsbRef(listed)]) }));
+  });
+
+  it('refuses meeting-note refs for an ineligible caller', async () => {
+    const note = await insertNote('caller-gate');
+    const noteArgs = (threadId: string, userId: string) =>
+      args(threadId, {
+        p_user_id: userId,
+        p_context_used: 'bsb',
+        p_intent: 'summarize',
+        p_bsb_refs: noteRefs(note),
+        p_turn_state: { ...answerState([bsbRef(note)]), shape: 'summary' },
+      });
+    // An employee.
+    const employeeThread = await threadFor(employee);
+    const asEmployee = noteArgs(employeeThread, employee.userId);
+    expect((await persistV2(asEmployee)).error?.code).toBe('42501');
+    // An admin whose account is no longer active.
+    const inactive = await fictionalAdmin('inactive');
+    const inactiveThread = await threadFor(inactive);
+    expect(
+      (await service.from('users').update({ status: 'inactive' }).eq('id', inactive.userId)).error
+    ).toBeNull();
+    const asInactive = noteArgs(inactiveThread, inactive.userId);
+    expect((await persistV2(asInactive)).error?.code).toBe('42501');
+    expect(await readState(employee.userId, [asEmployee.p_turn_id])).toEqual([]);
+    expect(await readState(inactive.userId, [asInactive.p_turn_id])).toEqual([]);
+    // An active, confirmed admin.
+    await persistOk(noteArgs(await threadFor(superAdmin), superAdmin.userId));
+  });
+
+  it('refuses a reflection pointer that is not the caller’s own answer', async () => {
+    const threadId = await threadFor(superAdmin);
+    const perf = (pointer: string) =>
+      args(threadId, {
+        p_context_used: 'performance',
+        p_intent: 'performance',
+        p_performance_message_id: pointer,
+        p_turn_state: { ...answerState(), shape: 'fixed' },
+      });
+    const unknown = await persistV2(perf(randomUUID()));
+    expect(unknown.error?.code).toBe('42501');
+    expect(unknown.error?.message).toBe('persist_unified_turn_v2: invalid reflection answer');
+    const someoneElses = await persistV2(perf(await insightMessage(employee.userId)));
+    expect(someoneElses.error?.code).toBe('42501');
+    await persistOk(perf(await insightMessage(superAdmin.userId)));
   });
 
   it('origin must be a turn in the same thread owned by the same user', async () => {
@@ -517,7 +673,139 @@ describe('read_unified_turn_state', () => {
   });
 });
 
+describe('read_unified_turn_state: one predicate at a time', () => {
+  const ids = (rows: Array<StateRow>) => rows.map((row) => row.turn_id).sort();
+
+  it('turn owner differs, thread owner matches: no row', async () => {
+    const threadId = await threadFor(superAdmin);
+    const a = args(threadId);
+    await persistOk(a);
+    expect(ids(await readState(superAdmin.userId, [a.p_turn_id]))).toEqual([a.p_turn_id]);
+    await session.run(
+      `UPDATE public.unified_ai_turns SET user_id = ${sqlString(employee.userId)} WHERE id = ${sqlString(a.p_turn_id)};`
+    );
+    expect(await readState(superAdmin.userId, [a.p_turn_id])).toEqual([]);
+  });
+
+  it('thread owner differs, turn owner matches: no row', async () => {
+    const threadId = await threadFor(employee);
+    const a = args(threadId, { p_user_id: employee.userId });
+    await persistOk(a);
+    expect(ids(await readState(employee.userId, [a.p_turn_id]))).toEqual([a.p_turn_id]);
+    await session.run(
+      `UPDATE public.unified_ai_turns SET user_id = ${sqlString(superAdmin.userId)} WHERE id = ${sqlString(a.p_turn_id)};`
+    );
+    expect(await readState(superAdmin.userId, [a.p_turn_id])).toEqual([]);
+  });
+
+  it('replays a complete knowledge-only compare answer', async () => {
+    const threadId = await threadFor(superAdmin);
+    const a = args(threadId, {
+      p_intent: 'compare',
+      p_answer: 'The two fictional policies differ on notice periods.',
+      p_turn_state: { ...answerState([knowledgeRef(), knowledgeRef()]), shape: 'compare' },
+    });
+    await persistOk(a);
+    expect(await readOne(a.p_turn_id)).toMatchObject({
+      redacted: false,
+      answer: 'The two fictional policies differ on notice periods.',
+      turn_state: a.p_turn_state,
+    });
+  });
+
+  it('answer_version alone withholds the answer', async () => {
+    const threadId = await threadFor(superAdmin);
+    const a = args(threadId);
+    await persistOk(a);
+    expect((await readOne(a.p_turn_id))?.answer).toBe('Fictional knowledge answer.');
+    await session.run(
+      `UPDATE public.unified_ai_turns SET answer_version = 1 WHERE id = ${sqlString(a.p_turn_id)};`
+    );
+    expect(await readOne(a.p_turn_id)).toMatchObject({
+      redacted: false,
+      answer: null,
+      turn_state: answerState(),
+    });
+  });
+});
+
+describe('read_unified_turn_state matches the turn select policy', () => {
+  // Every restricted predicate of unified_ai_turns_select_own (20261212000001:35-43) gets a turn
+  // where it is the ONLY restricted field. The RLS read (the owner's own session) and the RPC must
+  // return the same set before and after the owner loses the admin role.
+  it('for each restricted field, before and after a demotion', async () => {
+    const owner = await fictionalAdmin('parity');
+    const threadId = await threadFor(owner);
+    const note = await insertNote('parity');
+    const pointer = await insightMessage(owner.userId);
+    const turn = (overrides: Record<string, unknown> = {}) =>
+      args(threadId, { p_user_id: owner.userId, ...overrides });
+
+    const unrestricted = turn();
+    const usesBsb = turn({
+      p_bsb_refs: noteRefs(note),
+      p_turn_state: answerState([bsbRef(note)]),
+    });
+    const performancePointer = turn({
+      p_context_used: 'performance',
+      p_intent: 'performance',
+      p_performance_message_id: pointer,
+      p_turn_state: { ...answerState(), shape: 'fixed' },
+    });
+    const performanceAnswer = turn();
+    const legacyBsbSource = turn();
+    const all = [unrestricted, usesBsb, performancePointer, performanceAnswer, legacyBsbSource];
+    for (const a of all) await persistOk(a);
+    // The two v1 columns are only ever set by the server; set them on the raw rows.
+    await session.run(
+      `UPDATE public.unified_ai_turns SET performance_answer = 'Fictional reflection text.' WHERE id = ${sqlString(performanceAnswer.p_turn_id)};
+       UPDATE public.unified_ai_turns SET bsb_source_id = ${sqlString(note.id)} WHERE id = ${sqlString(legacyBsbSource.p_turn_id)};`
+    );
+    const turnIds = all.map((a) => a.p_turn_id);
+
+    const visible = async () => {
+      const rls = await owner.client.from('unified_ai_turns').select('id').in('id', turnIds);
+      expect(rls.error).toBeNull();
+      const rpc = await readState(owner.userId, turnIds);
+      return {
+        rls: (rls.data as Array<{ id: string }>).map((row) => row.id).sort(),
+        rpc: rpc.map((row) => row.turn_id).sort(),
+      };
+    };
+
+    const asAdmin = await visible();
+    expect(asAdmin.rls).toEqual([...turnIds].sort());
+    expect(asAdmin.rpc).toEqual(asAdmin.rls);
+
+    await setRole(owner.userId, 'employee');
+    try {
+      const demoted = await visible();
+      expect(demoted.rls).toEqual([unrestricted.p_turn_id]);
+      expect(demoted.rpc).toEqual(demoted.rls);
+    } finally {
+      await setRole(owner.userId, 'admin');
+    }
+    const restored = await visible();
+    expect(restored.rpc).toEqual(restored.rls);
+    expect(restored.rpc).toEqual([...turnIds].sort());
+  });
+});
+
 describe('every purge path clears the stored state', () => {
+  it('a direct insert of an already-purged row keeps no state (trigger INSERT path)', async () => {
+    const threadId = await threadFor(superAdmin);
+    const turnId = randomUUID();
+    const state = JSON.stringify(answerState([knowledgeRef()]));
+    await session.run(
+      `INSERT INTO public.unified_ai_turns (id, thread_id, user_id, question, context_used)
+         VALUES (${sqlString(turnId)}, ${sqlString(threadId)}, ${sqlString(superAdmin.userId)}, 'Fixture question?', 'knowledge');
+       INSERT INTO public.unified_ai_turn_answers
+         (turn_id, answer, citations, model, purged_at, purge_reason, turn_state)
+         VALUES (${sqlString(turnId)}, NULL, '[]'::jsonb, 'fixture-model', now(), 'thread_retention', ${sqlString(state)}::jsonb);`
+    );
+    expect(await raw(turnId)).toEqual({ state: 'NULL', reason: 'thread_retention' });
+  });
+
   /** A complete options turn listing `note`, persisted for the super admin. */
   async function optionsTurnFor(note: Note) {
     const threadId = await threadFor(superAdmin);

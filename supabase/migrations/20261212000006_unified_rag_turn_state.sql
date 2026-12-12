@@ -62,73 +62,89 @@ DECLARE
   e jsonb;
   uuid_re constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 BEGIN
-  IF p_state IS NULL OR jsonb_typeof(p_state) <> 'object' THEN
+  -- Every test is written as "(condition) IS NOT TRUE -> invalid", so a NULL from a missing key
+  -- or a JSON null can never let a value through. Types are checked in their own statements
+  -- before any length or element access (SQL does not promise left-to-right OR evaluation, and
+  -- jsonb_array_length raises on a non-array).
+  IF (p_state IS NOT NULL AND jsonb_typeof(p_state) = 'object') IS NOT TRUE THEN
     RETURN false;
   END IF;
 
   FOR k IN SELECT jsonb_object_keys(p_state) LOOP
-    IF k NOT IN ('v', 'shape', 'pending', 'options', 'subject', 'origin') THEN
+    IF (k IN ('v', 'shape', 'pending', 'options', 'subject', 'origin')) IS NOT TRUE THEN
       RETURN false;
     END IF;
   END LOOP;
 
-  IF NOT (p_state ? 'v' AND p_state ? 'shape' AND p_state ? 'pending' AND p_state ? 'options'
-          AND p_state ? 'subject') THEN
+  IF (p_state ? 'v' AND p_state ? 'shape' AND p_state ? 'pending' AND p_state ? 'options'
+      AND p_state ? 'subject') IS NOT TRUE THEN
     RETURN false;
   END IF;
 
-  IF NOT (jsonb_typeof(p_state -> 'v') = 'number' AND (p_state ->> 'v') = '1') THEN
+  IF (jsonb_typeof(p_state -> 'v') = 'number' AND (p_state ->> 'v') = '1') IS NOT TRUE THEN
     RETURN false;
   END IF;
 
-  IF jsonb_typeof(p_state -> 'shape') <> 'string'
-     OR (p_state ->> 'shape') NOT IN ('options', 'topic', 'answer', 'summary', 'compare', 'fixed') THEN
+  IF (jsonb_typeof(p_state -> 'shape') = 'string'
+      AND (p_state ->> 'shape') IN ('options', 'topic', 'answer', 'summary', 'compare', 'fixed'))
+     IS NOT TRUE THEN
     RETURN false;
   END IF;
 
-  IF NOT (
-    jsonb_typeof(p_state -> 'pending') = 'null'
-    OR (jsonb_typeof(p_state -> 'pending') = 'string'
-        AND (p_state ->> 'pending') IN ('summarize', 'lookup'))
-  ) THEN
+  IF (jsonb_typeof(p_state -> 'pending') = 'null'
+      OR (jsonb_typeof(p_state -> 'pending') = 'string'
+          AND (p_state ->> 'pending') IN ('summarize', 'lookup')))
+     IS NOT TRUE THEN
     RETURN false;
   END IF;
 
-  IF p_state ? 'origin' AND NOT (
-    jsonb_typeof(p_state -> 'origin') = 'string' AND (p_state ->> 'origin') ~ uuid_re
-  ) THEN
-    RETURN false;
+  IF p_state ? 'origin' THEN
+    IF (jsonb_typeof(p_state -> 'origin') = 'string' AND (p_state ->> 'origin') ~ uuid_re)
+       IS NOT TRUE THEN
+      RETURN false;
+    END IF;
   END IF;
 
-  IF jsonb_typeof(p_state -> 'options') <> 'array' OR jsonb_array_length(p_state -> 'options') > 8
-     OR jsonb_typeof(p_state -> 'subject') <> 'array' OR jsonb_array_length(p_state -> 'subject') > 4 THEN
+  IF (jsonb_typeof(p_state -> 'options') = 'array' AND jsonb_typeof(p_state -> 'subject') = 'array')
+     IS NOT TRUE THEN
+    RETURN false;
+  END IF;
+  IF (jsonb_array_length(p_state -> 'options') <= 8 AND jsonb_array_length(p_state -> 'subject') <= 4)
+     IS NOT TRUE THEN
     RETURN false;
   END IF;
 
   FOREACH arr IN ARRAY ARRAY['options', 'subject'] LOOP
     FOR e IN SELECT value FROM jsonb_array_elements(p_state -> arr) LOOP
-      IF jsonb_typeof(e) <> 'object' THEN
+      IF (jsonb_typeof(e) = 'object') IS NOT TRUE THEN
+        RETURN false;
+      END IF;
+      -- Exactly {kind, sourceId}: both present, nothing else.
+      IF (e ? 'kind' AND e ? 'sourceId') IS NOT TRUE THEN
         RETURN false;
       END IF;
       FOR k IN SELECT jsonb_object_keys(e) LOOP
-        IF k NOT IN ('kind', 'sourceId') THEN
+        IF (k IN ('kind', 'sourceId')) IS NOT TRUE THEN
           RETURN false;
         END IF;
       END LOOP;
-      IF NOT (
-        jsonb_typeof(e -> 'kind') = 'string' AND (e ->> 'kind') IN ('knowledge', 'bsb')
-        AND jsonb_typeof(e -> 'sourceId') = 'string' AND (e ->> 'sourceId') ~ uuid_re
-      ) THEN
+      IF (jsonb_typeof(e -> 'kind') = 'string' AND (e ->> 'kind') IN ('knowledge', 'bsb'))
+         IS NOT TRUE THEN
+        RETURN false;
+      END IF;
+      IF (jsonb_typeof(e -> 'sourceId') = 'string' AND (e ->> 'sourceId') ~ uuid_re)
+         IS NOT TRUE THEN
         RETURN false;
       END IF;
     END LOOP;
   END LOOP;
 
   -- Options and a pending action belong to a list turn only.
-  IF (p_state ->> 'shape') NOT IN ('options', 'topic')
-     AND (jsonb_typeof(p_state -> 'pending') <> 'null'
-          OR jsonb_array_length(p_state -> 'options') > 0) THEN
-    RETURN false;
+  IF (p_state ->> 'shape') NOT IN ('options', 'topic') THEN
+    IF (jsonb_typeof(p_state -> 'pending') = 'null'
+        AND jsonb_array_length(p_state -> 'options') = 0) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
   END IF;
 
   RETURN true;
@@ -369,11 +385,21 @@ COMMENT ON FUNCTION public.persist_unified_turn_v2(uuid, uuid, uuid, text, text,
 -- -----------------------------------------------------------------------------
 -- 5. Read: state and replayable answers for one user's live threads
 -- -----------------------------------------------------------------------------
--- Called by the server for the verified user. Only turns that user could read through the turn
--- select policy are returned (their own turn in their own live, open thread, with the same role
--- clauses), so a caller that passes another user's turn id, or a demoted admin's meeting-note
--- turn, gets no row. Redaction is read_unified_turn_answers' (purged, note ineligible, changed or
--- gone, judged at the wall clock); a redacted turn returns no state and no answer.
+-- Called by the server for the verified user. Row visibility is exactly the turn select policy
+-- unified_ai_turns_select_own (latest definition: 20261212000001_unified_rag_turn_performance_pointer.sql,
+-- lines 35-43), with auth.uid() replaced by p_user_id and every predicate kept, in its order:
+--   1. t.user_id = p_user_id
+--   2. EXISTS the thread: th.id = t.thread_id AND th.user_id = p_user_id AND th.deleted_at IS NULL
+--      (the threads select policy, user_id = auth.uid(), adds nothing beyond this)
+--   3. performance_answer IS NULL     OR the user holds admin or super_admin now
+--   4. bsb_source_id IS NULL          OR the user holds admin or super_admin now
+--   5. NOT uses_bsb                   OR the user holds admin or super_admin now
+--   6. performance_message_id IS NULL OR the user holds admin or super_admin now
+-- plus one restriction the policy does not have (plan section 12, C4): the thread is not closing
+-- (closing_at IS NULL), because a closing thread is being deleted and feeds no new turn.
+-- If the policy changes, this list must change with it; the rls test compares the two.
+-- Redaction is read_unified_turn_answers' (purged, note ineligible, changed or gone, judged at
+-- the wall clock); a redacted turn returns no state and no answer.
 -- answer is returned only for a complete v2 answer built from knowledge alone, with a stored
 -- state of an answer-like shape: meeting-note prose is never loaded into the context path, and
 -- answers written before the state existed are never replayed.
@@ -411,13 +437,16 @@ BEGIN
     FROM public.unified_ai_turns t
     JOIN public.unified_ai_threads th ON th.id = t.thread_id
    WHERE t.id = ANY (p_turn_ids)
+     -- The select policy, predicate for predicate.
      AND t.user_id = p_user_id
      AND th.user_id = p_user_id
      AND th.deleted_at IS NULL
-     AND th.closing_at IS NULL
      AND (t.performance_answer IS NULL OR v_admin)
      AND (t.bsb_source_id IS NULL OR v_admin)
-     AND (NOT t.uses_bsb OR v_admin);
+     AND (NOT t.uses_bsb OR v_admin)
+     AND (t.performance_message_id IS NULL OR v_admin)
+     -- C4: no closing thread.
+     AND th.closing_at IS NULL;
 
   RETURN QUERY
   SELECT
