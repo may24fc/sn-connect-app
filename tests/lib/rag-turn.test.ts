@@ -1096,11 +1096,26 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
   const B1_SHOWN = { version: '2026-03-10T09:00:00+00:00', revision: 3 };
   const B1_NEXT = '2026-12-12T07:00:00+00:00';
 
-  /** B1 edited in Drive and re-approved at a new revision: eligible, but not what was shown. */
-  function reapproveB1(): void {
-    Object.assign(noteRowOf('B1'), { content_revision: 4, source_modified_at: B1_NEXT });
+  /** One part of the snapshot changes at a time, so each comparison is tested on its own. */
+  type SnapshotChange = 'revision' | 'version';
+  const SNAPSHOT_CHANGES: Array<SnapshotChange> = ['revision', 'version'];
+
+  /**
+   * B1 re-approved since the list was shown, eligible now: a new content revision at the same
+   * Drive version, or a new Drive version at the same revision. Returns the new snapshot.
+   */
+  function reapproveB1(change: SnapshotChange): { version: string; revision: number } {
+    const next =
+      change === 'revision'
+        ? { version: B1_SHOWN.version, revision: B1_SHOWN.revision + 1 }
+        : { version: B1_NEXT, revision: B1_SHOWN.revision };
+    Object.assign(noteRowOf('B1'), {
+      content_revision: next.revision,
+      source_modified_at: next.version,
+    });
     const note = world.notes.find((n) => n.id === idOf('B1'));
-    if (note) note.driveVersion = B1_NEXT;
+    if (note) note.driveVersion = next.version;
+    return next;
   }
 
   function list(overrides: Partial<OptionList> = {}): OptionList {
@@ -1229,15 +1244,18 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
   });
 
   describe('rule: a pick runs only against the meeting-note snapshot that was shown', () => {
-    it('summary pick: a note edited and re-approved since the state read is not available', async () => {
-      reapproveB1();
-      const spy = counted();
-      const { outcome } = await drainTurn(await depsFor('admin', spy), withList('Number 2'));
-      expect(outcome.text).toContain('not available to you right now');
-      expect(spy.stream).not.toHaveBeenCalled();
-      expect(spy.mapCall).not.toHaveBeenCalled();
-      expect(outcome.bsbRefs).toEqual([]);
-    });
+    it.each(SNAPSHOT_CHANGES)(
+      'summary pick: a note re-approved since the state read (new %s) is not available',
+      async (change) => {
+        reapproveB1(change);
+        const spy = counted();
+        const { outcome } = await drainTurn(await depsFor('admin', spy), withList('Number 2'));
+        expect(outcome.text).toContain('not available to you right now');
+        expect(spy.stream).not.toHaveBeenCalled();
+        expect(spy.mapCall).not.toHaveBeenCalled();
+        expect(outcome.bsbRefs).toEqual([]);
+      }
+    );
 
     it('summary pick: a note option with no recorded snapshot is never loaded', async () => {
       const spy = counted();
@@ -1270,37 +1288,75 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
       expect(spy.intentCall).not.toHaveBeenCalled();
     });
 
-    it('topic pick: a note edited and re-approved since the state read is not available', async () => {
-      reapproveB1();
-      const spy = counted();
-      const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
-      expect(outcome.text).toContain('not available to you right now');
-      expect(outcome.metrics.bsbDropped).toEqual({ stale_chunk: 1 });
-      expectNoProviderCall(spy);
-    });
+    it.each(SNAPSHOT_CHANGES)(
+      'topic pick: a note re-approved since the state read (new %s) is not available',
+      async (change) => {
+        reapproveB1(change);
+        const spy = counted();
+        const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
+        expect(outcome.text).toContain('not available to you right now');
+        expect(outcome.metrics.bsbDropped).toEqual({ stale_chunk: 1 });
+        expectNoProviderCall(spy);
+      }
+    );
 
-    it('topic pick: a re-approval landing after the check never answers from the new revision', async () => {
-      // The entry check passes at the shown snapshot; then the note is re-approved and the index
-      // returns chunks of the new revision, which the live gate alone would accept.
-      const shown = await world.search({
-        embedding: await fakeEmbed('nap time toddler room'),
-        queryText: 'nap time toddler room',
-        scope: await scopeFor('admin'),
-        sourceIds: [idOf('B1')],
-      });
-      expect(shown.length).toBeGreaterThan(0);
-      const search = vi.fn(async () => {
-        reapproveB1();
-        return shown.map((chunk) => ({ ...chunk, sourceRevision: 4, sourceVersion: B1_NEXT }));
-      });
-      const spy = { ...counted(), search };
-      const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
-      expect(search).toHaveBeenCalledTimes(1);
-      expect(outcome.sources).toEqual([]);
-      expect(outcome.bsbRefs).toEqual([]);
-      expect(spy.stream).not.toHaveBeenCalled();
-      expect(outcome.metrics.bsbDropped.stale_chunk).toBe(shown.length);
+    it.each(SNAPSHOT_CHANGES)(
+      'topic pick: a re-approval (new %s) after the check never answers from it',
+      async (change) => {
+        // The entry check passes at the shown snapshot; then the note is re-approved and the index
+        // returns chunks of the new revision, which the live gate alone would accept.
+        const shown = await world.search({
+          embedding: await fakeEmbed('nap time toddler room'),
+          queryText: 'nap time toddler room',
+          scope: await scopeFor('admin'),
+          sourceIds: [idOf('B1')],
+        });
+        expect(shown.length).toBeGreaterThan(0);
+        const search = vi.fn(async () => {
+          const next = reapproveB1(change);
+          return shown.map((chunk) => ({
+            ...chunk,
+            sourceRevision: next.revision,
+            sourceVersion: next.version,
+          }));
+        });
+        const spy = { ...counted(), search };
+        const { outcome } = await drainTurn(await depsFor('admin', spy), withList('1', topicB1()));
+        expect(search).toHaveBeenCalledTimes(1);
+        expect(outcome.sources).toEqual([]);
+        expect(outcome.bsbRefs).toEqual([]);
+        expect(spy.stream).not.toHaveBeenCalled();
+        expect(outcome.metrics.bsbDropped.stale_chunk).toBe(shown.length);
+      }
+    );
+  });
+
+  it("topic pick of a note keeps only that note's chunks from the search", async () => {
+    let returned: Awaited<ReturnType<World['search']>> = [];
+    const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
+      const { sourceIds: _ignored, ...unscoped } = request;
+      returned = await world.search(unscoped);
+      return returned;
     });
+    const { outcome } = await drainTurn(
+      await depsFor('admin', { search }),
+      withList('1', {
+        shape: 'topic',
+        pending: 'lookup',
+        options: [{ kind: 'bsb', sourceId: idOf('B1'), snapshot: B1_SHOWN }],
+        request: 'What was decided about nap time, annual leave and sunscreen?',
+      })
+    );
+    expect(returned.some((chunk) => chunk.sourceId !== idOf('B1'))).toBe(true);
+    expect(outcome.sources.length).toBeGreaterThan(0);
+    expect(new Set(outcome.sources.map((source) => source.sourceId))).toEqual(
+      new Set([idOf('B1')])
+    );
+    expect(outcome.status).toBe('complete');
+    expect(outcome.citations.length).toBeGreaterThan(0);
+    expect(new Set(outcome.citations.map((citation) => citation.sourceId))).toEqual(
+      new Set([idOf('B1')])
+    );
   });
 
   describe('rule: a picked document is used only if the caller can read it through RLS now', () => {
@@ -1327,16 +1383,30 @@ describe('multi-turn PR2: stored state and the bare-pick shortcut', () => {
     });
 
     it('keeps only chunks of the picked document from the search', async () => {
+      let returned: Awaited<ReturnType<World['search']>> = [];
       const search = vi.fn(async (request: Parameters<World['search']>[0]) => {
         const { sourceIds: _ignored, ...unscoped } = request;
-        return world.search(unscoped);
+        returned = await world.search(unscoped);
+        return returned;
       });
       const { outcome } = await drainTurn(
         await depsFor('employee', { search }),
         withList('1', { ...topicK1, request: 'How much annual leave and sunscreen?' })
       );
       expect(search).toHaveBeenCalledTimes(1);
-      expect(outcome.sources.every((source) => source.sourceId === idOf('K1'))).toBe(true);
+      // The search returned a competing source, and it was filtered out.
+      expect(returned.some((chunk) => chunk.sourceId !== idOf('K1'))).toBe(true);
+      expect(returned.some((chunk) => chunk.sourceId === idOf('K1'))).toBe(true);
+      expect(outcome.sources.length).toBeGreaterThan(0);
+      expect(new Set(outcome.sources.map((source) => source.sourceId))).toEqual(
+        new Set([idOf('K1')])
+      );
+      // The completed answer cites the picked document.
+      expect(outcome.status).toBe('complete');
+      expect(outcome.citations.length).toBeGreaterThan(0);
+      expect(new Set(outcome.citations.map((citation) => citation.sourceId))).toEqual(
+        new Set([idOf('K1')])
+      );
     });
 
     it('review r2: access lost after the entry check: no admin-only text reaches any model', async () => {
