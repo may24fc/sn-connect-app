@@ -826,15 +826,16 @@ note is edited.
 
 ## PR4 · Route, streaming and persistence
 
-PR4 puts the PR3 library behind the existing URL. `POST /api/ai/unified-chat` checks
-`UNIFIED_RAG_PIPELINE` first: `v2` runs the new handler in `unified-chat/_v2.ts`, and anything
-else runs v1 unchanged. The default is v1, so the code ships dark until PR5's client can read the
-new events and flips it.
+PR4 puts the PR3 library behind the existing URL. `POST /api/ai/unified-chat` checked
+`UNIFIED_RAG_PIPELINE` first: `v2` ran the new handler in `unified-chat/_v2.ts`, and anything
+else ran v1 unchanged. The default was v1, so the code shipped dark until PR5's client could read
+the new events and flipped it. (PR6 deleted v1 and the flag and moved the handler from `_v2.ts`
+into `route.ts`; the excerpts below follow it there. See the PR6 section at the end.)
 
 ### Reading order
 
-1. `lib/ai/rag/flags.ts`: the pipeline flag and the meeting-note kill switch.
-2. `app/api/ai/unified-chat/_v2.ts`: gates, then one streamed turn and its persistence.
+1. `lib/ai/rag/flags.ts`: the meeting-note kill switch (and, until PR6, the pipeline flag).
+2. `app/api/ai/unified-chat/route.ts` (then `_v2.ts`): gates, then one streamed turn and its persistence.
 3. `lib/ai/rag/persist.ts`: the only callers of `persist_unified_turn_answer` and
    `read_unified_turn_answers`, with code-only error logs.
 4. `lib/ai/rag/reload.ts`: how a v2 answer comes back on reload.
@@ -847,7 +848,7 @@ The plan fixes the order: parse, auth, role, thread ownership, API key, rate lim
 comes before the key and the limits, so a foreign thread id gets the same `404` whatever the
 server's state, and probing someone else's thread can't spend or reveal a budget:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:414-427
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:420-433
 ```ts
     if (error || !data) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
@@ -876,7 +877,7 @@ thread is theirs. Only then does the service-role RPC store the answer. If the R
 row is removed so a reload never shows a question with a silently missing answer. After the
 RLS insert succeeds:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:204-213
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:210-219
 ```ts
   const persisted = await persistTurnAnswer(admin, record);
   if (!persisted.ok) {
@@ -1294,3 +1295,116 @@ which the v2 route rejects. They open read-only: the composer is replaced by a s
 "Continue in a new chat" action that starts a new unified thread with the same source hint and
 period. The route's stable `legacy_conversation_read_only` 400 turns an open thread read-only the
 same way.
+
+status read and, since reload uses the same scope, hides stored answers that used notes. (While v1
+lived it also skipped v1's BSB engine and made `/api/bsb/chat` answer as if there were no notes.)
+It lives in the scope module, which PR6 kept when it deleted v1.
+
+## PR6 · Retiring the old chatbot
+
+PR6 is a deletion, and the owner's rule made it simple to state: the old engine is much less
+capable, so it goes the moment the default flips to v2, with no soak and no v1 fallback. After it,
+rollback is a revert or a Vercel rollback, not a flag (D19). The work is three questions: what
+can go, what must stay, and what proves nothing broke.
+
+### Reading order
+
+1. `app/api/ai/unified-chat/route.ts`: the one handler. The v1 body (355 lines) is gone, and
+   `_v2.ts` became the route file.
+2. `lib/ai/rag/flags.ts`: the flag is gone; the kill switch is the only switch left.
+3. `app/api/ai/unified-chat/conversations/[context]/[id]/route.ts`: reload still reads v1 rows.
+4. `tests/api/unified-ai-chat-route.test.ts` and `-history-route.test.ts`: the surviving tests.
+5. `e2e/integration/ai-knowledge-chat.spec.ts`: the real-stack spec, rewritten.
+
+### 1. What can go: follow the references, not the names
+
+The deleted files were `api/ai/chat/route.ts` (591 lines), `api/bsb/chat/route.ts` (108),
+`hooks/useAIChat.ts` (422) and `lib/ai/unified-routing.ts` (21), plus the v1 half of the unified
+route. The easy mistake is to stop there. Each deleted file imported helpers that nothing else
+used, so a second pass searched for importers of every export those files pulled in:
+
+| Left behind by the deletion | Why it was dead |
+|---|---|
+| `withTracedSpan`, `unwrapTraceError`, `traceUuid`, `traceNumber` | Only the old knowledge route wrapped spans and unwrapped errors; v2 records errors with `recordTraceException`. |
+| `chatMessageSchema` | The old route's body schema; v2 has its own Zod object. |
+| `RATE_LIMITS.aiChat` | A budget for a route that no longer exists (the rate-limit unit test borrowed it as a sample, so the test now uses `unifiedChat`). |
+| `UNIFIED_RAG_PIPELINE` and `unifiedRagPipeline()` | The dispatch they controlled is gone. |
+
+A search for `gpt-4o` found nothing in the chat path to remove: PR3's model fix had already moved
+every chat call onto `AI_MODELS`, and `tests/lib/ai-model-ids.test.ts` scans the source for retired
+ids. Acceptance criterion 15 was met by the deletion plus that standing guard, not by an edit.
+
+### 2. What must stay, and why
+
+Three things look removable and are not:
+
+- **The kill switch.** `AI_BSB_GENERATION_DISABLED` is read inside `resolveRetrievalScope`, the one
+  place a turn's meeting-note access is decided:
+
+Source: apps/web/src/lib/ai/rag/scope.ts:41-47
+```ts
+function scopeFromFacts(facts: ScopeFacts): RetrievalScope {
+  const includeBsb =
+    !isBsbGenerationDisabled() &&
+    isAiAdmin(facts.role) &&
+    Boolean(facts.email) &&
+    Boolean(facts.emailConfirmedAt) &&
+    facts.userStatus === 'active';
+```
+
+  Deleting v1 could not touch it, but the only test that exercised the switch at the route level
+  was in the deleted `bsb-chat-route.test.ts`. The scope unit test remained; PR6 added a route
+  test that runs the real resolver for a super admin with the switch on and checks that the turn's
+  scope has `includeBsb: false`.
+- **Reading old conversations.** Turns saved before PR4 have `answer_version` 1 and keep their
+  text in the old columns. The reload route still rebuilds them through `composeUnifiedAnswer`
+  and rechecks a note reference live through `rehydrateBsbReference`, so those two small modules
+  stay and say why in their comments:
+
+Source: apps/web/src/lib/ai/unified-answer.ts:10-14
+```ts
+/**
+ * Rebuilds a stored v1 turn (`answer_version` 1: separate knowledge, reflection and note columns)
+ * on reload. PR6 retired the v1 route that wrote them, but the rows stay readable. New turns go
+ * through `lib/ai/rag/reload.ts`.
+ */
+```
+
+- **`/api/performance/insights/chat`.** The plan's open question Q4 defaulted to keep: the
+  Insights page (`usePerformanceInsights`) still posts to it, and the unified route reaches the
+  same library directly.
+
+### 3. The one behaviour that is lost, on purpose
+
+The v1 route could continue a pre-unified conversation: the client sent `conversationId`, and the
+route imported it into a new thread. v2 never supported that, and with no v1 there is nothing to
+fall back to, so the route now rejects `conversationId` with `400` before it authenticates:
+
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:398-400
+```ts
+  const input = parsed.data;
+  // Legacy (pre-unified) conversations can't be continued; they stay readable.
+  if (input.conversationId) return invalid();
+```
+
+Those conversations stay readable and listed. Sending a new message into one is the PR5 client's
+job to avoid (start a new thread instead). Until it does, that path fails visibly rather than
+silently routing to code that no longer exists.
+
+### 4. Two Next.js and Windows traps
+
+- A Next route file may export only handlers and a few config names, so `v2InputSchema`, which
+  `_v2.ts` exported for its tests, became a private `inputSchema` when the handler moved into
+  `route.ts`. No test imported it.
+- Rewriting files with a script on Windows can turn LF into CRLF. `.gitattributes` normalizes what
+  Git stores, but Biome checks the working tree, so the format check failed on files whose
+  committed text was fine. The fix was one `sed` pass and a lesson: check line endings after any
+  scripted edit.
+
+### What PR6 did not touch
+
+The `match_knowledge_embeddings` function and its generated type are now unused by application
+code (only an RLS test that checks its privileges calls it). Dropping a database function is a
+migration, which the append-only rule and the release gates treat separately, so it is a recorded
+follow-up and not part of this PR.
+

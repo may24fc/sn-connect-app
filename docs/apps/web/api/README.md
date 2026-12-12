@@ -368,7 +368,6 @@ All API routes live under `apps/web/src/app/api/`. Every endpoint requires authe
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/api/ai/chat` | Any authenticated | Send message to Claude with RAG context |
 | `GET` | `/api/ai/sources` | admin, super_admin | List knowledge sources (admin) |
 | `POST` | `/api/ai/sources` | admin, super_admin | Create knowledge source + audit log |
 | `GET` | `/api/ai/sources/[id]` | admin, super_admin | Get source with embedding count |
@@ -377,7 +376,7 @@ All API routes live under `apps/web/src/app/api/`. Every endpoint requires authe
 | `POST` | `/api/ai/sources/upload` | admin, super_admin | Upload knowledge file (PDF/DOC/TXT/MD, 10MB) |
 | `GET` | `/api/ai/sources/[id]/versions` | admin, super_admin | List source version history |
 | `POST` | `/api/ai/sources/[id]/versions` | admin, super_admin | Restore a specific source version |
-| `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant; v1 (buffered) by default, v2 (streamed events) when `UNIFIED_RAG_PIPELINE=v2` |
+| `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant (streamed events; replaced `/api/ai/chat` and `/api/bsb/chat` in PR6) |
 | `GET` | `/api/ai/unified-chat/conversations/unified/[id]` | Owner | Reload a unified thread in one request (`limit` up to 500; `before` pages older turns); returns `reflectionPeriod`; v2 answers are read through `read_unified_turn_answers_v2` |
 | `DELETE` | `/api/ai/unified-chat/conversations/unified/[id]` | Owner | Close the thread (`close_unified_thread`), soft-delete every reflection conversation it referenced, then the thread |
 | `GET` | `/api/ai/suggestions` | Any authenticated | Get AI-generated suggestions for the chatbot |
@@ -682,8 +681,7 @@ Costly or abuse-prone routes have per-user budgets, enforced by `enforceRateLimi
 
 | Budget | Requests / window | Routes |
 |--------|-------------------|--------|
-| AI chat | 60 / hour | `POST /api/ai/chat` |
-| Unified assistant (v2) | 60 / hour and 300 / day (two budgets; both must allow) | `POST /api/ai/unified-chat` when `UNIFIED_RAG_PIPELINE=v2` |
+| Unified assistant | 60 / hour and 300 / day (two budgets; both must allow) | `POST /api/ai/unified-chat` |
 | Unified thread reload | 300 / hour | `GET /api/ai/unified-chat/conversations/unified/[id]` (live note checks and Google Doc reads) |
 | AI suggestions | 30 / hour | `GET /api/ai/suggestions` (over budget returns non-AI suggestions instead of `429`) |
 | Document extraction | 100 / hour | `POST /api/expenses/extract`, `POST /api/expenses/ingest`, `POST /api/uhp/clients/extract-contact` |

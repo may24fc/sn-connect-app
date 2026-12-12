@@ -96,14 +96,17 @@ Client (fetch/TanStack Query)
 ### AI Chat Flow
 
 ```
-User message → /api/ai/chat
-  → OpenAI text-embedding-3-small → 1536-dim vector
-  → Supabase RPC: match_knowledge_embeddings
-    (similarity threshold: 0.5, max: 5 chunks)
-  → Assemble context from matched chunks
-  → Anthropic Claude with system prompt + context
-  → Stream response via SSE (text_delta events)
+User message → /api/ai/unified-chat   (gates: parse → auth → role → thread ownership → key → rate limits)
+  → intent (rules, or AI_MODELS.fast JSON) ∥ embed (AI_MODELS.embedding) ∥ history (RLS)
+  → catalog | summarize | lookup/compare via match_unified_chunks (hybrid vector + full-text, RRF)
+     or performance (Insights library, pseudonymized) — a reflection turn runs alone
+  → meeting-note eligibility recheck + live Drive version check (admins only; kill switch applies)
+  → AI_MODELS.strong, streamed: meta → status → sources → delta… → citations-final → done
+  → answer stored through persist_unified_turn_answer; reload through read_unified_turn_answers
 ```
+
+See [docs/apps/web/api/ai.md](../api/ai.md) and the case study in
+`docs/case-studies/2026-12-11-unified-rag-assistant/`.
 
 ---
 

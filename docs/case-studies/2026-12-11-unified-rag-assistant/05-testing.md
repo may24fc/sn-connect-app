@@ -596,3 +596,64 @@ the draft-only throttle off made the replaced-draft renderer test fail.
 pnpm exec vitest run packages/ui/src/utils/remark-citations.test.tsx "apps/web/src/app/(app)/ai-chat"
 pnpm exec playwright test e2e/unified-ai-chat-streaming.spec.ts
 ```
+
+## PR6 · Retiring the old chatbot
+
+PR6 removes code, so most of its testing is about what the deletion could break: the tests that
+went with the deleted routes, the behaviour that has to survive, and the real-stack specs that
+called the retired endpoints.
+
+### Tests removed, moved and added
+
+| File | Change | What happened to its coverage |
+|---|---|---|
+| `tests/api/ai-chat-route.test.ts`, `ai-chat-cache-removal.test.ts` | deleted (797 lines) | They tested `POST /api/ai/chat` (conversation ownership, no answer cache). The unified route's gate order and ownership checks cover the same ground for the one remaining route |
+| `tests/api/ai-chat-trace-redaction.test.ts`, `-errors.test.ts` | deleted (721 lines) | They tested the old route's spans. Criterion 12 now rests on the unified route test ("keeps spans and the audit row to metadata", and the sanitized-error test with a leak marker) |
+| `tests/api/bsb-chat-route.test.ts` | deleted (185 lines) | Its live-source checks are covered by the retrieval gate tests (`rag-bsb-live`, `rag-turn`). Its kill-switch test is replaced, see below |
+| `tests/api/unified-ai-chat-v2-route.test.ts` | renamed to `unified-ai-chat-route.test.ts`; the flag-dispatch block became one test | One test now runs the route with `UNIFIED_RAG_PIPELINE` unset, `v1`, `v2`, `V2` and a padded value and checks that the turn runs every time: the flag is gone and nothing falls back |
+| `tests/api/unified-ai-chat-route.test.ts` (the v1 file) | renamed to `unified-ai-chat-history-route.test.ts`, with the v1 POST tests dropped | Kept: v1 reload (live note recheck, redaction, no Google call for a role that cannot see notes) and the `ownerId` reads |
+| `tests/api/unified-ai-chat-route.test.ts` (1 added) | new | The kill switch at the route level: the real `resolveRetrievalScope` runs for a super admin with `AI_BSB_GENERATION_DISABLED=true` and the turn's scope has `includeBsb: false` and still the admin access levels |
+| `tests/lib/rate-limit.test.ts` | edited | Used `RATE_LIMITS.aiChat` as a sample budget; now uses `unifiedChat` |
+
+Why add the kill-switch test: the only route-level proof of the switch lived in the deleted
+`bsb-chat-route.test.ts`. The scope unit test in `rag-retrieve.test.ts` stayed, but the plan's
+PR4 row says the switch must survive PR6, and a test that goes through the route is what would
+catch the switch being read anywhere other than the scope.
+
+### Real-stack specs
+
+Three Playwright integration specs called `/api/ai/chat` or `/api/bsb/chat` and were rewritten
+against `POST /api/ai/unified-chat` (layer `real-stack`, local Supabase, no API stubs):
+
+| Spec | Now checks |
+|---|---|
+| `ai-knowledge-chat.spec.ts` | 401 anonymous; 403 for employee, associate and admin by the super-admin gate; 400 for an empty body and for the retired `conversationId`; a streamed turn (`meta` first, `sources` before `delta`, `citations-final` after the last `delta`, `done` last) that is then reloaded as a question and a non-empty answer. The streaming test needs `OPENAI_API_KEY` and skips on a 503 |
+| `unified-ai-chat.spec.ts` | Thread ownership with fixtures inserted by the service role: other roles get 403/404, another user's thread and an own soft-deleted thread get 404, and no turn row is added. The v1 history describe is unchanged: it proves old threads still list, reload and delete |
+| `bsb-intake.spec.ts` | The step that posted to `/api/bsb/chat` now posts to unified chat as an employee: 403, and the refusal text names no meeting notes; an anonymous post gets 401 |
+
+`pnpm e2e:affected` also listed `ai-chat-*` UI specs. Those stub `/api/ai/unified-chat` in the
+browser and never touch the deleted routes, so they are PR5's to run.
+
+A trap the rewrite found: the old ownership spec sent a legacy `conversationId` as another role
+and expected 403 or 404. The unified route validates the body first and answers 400 for that
+field, so the test would have failed for a reason unrelated to ownership. The new test sends a
+real `threadId` instead.
+
+### Results
+
+- Focused unit tests (the unified route, history route and rate limit files): 31 passed.
+- `pnpm test:affected`: 54 files, 613 tests passed.
+- Full unit suite (`vitest run`-equivalent): 277 files passed, 1 skipped, 2,679 tests passed, 1
+  skipped (the local-stack pricing lookup). Note: `pnpm test` starts Vitest in watch mode, so a
+  scripted run never exits on its own.
+- `pnpm typecheck`: all workspaces pass. `pnpm precheck`: passed after a Biome format fix.
+- `next build` (production, webpack, separate dist dir): compiled in 2.1 min, exit 0, with
+  `/api/ai/unified-chat` and its two conversation routes in the route list and neither deleted
+  route.
+- Real-stack specs: see the tracker for the run record.
+
+### Not run, by design
+
+No live eval, no production command. The streaming real-stack test sends one real question to
+OpenAI only when the local server has a key, the same as the spec it replaces.
+
