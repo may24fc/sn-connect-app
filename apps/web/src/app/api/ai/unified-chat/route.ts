@@ -6,6 +6,7 @@ import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import { isBsbGenerationDisabled, unifiedRagPipeline } from '@/lib/ai/rag/flags';
 import { KNOWLEDGE_ABSTAIN, composeUnifiedAnswer, withCitation } from '@/lib/ai/unified-answer';
 import { resolveUnifiedContext } from '@/lib/ai/unified-routing';
+import { softDeleteConversation } from '@/lib/performance/insights/conversations';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { handleUnifiedChatV2 } from './_v2';
@@ -257,7 +258,10 @@ export async function POST(request: NextRequest) {
           .is('deleted_at', null)
           .maybeSingle();
         if (!owned) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
-        const { error: linkError } = await supabase
+        // R2-4 (v1 until PR6): the same compare-and-set as v2. A thread being deleted, or one a
+        // concurrent request already linked, takes no link; the conversation this request
+        // created is then soft-deleted so it isn't left outside the thread's erase.
+        const { data: linked, error: linkError } = await supabase
           .from('unified_ai_threads')
           .update({
             performance_conversation_id: id,
@@ -265,9 +269,15 @@ export async function POST(request: NextRequest) {
             months_back: owned.months_back,
           })
           .eq('id', thread.id)
-          .eq('user_id', user.id);
-        if (linkError)
+          .eq('user_id', user.id)
+          .is('performance_conversation_id', null)
+          .is('closing_at', null)
+          .is('deleted_at', null)
+          .select('id');
+        if (linkError || !Array.isArray(linked) || linked.length === 0) {
+          await softDeleteConversation(supabase, id).catch(() => undefined);
           return NextResponse.json({ error: 'Unable to link conversation' }, { status: 500 });
+        }
         thread.performance_conversation_id = id;
       }
     } else performanceFailure = response;
