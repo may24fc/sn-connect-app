@@ -885,7 +885,7 @@ export default function PaTasksPage() {
                   aria-label="Due date"
                   value={quickAddForm.dueDate}
                   onChange={(event) => setQuickAddForm((prev) => ({ ...prev, dueDate: event.target.value }))}
-                  className="bg-transparent text-foreground tabular-nums outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-foreground tabular-nums outline-none"
                 />
               </label>
 

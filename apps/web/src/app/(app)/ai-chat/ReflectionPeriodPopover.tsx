@@ -100,7 +100,8 @@ export function ReflectionPeriodPopover({
           <>
             <FilterDateInput
               type="month"
-              label="Reflection month"
+              label="Month"
+              ariaLabel="Reflection month"
               value={periodKey}
               onChange={onPeriodKeyChange}
               isScope
