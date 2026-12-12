@@ -7,7 +7,11 @@ export type UnifiedAnswerParts = {
   bsbText: string | null;
 };
 
-/** Shared by the live response and history reload so both render the same answer. */
+/**
+ * Rebuilds a stored v1 turn (`answer_version` 1: separate knowledge, reflection and note columns)
+ * on reload. PR6 retired the v1 route that wrote them, but the rows stay readable. New turns go
+ * through `lib/ai/rag/reload.ts`.
+ */
 export function composeUnifiedAnswer({
   knowledgeAnswer,
   performanceAnswer,

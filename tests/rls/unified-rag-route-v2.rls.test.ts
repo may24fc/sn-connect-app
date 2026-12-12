@@ -250,10 +250,9 @@ function turnIdOf(frames: Array<Record<string, unknown>>): string {
 }
 
 beforeAll(async () => {
-  for (const key of ['UNIFIED_RAG_PIPELINE', 'AI_CHAT_SUPER_ADMIN_ONLY', 'OPENAI_API_KEY']) {
+  for (const key of ['AI_CHAT_SUPER_ADMIN_ONLY', 'OPENAI_API_KEY']) {
     savedEnv[key] = process.env[key];
   }
-  process.env.UNIFIED_RAG_PIPELINE = 'v2';
   process.env.AI_CHAT_SUPER_ADMIN_ONLY = 'false';
   // Never used: the turn is mocked. Only the 503 gate reads it.
   process.env.OPENAI_API_KEY = 'fixture-key-not-used';

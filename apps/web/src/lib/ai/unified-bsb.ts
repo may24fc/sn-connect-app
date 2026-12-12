@@ -1,3 +1,4 @@
+/** Re-checks a stored v1 note reference (source id and fact id) on reload; v1 turns only. */
 import { readDocVersion } from '@/lib/bsb/drive';
 import { isOkfV02, isPublishable, isSameInstant } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';

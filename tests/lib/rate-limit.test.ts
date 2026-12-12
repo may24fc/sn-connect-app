@@ -34,13 +34,13 @@ describe('enforceRateLimit', () => {
   it('allows the request when within budget', async () => {
     rpc.mockResolvedValue({ data: [{ allowed: true, retry_after_seconds: 0 }], error: null });
 
-    await expect(enforceRateLimit(RATE_LIMITS.aiChat, 'user-123')).resolves.toBeNull();
+    await expect(enforceRateLimit(RATE_LIMITS.unifiedChat, 'user-123')).resolves.toBeNull();
   });
 
   it('fails open when the limiter itself errors', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     rpc.mockResolvedValue({ data: null, error: { message: 'connection refused' } });
 
-    await expect(enforceRateLimit(RATE_LIMITS.aiChat, 'user-123')).resolves.toBeNull();
+    await expect(enforceRateLimit(RATE_LIMITS.unifiedChat, 'user-123')).resolves.toBeNull();
   });
 });
