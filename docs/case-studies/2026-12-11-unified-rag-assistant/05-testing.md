@@ -574,18 +574,18 @@ is. The spec covers:
 | File | Layer | What it pins down |
 |---|---|---|
 | `apps/web/src/lib/sse/read-sse-stream.test.ts` | unit | LF, CRLF and CR events; a CRLF split at every position; a CR ending one chunk and its LF opening the next; a multibyte character split across chunks; a trailing event |
-| `apps/web/src/app/(app)/ai-chat/streamFrames.test.ts` | unit | v1 frames checked against real shapes; an empty `sources` list is protocol-neutral; `usesBsb` carried on `meta`/`done` only |
+| `apps/web/src/app/(app)/ai-chat/streamFrames.test.ts` | unit | v1 frames checked against real shapes; an empty `sources` list is protocol-neutral; v2 frames parsed with PR4's real schema and built with PR4's `encodeStreamEvent` (a `done` without `usesBsb` is not a v2 frame) |
 | `apps/web/src/app/(app)/ai-chat/answerStream.test.ts` | unit | A finalized answer ignores late sources, a second `citations-final`, a late status and a late delta; link tokens never guessed; `usesBsb` read on reload; `markUnsaved` |
 | `apps/web/src/app/(app)/ai-chat/AssistantAnswer.test.tsx` | unit (renderer) | No link is live during a draft; only the allowed link after validation; no link survives a replaced draft (fails if the throttle is left on); v1 answers use the same allow-list |
 | `apps/web/src/app/(app)/ai-chat/conversationMessages.test.ts` | unit | An uncited answer with `usesBsb` is evicted when its thread is left |
 | `e2e/unified-ai-chat-streaming.spec.ts` | ui-mocked | 12 new browser tests: a missing, mismatched or early `done`; frozen answers; Stop before the queued frame; a saved thread's period; an empty v1 sources frame; criterion 14 for v2 threads |
 
-Paged reload (added after PR4 started paging): `conversationMessages.test.ts` gained 7 tests (a fake
-of the route with the same cursor rule: 51 turns in two requests with nothing lost; a page boundary
-inside a three-way timestamp tie keeps every turn in server order; a stuck cursor stops and a
-repeated id is dropped; the page cap sets the "only the most recent" flag; a later page from another
-account fails the read; a failed later page fails it; a thread with no cursor takes one request),
-and the streaming spec has a mocked 51-turn thread whose boundary falls inside a timestamp tie.
+Single reload call (round 2 replaced the paging loop): `conversationMessages.test.ts` has tests for
+one `limit=500` request per thread with nothing dropped, a non-null `nextCursor` setting the "only
+the most recent" flag without a second request, a reload from another account failing the read, and
+the period fields (stored, unset, absent) coming through. The streaming spec has a mocked 51-turn
+thread served by one request and a thread whose `nextCursor` shows the cap line and is never
+followed.
 
 Mutation checks: removing the `usesBsb` check made both meeting-note switch tests fail, and turning
 the draft-only throttle off made the replaced-draft renderer test fail.
