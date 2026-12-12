@@ -773,7 +773,7 @@ function UnifiedAIChatForUser() {
                 <h2 className="text-xl font-semibold">What can I help with?</h2>
                 <p className="text-sm text-muted-foreground">
                   Ask a question and the assistant searches the knowledge you can access. Your saved
-                  conversations appear on the left.
+                  conversations are kept in the conversation list.
                 </p>
               </div>
             ) : null}
