@@ -1371,8 +1371,9 @@ Source: apps/web/src/lib/ai/unified-answer.ts:10-14
 The v1 route could continue a pre-unified conversation: the client sent `conversationId`, and the
 route imported it into a new thread. v2 never supported that, and with no v1 there is nothing to
 fall back to. The route accepts the field only so that a client that still sends it next to a
-`threadId` keeps working (it is ignored then). Alone, with no thread, it is rejected with `400`
-before the route authenticates:
+`threadId` keeps working (it is ignored then). Alone, with no thread, it is rejected before the
+route authenticates, with a `400` that carries the fixed code `legacy_conversation_read_only`, so
+the client can offer "Continue in a new chat":
 
 Source: apps/web/src/app/api/ai/unified-chat/route.ts:463-466
 ```ts
@@ -1383,8 +1384,8 @@ Source: apps/web/src/app/api/ai/unified-chat/route.ts:463-466
 ```
 
 Those conversations stay readable and listed. Sending a new message into one is the PR5 client's
-job to avoid (start a new thread instead). Until it does, that path fails visibly rather than
-silently routing to code that no longer exists.
+job to avoid (start a new thread instead, using the code). Until it does, that path fails visibly
+rather than silently routing to code that no longer exists.
 
 ### 4. Two Next.js and Windows traps
 
