@@ -938,3 +938,136 @@ the v2 handler the message id either way.
 status read, skips v1's BSB engine, makes `/api/bsb/chat` answer as if there were no notes, and,
 since reload uses the same scope, hides stored answers that used notes. It lives in the scope
 module, which PR6 keeps when it deletes v1.
+
+### PR4 review round 1: what changed and why
+
+The first reviews found six blockers. They share a theme: each check was correct by itself, but
+a gap between two steps let the outcome drift. Two writes could half-succeed. A note could be
+revoked between two live checks. Two link updates could race. Every fix closes a gap with one
+statement or one transaction.
+
+**One write, not two (B1).** The turn row and its answer used to be two calls, an RLS insert and
+then a service-role RPC, with a delete if the second failed. A response lost in transit made that
+cleanup actively wrong: it could delete a turn whose answer had been stored. Migration
+`20261212000002` adds `persist_unified_turn`, called with the caller's own session. It takes the
+owner from `auth.uid()` and does both writes in one transaction. A retry with the same turn id
+returns the first result:
+
+Source: supabase/migrations/20261212000002_unified_rag_turn_atomic_persist.sql:139-155
+```sql
+  -- One writer per turn id: a concurrent retry waits here and then sees the first write.
+  PERFORM pg_advisory_xact_lock(hashtextextended('persist_unified_turn:' || p_turn_id::text, 0));
+
+  SELECT t.user_id, t.thread_id, a.turn_id IS NOT NULL AS has_answer,
+         a.purged_at IS NULL AS kept, a.purge_reason AS reason
+    INTO v_existing
+    FROM public.unified_ai_turns t
+    LEFT JOIN public.unified_ai_turn_answers a ON a.turn_id = t.id
+   WHERE t.id = p_turn_id;
+  IF FOUND THEN
+    IF v_existing.user_id <> v_uid OR v_existing.thread_id <> p_thread_id OR NOT v_existing.has_answer THEN
+      RAISE EXCEPTION 'persist_unified_turn: turn id already used' USING ERRCODE = 'unique_violation';
+    END IF;
+    -- A retry of a write that already committed: report it, change nothing.
+    RETURN QUERY SELECT v_existing.kept, v_existing.reason, true;
+    RETURN;
+  END IF;
+```
+
+The server retries only when no database code came back, which means the response, not the
+write, was lost:
+
+Source: apps/web/src/lib/ai/rag/persist.ts:125-130
+```ts
+    logDbError('persist_unified_turn', error);
+    lastCode = dbErrorCode(error);
+    // A database answer is final; only a lost response is worth repeating.
+    if (lastCode !== 'unknown') return { ok: false, code: lastCode };
+  }
+  return { ok: false, code: lastCode };
+```
+
+A caller can now call the function directly. The ADR records why that is acceptable: they can
+only write into their own thread, which v1's insert policy already allowed, and the meeting-note
+and reflection-pointer guarantees are still enforced inside.
+
+**The last check is one statement (B2).** The reload checked each note on its own, in parallel.
+Note A could pass, then be revoked while note B's Google Doc read was still pending, and the
+answer would still be shown. After every other await, the reload now asks
+`bsb_sources_snapshot_eligible` once about the exact snapshots it is about to show:
+
+Source: apps/web/src/lib/ai/rag/reload.ts:255-261
+```ts
+  // B2: last, with nothing awaited after it. Answers whose notes already failed are redacted
+  // anyway; the rest are re-checked together.
+  const revoked = await recheckSnapshots(
+    deps,
+    usable.filter((answer) => answer.bsbRefs.every((ref) => notes.get(refKey(ref)) != null))
+  );
+  if (deps.signal?.aborted) throw new ReloadError();
+```
+
+If the union check fails, each answer's own set is checked, so one revoked note hides only the
+answers that used it.
+
+**Compare-and-set for the reflection link (B3).** Two first reflection questions in one thread
+each created an Insights conversation, and the second link overwrote the first. The link is now
+conditional on the pointer the request loaded, and the loser adopts the winner's conversation:
+
+Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:256-268
+```ts
+  let update = caller.supabase
+    .from('unified_ai_threads')
+    .update({
+      performance_conversation_id: mine.id,
+      period_key: mine.periodKey,
+      months_back: mine.monthsBack,
+    })
+    .eq('id', thread.id)
+    .eq('user_id', caller.user.id);
+  update = thread.performance_conversation_id
+    ? update.eq('performance_conversation_id', thread.performance_conversation_id)
+    : update.is('performance_conversation_id', null);
+  const { data, error } = await update.select('id');
+```
+
+The insights library offers this as an optional `acquireConversation` hook on
+`prepareInsightTurn`, so the insights route is unchanged. Thread deletion now follows every turn's
+reflection pointer, not just the linked conversation.
+
+**Prose can't be split by source (B4).** Dropping an unreadable citation on reload hid the link,
+not the content. Each answer now stores the highest knowledge access level among every source
+that entered the prompt (`knowledge_access`). A reader who has since lost that level sees a
+generic notice instead of the answer.
+
+**Smaller gaps.**
+- B5: the kill switch now also hides note excerpts in pre-v2 turns.
+- B6: errors are reduced to class, code and status at the shared helpers (`safe-error.ts`), so no
+  call site can forget.
+- S1: the reload has its own budget, pages through turns and runs at most six live checks at once.
+- S2: a 52-second deadline stops generation early enough to store the turn and say `timeout`:
+
+Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:541-555
+```ts
+      const deadline = setTimeout(
+        () => {
+          timedOut = true;
+          abort.abort();
+        },
+        Math.max(0, TURN_DEADLINE_MS - (performance.now() - requestStartedAt))
+      );
+      const send = (rawEvent: StreamEvent) => {
+        if (!open || clientGone || terminalSent) return;
+        // The turn reports a stop as `aborted`; past the deadline the client is told why.
+        const event: StreamEvent =
+          timedOut && rawEvent.type === 'error' && rawEvent.code === 'aborted'
+            ? streamErrorEvent('timeout')
+            : rawEvent;
+        if (event.type === 'error' || event.type === 'done') terminalSent = true;
+```
+
+- S3: an abort that fired before the reflection path started is checked up front. An
+  already-aborted signal never fires `abort` again, so a listener alone missed it.
+- S4: a trigger marks turns whose reflection answer was erased (`performance_purged_at`), so the
+  reload can say so.
+- S5: limiter failures still fail open, but they are now counted.

@@ -378,7 +378,7 @@ All API routes live under `apps/web/src/app/api/`. Every endpoint requires authe
 | `GET` | `/api/ai/sources/[id]/versions` | admin, super_admin | List source version history |
 | `POST` | `/api/ai/sources/[id]/versions` | admin, super_admin | Restore a specific source version |
 | `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant; v1 (buffered) by default, v2 (streamed events) when `UNIFIED_RAG_PIPELINE=v2` |
-| `GET` | `/api/ai/unified-chat/conversations/unified/[id]` | Owner | Reload a unified thread; v2 answers are read through `read_unified_turn_answers` |
+| `GET` | `/api/ai/unified-chat/conversations/unified/[id]` | Owner | Reload a unified thread, paged (`limit`, `before`); v2 answers are read through `read_unified_turn_answers_v2` |
 | `GET` | `/api/ai/suggestions` | Any authenticated | Get AI-generated suggestions for the chatbot |
 | `POST` | `/api/ai/suggestions/click` | Any authenticated | Track a suggestion click |
 | `GET` | `/api/ai/conversations` | Any authenticated | List user's saved AI conversations |
@@ -683,6 +683,7 @@ Costly or abuse-prone routes have per-user budgets, enforced by `enforceRateLimi
 |--------|-------------------|--------|
 | AI chat | 60 / hour | `POST /api/ai/chat` |
 | Unified assistant (v2) | 60 / hour and 300 / day (two budgets; both must allow) | `POST /api/ai/unified-chat` when `UNIFIED_RAG_PIPELINE=v2` |
+| Unified thread reload | 300 / hour | `GET /api/ai/unified-chat/conversations/unified/[id]` (live note checks and Google Doc reads) |
 | AI suggestions | 30 / hour | `GET /api/ai/suggestions` (over budget returns non-AI suggestions instead of `429`) |
 | Document extraction | 100 / hour | `POST /api/expenses/extract`, `POST /api/expenses/ingest`, `POST /api/uhp/clients/extract-contact` |
 | Knowledge upload | 50 / hour | `POST /api/ai/sources/upload` |
@@ -692,7 +693,7 @@ Costly or abuse-prone routes have per-user budgets, enforced by `enforceRateLimi
 | Outbound messages | 30 / hour | `POST /api/announcements/[id]/remind`, `POST /api/uhp/clients/send-telegram`, `POST /api/uhp/volume-points/send-telegram` |
 | Uploads | 120 / hour | `POST /api/uploads/staging` |
 
-Earlier route-specific limits remain: password reset (`/api/auth/forgot-password`), performance insights chat, and BSB chat. The unified assistant (v2) also applies two of them per turn: the BSB chat limit (`consume_bsb_chat_limit`, 20 / hour, fail-closed) is spent only when meeting-note text is about to enter the prompt, and a reflection question applies the performance insights limit (30 / hour, 150 / day) and answers over budget with a `rate_limited` stream error. Other routes are not rate-limited. If the limiter itself fails, the request is allowed and the failure is logged.
+Earlier route-specific limits remain: password reset (`/api/auth/forgot-password`), performance insights chat, and BSB chat. The unified assistant (v2) also applies two of them per turn: the BSB chat limit (`consume_bsb_chat_limit`, 20 / hour, fail-closed) is spent only when meeting-note text is about to enter the prompt, and a reflection question applies the performance insights limit (30 / hour, 150 / day) and answers over budget with a `rate_limited` stream error. Other routes are not rate-limited. If the limiter itself fails, the request is allowed and the failure is logged by error class and code only (never the message); the unified assistant also counts these failures on its turn span.
 
 ### Pagination
 
