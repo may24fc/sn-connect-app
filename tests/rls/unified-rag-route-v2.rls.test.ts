@@ -892,6 +892,39 @@ describe('reload re-checks and redactions (round-1 B2, B4, S4)', () => {
     }
   }, 60_000);
 
+  it('takes a 500-turn page in one verdict call: 1,000 sets, one check per snapshot (000004)', async () => {
+    const live = await insertNote('verdict-live');
+    const gone = await insertNote('verdict-gone');
+    await service
+      .from('bsb_okf_sources')
+      .update({ decision: 'revoked', revoked_at: new Date().toISOString() })
+      .eq('id', gone.id);
+    const snap = (note: Note) => ({ id: note.id, revision: note.revision, version: note.version });
+    // 1,000 sets: 999 share one live note, one uses the revoked note too.
+    const sets = Array.from({ length: 1000 }, (_, index) => ({
+      key: `set-${index}`,
+      snapshots: index === 500 ? [snap(live), snap(gone)] : [snap(live)],
+    }));
+    const { data, error } = await service.rpc('bsb_snapshot_set_verdicts', { p_sets: sets });
+    expect(error).toBeNull();
+    const verdicts = data as Array<{ set_key: string; eligible: boolean }>;
+    expect(verdicts).toHaveLength(1000);
+    expect(verdicts.filter((row) => !row.eligible).map((row) => row.set_key)).toEqual(['set-500']);
+
+    // Over the caps: refused, so the caller redacts.
+    const tooMany = await service.rpc('bsb_snapshot_set_verdicts', {
+      p_sets: [...sets, { key: 'extra', snapshots: [snap(live)] }],
+    });
+    expect(tooMany.error?.code).toBe('22023');
+    const tooWide = await service.rpc('bsb_snapshot_set_verdicts', {
+      p_sets: [{ key: 'wide', snapshots: Array.from({ length: 51 }, () => snap(live)) }],
+    });
+    expect(tooWide.error?.code).toBe('22023');
+    // Still service-role only.
+    const browser = await superAdmin.client.rpc('bsb_snapshot_set_verdicts', { p_sets: [] });
+    expect(browser.error).not.toBeNull();
+  });
+
   it('judges v2 and legacy answers on one page together, revoked while a check is held (R2-3)', async () => {
     const threadId = await threadFor(superAdmin);
     const legacyNote = await insertNote('legacy');

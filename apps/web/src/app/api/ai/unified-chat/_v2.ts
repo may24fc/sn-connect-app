@@ -16,6 +16,7 @@ import {
   persistTurn,
   readTurnAnswers,
 } from '@/lib/ai/rag/persist';
+import { DEFAULT_REFLECTION_MONTHS_BACK } from '@/lib/ai/rag/reflection-period';
 import { rpcSearch } from '@/lib/ai/rag/retrieve';
 import { type RetrievalScope, resolveRetrievalScope } from '@/lib/ai/rag/scope';
 import {
@@ -110,6 +111,22 @@ interface Caller {
 
 function invalid(): NextResponse {
   return NextResponse.json({ error: 'Invalid chat request' }, { status: 400 });
+}
+
+/**
+ * A pre-unified Knowledge or Reflections conversation (`conversationId` without `threadId`) is
+ * read-only under v2. The fixed `code` lets the client offer "Continue in a new chat".
+ */
+export const LEGACY_CONVERSATION_READ_ONLY = 'legacy_conversation_read_only';
+
+function legacyConversationReadOnly(): NextResponse {
+  return NextResponse.json(
+    {
+      error: 'This conversation is read-only. Continue in a new chat.',
+      code: LEGACY_CONVERSATION_READ_ONLY,
+    },
+    { status: 400 }
+  );
 }
 
 function currentMonth(): string {
@@ -376,7 +393,7 @@ async function* performanceTurn(
     existing,
     evaluationKind: 'five_percent',
     periodKey: thread.period_key ?? input.periodKey ?? currentMonth(),
-    monthsBack: thread.months_back ?? input.monthsBack ?? 3,
+    monthsBack: thread.months_back ?? input.monthsBack ?? DEFAULT_REFLECTION_MONTHS_BACK,
     question: input.message,
     requestSignal: signal,
     requestStartedAt,
@@ -442,8 +459,8 @@ export async function handleUnifiedChatV2(request: NextRequest): Promise<Respons
   const parsed = v2InputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return invalid();
   const input = parsed.data;
-  // Legacy (pre-unified) conversations continue on v1 only; with a thread id it is ignored.
-  if (input.conversationId && !input.threadId) return invalid();
+  // Legacy (pre-unified) conversations are read-only under v2; with a thread id it is ignored.
+  if (input.conversationId && !input.threadId) return legacyConversationReadOnly();
 
   const auth = await getAuthedSupabase();
   if (auth.error || !auth.user)

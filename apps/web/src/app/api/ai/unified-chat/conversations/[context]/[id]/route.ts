@@ -4,13 +4,15 @@ import { isAiChatRoleAllowed } from '@/lib/ai/chat-access';
 import { isBsbGenerationDisabled } from '@/lib/ai/rag/flags';
 import {
   type NoteCheck,
+  type Limiter,
   RELOAD_CHECK_CONCURRENCY,
   type V2TurnRow,
   applyNoteVerdicts,
+  createLimiter,
   finalNoteVerdicts,
-  inBatches,
   prepareV2Answers,
 } from '@/lib/ai/rag/reload';
+import { storedReflectionPeriod } from '@/lib/ai/rag/reflection-period';
 import { resolveRetrievalScope } from '@/lib/ai/rag/scope';
 import type { StreamSource } from '@/lib/ai/rag/stream-events';
 import { composeUnifiedAnswer, withCitation } from '@/lib/ai/unified-answer';
@@ -95,7 +97,11 @@ const TURN_COLUMNS =
  * previous page's `nextCursor`; legacy (pre-unified) messages come with the oldest page only.
  */
 const RELOAD_PAGE_DEFAULT = 50;
-const RELOAD_PAGE_MAX = 100;
+/**
+ * The PR5 client reloads a thread in one request (`limit=500`) so that one final verdict covers
+ * every answer it shows; pages fetched separately could not share one.
+ */
+const RELOAD_PAGE_MAX = 500;
 const pageSchema = z.object({
   limit: z.coerce.number().int().min(1).max(RELOAD_PAGE_MAX).default(RELOAD_PAGE_DEFAULT),
   before: z.string().max(200).optional(),
@@ -181,7 +187,8 @@ const legacyCheckKey = (noteKey: string) => `legacy:${noteKey}`;
  */
 async function legacyNoteChecks(
   auth: Authed,
-  turns: ReadonlyArray<TurnRow>
+  turns: ReadonlyArray<TurnRow>,
+  limit: Limiter
 ): Promise<Map<string, LegacyNote>> {
   const notes = new Map<string, LegacyNote>();
   const wanted = new Map<string, { sourceId: string; factId: string }>();
@@ -193,13 +200,17 @@ async function legacyNoteChecks(
   }
   if (wanted.size === 0 || !(await canSeeApprovedNotes(auth))) return notes;
   const admin = getAdminClient();
-  await inBatches([...wanted], RELOAD_CHECK_CONCURRENCY, async ([key, ref]) => {
-    try {
-      notes.set(key, await rehydrateBsbReference(admin, ref.sourceId, ref.factId));
-    } catch {
-      notes.set(key, null);
-    }
-  });
+  await Promise.all(
+    [...wanted].map(([key, ref]) =>
+      limit(async () => {
+        try {
+          notes.set(key, await rehydrateBsbReference(admin, ref.sourceId, ref.factId));
+        } catch {
+          notes.set(key, null);
+        }
+      })
+    )
+  );
   return notes;
 }
 
@@ -287,6 +298,8 @@ async function loadUnifiedHistory(
   const v2Turns: V2TurnRow[] = turnRows.filter((turn) => turn.answer_version === 2);
   // D16: v2 answers come only through read_unified_turn_answers, behind the full caller gate.
   // The scope (the full caller gate) is derived before the service-role client exists.
+  // One cap for every live check in the response, v2 and legacy together.
+  const limit = createLimiter(RELOAD_CHECK_CONCURRENCY);
   const prepareV2 = async () =>
     v2Turns.length
       ? prepareV2Answers(
@@ -296,13 +309,14 @@ async function loadUnifiedHistory(
             scope: await resolveRetrievalScope(auth),
             canSeePerformance: isPerformanceAdmin(auth.role),
             signal,
+            limit,
           },
           v2Turns
         )
       : { answers: new Map(), checks: [] };
   const [prepared, legacyNotes] = await Promise.all([
     prepareV2(),
-    legacyNoteChecks(auth, turnRows),
+    legacyNoteChecks(auth, turnRows, limit),
   ]);
 
   // R2-3: the last async step of the response. One statement judges every answer on the page
@@ -389,7 +403,12 @@ export async function GET(request: Request, route: RouteContext) {
         {
           data: {
             context,
-            conversation: { id: thread.id, title: thread.title },
+            conversation: {
+              id: thread.id,
+              title: thread.title,
+              // The stored period, read-only in the UI; null while no reflection set it.
+              reflectionPeriod: storedReflectionPeriod(thread),
+            },
             messages,
             nextCursor,
           },

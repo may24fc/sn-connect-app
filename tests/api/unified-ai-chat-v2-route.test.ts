@@ -427,6 +427,19 @@ describe('v2 gates (criterion 9)', () => {
     expect(mocks.getAuthedSupabase).not.toHaveBeenCalled();
   });
 
+  it('answers a pre-unified conversation id with the fixed read-only code, before auth', async () => {
+    const response = await ask({ message: QUESTION, conversationId: THREAD_ID });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'This conversation is read-only. Continue in a new chat.',
+      code: 'legacy_conversation_read_only',
+    });
+    expect(mocks.getAuthedSupabase).not.toHaveBeenCalled();
+    // Other invalid bodies keep the generic error, without the code.
+    const bad = await ask({ message: '' });
+    expect(await bad.json()).toEqual({ error: 'Invalid chat request' });
+  });
+
   it('accepts the legacy fields the PR5 client sends with a thread id, and ignores them', async () => {
     const frames = await events(
       await ask({

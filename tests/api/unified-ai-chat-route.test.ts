@@ -60,8 +60,9 @@ const SOURCE_ID = '44444444-4444-4444-8444-444444444444';
 type Result = { data: unknown; error: unknown };
 
 /** Chainable stand-in for a PostgREST query that resolves to one canned result. */
-function query(result: Result) {
+function query(result: Result, updateResult: Result = result) {
   const builder: Record<string, unknown> = {};
+  let current = result;
   for (const method of [
     'select',
     'eq',
@@ -77,12 +78,17 @@ function query(result: Result) {
   ]) {
     builder[method] = vi.fn(() => builder);
   }
+  // An update resolves to the rows it changed (a compare-and-set reads them).
+  builder.update = vi.fn(() => {
+    current = updateResult;
+    return builder;
+  });
   builder.insert = vi.fn(() => builder);
-  builder.maybeSingle = vi.fn(async () => result);
-  builder.single = vi.fn(async () => result);
+  builder.maybeSingle = vi.fn(async () => current);
+  builder.single = vi.fn(async () => current);
   // biome-ignore lint/suspicious/noThenProperty: Supabase query builders are awaitable.
   builder.then = (resolve: (value: Result) => unknown, reject: (reason: unknown) => unknown) =>
-    Promise.resolve(result).then(resolve, reject);
+    Promise.resolve(current).then(resolve, reject);
   return builder as Record<string, ReturnType<typeof vi.fn>>;
 }
 
@@ -118,7 +124,13 @@ function session(role = 'admin', results: Record<string, Result> = {}) {
   };
   const queries: Record<string, Array<ReturnType<typeof query>>> = {};
   const from = vi.fn((table: string) => {
-    const built = query(tables[table] ?? { data: null, error: null });
+    const built =
+      table === 'unified_ai_threads'
+        ? query(
+            tables[table] as Result,
+            tables['unified_ai_threads:update'] ?? { data: [{ id: THREAD_ID }], error: null }
+          )
+        : query(tables[table] ?? { data: null, error: null });
     queries[table] = [...(queries[table] ?? []), built];
     return built;
   });
@@ -277,6 +289,46 @@ describe('/api/ai/unified-chat', () => {
     }
   });
 
+  it('links a v1 reflection conversation only while the thread is open (R2-4)', async () => {
+    const { queries } = session();
+    const response = await ask({
+      message: 'Analyze trends',
+      context: 'performance',
+      periodKey: '2026-11',
+    });
+    expect(response.status).toBe(200);
+    const link = (queries.unified_ai_threads ?? []).find(
+      (builder) => builder.update.mock.calls.length
+    );
+    expect(link?.is.mock.calls).toEqual(
+      expect.arrayContaining([
+        ['performance_conversation_id', null],
+        ['closing_at', null],
+        ['deleted_at', null],
+      ])
+    );
+    expect(mocks.softDeleteConversation).not.toHaveBeenCalled();
+  });
+
+  it('soft-deletes its new Insights conversation when a delete closed the thread first (R2-4)', async () => {
+    // The thread was loaded open; DELETE closed it while the reflection answer was generated,
+    // so the conditional link changes no row.
+    const { queries } = session('admin', {
+      'unified_ai_threads:update': { data: [], error: null },
+    });
+    mocks.softDeleteConversation.mockResolvedValue(undefined);
+    const response = await ask({
+      message: 'Analyze trends',
+      context: 'performance',
+      periodKey: '2026-11',
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Unable to link conversation' });
+    expect(mocks.answerPerformance).toHaveBeenCalledOnce();
+    expect(mocks.softDeleteConversation).toHaveBeenCalledWith(expect.anything(), OWNED_ID);
+    expect(queries.unified_ai_turns).toBeUndefined();
+  });
+
   it('asks only the performance handler when that source is chosen', async () => {
     const response = await ask({
       message: 'Analyze trends',
@@ -420,7 +472,8 @@ describe('GET /api/ai/unified-chat/conversations/unified/[id]', () => {
         params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
       });
     expect((await read('?before=not-a-cursor')).status).toBe(400);
-    expect((await read('?limit=500')).status).toBe(400);
+    expect((await read('?limit=501')).status).toBe(400);
+    expect((await read('?limit=500')).status).toBe(200);
     expect((await read('?limit=10')).status).toBe(200);
     expect(mocks.enforceRateLimit).toHaveBeenCalledWith(
       expect.objectContaining({ scope: 'unified_chat_reload' }),
@@ -649,6 +702,86 @@ describe('reload: one final verdict for v2 and legacy answers on the same page (
     expect(verdictCalls()).toHaveLength(1);
   });
 
+  it('reloads 500 turns in one request with one final verdict, deduped and capped checks', async () => {
+    const NOTES = Array.from({ length: 50 }, (_, n) => ({
+      sourceId: `bbbbbbbb-bbbb-4bbb-8bbb-${String(n).padStart(12, '0')}`,
+      version: '2026-11-24T02:01:16.986Z',
+      revision: 1,
+    }));
+    const turnId = (n: number) => `cccccccc-cccc-4ccc-8ccc-${String(n).padStart(12, '0')}`;
+    const legacySource = (n: number) => `dddddddd-dddd-4ddd-8ddd-${String(n).padStart(12, '0')}`;
+    const at = (n: number) => new Date(Date.UTC(2026, 11, 1) + (1000 - n) * 60_000).toISOString();
+    // 501 rows newest first: the 501st (a v2 turn) proves there is an older page.
+    const rows = Array.from({ length: 501 }, (_, n) => {
+      const legacy = n >= 10 && n < 15;
+      return {
+        ...page[legacy ? 0 : 1],
+        id: turnId(n),
+        created_at: at(n),
+        ...(legacy ? { bsb_source_id: legacySource(n), bsb_fact_id: 'f1' } : { uses_bsb: true }),
+      };
+    });
+    const stored = rows
+      .filter((row) => row.answer_version === 2)
+      .map((row, index) => {
+        const ref = NOTES[index % NOTES.length] as (typeof NOTES)[number];
+        return {
+          ...storedV2,
+          turn_id: row.id,
+          citations: [{ ...storedV2.citations[0], sourceId: ref.sourceId }],
+          bsb_refs: [ref],
+        };
+      });
+    let inFlight = 0;
+    let peak = 0;
+    const tracked = async <T>(work: () => T): Promise<T> => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight -= 1;
+      return work();
+    };
+    mocks.gateBsbNotes.mockImplementation((_deps: unknown, notes: Array<{ sourceId: string }>) =>
+      tracked(() => {
+        const note = notes[0] as { sourceId: string };
+        return {
+          live: new Map([[note.sourceId, { sourceId: note.sourceId, title: 'Fictional note' }]]),
+          dropped: new Map(),
+        };
+      })
+    );
+    mocks.rehydrate.mockImplementation((_admin: unknown, sourceId: string) =>
+      tracked(() => ({
+        text: 'The approved note states: fictional legacy quote',
+        source: { id: `bsb-${sourceId}`, sourceId, sourceName: 'Meeting' },
+        snapshot: { ...LEGACY_SNAPSHOT, sourceId },
+      }))
+    );
+    adminRpc({ rows: stored });
+    session('super_admin', { unified_ai_turns: { data: rows, error: null } });
+    const response = await loadThread(new Request(`http://localhost/x/${THREAD_ID}?limit=500`), {
+      params: Promise.resolve({ context: 'unified', id: THREAD_ID }),
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { messages: Array<Record<string, unknown>>; nextCursor: string | null };
+    };
+    const answers = body.data.messages.filter((message) => message.role === 'assistant');
+    expect(answers).toHaveLength(500);
+    expect(answers.filter((answer) => answer.redacted)).toEqual([]);
+    expect(body.data.nextCursor).toEqual(expect.any(String));
+    // One final verdict over every answer with note content: 495 v2 answers and 5 excerpts.
+    expect(verdictCalls()).toHaveLength(1);
+    const sets = verdictCalls()[0]?.[1].p_sets as Array<{ key: string }>;
+    expect(sets).toHaveLength(500);
+    expect(sets.filter((set) => set.key.startsWith('legacy:'))).toHaveLength(5);
+    // Live checks: one per distinct snapshot, at most 6 at once across v2 and legacy together.
+    expect(mocks.gateBsbNotes).toHaveBeenCalledTimes(50);
+    expect(mocks.rehydrate).toHaveBeenCalledTimes(5);
+    expect(peak).toBeLessThanOrEqual(6);
+    expect(peak).toBeGreaterThan(1);
+  });
+
   it('redacts every answer with meeting-note content when the final verdict fails', async () => {
     mocks.rehydrate.mockResolvedValue({
       text: 'The approved note states: fictional legacy quote',
@@ -769,6 +902,46 @@ describe('ownerId on the conversation reads', () => {
     expect(response.status).toBe(200);
     expect(body.data).toEqual([]);
     expect(body.ownerId).toBe('user-1');
+  });
+
+  it("returns each thread's stored reflection period, or null while unset", async () => {
+    session('super_admin', {
+      ai_conversations: { data: [], error: null },
+      unified_ai_threads: {
+        data: [
+          thread({ id: OWNED_ID, deleted_at: null, period_key: '2026-10', months_back: 6 }),
+          thread({ id: OTHER_ID, deleted_at: null, period_key: '2026-09', months_back: null }),
+          thread({ deleted_at: null }),
+        ],
+        error: null,
+      },
+    });
+    const list = (await (await listThreads()).json()) as {
+      data: Array<{ id: string; reflectionPeriod?: unknown }>;
+    };
+    const periods = Object.fromEntries(list.data.map((row) => [row.id, row.reflectionPeriod]));
+    expect(periods).toEqual({
+      [OWNED_ID]: { periodKey: '2026-10', monthsBack: 6 },
+      // A stored period without months reads with the default a turn uses.
+      [OTHER_ID]: { periodKey: '2026-09', monthsBack: 3 },
+      [THREAD_ID]: null,
+    });
+
+    session('super_admin', { unified_ai_turns: { data: [], error: null } });
+    const unset = (await (await read('unified', THREAD_ID)).json()) as {
+      data: { conversation: Record<string, unknown> };
+    };
+    expect(unset.data.conversation).toMatchObject({ reflectionPeriod: null });
+    session('super_admin', {
+      unified_ai_turns: { data: [], error: null },
+      unified_ai_threads: { data: thread({ period_key: '2026-10', months_back: 1 }), error: null },
+    });
+    const stored = (await (await read('unified', THREAD_ID)).json()) as {
+      data: { conversation: Record<string, unknown> };
+    };
+    expect(stored.data.conversation).toMatchObject({
+      reflectionPeriod: { periodKey: '2026-10', monthsBack: 1 },
+    });
   });
 
   it('a unified thread returns the authenticated user id', async () => {

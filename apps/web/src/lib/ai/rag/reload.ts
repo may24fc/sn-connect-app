@@ -67,6 +67,11 @@ export interface ReloadDeps {
   gate?: Omit<BsbLiveDeps, 'admin' | 'signal'>;
   /** The request's signal: cancels database and Drive work when the client leaves (S1). */
   signal?: AbortSignal;
+  /**
+   * Shared concurrency cap for live checks. The reload route passes one limiter to the v2 checks
+   * and the legacy note checks, so together they stay within RELOAD_CHECK_CONCURRENCY.
+   */
+  limit?: Limiter;
 }
 
 export class ReloadError extends Error {
@@ -94,21 +99,50 @@ export interface PreparedV2Answers {
   checks: Array<NoteCheck>;
 }
 
-/** Limits of `bsb_snapshot_set_verdicts`; a larger request is refused and fails closed. */
-const VERDICT_SETS_MAX = 200;
-const VERDICT_SNAPSHOTS_MAX = 5000;
+/**
+ * Limits of `bsb_snapshot_set_verdicts` (20261212000004), sized for a 500-turn reload: up to 500
+ * v2 answers of at most 50 notes plus up to 500 legacy excerpts. A larger request fails closed.
+ */
+const VERDICT_SETS_MAX = 1000;
+const VERDICT_SNAPSHOTS_MAX = 25_500;
+
+/** Rows per `.in()` filter, so a 500-turn reload never builds an oversized request URL. */
+const IN_FILTER_BATCH = 100;
 
 export const v2CheckKey = (turnId: string) => `v2:${turnId}`;
 
-/** Runs `work` over `items`, at most `limit` at a time. */
-export async function inBatches<T>(
-  items: ReadonlyArray<T>,
-  limit: number,
-  work: (item: T) => Promise<void>
-): Promise<void> {
-  for (let index = 0; index < items.length; index += limit) {
-    await Promise.all(items.slice(index, index + limit).map(work));
-  }
+/** Runs tasks with at most a fixed number in flight; shared by every live check of a reload. */
+export type Limiter = <T>(task: () => Promise<T>) => Promise<T>;
+
+export function createLimiter(limit: number): Limiter {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const next = () => {
+    if (active >= limit) return;
+    const start = queue.shift();
+    if (!start) return;
+    active += 1;
+    start();
+  };
+  return <T>(task: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            active -= 1;
+            next();
+          });
+      });
+      next();
+    });
+}
+
+function chunks<T>(items: ReadonlyArray<T>, size: number): Array<Array<T>> {
+  const out: Array<Array<T>> = [];
+  for (let index = 0; index < items.length; index += size)
+    out.push(items.slice(index, index + size));
+  return out;
 }
 
 /** One live check per distinct note snapshot, a few at a time; null when it fails. */
@@ -119,17 +153,22 @@ async function checkNotes(
   const refs = new Map<string, NoteRef>();
   for (const answer of answers) for (const ref of answer.bsbRefs) refs.set(refKey(ref), ref);
   const checked = new Map<string, LiveNote | null>();
-  await inBatches([...refs.entries()], RELOAD_CHECK_CONCURRENCY, async ([key, ref]) => {
-    try {
-      const { live } = await gateBsbNotes(
-        { ...deps.gate, admin: deps.admin, signal: deps.signal },
-        [ref]
-      );
-      checked.set(key, live.get(ref.sourceId) ?? null);
-    } catch {
-      checked.set(key, null);
-    }
-  });
+  const limit = deps.limit ?? createLimiter(RELOAD_CHECK_CONCURRENCY);
+  await Promise.all(
+    [...refs.entries()].map(([key, ref]) =>
+      limit(async () => {
+        try {
+          const { live } = await gateBsbNotes(
+            { ...deps.gate, admin: deps.admin, signal: deps.signal },
+            [ref]
+          );
+          checked.set(key, live.get(ref.sourceId) ?? null);
+        } catch {
+          checked.set(key, null);
+        }
+      })
+    )
+  );
   return checked;
 }
 
@@ -191,21 +230,23 @@ async function readableKnowledge(
 ): Promise<Map<string, string>> {
   const titles = new Map<string, string>();
   if (ids.length === 0) return titles;
-  let query = deps.supabase
-    .from('knowledge_sources')
-    .select('id, title')
-    .in('id', [...ids])
-    .in('access_level', [...deps.scope.allowedAccessLevels])
-    .eq('is_active', true)
-    .is('deleted_at', null);
-  if (deps.signal) query = query.abortSignal(deps.signal);
-  const { data, error } = await query;
-  if (error) {
-    logDbError('reload_knowledge_titles', error);
-    throw new ReloadError();
-  }
-  for (const row of (data ?? []) as Array<{ id: string; title: string | null }>) {
-    titles.set(row.id, row.title ?? 'Untitled');
+  for (const batch of chunks(ids, IN_FILTER_BATCH)) {
+    let query = deps.supabase
+      .from('knowledge_sources')
+      .select('id, title')
+      .in('id', batch)
+      .in('access_level', [...deps.scope.allowedAccessLevels])
+      .eq('is_active', true)
+      .is('deleted_at', null);
+    if (deps.signal) query = query.abortSignal(deps.signal);
+    const { data, error } = await query;
+    if (error) {
+      logDbError('reload_knowledge_titles', error);
+      throw new ReloadError();
+    }
+    for (const row of (data ?? []) as Array<{ id: string; title: string | null }>) {
+      titles.set(row.id, row.title ?? 'Untitled');
+    }
   }
   return titles;
 }
@@ -216,19 +257,21 @@ async function performanceAnswers(
 ): Promise<Map<string, { content: string; status: string }>> {
   const answers = new Map<string, { content: string; status: string }>();
   if (ids.length === 0 || !deps.canSeePerformance) return answers;
-  let query = deps.supabase
-    .from('performance_insight_messages')
-    .select('id, content, status')
-    .in('id', [...ids])
-    .eq('role', 'assistant');
-  if (deps.signal) query = query.abortSignal(deps.signal);
-  const { data, error } = await query;
-  if (error) {
-    logDbError('reload_performance_answers', error);
-    throw new ReloadError();
-  }
-  for (const row of (data ?? []) as Array<{ id: string; content: string; status: string }>) {
-    answers.set(row.id, { content: row.content, status: row.status });
+  for (const batch of chunks(ids, IN_FILTER_BATCH)) {
+    let query = deps.supabase
+      .from('performance_insight_messages')
+      .select('id, content, status')
+      .in('id', batch)
+      .eq('role', 'assistant');
+    if (deps.signal) query = query.abortSignal(deps.signal);
+    const { data, error } = await query;
+    if (error) {
+      logDbError('reload_performance_answers', error);
+      throw new ReloadError();
+    }
+    for (const row of (data ?? []) as Array<{ id: string; content: string; status: string }>) {
+      answers.set(row.id, { content: row.content, status: row.status });
+    }
   }
   return answers;
 }
