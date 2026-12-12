@@ -2,9 +2,9 @@
 
 > Audience: Developers
 
-AI-powered HR assistant using Retrieval-Augmented Generation (RAG). Combines a vector knowledge base with Claude for contextual, policy-aware responses streamed via Server-Sent Events.
+AI assistant using Retrieval-Augmented Generation (RAG) over Knowledge documents, approved meeting notes (admins only) and 5% reflections (admins only). One route, `POST /api/ai/unified-chat`, streams the answer as Server-Sent Events. (`/api/ai/chat` and `/api/bsb/chat` were removed in PR6.)
 
-**Related hooks:** `useAIChat`, `useKnowledgeSources`  
+**Related hooks:** `useKnowledgeSources`  
 **Database tables:** `knowledge_sources`, `knowledge_embeddings`  
 **Storage bucket:** `ai-knowledge`
 
@@ -49,8 +49,7 @@ Every OpenAI model id is defined once, in `AI_MODELS` (`packages/ai/src/models.t
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/api/ai/chat` | Any | Chat with AI assistant (streaming) |
-| `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant (v1 by default; v2 behind `UNIFIED_RAG_PIPELINE`) |
+| `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant (streamed events) |
 | `GET` | `/api/ai/sources` | Admin | List knowledge sources |
 | `POST` | `/api/ai/sources` | Admin | Create knowledge source |
 | `GET` | `/api/ai/sources/[id]` | Admin | Get source with chunk count |
@@ -62,75 +61,42 @@ Every OpenAI model id is defined once, in `AI_MODELS` (`packages/ai/src/models.t
 
 ---
 
-## POST /api/ai/chat
+## Removed routes (PR6)
 
-Send a message to the AI assistant. Uses RAG to retrieve relevant HR policy context, then streams a Claude response via SSE.
-
-### Request
-
-```json
-{
-  "message": "What is the leave policy for probationary employees?",
-  "conversationHistory": [
-    { "role": "user", "content": "previous message" },
-    { "role": "assistant", "content": "previous response" }
-  ]
-}
-```
-
-### RAG Pipeline
-
-```
-User message
-  ↓
-OpenAI AI_MODELS.embedding → 1536-dim vector
-  ↓
-Supabase RPC: match_knowledge_embeddings(query_embedding, match_threshold: 0.5, match_count: 5)
-  ↓
-Top-5 relevant chunks assembled as context
-  ↓
-AI_MODELS.fast (low complexity) or AI_MODELS.strong (high complexity) with system prompt + context → streaming response
-```
-
-### System Prompt
-
-The AI is instructed to:
-- Be a helpful HR assistant for Control Hub
-- Reference company policies when answering
-- State clearly when information is not in the knowledge base
-- Provide responses in clear, professional language
-
-### Streaming Response
-
-`Content-Type: text/event-stream`
-
-```
-data: {"type":"text_delta","text":"The leave policy"}
-data: {"type":"text_delta","text":" for probationary"}
-data: {"type":"text_delta","text":" employees states..."}
-data: {"type":"message_stop"}
-```
-
-### Audit Logging
-
-Each chat interaction is logged to `audit_logs` with:
-- `action`: `ai_chat`
-- `details`: `{ messageLength, hasContext, contextChunks }`
+`POST /api/ai/chat` (knowledge chat) and `POST /api/bsb/chat` (meeting-note chat) are gone, along
+with the `useAIChat` hook and the `UNIFIED_RAG_PIPELINE` flag. Their only callers were the v1
+composition in `/api/ai/unified-chat` and the unused hook. Neither path exists any more: a request
+gets the framework's `404`, or the middleware's `401` when signed out.
+`/api/performance/insights/chat` stays (Q4 default): the Insights surface (`usePerformanceInsights`)
+still posts to it, and the unified route reaches the same Insights library directly. No `gpt-4o` or
+`gpt-4o-mini` id remains on the chat path (acceptance criterion 15); chat models come from
+`AI_MODELS` only, and `tests/lib/ai-model-ids.test.ts` guards that.
 
 ### Tracing (LangWatch)
 
-When `LANGWATCH_API_KEY` is set, the route records the `ai-chat-request`, `supabase-pgvector-retrieval` and `openai-rag-generation` spans. By default they carry metadata only: user and thread ids, role, access levels, model, token usage, complexity, outcome, `ai.chat.question_chars`, `rag.query_chars`, `rag.query_includes_history`, `ai.chat.prompt_message_count`, `ai.chat.prompt_chars`, `ai.chat.answer_chars`, and each retrieved match's `sourceId`, `chunkIndex` and `similarity`. The question, search query, chunk text, source titles, prompt and answer are recorded only when the server env `LANGWATCH_CAPTURE_CONTENT` is exactly `true` (`isTraceContentEnabled` in `apps/web/src/lib/observability/trace-content.ts`).
+When `LANGWATCH_API_KEY` is set, each turn records one `unified-rag-turn` span (the Insights
+library records its own spans for reflection answers). By default spans carry metadata only: user
+and thread ids, turn id, `rag.include_bsb`, intent and its source, status, counts (`rag.sources`,
+`rag.bsb_notes`, `rag.markers`, `rag.citations_valid`, `rag.markers_removed`, candidates selected),
+token usage, model, and timings. The question, search query, chunk text, source titles, prompt and
+answer are never recorded by this route. `LANGWATCH_CAPTURE_CONTENT` is still read for caught
+errors: only when it is exactly `true` (`isTraceContentEnabled` in
+`apps/web/src/lib/observability/trace-content.ts`) is an error's message and stack recorded.
 
-With content on, admin-only chunk text is readable by anyone with access to the LangWatch project, whatever their role in the app. Any new span added to this route must use the same switch. With capture off, no span field (attribute, input, output, status message or exception event) may hold a value derived from user content, retrieved content or model or provider output, unless it is validated as a number, a boolean, a known enum label or a UUID. Caught errors are therefore replaced on spans by a fixed message plus, at most, an allow-listed error class name (`TraceSanitizedError` in `trace-content.ts`); the route's logs and responses still use the original error.
+With capture off, no span field (attribute, input, output, status message or exception event) may
+hold a value derived from user content, retrieved content or model or provider output, unless it is
+validated as a number, a boolean, a known enum label or a UUID. Caught errors are therefore replaced
+on spans by a fixed message plus, at most, an allow-listed error class name (`TraceSanitizedError`
+in `trace-content.ts`, applied by `recordTraceException`); logs carry the error class name only.
 
 All spans from the Node.js runtime, not only this route's, also pass through `RedactingSpanExporter` before export, whatever the content switch says, and that is the only way a span leaves the process: `instrumentation.ts` passes its own `spanProcessors`, which turns off `@vercel/otel`'s default `auto` exporters (Vercel's runtime export, the `VERCEL_OTEL_ENDPOINTS` collector and `OTEL_EXPORTER_OTLP_*`), because they would export the original span. Do not add a `traceExporter` or another processor without wrapping its exporter in `RedactingSpanExporter`; `tests/lib/instrumentation-trace-export*.test.ts` fail if a default sink comes back. The exporter strips query strings, fragments and credentials from URLs and request targets, and finds URLs by pattern in every string a span carries: the name, attributes, status message, event and link attributes, exception messages and stack traces, glued to other text or not; anything query-shaped (`?name=value`, `&name=value`) in free text becomes `?<redacted>` even when no URL is recognized, and a fragment after a path is dropped. `http.target` becomes the route template when the span has a route. Secrets that sit in a path are redacted too: the Telegram bot token (`bot<redacted>`), the Inngest event key, the id after `/webhook/`, and any path segment of 32 or more token characters that is not a UUID or a slug. A storage URL is redacted from the first segment that could be an object key, so on the signed, public, authenticated, info, upload and image-render routes the bucket is redacted as well (`/storage/v1/object/sign/<redacted>`).
 
 ---
 
-## POST /api/ai/unified-chat (v2)
+## POST /api/ai/unified-chat
 
-The v2 handler runs only when the server sets `UNIFIED_RAG_PIPELINE=v2`; any other value, or none,
-keeps v1 (D19). v2 streams one turn as server-sent events.
+Streams one turn as server-sent events. Rollback is a revert or a Vercel rollback: there is no
+flag and no v1 fallback (D19, owner decision 2026-12-12).
 
 ### Request
 
@@ -215,9 +181,10 @@ the route logs `[unified_rag-timing]` events for `gates`, `ttft` and `total`, an
 ### Meeting-note kill switch
 
 `AI_BSB_GENERATION_DISABLED=true` keeps meeting notes out of every answer: the v2 retrieval scope
-excludes them, v1 skips its BSB engine, `/api/bsb/chat` returns `404` as if there were no notes,
-and a reload shows the redaction notice for stored v2 answers that used notes. It is independent
-of the pipeline flag and stays after PR6 removes v1.
+excludes them, so the assistant answers from knowledge documents and reflections only, and a
+reload shows the redaction notice for stored answers that used notes. It is read in
+`resolveRetrievalScope` (`lib/ai/rag/scope.ts`), the one place a turn's BSB access is decided,
+and `tests/lib/rag-retrieve.test.ts` and `tests/api/unified-ai-chat-route.test.ts` cover it.
 
 ### Reload
 
@@ -238,7 +205,7 @@ the next one will). A stored period without a stored `months_back` reads as 3 mo
 turn uses. The thread list (`GET /api/ai/unified-chat/conversations`) returns the same
 `reflectionPeriod` on each unified thread. The UI shows it read-only.
 
-The response holds v2 answers with `answerVersion: 2` (and `version: 2` until PR6), `sources` in
+The response holds v2 answers with `answerVersion: 2` (and the older alias `version: 2`, which PR6 left in place), `sources` in
 exactly the stream's `{n, kind, sourceId, title, locator}` shape (no URL), `validCitations` (the
 citation numbers still shown), `usesBsb`,
 `status`, and citations as `{n, kind, sourceId, title, locator}`. A v2 answer that used meeting
@@ -252,7 +219,9 @@ by "This answer used sources that are no longer available to you." for a reader 
 an admin. Knowledge citations the caller can no longer read are dropped. A reflection answer is
 read through RLS by its pointer; after the insight conversation's 30-day erase the reload says it
 is no longer available. While the kill switch is on, note excerpts in pre-v2 turns are withheld
-too.
+too. Turns stored before the unified pipeline (`answer_version` 1) are rebuilt from their old
+columns with a live recheck of any meeting-note reference (`lib/ai/unified-answer.ts`,
+`lib/ai/unified-bsb.ts`); PR6 retired the route that wrote them, not the reader.
 
 `DELETE` on a unified thread first closes it (`close_unified_thread`): from then on it takes no new
 reflection link and no new turn, and the same transaction returns every reflection conversation

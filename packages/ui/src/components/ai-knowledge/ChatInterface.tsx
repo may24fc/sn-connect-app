@@ -32,9 +32,9 @@ export interface ChatInterfaceMessage {
 
 export interface ChatInterfaceProps {
   debugMode: boolean;
-  /** External messages (from useAIChat hook). Falls back to internal mock state when undefined. */
+  /** External messages (from the owning page). Falls back to internal mock state when undefined. */
   messages?: Array<ChatInterfaceMessage>;
-  /** External send handler (from useAIChat hook) */
+  /** External send handler (from the owning page) */
   onSendMessage?: (content: string) => Promise<void>;
   /** External loading state */
   isLoading?: boolean;
@@ -142,7 +142,11 @@ export function ChatInterface({
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5 custom-scrollbar">
         {messages.map((message) => {
           // Skip empty assistant messages (placeholder before streaming content arrives)
-          if (message.role === 'assistant' && !message.content && (message as ChatInterfaceMessage).isStreaming) {
+          if (
+            message.role === 'assistant' &&
+            !message.content &&
+            (message as ChatInterfaceMessage).isStreaming
+          ) {
             return null;
           }
           // Convert to ChatMessageType for the ChatMessage component

@@ -1,24 +1,5 @@
 import { z } from 'zod';
 
-const chatRoleSchema = z.enum(['user', 'assistant']);
-
-const chatHistoryMessageSchema = z.object({
-  role: chatRoleSchema,
-  content: z.string().min(1).max(8000),
-});
-
-export const chatMessageSchema = z.object({
-  /** Single message string (legacy / simple mode) */
-  message: z.string().min(1, 'Message is required').max(4000, 'Message too long').optional(),
-  /** Full conversation history (preferred) */
-  messages: z.array(chatHistoryMessageSchema).min(1).max(100).optional(),
-  conversationId: z.string().uuid().optional(),
-  includeSourceCitations: z.boolean().optional().default(true),
-}).refine(
-  (data) => data.message || data.messages,
-  { message: 'Either "message" or "messages" is required' }
-);
-
 export const createKnowledgeSourceSchema = z.object({
   title: z.string().min(1, 'Title is required').max(255),
   description: z.string().max(1000).optional(),
@@ -67,7 +48,6 @@ export const aiSuggestionClickSchema = z.object({
   wasFirstMessage: z.boolean().optional().default(false),
 });
 
-export type ChatMessageInput = z.infer<typeof chatMessageSchema>;
 export type CreateKnowledgeSourceInput = z.infer<typeof createKnowledgeSourceSchema>;
 export type UpdateKnowledgeSourceInput = z.infer<typeof updateKnowledgeSourceSchema>;
 export type KnowledgeSourceFilters = z.infer<typeof knowledgeSourceFiltersSchema>;

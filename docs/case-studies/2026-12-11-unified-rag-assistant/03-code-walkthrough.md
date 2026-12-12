@@ -826,15 +826,16 @@ note is edited.
 
 ## PR4 · Route, streaming and persistence
 
-PR4 puts the PR3 library behind the existing URL. `POST /api/ai/unified-chat` checks
-`UNIFIED_RAG_PIPELINE` first: `v2` runs the new handler in `unified-chat/_v2.ts`, and anything
-else runs v1 unchanged. The default is v1, so the code ships dark until PR5's client can read the
-new events and flips it.
+PR4 puts the PR3 library behind the existing URL. `POST /api/ai/unified-chat` checked
+`UNIFIED_RAG_PIPELINE` first: `v2` ran the new handler in `unified-chat/_v2.ts`, and anything
+else ran v1 unchanged. The default was v1, so the code shipped dark until PR5's client could read
+the new events and flipped it. (PR6 deleted v1 and the flag and moved the handler from `_v2.ts`
+into `route.ts`; the excerpts below follow it there. See the PR6 section at the end.)
 
 ### Reading order
 
-1. `lib/ai/rag/flags.ts`: the pipeline flag and the meeting-note kill switch.
-2. `app/api/ai/unified-chat/_v2.ts`: gates, then one streamed turn and its persistence.
+1. `lib/ai/rag/flags.ts`: the meeting-note kill switch (and, until PR6, the pipeline flag).
+2. `app/api/ai/unified-chat/route.ts` (then `_v2.ts`): gates, then one streamed turn and its persistence.
 3. `lib/ai/rag/persist.ts`: the only callers of `persist_unified_turn_answer` and
    `read_unified_turn_answers`, with code-only error logs.
 4. `lib/ai/rag/reload.ts`: how a v2 answer comes back on reload.
@@ -847,50 +848,52 @@ The plan fixes the order: parse, auth, role, thread ownership, API key, rate lim
 comes before the key and the limits, so a foreign thread id gets the same `404` whatever the
 server's state, and probing someone else's thread can't spend or reveal a budget:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:414-427
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:492-503
 ```ts
-    if (error || !data) {
-      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 });
-    }
-    thread = data as Thread;
-  }
-
   if (!process.env.OPENAI_API_KEY) {
     return NextResponse.json({ error: 'AI is not configured' }, { status: 503 });
   }
 
-  const limited =
-    (await enforceRateLimit(RATE_LIMITS.unifiedChat, caller.user.id)) ??
-    (await enforceRateLimit(RATE_LIMITS.unifiedChatDaily, caller.user.id));
-  if (limited) return limited;
+  // S5: the limiter fails open (an outage must not take the assistant down); each failure is
+  // logged by code and counted on the turn span.
+  let limiterFailedOpen = 0;
+  for (const policy of [RATE_LIMITS.unifiedChat, RATE_LIMITS.unifiedChatDaily]) {
+    const result = await consumeRateLimit(policy, caller.user.id);
+    if (result.failedOpen) limiterFailedOpen += 1;
+    if (!result.allowed) return tooManyRequestsResponse(result.retryAfterSeconds);
+  }
 ```
 
 A new thread is created only after the limits pass. The scope is resolved next, and the
 service-role client is created after it, the order PR3's security review asked for.
 
-### 2. The turn row proves ownership; the RPC stores the answer
+### 2. One transaction stores the turn and its answer
 
-The turn id is generated before streaming, so `meta` can announce it at once, but the row is
-written at the end. The insert goes through the caller's RLS client, which is what proves the
-thread is theirs. Only then does the service-role RPC store the answer. If the RPC refuses, the
-row is removed so a reload never shows a question with a silently missing answer. After the
-RLS insert succeeds:
+The turn id is generated before streaming, so `meta` can announce it at once, but nothing is
+written until the end. Then one call to `persist_unified_turn` stores the question, the answer,
+the citations and the meeting-note refs in a single transaction. Only the service role can call
+it, so the route uses the admin client, after every gate has passed, and the function itself
+re-checks that the thread is the caller's and that the full meeting-note gate still holds. A
+refusal rolls the whole transaction back, so a reload never shows a question with a missing
+answer and there is no cleanup to forget. The route only decides whether it may ask:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:204-213
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:222-232
 ```ts
-  const persisted = await persistTurnAnswer(admin, record);
-  if (!persisted.ok) {
-    const { error: cleanupError } = await admin
-      .from('unified_ai_turns')
-      .delete()
-      .eq('id', record.turnId)
-      .eq('user_id', caller.user.id);
-    if (cleanupError) logDbError('delete_unpersisted_turn', cleanupError);
-    return { ok: false, stored: false };
+  question: string,
+  record: TurnRecord
+): Promise<{ ok: boolean; stored: boolean; replayed: boolean }> {
+  if (record.bsbRefs.length > 0 && !scope.includeBsb) {
+    return { ok: false, stored: false, replayed: false };
   }
+  const result = await persistTurn(admin, caller.user.id, { ...record, threadId, question });
+  return result.ok
+    ? { ok: true, stored: result.stored, replayed: result.replayed }
+    : { ok: false, stored: false, replayed: false };
+}
 ```
 
-`logDbError` logs an operation name and the PostgreSQL error code, nothing else. A constraint
+`persistTurn` retries only a lost response (a database answer is final) and logs an operation
+name and the PostgreSQL error code, nothing else. A constraint
 error's `details` can quote the failing row, which here would be answer prose.
 
 ### 3. A reload re-asks every question the original turn asked
@@ -900,7 +903,7 @@ scope retrieval uses (role, confirmed email, active account, kill switch off). T
 note the answer used gets the live Drive check, once per request and in parallel. Prose can't be
 split by source, so one failed note hides the whole answer:
 
-Source: apps/web/src/lib/ai/rag/reload.ts:184-193
+Source: apps/web/src/lib/ai/rag/reload.ts:367-376
 ```ts
     const liveNotes = answer.bsbRefs.map((ref) => notes.get(refKey(ref)) ?? null);
     if (answer.redacted || liveNotes.some((note) => note === null)) {
@@ -977,7 +980,7 @@ Source: supabase/migrations/20261212000002_unified_rag_turn_atomic_persist.sql:1
 The server retries only when no database code came back, which means the response, not the
 write, was lost:
 
-Source: apps/web/src/lib/ai/rag/persist.ts:125-130
+Source: apps/web/src/lib/ai/rag/persist.ts:131-136
 ```ts
     logDbError('persist_unified_turn', error);
     lastCode = dbErrorCode(error);
@@ -991,30 +994,19 @@ A caller can now call the function directly. The ADR records why that is accepta
 only write into their own thread, which v1's insert policy already allowed, and the meeting-note
 and reflection-pointer guarantees are still enforced inside.
 
-**The last check is one statement (B2).** The reload checked each note on its own, in parallel.
-Note A could pass, then be revoked while note B's Google Doc read was still pending, and the
-answer would still be shown. After every other await, the reload now asks
-`bsb_sources_snapshot_eligible` once about the exact snapshots it is about to show:
-
-Source: apps/web/src/lib/ai/rag/reload.ts:255-261
-```ts
-  // B2: last, with nothing awaited after it. Answers whose notes already failed are redacted
-  // anyway; the rest are re-checked together.
-  const revoked = await recheckSnapshots(
-    deps,
-    usable.filter((answer) => answer.bsbRefs.every((ref) => notes.get(refKey(ref)) != null))
-  );
-  if (deps.signal?.aborted) throw new ReloadError();
-```
-
-If the union check fails, each answer's own set is checked, so one revoked note hides only the
-answers that used it.
+**The last check is one statement (B2, then R2-3).** The reload checked each note on its own, in
+parallel. Note A could pass, then be revoked while note B's Google Doc read was still pending, and
+the answer would still be shown. After every other await, the reload now makes one call to
+`bsb_snapshot_set_verdicts` with the exact snapshots of every answer it is about to show, and
+nothing is awaited after it. A refused set, a failed call or a cancelled request redacts the
+answers involved, so one revoked note hides only the answers that used it. The legacy reader's
+meeting-note excerpts are added to the same call, so there is still only one:
 
 **Compare-and-set for the reflection link (B3).** Two first reflection questions in one thread
 each created an Insights conversation, and the second link overwrote the first. The link is now
 conditional on the pointer the request loaded, and the loser adopts the winner's conversation:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:256-268
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:285-298
 ```ts
   let update = caller.supabase
     .from('unified_ai_threads')
@@ -1028,7 +1020,8 @@ Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:256-268
   update = thread.performance_conversation_id
     ? update.eq('performance_conversation_id', thread.performance_conversation_id)
     : update.is('performance_conversation_id', null);
-  const { data, error } = await update.select('id');
+  // R2-4: a thread being deleted takes no new links.
+  const { data, error } = await update.is('closing_at', null).is('deleted_at', null).select('id');
 ```
 
 The insights library offers this as an optional `acquireConversation` hook on
@@ -1047,7 +1040,7 @@ generic notice instead of the answer.
 - S1: the reload has its own budget, pages through turns and runs at most six live checks at once.
 - S2: a 52-second deadline stops generation early enough to store the turn and say `timeout`:
 
-Source: apps/web/src/app/api/ai/unified-chat/_v2.ts:541-555
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:586-600
 ```ts
       const deadline = setTimeout(
         () => {
@@ -1086,7 +1079,7 @@ re-checks the thread owner and, for meeting-note refs, the full admin gate (role
 confirmed email). A replay also has to be the same write. The first call stores a sha256 of the
 canonical payload, and a retry with a different payload is refused:
 
-Source: supabase/migrations/20261212000003_unified_rag_turn_persist_hardening.sql:130-137
+Source: supabase/migrations/20261212000003_unified_rag_turn_persist_hardening.sql:133-140
 ```sql
     IF v_existing.user_id <> p_user_id OR v_existing.thread_id <> p_thread_id OR NOT v_existing.has_answer THEN
       RAISE EXCEPTION 'persist_unified_turn: turn id already used' USING ERRCODE = 'unique_violation';
@@ -1112,11 +1105,11 @@ awaited after earlier answers' verdicts were already final, and legacy note exce
 checked at all. Reload now prepares v2 answers and legacy excerpts in parallel and then makes one
 statement that returns a verdict per answer:
 
-Source: apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts:303-316
+Source: apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts:317-330
 ```ts
   const [prepared, legacyNotes] = await Promise.all([
     prepareV2(),
-    legacyNoteChecks(auth, turnRows),
+    legacyNoteChecks(auth, turnRows, limit),
   ]);
 
   // R2-3: the last async step of the response. One statement judges every answer on the page
@@ -1294,3 +1287,120 @@ which the v2 route rejects. They open read-only: the composer is replaced by a s
 "Continue in a new chat" action that starts a new unified thread with the same source hint and
 period. The route's stable `legacy_conversation_read_only` 400 turns an open thread read-only the
 same way.
+
+status read and, since reload uses the same scope, hides stored answers that used notes. (While v1
+lived it also skipped v1's BSB engine and made `/api/bsb/chat` answer as if there were no notes.)
+It lives in the scope module, which PR6 kept when it deleted v1.
+
+## PR6 · Retiring the old chatbot
+
+PR6 is a deletion, and the owner's rule made it simple to state: the old engine is much less
+capable, so it goes the moment the default flips to v2, with no soak and no v1 fallback. After it,
+rollback is a revert or a Vercel rollback, not a flag (D19). The work is three questions: what
+can go, what must stay, and what proves nothing broke.
+
+### Reading order
+
+1. `app/api/ai/unified-chat/route.ts`: the one handler. The v1 body (355 lines) is gone, and
+   `_v2.ts` became the route file.
+2. `lib/ai/rag/flags.ts`: the flag is gone; the kill switch is the only switch left.
+3. `app/api/ai/unified-chat/conversations/[context]/[id]/route.ts`: reload still reads v1 rows.
+4. `tests/api/unified-ai-chat-route.test.ts` and `-history-route.test.ts`: the surviving tests.
+5. `e2e/integration/ai-knowledge-chat.spec.ts`: the real-stack spec, rewritten.
+
+### 1. What can go: follow the references, not the names
+
+The deleted files were `api/ai/chat/route.ts` (591 lines), `api/bsb/chat/route.ts` (108),
+`hooks/useAIChat.ts` (422) and `lib/ai/unified-routing.ts` (21), plus the v1 half of the unified
+route. The easy mistake is to stop there. Each deleted file imported helpers that nothing else
+used, so a second pass searched for importers of every export those files pulled in:
+
+| Left behind by the deletion | Why it was dead |
+|---|---|
+| `withTracedSpan`, `unwrapTraceError`, `traceUuid`, `traceNumber` | Only the old knowledge route wrapped spans and unwrapped errors; v2 records errors with `recordTraceException`. |
+| `chatMessageSchema` | The old route's body schema; v2 has its own Zod object. |
+| `RATE_LIMITS.aiChat` | A budget for a route that no longer exists (the rate-limit unit test borrowed it as a sample, so the test now uses `unifiedChat`). |
+| `UNIFIED_RAG_PIPELINE` and `unifiedRagPipeline()` | The dispatch they controlled is gone. |
+
+A search for `gpt-4o` found nothing in the chat path to remove: PR3's model fix had already moved
+every chat call onto `AI_MODELS`, and `tests/lib/ai-model-ids.test.ts` scans the source for retired
+ids. Acceptance criterion 15 was met by the deletion plus that standing guard, not by an edit.
+
+### 2. What must stay, and why
+
+Three things look removable and are not:
+
+- **The kill switch.** `AI_BSB_GENERATION_DISABLED` is read inside `resolveRetrievalScope`, the one
+  place a turn's meeting-note access is decided:
+
+Source: apps/web/src/lib/ai/rag/scope.ts:41-47
+```ts
+function scopeFromFacts(facts: ScopeFacts): RetrievalScope {
+  const includeBsb =
+    !isBsbGenerationDisabled() &&
+    isAiAdmin(facts.role) &&
+    Boolean(facts.email) &&
+    Boolean(facts.emailConfirmedAt) &&
+    facts.userStatus === 'active';
+```
+
+  Deleting v1 could not touch it, but the only test that exercised the switch at the route level
+  was in the deleted `bsb-chat-route.test.ts`. The scope unit test remained; PR6 added a route
+  test that runs the real resolver for a super admin with the switch on and checks that the turn's
+  scope has `includeBsb: false`.
+- **Reading old conversations.** Turns saved before PR4 have `answer_version` 1 and keep their
+  text in the old columns. The reload route still rebuilds them through `composeUnifiedAnswer`
+  and rechecks a note reference live through `rehydrateBsbReference`, so those two small modules
+  stay and say why in their comments:
+
+Source: apps/web/src/lib/ai/unified-answer.ts:10-14
+```ts
+/**
+ * Rebuilds a stored v1 turn (`answer_version` 1: separate knowledge, reflection and note columns)
+ * on reload. PR6 retired the v1 route that wrote them, but the rows stay readable. New turns go
+ * through `lib/ai/rag/reload.ts`.
+ */
+```
+
+- **`/api/performance/insights/chat`.** The plan's open question Q4 defaulted to keep: the
+  Insights page (`usePerformanceInsights`) still posts to it, and the unified route reaches the
+  same library directly.
+
+### 3. The one behaviour that is lost, on purpose
+
+The v1 route could continue a pre-unified conversation: the client sent `conversationId`, and the
+route imported it into a new thread. v2 never supported that, and with no v1 there is nothing to
+fall back to. The route accepts the field only so that a client that still sends it next to a
+`threadId` keeps working (it is ignored then). Alone, with no thread, it is rejected before the
+route authenticates, with a `400` that carries the fixed code `legacy_conversation_read_only`, so
+the client can offer "Continue in a new chat":
+
+Source: apps/web/src/app/api/ai/unified-chat/route.ts:463-466
+```ts
+  const input = parsed.data;
+  // Legacy (pre-unified) conversations are read-only (they stay readable); with a thread id the
+  // field is ignored.
+  if (input.conversationId && !input.threadId) return legacyConversationReadOnly();
+```
+
+Those conversations stay readable and listed. Sending a new message into one is the PR5 client's
+job to avoid (start a new thread instead, using the code). Until it does, that path fails visibly
+rather than silently routing to code that no longer exists.
+
+### 4. Two Next.js and Windows traps
+
+- A Next route file may export only handlers and a few config names, so `v2InputSchema`, which
+  `_v2.ts` exported for its tests, became a private `inputSchema` when the handler moved into
+  `route.ts`. No test imported it.
+- Rewriting files with a script on Windows can turn LF into CRLF. `.gitattributes` normalizes what
+  Git stores, but Biome checks the working tree, so the format check failed on files whose
+  committed text was fine. The fix was one `sed` pass and a lesson: check line endings after any
+  scripted edit.
+
+### What PR6 did not touch
+
+The `match_knowledge_embeddings` function and its generated type are now unused by application
+code (only an RLS test that checks its privileges calls it). Dropping a database function is a
+migration, which the append-only rule and the release gates treat separately, so it is a recorded
+follow-up and not part of this PR.
+

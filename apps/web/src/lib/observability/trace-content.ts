@@ -5,8 +5,8 @@
  *
  * With capture off, no span field (attribute, input, output, status message or exception event)
  * may hold a value derived from user content, retrieved content, or model or provider output.
- * The only exceptions are a number, a boolean, a known enum label or a UUID, each validated here
- * or at the call site before it is set.
+ * The only exceptions are a number, a boolean, a known enum label or a UUID, each validated at the
+ * call site before it is set.
  */
 
 /**
@@ -16,18 +16,6 @@
  */
 export function isTraceContentEnabled(): boolean {
   return process.env.LANGWATCH_CAPTURE_CONTENT === 'true';
-}
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** The value when it is a UUID, otherwise `null`. For ids that come from outside the code. */
-export function traceUuid(value: unknown): string | null {
-  return typeof value === 'string' && UUID_PATTERN.test(value) ? value : null;
-}
-
-/** The value when it is a finite number, otherwise `null`. */
-export function traceNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 /**
@@ -88,7 +76,7 @@ export function traceErrorName(error: unknown): string {
  * `withActiveSpan` copies `error.message` into the span status and records the exception
  * (type, message and stack) as an event. This carries a fixed message and, at most, an
  * allow-listed class name. The original stays reachable through `original` for the route's own
- * logging, and is never read by the tracer.
+ * logging (`safeErrorFields` reads it), and is never read by the tracer.
  */
 export class TraceSanitizedError extends Error {
   readonly original: unknown;
@@ -104,9 +92,4 @@ export class TraceSanitizedError extends Error {
 export function sanitizeErrorForTrace(error: unknown, captureContent: boolean): unknown {
   if (captureContent || error instanceof TraceSanitizedError) return error;
   return new TraceSanitizedError(error);
-}
-
-/** The error the route should log: the original behind a sanitized one, otherwise the error. */
-export function unwrapTraceError(error: unknown): unknown {
-  return error instanceof TraceSanitizedError ? error.original : error;
 }

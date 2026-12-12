@@ -91,7 +91,7 @@ Expected launch impact:
 This is the most important budgeting caveat.
 
 Current repo state is inconsistent:
-- runtime web routes use OpenAI in [apps/web/src/app/api/ai/chat/route.ts](../apps/web/src/app/api/ai/chat/route.ts)
+- runtime web routes use OpenAI in [apps/web/src/app/api/ai/unified-chat/route.ts](../../apps/web/src/app/api/ai/unified-chat/route.ts)
 - runtime suggestions route also uses OpenAI in [apps/web/src/app/api/ai/suggestions/route.ts](../apps/web/src/app/api/ai/suggestions/route.ts)
 - package documentation still mentions Anthropic in [packages/ai/README.md](../packages/ai/README.md)
 
@@ -236,7 +236,7 @@ Recommended approval posture:
 - [docs/production-boss-account-sop.md](production-boss-account-sop.md)
 - [docs/ENVIRONMENT.md](ENVIRONMENT.md)
 - [vercel.json](../vercel.json)
-- [apps/web/src/app/api/ai/chat/route.ts](../apps/web/src/app/api/ai/chat/route.ts)
+- [apps/web/src/app/api/ai/unified-chat/route.ts](../../apps/web/src/app/api/ai/unified-chat/route.ts)
 - [apps/web/src/app/api/ai/suggestions/route.ts](../apps/web/src/app/api/ai/suggestions/route.ts)
 - [packages/ai/README.md](../packages/ai/README.md)
 - [docs/payments/wise-credentials-collection-form.md](../payments/wise-credentials-collection-form.md)

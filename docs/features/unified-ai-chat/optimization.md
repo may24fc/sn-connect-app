@@ -8,8 +8,7 @@ One page now replaces the duplicate entry points and separate histories, backed 
 
 - [AppShell](../../../apps/web/src/components/layout/AppShell.tsx): current header launcher and conversation orchestration.
 - [Shared AIChatbot](../../../packages/ui/src/components/AIChatbot.tsx): existing chat controls and presentation.
-- [General chat route](../../../apps/web/src/app/api/ai/chat/route.ts): knowledge retrieval and ordinary conversation storage.
-- [BSB chat route](../../../apps/web/src/app/api/bsb/chat/route.ts): approved Google Doc passages and source access checks.
+- [Unified chat route](../../../apps/web/src/app/api/ai/unified-chat/route.ts): knowledge retrieval, approved Google Doc passages with source access checks, and conversation storage. It replaced the general chat route (`/api/ai/chat`) and the BSB chat route (`/api/bsb/chat`), both deleted in PR6 of the unified RAG assistant.
 - [Reflection chat route](../../../apps/web/src/app/api/performance/insights/chat/route.ts): reflection snapshot, pseudonymization, and owner-scoped history.
 - [Reflection panel](../../../apps/web/src/components/performance/insights/ReflectionInsightsPanel.tsx): separate reflection chat UI.
 - [AI Knowledge manager](../../../packages/ui/src/components/ai-knowledge/AIKnowledgeManager.tsx): separate embedded playground.

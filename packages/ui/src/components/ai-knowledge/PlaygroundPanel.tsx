@@ -9,9 +9,9 @@ import { ChatInterface, type ChatInterfaceMessage } from './ChatInterface';
 export interface PlaygroundPanelProps {
   debugMode: boolean;
   onDebugModeChange: (enabled: boolean) => void;
-  /** External chat messages from useAIChat hook */
+  /** External chat messages from the owning page */
   messages?: Array<ChatInterfaceMessage>;
-  /** External send handler from useAIChat hook */
+  /** External send handler from the owning page */
   onSendMessage?: (content: string) => Promise<void>;
   /** External loading state */
   isLoading?: boolean;

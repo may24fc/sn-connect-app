@@ -7,7 +7,7 @@ speed claim is made until the `after` numbers below exist.
 
 ## Entries
 
-### 1. Stream the unified chat answer (PR4, v2 behind `UNIFIED_RAG_PIPELINE`)
+### 1. Stream the unified chat answer (PR4, v2 behind `UNIFIED_RAG_PIPELINE`; the flag was removed in PR6)
 - **Status:** Reload measured before and after PR4 (no regression; no speed claim). Streaming TTFT not yet measured: it needs real model calls (owner approval) or PR5's Vercel preview, which gates the flip.
 - **Problem / evidence:** the v1 `POST /api/ai/unified-chat` calls the knowledge, BSB and
   performance engines one after another and reads each with `response.text()`, then sends the
@@ -143,3 +143,22 @@ vector-only hits must reach similarity 0.25 (checked locally against a brute-for
 still a few seconds slower: index and table pages have to come back into memory. That margin
 (about 3 s of database time against a ~9 s limit) is the compute question: a larger instance keeps
 more of the 119 MB of chunks and the 59 MB index in memory.
+
+### 3. Retire the v1 chat path (PR6)
+- **Status:** Implemented (2026-12-12, local; ships right after PR5 flips the default to v2).
+- **Problem / evidence:** v1 ran three engines in series and kept two routes, a hook and a flag
+  alive. Two of those still used a model family that shuts down on 2027-01-14, and each route was
+  an extra attack surface. Complexity: the dispatch kept both pipelines importable from one file.
+- **Solution:** delete the v1 body, `/api/ai/chat`, `/api/bsb/chat`, `useAIChat`, the flag and
+  every export only they used. About 1,500 lines of application code and the five deleted test files (about 1,700 lines)
+  are gone (`git diff --stat ae72bacf HEAD`). `/api/performance/insights/chat`, the
+  kill switch and the v1 reload path stay.
+- **No speed claim:** the deletion changes no hot path (v2 code is unchanged apart from moving
+  into `route.ts`), so no latency measurement was taken.
+- **Code paths:** [route.ts](../../../apps/web/src/app/api/ai/unified-chat/route.ts),
+  [flags.ts](../../../apps/web/src/lib/ai/rag/flags.ts),
+  [reload route](../../../apps/web/src/app/api/ai/unified-chat/conversations/[context]/[id]/route.ts).
+- **Validation:** unit tests, typecheck, `pnpm precheck` and a production `next build` pass (see
+  the tracker for counts). A production build matters here: PR4's only webpack failure was found
+  that way.
+

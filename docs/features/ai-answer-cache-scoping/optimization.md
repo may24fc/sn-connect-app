@@ -48,9 +48,9 @@ flowchart TD
 Risk removed: the stored answer could be steered by history one user supplied and then served to other users for up to 7 days. Nothing is stored or shared now, so each answer is generated from the caller's own request.
 
 ## Relevant Code Map
-- [`apps/web/src/app/api/ai/chat/route.ts`](../../../apps/web/src/app/api/ai/chat/route.ts): cache lookup, gate and write removed.
+- `apps/web/src/app/api/ai/chat/route.ts` (deleted in PR6 of the unified RAG assistant): cache lookup, gate and write were removed here; the unified route [`unified-chat/route.ts`](../../../apps/web/src/app/api/ai/unified-chat/route.ts) replaced it and has no answer cache.
 - [`apps/web/src/app/api/ai/sources/[id]/route.ts`](../../../apps/web/src/app/api/ai/sources/[id]/route.ts): DELETE no longer clears `query_cache`.
-- [`tests/api/ai-chat-cache-removal.test.ts`](../../../tests/api/ai-chat-cache-removal.test.ts): red-green cases for gaps 1-5, the no-cache invariant and regressions.
+- `tests/api/ai-chat-cache-removal.test.ts` (deleted in PR6 with the route): red-green cases for gaps 1-5, the no-cache invariant and regressions.
 - [`tests/api/ai-sources-delete-route.test.ts`](../../../tests/api/ai-sources-delete-route.test.ts): DELETE route no longer touches `query_cache`.
 - [`tests/api/unified-ai-chat-route.test.ts`](../../../tests/api/unified-ai-chat-route.test.ts): unified route, unchanged, still passing.
 - [`e2e/integration/unified-ai-chat.spec.ts`](../../../e2e/integration/unified-ai-chat.spec.ts): real-stack auth, ownership and history spec (run, not edited).

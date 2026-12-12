@@ -93,7 +93,6 @@
     {
       "paths": [
         "apps/web/src/app/api/ai/unified-chat/**",
-        "apps/web/src/app/api/ai/chat/**",
         "apps/web/src/lib/ai/**",
         "supabase/migrations/*_unified_ai_threads.sql"
       ],
@@ -101,10 +100,7 @@
       "layers": ["integration", "rls"]
     },
     {
-      "paths": [
-        "apps/web/src/app/api/ai/chat/**",
-        "apps/web/src/app/api/ai/sources/**"
-      ],
+      "paths": ["apps/web/src/app/api/ai/unified-chat/**", "apps/web/src/app/api/ai/sources/**"],
       "specs": ["e2e/integration/ai-knowledge-chat.spec.ts"],
       "layers": ["integration"]
     },
