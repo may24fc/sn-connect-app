@@ -400,7 +400,16 @@ Upload a file to use as a knowledge source. Rate limited per user (`knowledge up
 
 The file type comes from the extension only (an extension is required). A declared MIME type that contradicts it is a `400`; an empty or `application/octet-stream` type is accepted. The bytes are then checked before anything is stored, and a mismatch is a `400`: a PDF must start with `%PDF-`; `.txt`/`.md` must be valid UTF-8 with no NUL or binary control bytes; a `.docx` must be a ZIP with `[Content_Types].xml` and `word/document.xml`.
 
-A `.docx` is also checked against an inflate budget before it is read: at most 1,000 entries, 20 MiB inflated per entry and 50 MiB in total. The check inflates each entry as a stream, discards the output, counts the bytes that actually come out (sizes declared in the ZIP headers are not trusted) and stops once a budget is exceeded; the overshoot is bounded by the output of one input block (about 16.5 MiB). A package over budget is a `400` ("too large once unpacked"). The check bounds inflated bytes only, not the cost of parsing the package afterwards.
+#### Reading a .docx
+
+A `.docx` is read before anything is stored, by `extractDocxText` (`apps/web/src/lib/docx/extract-docx-text.server.ts`), which every route that reads Word files uses. Both steps run in a `worker_threads` Worker (`docx-extract-worker.cjs`), never in the request's own thread:
+
+1. **Package check (inflate budget).** At most 1,000 central-directory records, counted in the raw bytes before JSZip reads the archive (JSZip ignores the count in the end record and collapses duplicate names), then at most 1,000 entries, 20 MiB inflated per entry and 50 MiB in total. Each entry is inflated as a stream, its output discarded and the bytes that actually come out counted (sizes declared in the ZIP headers are not trusted); the check stops once a budget is exceeded, and the overshoot is bounded by the output of one input block (about 16.5 MiB). This bounds inflated bytes only, not the cost of parsing.
+2. **Parse.** mammoth reads the raw text. Its XML parser (xmldom) builds the whole document in memory, and its cost is not bounded by any byte budget: a few KiB of compressed XML can need more than 1 GB of heap, and one element with many attributes takes quadratic time. The Worker bounds it: a 512 MiB old-generation heap cap (16 MiB young generation) and a deadline after which the Worker is terminated (20 s on this route). The text is cut at 2,000,000 characters.
+
+At most two Workers run at once per server process; a call that waits for a slot spends its own deadline. A package over budget is a `400` ("too large once unpacked"); a file that is not a Word package is a `400` ("not a valid .docx"); running out of heap, missing the deadline, crashing or exiting early is a `400` ("This Word file could not be read"). In each case no file and no row are stored. The Worker's output is discarded and its failures are logged as `docx_extraction_failed` with a fixed `cause` only (`timeout`, `out_of_memory`, `worker_error`, `worker_exit`, `bad_message`, `worker_missing`).
+
+**Deployment.** The Worker file is loaded by path at runtime (`<cwd>/src/lib/docx/docx-extract-worker.cjs`), so `next.config.ts` lists it in `outputFileTracingIncludes` for every route that reads Word files (`/api/ai/sources/upload`, `/api/applications/bulk-import`, and `/api/inngest` for the résumé parser), and `mammoth` and `jszip` are `serverExternalPackages` so the traces ship them with their dependencies. A new caller must be added to that list.
 
 ### Storage
 
@@ -410,7 +419,7 @@ The original file is kept in the private `ai-knowledge` bucket at `knowledge-sou
 
 The route indexes the file inline, before it responds, within a 60 s `maxDuration`. The audit row (`upload_knowledge_source`) is written as soon as the source row exists, so an invocation cut off while indexing still has it.
 
-1. Extracts the text: PDF with `unpdf`, `.docx` with `mammoth` (raw text), `.txt`/`.md` as UTF-8. Extracted text over 2,000,000 characters, or more than 2,000 chunks, ends in `error`.
+1. Extracts the text: PDF with `unpdf`, `.txt`/`.md` as UTF-8; a `.docx` uses the text already read in its Worker (above). Extracted text over 2,000,000 characters, or more than 2,000 chunks, ends in `error`.
 2. Chunks the text and embeds every chunk (OpenAI `text-embedding-3-small`, at most 36 inputs per request). Embedding stops 10 s before the 60 s ceiling so the terminal status can still be written.
 3. Inserts all chunks into `knowledge_embeddings` (pgvector) in one statement.
 

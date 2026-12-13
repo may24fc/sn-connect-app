@@ -189,4 +189,22 @@ Requires `admin` role.
 
 ---
 
-*Last updated: 2026-03-08*
+## POST /api/applications/bulk-import
+
+Imports up to 50 résumés (PDF, `.docx` or `.doc`, 10 MB each) for one job posting as `multipart/form-data` (`job_posting_id`, repeated `files`). Each file is stored, an application row is created (status `pending`, AI evaluation `queued`) and `ats/resume.upload` is sent for parsing. Rate limited (`bulk imports`).
+
+### Requirements
+
+The caller needs ATS access (`hasAtsAccess`: an admin role or an ATS access grant).
+
+### Reading Word files
+
+The route reads each résumé only to prefill the applicant's name and email. A Word file is never parsed in the request's own thread: it goes through `extractDocxText` (`apps/web/src/lib/docx/extract-docx-text.server.ts`), which checks the package and runs mammoth in a `worker_threads` Worker with a 512 MiB heap cap and a deadline (see [AI: reading a .docx](./ai.md#reading-a-docx)). Here the deadline is 8 s per file and 60 s for all Word files in the request together; once that budget is spent, the remaining files are read as unreadable. A file that cannot be read (including a legacy `.doc`) is still imported, with a name taken from the file name and a `@placeholder.local` email that the résumé parser replaces later.
+
+### Résumé parsing (`ats/resume.upload`)
+
+The Inngest function `ats-parse-resume` (`apps/web/src/lib/inngest/functions/parse-resume.ts`) handles résumés from this route and from the anonymous public application form on the website, which only stores the file and sends the event. It reads a Word résumé through the same Worker with a 20 s deadline. If the file cannot be read (bad package, over the heap cap, past the deadline), the application's AI evaluation status is set to `failed` and the run ends without retrying, because the same file would fail again.
+
+---
+
+*Last updated: 2026-12-13*

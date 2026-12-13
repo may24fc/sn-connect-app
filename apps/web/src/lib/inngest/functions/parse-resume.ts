@@ -1,6 +1,7 @@
 import { getLangWatchTracer } from 'langwatch/observability';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
+import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import {
   claimApplicationEvaluationStatus,
@@ -11,6 +12,10 @@ import { inngest } from '../client';
 
 const APPLICATION_RESUMES_BUCKET = 'applications';
 const ALLOWED_RESUME_EXTENSIONS = new Set(['pdf', 'doc', 'docx']);
+/** Résumés come from the anonymous public form, so Word files are read in a limited Worker. */
+const DOCX_EXTRACTION_TIMEOUT_MS = 20_000;
+const UNREADABLE_RESUME_REASON = 'Resume file could not be read';
+
 const ALLOWED_RESUME_MIME_TYPES = new Set([
   'application/pdf',
   'application/msword',
@@ -118,7 +123,8 @@ export const parseResume = inngest.createFunction(
           extractSpan.setAttribute('langwatch.thread.id', `ats:${applicationId}`);
           extractSpan.setAttribute('langwatch.labels', ['ATS', 'Resume Extraction']);
 
-          const text = await step.run('extract-text', async () => {
+          // `null`: a Word file that could not be read (bad package, out of memory, too slow).
+          const text = await step.run('extract-text', async (): Promise<string | null> => {
             const buffer = Buffer.from(fileData.buffer, 'base64');
 
             let extractedText: string;
@@ -129,9 +135,11 @@ export const parseResume = inngest.createFunction(
               extractedText = text;
               await pdf.destroy();
             } else if (fileData.ext === 'docx' || fileData.ext === 'doc') {
-              const mammoth = await import('mammoth');
-              const result = await mammoth.extractRawText({ buffer });
-              extractedText = result.value;
+              const result = await extractDocxText(new Uint8Array(buffer), {
+                timeoutMs: DOCX_EXTRACTION_TIMEOUT_MS,
+              });
+              if (!result.ok) return null;
+              extractedText = result.text;
             } else {
               extractedText = buffer.toString('utf-8');
             }
@@ -143,13 +151,30 @@ export const parseResume = inngest.createFunction(
               .trim();
           });
 
-          extractSpan.setOutput('json', {
-            extractedCharacters: text.length,
-            extractedWords: text.split(/\s+/).filter(Boolean).length,
-          });
+          extractSpan.setOutput(
+            'json',
+            text === null
+              ? { unreadable: true }
+              : {
+                  extractedCharacters: text.length,
+                  extractedWords: text.split(/\s+/).filter(Boolean).length,
+                }
+          );
 
           return text;
         });
+
+        if (markdown === null) {
+          // The same bytes would fail again, so this ends the run instead of throwing into
+          // Inngest's retries (each retry would spend another Worker deadline).
+          await step.run('mark-parse-unreadable', async () => {
+            await updateApplicationEvaluationStatus(applicationId, 'failed');
+          });
+
+          const result = { status: 'failed', reason: UNREADABLE_RESUME_REASON };
+          workflowSpan.setOutput('json', result);
+          return result;
+        }
 
         if (!markdown || markdown.length < 20) {
           await step.run('mark-parse-too-short', async () => {

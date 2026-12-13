@@ -5,6 +5,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { getAuthedSupabase, hasAtsAccess } from '../../jobs/_lib';
 import { inngest } from '@/lib/inngest/client';
 
@@ -14,6 +15,13 @@ const MAX_FILES = 50;
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.doc']);
 const APPLICATION_RESUMES_BUCKET = 'applications';
+/**
+ * Word files are read here only to find the applicant's name and email (parse-resume reads them
+ * again later), so each gets a short Worker deadline and the whole request a total budget;
+ * files after the budget is spent are imported with a placeholder identity.
+ */
+const DOCX_CONTACT_TIMEOUT_MS = 8_000;
+const DOCX_CONTACT_BUDGET_MS = 60_000;
 const FILENAME_NOISE_TOKENS = new Set([
   'resume',
   'cv',
@@ -60,7 +68,11 @@ function nameFromFilename(filename: string): string {
     .join(' ');
 }
 
-async function extractResumeText(buffer: Buffer, ext: string): Promise<string> {
+async function extractResumeText(
+  buffer: Buffer,
+  ext: string,
+  docxTimeoutMs: number
+): Promise<string> {
   if (ext === '.pdf') {
     const pdf = await getDocumentProxy(new Uint8Array(buffer));
     try {
@@ -76,13 +88,11 @@ async function extractResumeText(buffer: Buffer, ext: string): Promise<string> {
   }
 
   if (ext === '.docx' || ext === '.doc') {
-    const mammoth = await import('mammoth');
-    const result = await mammoth.extractRawText({ buffer });
-    return result.value
-      .replace(/\r\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .replace(/[ \t]+/g, ' ')
-      .trim();
+    // Untrusted Word XML is parsed only in a resource-limited Worker; a legacy .doc is not a
+    // ZIP and fails its package check. Any failure just means no contact details.
+    if (docxTimeoutMs <= 0) return '';
+    const result = await extractDocxText(new Uint8Array(buffer), { timeoutMs: docxTimeoutMs });
+    return result.ok ? result.text : '';
   }
 
   return '';
@@ -168,6 +178,7 @@ export async function POST(request: NextRequest) {
     }
 
     const adminClient = createSupabaseAdminClient();
+    const docxBudgetEndsAt = Date.now() + DOCX_CONTACT_BUDGET_MS;
     const results: Array<{ applicationId: string; fileName: string; status: string }> = [];
     const errors: Array<{ fileName: string; error: string }> = [];
 
@@ -184,7 +195,11 @@ export async function POST(request: NextRequest) {
         } = {};
 
         try {
-          const extractedText = await extractResumeText(buffer, ext);
+          const extractedText = await extractResumeText(
+            buffer,
+            ext,
+            Math.min(DOCX_CONTACT_TIMEOUT_MS, docxBudgetEndsAt - Date.now())
+          );
           if (extractedText.length > 0) {
             applicantIdentity = extractApplicantContactInfoFromResumeText(extractedText);
           }
