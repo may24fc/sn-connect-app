@@ -16,6 +16,7 @@ import type { PlannerAction, PlannerModelCall } from '@/lib/ai/rag/planner';
 import {
   ANSWER_SYSTEM_PROMPT,
   type ChatMessages,
+  MAP_SYSTEM_PROMPT,
   REDUCE_SYSTEM_PROMPT,
   neutralizeTitle,
 } from '@/lib/ai/rag/prompt';
@@ -1448,18 +1449,79 @@ function expectedRequest(testCase: MultiTurnCase, run: StepRun): string {
 
 /**
  * Review r6 B2: the question field of a streamed prompt: the answer prompt's (`parseAnswerPrompt`,
- * which the single-pass summary shares), or the reduce prompt's final `Request:` field. Null when
+ * which the single-pass summary shares), or the reduce prompt's (`parseReducePrompt`). Null when
  * the prompt is neither.
  */
 function promptQuestion(text: string): string | null {
-  const answer = parseAnswerPrompt(text);
-  if (answer) return answer.question;
-  if (!text.startsWith(`${REDUCE_SYSTEM_PROMPT}\nDocument [1]: "`)) return null;
-  const at = text.lastIndexOf(REDUCE_REQUEST_FIELD);
-  return at < 0 ? null : text.slice(at + REDUCE_REQUEST_FIELD.length);
+  return parseAnswerPrompt(text)?.question ?? parseReducePrompt(text)?.question ?? null;
 }
 
+const REDUCE_HEAD = `${REDUCE_SYSTEM_PROMPT}\nDocument [1]: "`;
+const SECTION_OPEN = /^<section_summary source="1" part="(\d+)" of="(\d+)">\n/;
+const SECTION_CLOSE = '\n</section_summary>';
+const NOT_COVERED = '\n\nNot covered (say so in the answer): ';
 const REDUCE_REQUEST_FIELD = '\n\nRequest: ';
+
+export interface ParsedReducePrompt {
+  /** The neutralized document title. */
+  title: string;
+  sections: Array<{ part: number; of: number; body: string }>;
+  question: string;
+}
+
+/**
+ * Re-check r6 (item 3): the reduce prompt, read positionally as `buildReduceMessages` emits it:
+ * the system prompt, the `Document [1]: "<title>"` line, one or more section blocks, an optional
+ * not-covered line, then the `Request:` field at that boundary. Null on any deviation, or when
+ * "Request:" appears anywhere but that field (a marker in a title, section or the request
+ * itself).
+ */
+export function parseReducePrompt(text: string): ParsedReducePrompt | null {
+  if (!text.startsWith(REDUCE_HEAD)) return null;
+  let at = REDUCE_HEAD.length;
+  const titleEnd = text.indexOf('"\n\n', at);
+  if (titleEnd < 0) return null;
+  const title = text.slice(at, titleEnd);
+  if (title.includes('\n')) return null;
+  at = titleEnd + 3;
+  const sections: ParsedReducePrompt['sections'] = [];
+  for (;;) {
+    const open = SECTION_OPEN.exec(text.slice(at));
+    if (!open) return null;
+    const close = text.indexOf(SECTION_CLOSE, at + open[0].length);
+    if (close < 0) return null;
+    sections.push({
+      part: Number(open[1]),
+      of: Number(open[2]),
+      body: text.slice(at + open[0].length, close),
+    });
+    at = close + SECTION_CLOSE.length;
+    if (!text.startsWith('\n\n<section_summary ', at)) break;
+    at += 2;
+  }
+  if (text.startsWith(NOT_COVERED, at)) {
+    const end = text.indexOf('\n', at + NOT_COVERED.length);
+    if (end < 0) return null;
+    at = end;
+  }
+  if (!text.startsWith(REDUCE_REQUEST_FIELD, at)) return null;
+  if (text.split('Request:').length !== 2) return null;
+  return { title, sections, question: text.slice(at + REDUCE_REQUEST_FIELD.length) };
+}
+
+const MAP_HEAD = `${MAP_SYSTEM_PROMPT}\n<source n="1" kind="section" title="`;
+
+/**
+ * Re-check r6 (item 2): the title a map prompt's single section block carries (`buildMapMessages`:
+ * `<title> (part p of n)`), or null when the prompt is not that shape.
+ */
+export function mapPromptTitle(text: string): string | null {
+  if (!text.startsWith(MAP_HEAD)) return null;
+  const end = text.indexOf('">\n', MAP_HEAD.length);
+  if (end < 0) return null;
+  const match = /^(.*) \(part \d+ of \d+\)$/.exec(text.slice(MAP_HEAD.length, end));
+  return match?.[1] ?? null;
+}
 
 /** Review r6 B4: one canonical form for every id compared in the harness (trim, lower case). */
 export function canonId(id: string): string {
