@@ -1456,6 +1456,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       "The note doesn't have an attendee list [1].",
       "The available note doesn't provide an attendee list [1].",
       "It isn't clear from the note who attended [1].",
+      'It’s unclear from the note who attended [1].',
       "I can't tell who attended from the note [1].",
       "I couldn't find who attended in the note [1].",
       "The note doesn't mention who was at the huddle [1].",
