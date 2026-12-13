@@ -46,6 +46,27 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live run 3 fixes, review r2 (2026-12-13, implementer)
+
+The code-reviewer's narrow pass on `e7b9360e` accepted `84d3cffb`, R8 and (c). It asked to tighten (a), (b), (d) and (e), which is done (plan §13 addendum "PR4 live run 3"):
+- (a) Live expects `answer`.
+- (b) A `summarize` counts as the pick only with three pieces of evidence: the label, the carried origin question, and the origin turn.
+- (d) Only the source's own header is exempt, bound to its number, kind and title.
+- (e) Readable retrieval is allowed only with every search unscoped and canary-free, and the answer citing MK1 and not MK3.
+
+Revert check: 14 mutations each loosen one guard, and each fails a test. The first pass missed two (the option-role label check and the MK1 citation); tests were added for them. Planner prompt line citations in comments are corrected. The two earlier commit messages cite them one line low.
+
+The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass (pre-existing Biome warnings only) |
+| eval suite + planner suite | 215/215 (111 + 104) |
+| `pnpm test:affected` | 932/932 (47 files) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged); not run live |
+| `git diff --check` | clean |
+
 ### PR4 live run 3 fixes (2026-12-13, implementer)
 
 Fixes from the run 3 triage (plan §13 addendum "PR4 live run 3"):
