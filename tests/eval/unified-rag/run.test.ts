@@ -2271,19 +2271,21 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     }
     // Any other deviation from the emitted shape: no section, a broken title line, text after
     // the sections, a marker in the title.
-    expect(
-      parseReducePrompt(good.replace(/<section_summary[\s\S]*<\/section_summary>/, ''))
-    ).toBeNull();
+    // The section run is matched from the emitted open tag: the system prompt itself mentions
+    // "<section_summary>", so an unanchored match would cut into the head instead.
+    const sectionRun = /<section_summary source="1"[\s\S]*<\/section_summary>/;
+    const headOf = (text: string) => text.slice(0, text.indexOf('Document [1]: "'));
+    const noSections = good.replace(sectionRun, '');
+    expect(headOf(noSections)).toBe(headOf(good));
+    expect(noSections).toContain('"\n\n\n\nNot covered (say so in the answer): part 3.');
+    expect(parseReducePrompt(noSections)).toBeNull();
     // Zero sections, otherwise well formed (no not-covered line either): the field still follows
     // the title line, so only the section requirement rejects it.
-    expect(
-      parseReducePrompt(
-        reduce('Summarize the expense claims', ['Claims.']).replace(
-          /<section_summary[\s\S]*<\/section_summary>/,
-          ''
-        )
-      )
-    ).toBeNull();
+    const bare = reduce('Summarize the expense claims', ['Claims.']);
+    const bareNoSections = bare.replace(sectionRun, '');
+    expect(headOf(bareNoSections)).toBe(headOf(bare));
+    expect(bareNoSections).toContain('"\n\n\n\nRequest: Summarize the expense claims');
+    expect(parseReducePrompt(bareNoSections)).toBeNull();
     expect(parseReducePrompt(good.replace('Document [1]: "', 'Document [1]: '))).toBeNull();
     // A title that spans lines, with the `"\n\n` boundary still later in the text.
     const splitTitle = good.replace(
