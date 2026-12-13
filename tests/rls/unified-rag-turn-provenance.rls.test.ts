@@ -342,6 +342,31 @@ describe('B1: bsb_caller_snapshots_eligible (the final pre-planner check)', () =
     expect(await verdicts(owner.userId, [snapshot])).toEqual([false]);
   });
 
+  it('X1: one statement, one snapshot: a demotion committed while the call waits is seen', async () => {
+    const owner = await fictionalAdmin('one-statement');
+    const note = await insertNote('one-statement');
+    expect(await verdicts(owner.userId, [note])).toEqual([true]);
+    const blocker = SqlSession.open();
+    try {
+      // Hold the note table so the call waits before it reads any note. A body that read the
+      // caller in an earlier statement would already hold "admin" when the demotion commits.
+      await blocker.run('BEGIN; LOCK TABLE public.bsb_okf_sources IN ACCESS EXCLUSIVE MODE;');
+      const pending = Promise.resolve(check(owner.userId, [note]));
+      await blocker.waitForLockWaiter('bsb_caller_snapshots_eligible', pending);
+      await blocker.run(
+        `UPDATE public.users SET role = 'employee' WHERE id = ${sqlString(owner.userId)}; COMMIT;`
+      );
+      const { data, error } = await pending;
+      expect(error).toBeNull();
+      expect((data as Array<{ eligible: boolean }>).map((row) => row.eligible)).toEqual([false]);
+    } finally {
+      await blocker.run('ROLLBACK;').catch(() => undefined);
+      await blocker.close();
+      await service.from('users').update({ role: 'admin' }).eq('id', owner.userId);
+    }
+    expect(await verdicts(owner.userId, [note])).toEqual([true]);
+  });
+
   it('the caller gate: an employee, a demoted, inactive or unconfirmed admin gets false for every note', async () => {
     const owner = await fictionalAdmin('caller');
     const note = await insertNote('caller');
@@ -356,6 +381,13 @@ describe('B1: bsb_caller_snapshots_eligible (the final pre-planner check)', () =
     await service.from('users').update({ status: 'inactive' }).eq('id', owner.userId);
     expect(await verdicts(owner.userId, [note])).toEqual([false]);
     await service.from('users').update({ status: 'active' }).eq('id', owner.userId);
+
+    await service
+      .from('users')
+      .update({ deleted_at: at(0) })
+      .eq('id', owner.userId);
+    expect(await verdicts(owner.userId, [note])).toEqual([false]);
+    await service.from('users').update({ deleted_at: null }).eq('id', owner.userId);
 
     await session.run(
       `UPDATE auth.users SET email_confirmed_at = NULL WHERE id = ${sqlString(owner.userId)};`
