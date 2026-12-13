@@ -1205,7 +1205,6 @@ function replayableEarlier(
   return Math.min(REPLAY_MAX_ANSWERS, replayable.length);
 }
 
-/** §13: the step's refs other than the declared planner provenance (`provenance`). */
 /**
  * PR4 live run 2, review r3 B4: the turn ran under a documents scope: the caller's words restrict
  * to documents (`requestedKinds`), or the plan the server RAN admitted `documents`
@@ -1235,6 +1234,7 @@ function notesUsed(run: StepRun, streams: ReadonlyArray<string>): boolean {
   );
 }
 
+/** §13: the step's refs other than the declared planner provenance (`provenance`). */
 function ownRefs(run: StepRun): TurnOutcome['bsbRefs'] {
   const provenance = new Set((expectOf(run).provenance ?? []).map(idOfAny));
   // Review r1: a note shown as an option of a list (options or topic view) is a use, even when
