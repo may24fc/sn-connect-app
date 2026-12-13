@@ -1,0 +1,19 @@
+{
+  "generatorVersion": "rag-bench-corpus/1",
+  "sha256": "6df0ed26b6dc9b36f1c8fe60fc63315c9911f70b362d7df96d28ed1f519610b2",
+  "stats": {
+    "notes": 580,
+    "targetNotes": 180,
+    "distractorNotes": 400,
+    "documents": 3,
+    "chunks": 7962,
+    "facts": 315,
+    "chunksPerNote": {
+      "min": 4,
+      "median": 12,
+      "p90": 23,
+      "max": 39
+    },
+    "overSinglePass": 68
+  }
+}
