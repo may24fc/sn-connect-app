@@ -19,20 +19,18 @@ type Handler = (ctx: { event: unknown; step: unknown }) => Promise<unknown>;
 vi.mock('@/lib/inngest/client', () => ({
   inngest: { createFunction: (_config: unknown, _trigger: unknown, handler: Handler) => handler },
 }));
-vi.mock('langwatch/observability', () => {
-  const span = {
-    setType: vi.fn(),
-    setInput: vi.fn(),
-    setOutput: vi.fn(),
-    setAttribute: vi.fn(),
-    recordException: vi.fn(),
-  };
-  return {
-    getLangWatchTracer: () => ({
-      withActiveSpan: (_name: string, callback: (s: typeof span) => unknown) => callback(span),
-    }),
-  };
-});
+const span = vi.hoisted(() => ({
+  setType: vi.fn(),
+  setInput: vi.fn(),
+  setOutput: vi.fn(),
+  setAttribute: vi.fn(),
+  recordException: vi.fn(),
+}));
+vi.mock('langwatch/observability', () => ({
+  getLangWatchTracer: () => ({
+    withActiveSpan: (_name: string, callback: (s: typeof span) => unknown) => callback(span),
+  }),
+}));
 vi.mock('@/lib/ats/evaluation', () => ({
   claimApplicationEvaluationStatus: mocks.claim,
   getApplicationEvaluationStatus: vi.fn(),
@@ -65,9 +63,18 @@ import { parseResume } from '@/lib/inngest/functions/parse-resume';
 const RESUME_LINE = 'Jordan Vale, barista and shift lead, jordan.vale@example.com';
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+const RAW_STORAGE_ERROR = 'raw-storage-detail bucket applications object resumes/1_cv.docx';
+
+/** Runs each step inline and keeps what it returned (what Inngest would store). */
 function step() {
+  const outputs = new Map<string, unknown>();
   return {
-    run: vi.fn(async (_name: string, fn: () => unknown) => fn()),
+    outputs,
+    run: vi.fn(async (name: string, fn: () => unknown) => {
+      const output = await fn();
+      outputs.set(name, output);
+      return output;
+    }),
     sendEvent: vi.fn(async () => undefined),
   };
 }
@@ -93,7 +100,19 @@ describe('parse-resume with a .docx', () => {
     const { result, step: s } = await run(new Uint8Array(await Packer.toBuffer(doc)));
 
     expect(extractDocxText).toHaveBeenCalledTimes(1);
+    expect(extractDocxText).toHaveBeenCalledWith(expect.any(Uint8Array), {
+      timeoutMs: 20_000,
+      transfer: true,
+    });
     expect(result).toMatchObject({ status: 'parsed' });
+    // Download, read and save are one step; its stored output is counts only.
+    expect([...s.outputs.keys()]).toEqual(['claim-parse-work', 'parse-resume-file']);
+    expect(s.outputs.get('parse-resume-file')).toEqual({
+      status: 'parsed',
+      characters: RESUME_LINE.length,
+      originalCharacters: RESUME_LINE.length,
+      truncated: false,
+    });
     expect(mocks.update).toHaveBeenCalledWith(
       expect.objectContaining({ parsed_resume_markdown: RESUME_LINE })
     );
@@ -105,7 +124,31 @@ describe('parse-resume with a .docx', () => {
 
     expect(result).toEqual({ status: 'failed', reason: 'Resume file could not be read' });
     expect(mocks.updateStatus).toHaveBeenCalledWith('app-1', 'failed');
-    expect(s.run).toHaveBeenCalledWith('mark-parse-unreadable', expect.any(Function));
+    expect(s.outputs.get('parse-resume-file')).toEqual({ status: 'failed', reason: 'unreadable' });
     expect(s.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it('fails the step with a fixed code when Word files cannot be read right now, so Inngest retries', async () => {
+    vi.mocked(extractDocxText).mockResolvedValueOnce({ ok: false, kind: 'unavailable' });
+    const doc = new Document({ sections: [{ children: [new Paragraph(RESUME_LINE)] }] });
+
+    await expect(run(new Uint8Array(await Packer.toBuffer(doc)))).rejects.toThrow(
+      /^resume_extraction_unavailable$/
+    );
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('never lets a raw storage error reach Inngest or tracing', async () => {
+    mocks.download.mockResolvedValue({ data: null, error: { message: RAW_STORAGE_ERROR } });
+    const s = step();
+    const handler = (parseResume as unknown as Handler)({
+      event: { data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx' } },
+      step: s,
+    });
+
+    await expect(handler).rejects.toThrow(/^resume_download_failed$/);
+    const recorded = span.recordException.mock.calls.map(([error]) => String(error));
+    expect(recorded).toEqual(['ResumeParseError: resume_download_failed']);
+    expect(JSON.stringify(recorded)).not.toContain('raw-storage-detail');
   });
 });

@@ -18,9 +18,10 @@ export type DocxPackageProblem =
 
 export type WorkerResult =
   | { ok: true; text: string; truncated: boolean }
-  | { ok: false; reason: DocxPackageProblem | 'extraction_failed' };
+  | { ok: false; reason: DocxPackageProblem | 'extraction_failed' | 'worker_unavailable' };
 
-export function countCentralDirectoryRecords(bytes: Uint8Array): number;
+/** Records JSZip will read from the outer directory (stops past `limit`); -1 if none or zip64. */
+export function countCentralDirectoryRecords(bytes: Uint8Array, limit?: number): number;
 export function checkDocxPackage(
   bytes: Uint8Array,
   limits: DocxPackageLimits

@@ -8,7 +8,7 @@ import {
 } from '@/lib/ai/knowledge-file';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { insertAuditRow } from '@/lib/audit';
-import { type DocxExtractionFailure, extractDocxText } from '@/lib/docx/extract-docx-text.server';
+import { type DocxPackageProblem, extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { logEvent } from '@/lib/observability/logger';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, embedTexts } from '@hr-portal/ai';
@@ -29,6 +29,8 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
 /** Ceiling for reading a .docx in its Worker, inside the 60 s invocation. */
 const DOCX_EXTRACTION_TIMEOUT_MS = 20_000;
+
+const DOCX_UNAVAILABLE_MESSAGE = 'Word files cannot be read right now. Try again in a few minutes.';
 
 const LEGACY_WORD_MESSAGE =
   'Old Word (.doc) files are not supported. Open the file in Word, save it as .docx, and upload that.';
@@ -75,7 +77,9 @@ function failureResponse(reason: UploadFailureReason, message: string) {
   return NextResponse.json({ error: message }, { status: 500 });
 }
 
-function contentProblemMessage(problem: KnowledgeFileProblem | DocxExtractionFailure): string {
+function contentProblemMessage(
+  problem: KnowledgeFileProblem | DocxPackageProblem | 'extraction_failed'
+): string {
   switch (problem) {
     case 'too_many_entries':
     case 'entry_too_large':
@@ -262,10 +266,10 @@ export async function POST(request: NextRequest) {
         timeoutMs: DOCX_EXTRACTION_TIMEOUT_MS,
       });
       if (!extraction.ok) {
-        return NextResponse.json(
-          { error: contentProblemMessage(extraction.reason) },
-          { status: 400 }
-        );
+        // `unavailable` is the server's state (worker busy or broken), not the file's: retry later.
+        return extraction.kind === 'unavailable'
+          ? NextResponse.json({ error: DOCX_UNAVAILABLE_MESSAGE }, { status: 503 })
+          : NextResponse.json({ error: contentProblemMessage(extraction.reason) }, { status: 400 });
       }
       docxText = { text: extraction.text, truncated: extraction.truncated };
     } else {

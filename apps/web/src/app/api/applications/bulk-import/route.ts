@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
@@ -17,8 +18,10 @@ const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.doc']);
 const APPLICATION_RESUMES_BUCKET = 'applications';
 /**
  * Word files are read here only to find the applicant's name and email (parse-resume reads them
- * again later), so each gets a short Worker deadline and the whole request a total budget;
- * files after the budget is spent are imported with a placeholder identity.
+ * again later), so each gets a short Worker deadline and the whole request a total budget of
+ * elapsed time from the start of the import loop (PDF parsing, storage uploads, inserts and event
+ * sends spend it too). Files read after it is spent, or that cannot be read, are imported with a
+ * placeholder identity.
  */
 const DOCX_CONTACT_TIMEOUT_MS = 8_000;
 const DOCX_CONTACT_BUDGET_MS = 60_000;
@@ -89,7 +92,8 @@ async function extractResumeText(
 
   if (ext === '.docx' || ext === '.doc') {
     // Untrusted Word XML is parsed only in a resource-limited Worker; a legacy .doc is not a
-    // ZIP and fails its package check. Any failure just means no contact details.
+    // ZIP and fails its package check. Any failure (unreadable or unavailable) just means no
+    // contact details.
     if (docxTimeoutMs <= 0) return '';
     const result = await extractDocxText(new Uint8Array(buffer), { timeoutMs: docxTimeoutMs });
     return result.ok ? result.text : '';
@@ -178,7 +182,7 @@ export async function POST(request: NextRequest) {
     }
 
     const adminClient = createSupabaseAdminClient();
-    const docxBudgetEndsAt = Date.now() + DOCX_CONTACT_BUDGET_MS;
+    const docxBudgetEndsAt = performance.now() + DOCX_CONTACT_BUDGET_MS;
     const results: Array<{ applicationId: string; fileName: string; status: string }> = [];
     const errors: Array<{ fileName: string; error: string }> = [];
 
@@ -198,7 +202,7 @@ export async function POST(request: NextRequest) {
           const extractedText = await extractResumeText(
             buffer,
             ext,
-            Math.min(DOCX_CONTACT_TIMEOUT_MS, docxBudgetEndsAt - Date.now())
+            Math.min(DOCX_CONTACT_TIMEOUT_MS, docxBudgetEndsAt - performance.now())
           );
           if (extractedText.length > 0) {
             applicantIdentity = extractApplicantContactInfoFromResumeText(extractedText);

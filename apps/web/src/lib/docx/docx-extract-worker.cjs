@@ -14,22 +14,63 @@
 
 const { isMainThread, parentPort, workerData } = require('node:worker_threads');
 
-/** Central-directory file header signature, `PK\x01\x02`. */
-const CENTRAL_DIRECTORY_SIGNATURE = [0x50, 0x4b, 0x01, 0x02];
+const CENTRAL_FILE_HEADER = 0x02014b50; // PK\x01\x02
+const END_OF_CENTRAL_DIRECTORY = 0x06054b50; // PK\x05\x06
+const MAX_UINT16 = 0xffff;
+const MAX_UINT32 = 0xffffffff;
+
+function readUint32(bytes, at) {
+  return (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)) + bytes[at + 3] * 0x1000000;
+}
+
+function readUint16(bytes, at) {
+  return bytes[at] | (bytes[at + 1] << 8);
+}
+
+function lastIndexOfSignature(bytes, signature) {
+  for (let i = bytes.length - 4; i >= 0; i--) {
+    if (readUint32(bytes, i) === signature) return i;
+  }
+  return -1;
+}
 
 /**
- * Counts raw central-directory records in the bytes. JSZip reads every record it finds and
- * ignores the count in the end-of-central-directory record, so this runs before JSZip does.
- * Compressed data can contain the signature by chance, so this can only over-count.
+ * Counts the central-directory records JSZip will read from the outer archive, stopping once the
+ * count passes `limit`. JSZip finds the last end-of-central-directory record, then reads records
+ * one after another from the directory offset for as long as the signature matches: it ignores
+ * the record count and the directory size, so a directory can hold far more records than the
+ * end record claims. This walks the same records by their own lengths, with bounds checks, so a
+ * ZIP stored inside an entry is not counted. Returns -1 when JSZip would not find a directory,
+ * or for a zip64 archive (Word does not write those at these sizes).
  */
-function countCentralDirectoryRecords(bytes) {
-  const [b0, b1, b2, b3] = CENTRAL_DIRECTORY_SIGNATURE;
+function countCentralDirectoryRecords(bytes, limit = Number.POSITIVE_INFINITY) {
+  const end = lastIndexOfSignature(bytes, END_OF_CENTRAL_DIRECTORY);
+  if (end < 0 || end + 22 > bytes.length) return -1;
+  const recordsOnDisk = readUint16(bytes, end + 8);
+  const records = readUint16(bytes, end + 10);
+  const directorySize = readUint32(bytes, end + 12);
+  const directoryOffset = readUint32(bytes, end + 16);
+  if (
+    readUint16(bytes, end + 4) === MAX_UINT16 ||
+    readUint16(bytes, end + 6) === MAX_UINT16 ||
+    recordsOnDisk === MAX_UINT16 ||
+    records === MAX_UINT16 ||
+    directorySize === MAX_UINT32 ||
+    directoryOffset === MAX_UINT32
+  ) {
+    return -1;
+  }
+  // As JSZip: a directory ending past the end record is corrupt; bytes before it (a prepended
+  // stub) shift every offset.
+  const extraBytes = end - (directoryOffset + directorySize);
+  if (extraBytes < 0) return -1;
+
+  let at = directoryOffset + extraBytes;
   let count = 0;
-  for (let i = 0; i + 3 < bytes.length; i++) {
-    if (bytes[i] === b0 && bytes[i + 1] === b1 && bytes[i + 2] === b2 && bytes[i + 3] === b3) {
-      count++;
-      i += 3;
-    }
+  while (at + 46 <= bytes.length && readUint32(bytes, at) === CENTRAL_FILE_HEADER) {
+    count++;
+    if (count > limit) return count;
+    at += 46 + readUint16(bytes, at + 28) + readUint16(bytes, at + 30) + readUint16(bytes, at + 32);
   }
   return count;
 }
@@ -64,16 +105,18 @@ function inflateWithinBudget(entry, entryLimit, totalRemaining) {
 }
 
 /**
- * Checks a .docx before mammoth sees it: at most `maxEntries` raw central-directory records, a
+ * Checks a .docx before mammoth sees it: at most `maxEntries` central-directory records, a
  * ZIP with `[Content_Types].xml` and `word/document.xml`, and no entry or total that inflates
  * past its budget. Returns the first problem, or `null` when none of those budgets is exceeded.
  * This bounds the inflated bytes only, not the cost of parsing the XML afterwards: that is
  * bounded by running this whole file in a Worker with a heap cap and a deadline.
  */
 async function checkDocxPackage(bytes, limits) {
-  if (countCentralDirectoryRecords(bytes) > limits.maxEntries) return 'too_many_entries';
+  const records = countCentralDirectoryRecords(bytes, limits.maxEntries);
+  if (records < 0) return 'not_a_zip';
+  if (records > limits.maxEntries) return 'too_many_entries';
 
-  const JSZip = require('jszip');
+  const JSZip = loadPackage('jszip');
   let zip;
   try {
     // Reads the central directory only; nothing is inflated here.
@@ -101,6 +144,13 @@ async function checkDocxPackage(bytes, limits) {
   return null;
 }
 
+/** Packages are loaded once, before any input is read, so a failure here is never the file's. */
+const packages = {};
+function loadPackage(name) {
+  if (!packages[name]) packages[name] = require(name);
+  return packages[name];
+}
+
 /** Collapses Word's line endings, blank runs and repeated spaces. */
 function normalizeExtractedText(text) {
   return text
@@ -118,7 +168,7 @@ async function extractDocx(bytes, options) {
   const problem = await checkDocxPackage(bytes, options.packageLimits);
   if (problem) return { ok: false, reason: problem };
 
-  const mammoth = require('mammoth');
+  const mammoth = loadPackage('mammoth');
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const result = await mammoth.extractRawText({ buffer });
   const text = normalizeExtractedText(result.value);
@@ -127,6 +177,19 @@ async function extractDocx(bytes, options) {
 }
 
 if (!isMainThread && parentPort && workerData && workerData.task === 'docx-extract') {
+  let ready = false;
+  try {
+    loadPackage('jszip');
+    loadPackage('mammoth');
+    ready = true;
+  } catch {
+    // Not the document's fault (a broken deployment): the host reports it as unavailable.
+    parentPort.postMessage({ ok: false, reason: 'worker_unavailable' });
+  }
+  if (ready) runTask();
+}
+
+function runTask() {
   extractDocx(workerData.bytes, workerData).then(
     (message) => parentPort.postMessage(message),
     // Never forward the error: its message can quote document content.

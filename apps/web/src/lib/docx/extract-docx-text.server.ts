@@ -1,7 +1,8 @@
 import 'server-only';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { type ResourceLimits, Worker } from 'node:worker_threads';
+import { performance } from 'node:perf_hooks';
+import { type ResourceLimits, Worker, type WorkerOptions } from 'node:worker_threads';
 import { logEvent } from '@/lib/observability/logger';
 
 /**
@@ -10,9 +11,13 @@ import { logEvent } from '@/lib/observability/logger';
  * mammoth parses the package's XML with xmldom in memory. A few KiB of compressed XML can need
  * gigabytes of heap, and one element with many attributes costs quadratic CPU, so no byte or tag
  * budget can bound the parse. The package check and the parse therefore run in
- * `docx-extract-worker.cjs` on a `worker_threads` Worker with a heap cap and a deadline after
+ * `docx-extract-worker.cjs` on a `worker_threads` Worker with a heap limit and a deadline after
  * which the worker is terminated. The package check still runs first inside the worker: worker
  * heap limits do not cap ArrayBuffers, which is where inflated ZIP data lives.
+ *
+ * Admission keeps the host's memory bounded: one worker per process, and a FIFO queue of at most
+ * `MAX_QUEUED_DOCX_JOBS` waiting files holding at most `MAX_QUEUED_DOCX_BYTES` of input. Past
+ * either cap a call is refused at once as `unavailable`. Deadlines use the monotonic clock.
  */
 
 const MIB = 1024 * 1024;
@@ -39,9 +44,11 @@ export type DocxPackageProblem =
   | 'corrupt_entry'
   | 'missing_parts';
 
-/** Out of memory, past the deadline, crashed or exited: one code, never the underlying error. */
-export type DocxExtractionFailure = DocxPackageProblem | 'extraction_failed';
-
+/**
+ * `unreadable`: the document's fault (package check, parse error, out of memory, past the
+ * deadline); the same bytes will fail again. `unavailable`: not the document's fault (queue full
+ * or expired, worker file or packages missing, worker failed to start); worth retrying later.
+ */
 export type DocxExtractionResult =
   | {
       ok: true;
@@ -49,7 +56,8 @@ export type DocxExtractionResult =
       /** The text was longer than `maxTextLength` and was cut there. */
       truncated: boolean;
     }
-  | { ok: false; reason: DocxExtractionFailure };
+  | { ok: false; kind: 'unreadable'; reason: DocxPackageProblem | 'extraction_failed' }
+  | { ok: false; kind: 'unavailable' };
 
 export const DOCX_EXTRACTION_TIMEOUT_MS = 20_000;
 export const MAX_DOCX_TEXT_LENGTH = 2_000_000;
@@ -57,25 +65,49 @@ export const DOCX_WORKER_RESOURCE_LIMITS: ResourceLimits = {
   maxOldGenerationSizeMb: 512,
   maxYoungGenerationSizeMb: 16,
 };
-/** Workers running at once in this process; later calls wait (inside their own deadline). */
-export const MAX_CONCURRENT_DOCX_WORKERS = 2;
+/** Workers running at once in this process. */
+export const MAX_CONCURRENT_DOCX_WORKERS = 1;
+/** Files waiting for the worker, and the input bytes they hold. */
+export const MAX_QUEUED_DOCX_JOBS = 4;
+export const MAX_QUEUED_DOCX_BYTES = 40 * MIB;
 
 export interface DocxExtractionOptions {
-  /** Ceiling for the whole call, including any wait for a worker slot. */
+  /** Ceiling for the whole call, including the wait in the queue. */
   timeoutMs?: number;
   resourceLimits?: ResourceLimits;
   packageLimits?: DocxPackageLimits;
   maxTextLength?: number;
+  /**
+   * Hand the input's memory to the worker instead of copying it. The caller's `bytes` are
+   * unusable afterwards. Only applies when `bytes` spans its whole ArrayBuffer.
+   */
+  transfer?: boolean;
 }
 
-/** Why the worker failed; logged as a fixed code so failures are observable without content. */
-type WorkerFailureCause =
+/** Why a call failed; logged as a fixed code so failures are observable without content. */
+type FailureCause =
+  | 'queue_full'
+  | 'queue_expired'
   | 'worker_missing'
+  | 'spawn_failed'
+  | 'start_timeout'
+  | 'worker_unavailable'
+  | 'bad_message'
   | 'timeout'
+  | 'late_result'
   | 'out_of_memory'
-  | 'worker_error'
-  | 'worker_exit'
-  | 'bad_message';
+  | 'worker_crashed'
+  | 'parse_failed';
+
+const UNAVAILABLE_CAUSES: ReadonlyArray<FailureCause> = [
+  'queue_full',
+  'queue_expired',
+  'worker_missing',
+  'spawn_failed',
+  'start_timeout',
+  'worker_unavailable',
+  'bad_message',
+];
 
 const WORKER_FILE = 'docx-extract-worker.cjs';
 
@@ -84,18 +116,13 @@ const WORKER_FILE = 'docx-extract-worker.cjs';
  * function that uses this module, keeping its source path. `next start` and Vercel run with the
  * app directory as cwd; tests run from the repository root.
  */
-const WORKER_CANDIDATES = [
-  path.join(process.cwd(), 'src', 'lib', 'docx', WORKER_FILE),
-  path.join(process.cwd(), 'apps', 'web', 'src', 'lib', 'docx', WORKER_FILE),
-];
-
-let resolvedWorkerPath: string | null | undefined;
-
-function workerPath(): string | null {
-  if (resolvedWorkerPath === undefined) {
-    resolvedWorkerPath = WORKER_CANDIDATES.find((candidate) => existsSync(candidate)) ?? null;
-  }
-  return resolvedWorkerPath;
+function findWorkerFile(): string | null {
+  return (
+    [
+      path.join(process.cwd(), 'src', 'lib', 'docx', WORKER_FILE),
+      path.join(process.cwd(), 'apps', 'web', 'src', 'lib', 'docx', WORKER_FILE),
+    ].find((candidate) => existsSync(candidate)) ?? null
+  );
 }
 
 /**
@@ -107,44 +134,6 @@ function referenceWorkerPackages(): void {
   require.resolve('mammoth');
   require.resolve('jszip');
 }
-
-// ── Concurrency gate ──
-
-let running = 0;
-const waiting: Array<() => void> = [];
-
-/** Resolves to a release function, or `null` if no slot freed up before `deadlineAt`. */
-function acquireSlot(deadlineAt: number): Promise<(() => void) | null> {
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    running -= 1;
-    waiting.shift()?.();
-  };
-  if (running < MAX_CONCURRENT_DOCX_WORKERS) {
-    running += 1;
-    return Promise.resolve(release);
-  }
-  return new Promise((resolve) => {
-    const grant = () => {
-      clearTimeout(timer);
-      running += 1;
-      resolve(release);
-    };
-    const timer = setTimeout(
-      () => {
-        const index = waiting.indexOf(grant);
-        if (index >= 0) waiting.splice(index, 1);
-        resolve(null);
-      },
-      Math.max(0, deadlineAt - Date.now())
-    );
-    waiting.push(grant);
-  });
-}
-
-// ── Worker ──
 
 const PACKAGE_PROBLEMS: ReadonlyArray<string> = [
   'not_a_zip',
@@ -159,104 +148,225 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function parseWorkerMessage(message: unknown, maxTextLength: number): DocxExtractionResult | null {
-  if (!isRecord(message)) return null;
+type Outcome = DocxExtractionResult | FailureCause;
+
+function parseWorkerMessage(message: unknown, maxTextLength: number): Outcome {
+  if (!isRecord(message)) return 'bad_message';
   if (message.ok === true) {
-    if (typeof message.text !== 'string' || typeof message.truncated !== 'boolean') return null;
-    if (message.text.length > maxTextLength) return null;
+    if (typeof message.text !== 'string' || typeof message.truncated !== 'boolean') {
+      return 'bad_message';
+    }
+    if (message.text.length > maxTextLength) return 'bad_message';
     return { ok: true, text: message.text, truncated: message.truncated };
   }
   if (message.ok === false && typeof message.reason === 'string') {
-    if (message.reason === 'extraction_failed') return { ok: false, reason: 'extraction_failed' };
+    if (message.reason === 'extraction_failed') return 'parse_failed';
+    if (message.reason === 'worker_unavailable') return 'worker_unavailable';
     if (PACKAGE_PROBLEMS.includes(message.reason)) {
-      return { ok: false, reason: message.reason as DocxPackageProblem };
+      return { ok: false, kind: 'unreadable', reason: message.reason as DocxPackageProblem };
     }
   }
-  return null;
+  return 'bad_message';
 }
 
-function runWorker(
-  file: string,
-  bytes: Uint8Array,
-  deadlineAt: number,
-  options: Required<Omit<DocxExtractionOptions, 'timeoutMs'>>
-): Promise<DocxExtractionResult | WorkerFailureCause> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const worker = new Worker(file, {
-      workerData: {
-        task: 'docx-extract',
-        bytes,
-        packageLimits: options.packageLimits,
-        maxTextLength: options.maxTextLength,
-      },
-      resourceLimits: options.resourceLimits,
-      // Captured and discarded: nothing the worker prints (a stack can quote document text)
-      // reaches the logs.
-      stdout: true,
-      stderr: true,
-    });
-    worker.stdout.resume();
-    worker.stderr.resume();
+export interface DocxExtractorConfig {
+  maxConcurrent: number;
+  maxQueued: number;
+  maxQueuedBytes: number;
+  /** Monotonic milliseconds. */
+  clock: () => number;
+  findWorkerFile: () => string | null;
+  spawn: (file: string, options: WorkerOptions) => Worker;
+}
 
-    const settle = (outcome: DocxExtractionResult | WorkerFailureCause) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      // Wait for the thread to stop so its heap is released before the next file starts.
-      worker.terminate().then(
-        () => resolve(outcome),
-        () => resolve(outcome)
-      );
-    };
-    const timer = setTimeout(() => settle('timeout'), Math.max(0, deadlineAt - Date.now()));
-
-    worker.on('message', (message: unknown) => {
-      settle(parseWorkerMessage(message, options.maxTextLength) ?? 'bad_message');
-    });
-    worker.on('error', (error: unknown) => {
-      const code = isRecord(error) ? error.code : undefined;
-      settle(code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'out_of_memory' : 'worker_error');
-    });
-    worker.on('exit', () => settle('worker_exit'));
-  });
+interface Job {
+  /** Dropped once handed to the worker or refused, so the host does not keep it alive. */
+  bytes: Uint8Array | null;
+  size: number;
+  deadlineAt: number;
+  options: DocxExtractionOptions;
+  resolve: (result: DocxExtractionResult) => void;
+  queueTimer?: ReturnType<typeof setTimeout>;
 }
 
 /**
- * Checks the .docx package and extracts its raw text, isolated in a Worker. Never throws.
- * Package problems keep their own code (callers word them differently); every other failure
- * is `extraction_failed`.
+ * One admission queue and worker pool. The app uses a single instance (`extractDocxText`); tests
+ * build their own with small limits, a controlled clock or an instrumented `spawn`.
  */
-export async function extractDocxText(
+export function createDocxExtractor(overrides: Partial<DocxExtractorConfig> = {}) {
+  const config: DocxExtractorConfig = {
+    maxConcurrent: MAX_CONCURRENT_DOCX_WORKERS,
+    maxQueued: MAX_QUEUED_DOCX_JOBS,
+    maxQueuedBytes: MAX_QUEUED_DOCX_BYTES,
+    clock: () => performance.now(),
+    findWorkerFile,
+    spawn: (file, options) => new Worker(file, options),
+    ...overrides,
+  };
+  let running = 0;
+  let queuedBytes = 0;
+  const queue: Array<Job> = [];
+
+  function finish(job: Job, outcome: Outcome) {
+    running -= 1;
+    job.bytes = null;
+    if (typeof outcome === 'string') {
+      logEvent('warn', 'docx_extraction_failed', { cause: outcome });
+      job.resolve(
+        UNAVAILABLE_CAUSES.includes(outcome)
+          ? { ok: false, kind: 'unavailable' }
+          : { ok: false, kind: 'unreadable', reason: 'extraction_failed' }
+      );
+    } else {
+      job.resolve(outcome);
+    }
+    pump();
+  }
+
+  function pump() {
+    while (running < config.maxConcurrent && queue.length > 0) {
+      const job = queue.shift() as Job;
+      clearTimeout(job.queueTimer);
+      queuedBytes -= job.size;
+      start(job);
+    }
+  }
+
+  /** Takes the slot; it is released only by `finish`, after the worker has exited. */
+  function start(job: Job) {
+    running += 1;
+    // At grant, and immediately before the Worker exists: a job whose deadline passed while it
+    // waited (even if its queue timer has not fired yet) never starts.
+    if (config.clock() >= job.deadlineAt) return finish(job, 'queue_expired');
+
+    const file = config.findWorkerFile();
+    if (!file) return finish(job, 'worker_missing');
+    try {
+      referenceWorkerPackages();
+    } catch {
+      return finish(job, 'worker_missing');
+    }
+
+    const bytes = job.bytes as Uint8Array;
+    const { options } = job;
+    const maxTextLength = options.maxTextLength ?? MAX_DOCX_TEXT_LENGTH;
+    const transferable =
+      options.transfer === true &&
+      bytes.buffer instanceof ArrayBuffer &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength;
+
+    let worker: Worker;
+    try {
+      worker = config.spawn(file, {
+        workerData: {
+          task: 'docx-extract',
+          bytes,
+          packageLimits: options.packageLimits ?? DOCX_PACKAGE_LIMITS,
+          maxTextLength,
+        },
+        transferList: transferable ? [bytes.buffer as ArrayBuffer] : undefined,
+        resourceLimits: options.resourceLimits ?? DOCX_WORKER_RESOURCE_LIMITS,
+        // Captured and discarded: nothing the worker prints (a stack can quote document text)
+        // reaches the logs.
+        stdout: true,
+        stderr: true,
+      });
+    } catch {
+      return finish(job, 'spawn_failed');
+    }
+    job.bytes = null;
+    worker.stdout.resume();
+    worker.stderr.resume();
+
+    let online = false;
+    let outcome: Outcome | null = null;
+    const conclude = (value: Outcome) => {
+      if (outcome !== null) return;
+      outcome = value;
+      clearTimeout(deadlineTimer);
+      void worker.terminate().catch(() => undefined);
+    };
+    // Past the deadline before the worker even started running is the host's fault, not the file's.
+    const deadlineTimer = setTimeout(
+      () => conclude(online ? 'timeout' : 'start_timeout'),
+      Math.max(0, job.deadlineAt - config.clock())
+    );
+
+    worker.on('online', () => {
+      online = true;
+    });
+    worker.on('message', (message: unknown) => {
+      // A result that arrives after the deadline is not used, even if its timer is late.
+      conclude(
+        config.clock() > job.deadlineAt ? 'late_result' : parseWorkerMessage(message, maxTextLength)
+      );
+    });
+    worker.on('error', (error: unknown) => {
+      const code = isRecord(error) ? error.code : undefined;
+      if (code === 'ERR_WORKER_OUT_OF_MEMORY') conclude('out_of_memory');
+      else conclude(online ? 'worker_crashed' : 'spawn_failed');
+    });
+    worker.on('exit', () => {
+      clearTimeout(deadlineTimer);
+      finish(job, outcome ?? (online ? 'worker_crashed' : 'spawn_failed'));
+    });
+  }
+
+  function extract(
+    bytes: Uint8Array,
+    options: DocxExtractionOptions = {}
+  ): Promise<DocxExtractionResult> {
+    return new Promise((resolve) => {
+      const job: Job = {
+        bytes,
+        size: bytes.byteLength,
+        deadlineAt: config.clock() + (options.timeoutMs ?? DOCX_EXTRACTION_TIMEOUT_MS),
+        options,
+        resolve,
+      };
+      if (running < config.maxConcurrent && queue.length === 0) {
+        start(job);
+        return;
+      }
+      if (queue.length >= config.maxQueued || queuedBytes + job.size > config.maxQueuedBytes) {
+        job.bytes = null;
+        logEvent('warn', 'docx_extraction_failed', { cause: 'queue_full' });
+        resolve({ ok: false, kind: 'unavailable' });
+        return;
+      }
+      queue.push(job);
+      queuedBytes += job.size;
+      job.queueTimer = setTimeout(
+        () => {
+          const index = queue.indexOf(job);
+          if (index < 0) return;
+          queue.splice(index, 1);
+          queuedBytes -= job.size;
+          job.bytes = null;
+          logEvent('warn', 'docx_extraction_failed', { cause: 'queue_expired' });
+          resolve({ ok: false, kind: 'unavailable' });
+        },
+        Math.max(0, job.deadlineAt - config.clock())
+      );
+    });
+  }
+
+  return {
+    extract,
+    /** For tests and diagnostics: current admission state. */
+    stats: () => ({ running, queued: queue.length, queuedBytes }),
+  };
+}
+
+const defaultExtractor = createDocxExtractor();
+
+/**
+ * Checks the .docx package and extracts its raw text, isolated in a Worker. Never throws.
+ */
+export function extractDocxText(
   bytes: Uint8Array,
   options: DocxExtractionOptions = {}
 ): Promise<DocxExtractionResult> {
-  const deadlineAt = Date.now() + (options.timeoutMs ?? DOCX_EXTRACTION_TIMEOUT_MS);
-  const fail = (cause: WorkerFailureCause): DocxExtractionResult => {
-    logEvent('warn', 'docx_extraction_failed', { cause });
-    return { ok: false, reason: 'extraction_failed' };
-  };
-
-  const file = workerPath();
-  if (!file) return fail('worker_missing');
-  try {
-    referenceWorkerPackages();
-  } catch {
-    return fail('worker_missing');
-  }
-
-  const release = await acquireSlot(deadlineAt);
-  if (!release) return fail('timeout');
-  try {
-    const outcome = await runWorker(file, bytes, deadlineAt, {
-      resourceLimits: options.resourceLimits ?? DOCX_WORKER_RESOURCE_LIMITS,
-      packageLimits: options.packageLimits ?? DOCX_PACKAGE_LIMITS,
-      maxTextLength: options.maxTextLength ?? MAX_DOCX_TEXT_LENGTH,
-    });
-    return typeof outcome === 'string' ? fail(outcome) : outcome;
-  } catch {
-    return fail('worker_error');
-  } finally {
-    release();
-  }
+  return defaultExtractor.extract(bytes, options);
 }

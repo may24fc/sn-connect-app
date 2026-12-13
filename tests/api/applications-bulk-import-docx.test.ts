@@ -102,4 +102,71 @@ describe('bulk import with .docx résumés', () => {
     expect(mocks.inserted[0]?.full_name).toBe('Casey Moss');
     expect(mocks.send).toHaveBeenCalledTimes(1);
   });
+
+  it('falls back to a placeholder when Word files cannot be read right now', async () => {
+    vi.mocked(extractDocxText).mockResolvedValueOnce({ ok: false, kind: 'unavailable' });
+    const doc = new Document({ sections: [{ children: [new Paragraph('Jordan Vale')] }] });
+
+    await POST(
+      importRequest([
+        { name: 'Casey_Moss.docx', bytes: new Uint8Array(await Packer.toBuffer(doc)) },
+      ])
+    );
+
+    expect(mocks.inserted[0]?.email).toMatch(/@placeholder\.local$/);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops reading Word files once 60 s have passed since the import loop started', async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      vi.mocked(extractDocxText).mockImplementationOnce(async () => {
+        now += 60_001; // the first file used up the budget
+        return { ok: true, text: 'Jordan Vale', truncated: false };
+      });
+      const files = ['a.docx', 'b.docx', 'c.docx'].map((name) => ({
+        name,
+        bytes: new Uint8Array(Buffer.from('not read')),
+      }));
+
+      const response = await POST(importRequest(files));
+      const body = (await response.json()) as { data: { summary: { queued: number } } };
+
+      expect(extractDocxText).toHaveBeenCalledTimes(1);
+      expect(extractDocxText).toHaveBeenCalledWith(expect.any(Uint8Array), { timeoutMs: 8_000 });
+      expect(body.data.summary.queued).toBe(3);
+      expect(
+        mocks.inserted.slice(1).every((row) => String(row.email).endsWith('@placeholder.local'))
+      ).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('gives a file only what is left of the budget', async () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      vi.mocked(extractDocxText).mockImplementationOnce(async () => {
+        now += 55_000;
+        return { ok: false, kind: 'unreadable', reason: 'extraction_failed' };
+      });
+      vi.mocked(extractDocxText).mockImplementationOnce(async () => ({
+        ok: false,
+        kind: 'unreadable',
+        reason: 'extraction_failed',
+      }));
+      const files = ['a.docx', 'b.docx'].map((name) => ({ name, bytes: new Uint8Array(4) }));
+
+      await POST(importRequest(files));
+
+      expect(vi.mocked(extractDocxText).mock.calls.map(([, options]) => options)).toEqual([
+        { timeoutMs: 8_000 },
+        { timeoutMs: 5_000 },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });

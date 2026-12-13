@@ -1,20 +1,22 @@
-import { getLangWatchTracer } from 'langwatch/observability';
-import { extractText, getDocumentProxy } from 'unpdf';
-import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
-import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
-import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import {
   claimApplicationEvaluationStatus,
   getApplicationEvaluationStatus,
   updateApplicationEvaluationStatus,
 } from '@/lib/ats/evaluation';
+import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
+import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
+import { logEvent } from '@/lib/observability/logger';
+import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { getLangWatchTracer } from 'langwatch/observability';
+import { extractText, getDocumentProxy } from 'unpdf';
 import { inngest } from '../client';
 
 const APPLICATION_RESUMES_BUCKET = 'applications';
 const ALLOWED_RESUME_EXTENSIONS = new Set(['pdf', 'doc', 'docx']);
 /** Résumés come from the anonymous public form, so Word files are read in a limited Worker. */
 const DOCX_EXTRACTION_TIMEOUT_MS = 20_000;
-const UNREADABLE_RESUME_REASON = 'Resume file could not be read';
+const MIN_RESUME_LENGTH = 20;
+const MAX_RESUME_LENGTH = 30_000;
 
 const ALLOWED_RESUME_MIME_TYPES = new Set([
   'application/pdf',
@@ -22,6 +24,147 @@ const ALLOWED_RESUME_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/octet-stream',
 ]);
+
+/**
+ * Fixed codes for operational failures. Step errors are kept in Inngest's run history and sent to
+ * tracing, so they never carry a driver message, file name or résumé text.
+ */
+type ResumeParseErrorCode =
+  | 'resume_claim_failed'
+  | 'resume_download_failed'
+  | 'resume_unsupported_type'
+  | 'resume_extraction_unavailable'
+  | 'resume_save_failed'
+  | 'resume_parse_failed';
+
+class ResumeParseError extends Error {
+  constructor(readonly code: ResumeParseErrorCode) {
+    super(code);
+    this.name = 'ResumeParseError';
+  }
+}
+
+function coded(error: unknown, fallback: ResumeParseErrorCode): ResumeParseError {
+  return error instanceof ResumeParseError ? error : new ResumeParseError(fallback);
+}
+
+/**
+ * What the parse step returns, and so what Inngest stores as its output: status and counts only,
+ * never the file or its text.
+ */
+export type ParseResumeFileResult =
+  | {
+      status: 'parsed';
+      characters: number;
+      originalCharacters: number;
+      truncated: boolean;
+    }
+  | { status: 'failed'; reason: 'unreadable' | 'too_short' };
+
+function normalize(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Downloads, reads and stores one résumé. Runs as a single durable step so the file and its text
+ * never cross a step boundary. `null` text: a Word file that could not be read.
+ */
+async function readResumeText(bytes: Uint8Array, ext: string): Promise<string | null> {
+  if (ext === 'pdf') {
+    const pdf = await getDocumentProxy(bytes);
+    try {
+      const { text } = await extractText(pdf, { mergePages: true });
+      return text;
+    } finally {
+      await pdf.destroy();
+    }
+  }
+  if (ext === 'docx' || ext === 'doc') {
+    // The download is not needed after this, so its memory is handed to the Worker, not copied.
+    const result = await extractDocxText(bytes, {
+      timeoutMs: DOCX_EXTRACTION_TIMEOUT_MS,
+      transfer: true,
+    });
+    if (result.ok) return result.text;
+    // Busy or broken worker: not the file's fault, so the step fails and Inngest retries it.
+    if (result.kind === 'unavailable') throw new ResumeParseError('resume_extraction_unavailable');
+    return null;
+  }
+  return Buffer.from(bytes).toString('utf-8');
+}
+
+async function parseResumeFile(
+  applicationId: string,
+  filePath: string
+): Promise<ParseResumeFileResult> {
+  const supabase = createSupabaseAdminClient();
+
+  const { data, error } = await supabase.storage
+    .from(APPLICATION_RESUMES_BUCKET)
+    .download(filePath);
+  if (error || !data) throw new ResumeParseError('resume_download_failed');
+
+  const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
+  const contentType = data.type?.toLowerCase() ?? null;
+  if (!ALLOWED_RESUME_EXTENSIONS.has(ext)) throw new ResumeParseError('resume_unsupported_type');
+  if (contentType && !ALLOWED_RESUME_MIME_TYPES.has(contentType)) {
+    throw new ResumeParseError('resume_unsupported_type');
+  }
+
+  const raw = await readResumeText(new Uint8Array(await data.arrayBuffer()), ext);
+  const markdown = raw === null ? null : normalize(raw);
+
+  if (markdown === null || markdown.length < MIN_RESUME_LENGTH) {
+    // The same bytes would fail again, so this ends the run instead of retrying.
+    await updateApplicationEvaluationStatus(applicationId, 'failed');
+    return { status: 'failed', reason: markdown === null ? 'unreadable' : 'too_short' };
+  }
+
+  const truncated = markdown.length > MAX_RESUME_LENGTH;
+  const stored = truncated
+    ? `${markdown.slice(0, MAX_RESUME_LENGTH)}\n\n[Resume truncated — ${markdown.length} characters total]`
+    : markdown;
+
+  const { error: saveError } = await supabase
+    .from('job_applications')
+    .update({
+      parsed_resume_markdown: stored,
+      ai_evaluation_status: 'queued',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', applicationId)
+    .is('deleted_at', null);
+  if (saveError) throw new ResumeParseError('resume_save_failed');
+
+  // Bulk-imported rows have placeholder emails: take the real name and email from the résumé.
+  const { data: app } = await supabase
+    .from('job_applications')
+    .select('email, full_name')
+    .eq('id', applicationId)
+    .single();
+  if (app?.email?.endsWith('@placeholder.local')) {
+    const updates = extractApplicantContactInfoFromResumeText(stored) as Record<string, string>;
+    if (Object.keys(updates).length > 0) {
+      updates.updated_at = new Date().toISOString();
+      await supabase
+        .from('job_applications')
+        .update(updates)
+        .eq('id', applicationId)
+        .is('deleted_at', null);
+    }
+  }
+
+  return {
+    status: 'parsed',
+    characters: stored.length,
+    originalCharacters: markdown.length,
+    truncated,
+  };
+}
 
 /**
  * Inngest function: Parse an uploaded resume (PDF/DOCX) to markdown.
@@ -58,18 +201,18 @@ export const parseResume = inngest.createFunction(
 
       try {
         const parseClaim = await step.run('claim-parse-work', async () => {
-          const claimed = await claimApplicationEvaluationStatus(
-            applicationId,
-            'parsing',
-            ['idle', 'queued', 'failed'],
-          );
-
-          if (claimed) {
-            return { claimed: true, status: 'parsing' };
+          try {
+            const claimed = await claimApplicationEvaluationStatus(applicationId, 'parsing', [
+              'idle',
+              'queued',
+              'failed',
+            ]);
+            if (claimed) return { claimed: true, status: 'parsing' };
+            const currentStatus = await getApplicationEvaluationStatus(applicationId);
+            return { claimed: false, status: currentStatus };
+          } catch {
+            throw new ResumeParseError('resume_claim_failed');
           }
-
-          const currentStatus = await getApplicationEvaluationStatus(applicationId);
-          return { claimed: false, status: currentStatus };
         });
 
         if (!parseClaim.claimed) {
@@ -83,164 +226,40 @@ export const parseResume = inngest.createFunction(
           return result;
         }
 
-        const fileData = await step.run('download-file', async () => {
-          const supabase = createSupabaseAdminClient();
+        const parsed = await atsTracer.withActiveSpan(
+          'ats-resume-text-extraction',
+          async (extractSpan) => {
+            extractSpan.setType('tool');
+            extractSpan.setInput('json', { applicationId, fileExtension });
+            extractSpan.setAttribute('ai.feature', 'ats');
+            extractSpan.setAttribute('ats.stage', 'extract');
+            extractSpan.setAttribute('ats.application.id', applicationId);
+            extractSpan.setAttribute('langwatch.thread.id', `ats:${applicationId}`);
+            extractSpan.setAttribute('langwatch.labels', ['ATS', 'Resume Extraction']);
 
-          const { data, error } = await supabase.storage
-            .from(APPLICATION_RESUMES_BUCKET)
-            .download(filePath);
-
-          if (error || !data) {
-            throw new Error(`Failed to download resume: ${error?.message ?? 'No data'}`);
-          }
-
-          const buffer = Buffer.from(await data.arrayBuffer());
-          const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
-          const contentType = data.type?.toLowerCase() ?? null;
-
-          if (!ALLOWED_RESUME_EXTENSIONS.has(ext)) {
-            throw new Error(`Unsupported resume extension: ${ext || 'unknown'}`);
-          }
-
-          if (contentType && !ALLOWED_RESUME_MIME_TYPES.has(contentType)) {
-            throw new Error(`Unsupported resume content type: ${contentType}`);
-          }
-
-          return { buffer: buffer.toString('base64'), ext, contentType };
-        });
-
-        const markdown = await atsTracer.withActiveSpan('ats-resume-text-extraction', async (extractSpan) => {
-          extractSpan.setType('tool');
-          extractSpan.setInput('json', {
-            applicationId,
-            fileExtension: fileData.ext,
-            contentType: fileData.contentType,
-            encodedSizeBytes: Buffer.byteLength(fileData.buffer, 'base64'),
-          });
-          extractSpan.setAttribute('ai.feature', 'ats');
-          extractSpan.setAttribute('ats.stage', 'extract');
-          extractSpan.setAttribute('ats.application.id', applicationId);
-          extractSpan.setAttribute('langwatch.thread.id', `ats:${applicationId}`);
-          extractSpan.setAttribute('langwatch.labels', ['ATS', 'Resume Extraction']);
-
-          // `null`: a Word file that could not be read (bad package, out of memory, too slow).
-          const text = await step.run('extract-text', async (): Promise<string | null> => {
-            const buffer = Buffer.from(fileData.buffer, 'base64');
-
-            let extractedText: string;
-
-            if (fileData.ext === 'pdf') {
-              const pdf = await getDocumentProxy(new Uint8Array(buffer));
-              const { text } = await extractText(pdf, { mergePages: true });
-              extractedText = text;
-              await pdf.destroy();
-            } else if (fileData.ext === 'docx' || fileData.ext === 'doc') {
-              const result = await extractDocxText(new Uint8Array(buffer), {
-                timeoutMs: DOCX_EXTRACTION_TIMEOUT_MS,
-              });
-              if (!result.ok) return null;
-              extractedText = result.text;
-            } else {
-              extractedText = buffer.toString('utf-8');
-            }
-
-            return extractedText
-              .replace(/\r\n/g, '\n')
-              .replace(/\n{3,}/g, '\n\n')
-              .replace(/[ \t]+/g, ' ')
-              .trim();
-          });
-
-          extractSpan.setOutput(
-            'json',
-            text === null
-              ? { unreadable: true }
-              : {
-                  extractedCharacters: text.length,
-                  extractedWords: text.split(/\s+/).filter(Boolean).length,
+            const result = await step.run(
+              'parse-resume-file',
+              async (): Promise<ParseResumeFileResult> => {
+                try {
+                  return await parseResumeFile(applicationId, filePath);
+                } catch (error) {
+                  throw coded(error, 'resume_parse_failed');
                 }
-          );
-
-          return text;
-        });
-
-        if (markdown === null) {
-          // The same bytes would fail again, so this ends the run instead of throwing into
-          // Inngest's retries (each retry would spend another Worker deadline).
-          await step.run('mark-parse-unreadable', async () => {
-            await updateApplicationEvaluationStatus(applicationId, 'failed');
-          });
-
-          const result = { status: 'failed', reason: UNREADABLE_RESUME_REASON };
-          workflowSpan.setOutput('json', result);
-          return result;
-        }
-
-        if (!markdown || markdown.length < 20) {
-          await step.run('mark-parse-too-short', async () => {
-            await updateApplicationEvaluationStatus(applicationId, 'failed');
-          });
-
-          workflowSpan.setOutput('json', {
-            status: 'failed',
-            reason: 'Resume text too short or empty',
-          });
-          return { status: 'failed', reason: 'Resume text too short or empty' };
-        }
-
-        const MAX_RESUME_LENGTH = 30_000;
-        const wasTruncated = markdown.length > MAX_RESUME_LENGTH;
-        const truncated =
-          wasTruncated
-            ? `${markdown.slice(0, MAX_RESUME_LENGTH)}\n\n[Resume truncated — ${markdown.length} characters total]`
-            : markdown;
-
-        await step.run('save-parsed-text', async () => {
-          const supabase = createSupabaseAdminClient();
-
-          const { error } = await supabase
-            .from('job_applications')
-            .update({
-              parsed_resume_markdown: truncated,
-              ai_evaluation_status: 'queued',
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', applicationId)
-            .is('deleted_at', null);
-
-          if (error) {
-            throw new Error(`Failed to save parsed resume: ${error.message}`);
+              }
+            );
+            extractSpan.setOutput('json', result);
+            return result;
           }
-        });
+        );
 
-        // For bulk-imported rows with placeholder emails, extract real
-        // name and email from the parsed resume text.
-        await step.run('extract-contact-info', async () => {
-          const supabase = createSupabaseAdminClient();
-
-          const { data: app } = await supabase
-            .from('job_applications')
-            .select('email, full_name')
-            .eq('id', applicationId)
-            .single();
-
-          if (!app) return;
-
-          const isPlaceholder = app.email?.endsWith('@placeholder.local');
-          if (!isPlaceholder) return;
-
-          const updates = extractApplicantContactInfoFromResumeText(truncated) as Record<string, string>;
-
-          if (Object.keys(updates).length === 0) return;
-
-          updates.updated_at = new Date().toISOString();
-
-          await supabase
-            .from('job_applications')
-            .update(updates)
-            .eq('id', applicationId)
-            .is('deleted_at', null);
-        });
+        if (parsed.status === 'failed') {
+          const reason =
+            parsed.reason === 'unreadable'
+              ? 'Resume file could not be read'
+              : 'Resume text too short or empty';
+          workflowSpan.setOutput('json', { status: 'failed', reason });
+          return { status: 'failed', reason };
+        }
 
         await step.sendEvent('trigger-evaluation', {
           name: 'ats/resume.parsed',
@@ -250,13 +269,13 @@ export const parseResume = inngest.createFunction(
         const result = {
           status: 'parsed',
           applicationId,
-          characters: truncated.length,
+          characters: parsed.characters,
         };
 
         workflowSpan.setOutput('json', {
           ...result,
-          originalCharacters: markdown.length,
-          truncated: wasTruncated,
+          originalCharacters: parsed.originalCharacters,
+          truncated: parsed.truncated,
           fileExtension,
         });
 
@@ -265,13 +284,15 @@ export const parseResume = inngest.createFunction(
         await step.run('mark-parse-failed', async () => {
           try {
             await updateApplicationEvaluationStatus(applicationId, 'failed');
-          } catch (statusError) {
-            console.error('Failed to mark parse status as failed:', statusError);
+          } catch {
+            logEvent('error', 'ats_parse_status_write_failed', { reason: 'mark_failed' });
           }
         });
-        workflowSpan.recordException(error instanceof Error ? error : new Error(String(error)));
-        throw error;
+        // Only the fixed code reaches tracing and Inngest, never the underlying message.
+        const failure = coded(error, 'resume_parse_failed');
+        workflowSpan.recordException(failure);
+        throw failure;
       }
     });
-  },
+  }
 );

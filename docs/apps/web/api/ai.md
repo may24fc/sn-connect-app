@@ -404,10 +404,36 @@ The file type comes from the extension only (an extension is required). A declar
 
 A `.docx` is read before anything is stored, by `extractDocxText` (`apps/web/src/lib/docx/extract-docx-text.server.ts`), which every route that reads Word files uses. Both steps run in a `worker_threads` Worker (`docx-extract-worker.cjs`), never in the request's own thread:
 
-1. **Package check (inflate budget).** At most 1,000 central-directory records, counted in the raw bytes before JSZip reads the archive (JSZip ignores the count in the end record and collapses duplicate names), then at most 1,000 entries, 20 MiB inflated per entry and 50 MiB in total. Each entry is inflated as a stream, its output discarded and the bytes that actually come out counted (sizes declared in the ZIP headers are not trusted); the check stops once a budget is exceeded, and the overshoot is bounded by the output of one input block (about 16.5 MiB). This bounds inflated bytes only, not the cost of parsing.
-2. **Parse.** mammoth reads the raw text. Its XML parser (xmldom) builds the whole document in memory, and its cost is not bounded by any byte budget: a few KiB of compressed XML can need more than 1 GB of heap, and one element with many attributes takes quadratic time. The Worker bounds it: a 512 MiB old-generation heap cap (16 MiB young generation) and a deadline after which the Worker is terminated (20 s on this route). The text is cut at 2,000,000 characters.
+1. **Package check (inflate budget).** First the central-directory records JSZip will read are counted, before JSZip opens the archive: the walk starts from the last end-of-central-directory record, as JSZip does, and follows each record by its own lengths with bounds checks, so a ZIP stored inside an entry is not counted. JSZip reads records for as long as their signature continues and ignores the count and size in the end record, so this is the count that matters; more than 1,000 is refused, and a zip64 archive is refused as not a Word package. Then at most 1,000 entries, 20 MiB inflated per entry and 50 MiB in total. Each entry is inflated as a stream, its output discarded and the bytes that actually come out counted (sizes declared in the ZIP headers are not trusted); the check stops once a budget is exceeded, and the overshoot is bounded by the output of one input block (about 16.5 MiB). This bounds inflated bytes only, not the cost of parsing.
+2. **Parse.** mammoth reads the raw text. Its XML parser (xmldom) builds the whole document in memory, and its cost is not bounded by any byte budget: a few KiB of compressed XML can need more than 1 GB of heap, and one element with many attributes takes quadratic time (60,000 attributes take about 17 s). The Worker bounds it: a 512 MiB old-generation heap limit (16 MiB young generation) and a deadline after which the Worker is terminated (20 s on this route). The text is cut at 2,000,000 characters.
 
-At most two Workers run at once per server process; a call that waits for a slot spends its own deadline. A package over budget is a `400` ("too large once unpacked"); a file that is not a Word package is a `400` ("not a valid .docx"); running out of heap, missing the deadline, crashing or exiting early is a `400` ("This Word file could not be read"). In each case no file and no row are stored. The Worker's output is discarded and its failures are logged as `docx_extraction_failed` with a fixed `cause` only (`timeout`, `out_of_memory`, `worker_error`, `worker_exit`, `bad_message`, `worker_missing`).
+**Admission.** One Worker runs at a time per server process. Up to 4 more files can wait, first in first out, holding at most 40 MiB of input between them; a file that does not fit is refused at once. Deadlines use the monotonic clock and cover the wait: a file whose deadline passes while it waits is never started (this is checked when it reaches the front of the queue, just before its Worker is created), and a result that arrives after the deadline is discarded. The slot is handed to the next file only after the previous Worker has exited.
+
+**Outcomes.** A failure is either `unreadable` (the file's fault, and the same bytes will fail again) or `unavailable` (the server's state; worth retrying). Responses from this route:
+
+| Outcome | Status | Error message | Stored |
+| --- | --- | --- | --- |
+| Package over the inflate budget or entry limit (`unreadable`) | `400` | "This Word file is too large once unpacked. Save a smaller copy as .docx and upload that." | Nothing |
+| Not a Word package, missing parts, corrupt entry (`unreadable`) | `400` | "This is not a valid .docx file. Open it in Word, save it as .docx, and upload that." | Nothing |
+| Parse error, out of heap, past the deadline (`unreadable`) | `400` | "This Word file could not be read. Open it in Word, save it as .docx, and upload that." | Nothing |
+| Queue full, deadline passed while waiting, Worker file or packages missing, Worker failed to start (`unavailable`) | `503` | "Word files cannot be read right now. Try again in a few minutes." | Nothing |
+
+The Worker's output streams are discarded. Failures are logged as `docx_extraction_failed` with a fixed `cause` only: `timeout`, `late_result`, `out_of_memory`, `worker_crashed`, `parse_failed` (unreadable) and `queue_full`, `queue_expired`, `worker_missing`, `spawn_failed`, `start_timeout`, `worker_unavailable`, `bad_message` (unavailable).
+
+**Worst-case memory per server process** for Word reading (the input sizes assume this route's 10 MB upload limit):
+
+| Part | Bound |
+| --- | --- |
+| Worker V8 heap: 512 MiB old-generation heap limit + 16 MiB young generation | 528 MiB |
+| Worker fixed overhead (thread, Node bootstrap, mammoth and jszip loaded; measured) | about 21 MiB |
+| Inflated package data held outside the heap (ArrayBuffers are not covered by the heap limit), bounded by the inflate budget | 50 MiB |
+| Inflate-check overshoot (one input block's output, discarded) | 16.5 MiB |
+| The running file's input, in the Worker | 10 MiB |
+| The running file's input, still held by the caller (the résumé parser moves it instead of copying, so 0 there) | 10 MiB |
+| Queued input | 40 MiB |
+| **Total** | **about 676 MiB** |
+
+The heap limit, deadline and queue are enforced inside the server process. The remaining hardening option is an operating-system-enforced child process (its own address-space limit), which would also bound memory that V8 does not account for.
 
 **Deployment.** The Worker file is loaded by path at runtime (`<cwd>/src/lib/docx/docx-extract-worker.cjs`), so `next.config.ts` lists it in `outputFileTracingIncludes` for every route that reads Word files (`/api/ai/sources/upload`, `/api/applications/bulk-import`, and `/api/inngest` for the résumé parser), and `mammoth` and `jszip` are `serverExternalPackages` so the traces ship them with their dependencies. A new caller must be added to that list.
 

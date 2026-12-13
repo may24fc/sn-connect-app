@@ -1,10 +1,11 @@
+import { Worker, type WorkerOptions } from 'node:worker_threads';
 // @vitest-environment node
 import {
   type DocxPackageLimits,
   checkDocxPackage,
   countCentralDirectoryRecords,
 } from '@/lib/docx/docx-extract-worker.cjs';
-import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
+import { createDocxExtractor, extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { Document, Packer, Paragraph } from 'docx';
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -133,7 +134,7 @@ describe('package check (runs inside the worker)', () => {
     expect(await checkDocxPackage(await buildZip(extras), TINY_LIMITS)).toBe('too_many_entries');
   });
 
-  it('counts raw central-directory records before JSZip, which collapses duplicate names', async () => {
+  it('counts the records JSZip will read, before JSZip, even when it collapses duplicate names', async () => {
     const bytes = await duplicateNameZip(1_001);
     const zip = await JSZip.loadAsync(bytes);
     // JSZip sees a handful of entries (the parts plus their folder), far under the limit.
@@ -142,6 +143,41 @@ describe('package check (runs inside the worker)', () => {
     expect(
       await checkDocxPackage(bytes, { maxEntries: 1_000, maxEntryBytes: MIB, maxTotalBytes: MIB })
     ).toBe('too_many_entries');
+  });
+
+  it('counts only the outer directory: a stored ZIP inside an entry does not trip the limit', async () => {
+    const inner = new JSZip();
+    for (let i = 0; i < 1_200; i++) inner.file(`n${i}`, 'x');
+    const innerBytes = await inner.generateAsync({ type: 'uint8array' });
+    const outer = new JSZip();
+    outer.file('[Content_Types].xml', '<Types/>');
+    outer.file('word/document.xml', '<w:document/>');
+    outer.file('word/embeddings/package.zip', innerBytes, { compression: 'STORE' });
+    const bytes = await outer.generateAsync({ type: 'uint8array' });
+
+    // Exactly the records JSZip reads (parts, folders and the embedded file), not the 1,200 inside.
+    expect(countCentralDirectoryRecords(bytes)).toBe(
+      Object.keys((await JSZip.loadAsync(bytes)).files).length
+    );
+    expect(countCentralDirectoryRecords(bytes)).toBeLessThan(10);
+    expect(
+      await checkDocxPackage(bytes, { maxEntries: 1_000, maxEntryBytes: MIB, maxTotalBytes: MIB })
+    ).toBeNull();
+  });
+
+  it('rejects an outer directory with more than 1,000 records', async () => {
+    const zip = new JSZip();
+    zip.file('[Content_Types].xml', '<Types/>');
+    zip.file('word/document.xml', '<w:document/>');
+    for (let i = 0; i < 1_000; i++) zip.file(`word/media/${i}.txt`, 'x');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    expect(
+      await checkDocxPackage(bytes, { maxEntries: 1_000, maxEntryBytes: MIB, maxTotalBytes: MIB })
+    ).toBe('too_many_entries');
+  });
+
+  it('refuses bytes with no end-of-central-directory record before JSZip reads them', async () => {
+    expect(countCentralDirectoryRecords(Buffer.from('PK\u0003\u0004 not really'))).toBe(-1);
   });
 
   it('rejects an entry that inflates past the per-entry budget', async () => {
@@ -183,10 +219,12 @@ describe('extractDocxText (isolated worker)', () => {
     const bomb = await buildZip([{ name: 'word/media/bomb.bin', data: new Uint8Array(3 * MIB) }]);
     expect(await extractDocxText(bomb, { packageLimits: TINY_LIMITS })).toEqual({
       ok: false,
+      kind: 'unreadable',
       reason: 'entry_too_large',
     });
     expect(await extractDocxText(new Uint8Array(Buffer.from('plain text')))).toEqual({
       ok: false,
+      kind: 'unreadable',
       reason: 'not_a_zip',
     });
   });
@@ -205,7 +243,7 @@ describe('extractDocxText (isolated worker)', () => {
     const elapsed = Date.now() - startedAt;
     clearInterval(interval);
 
-    expect(result).toEqual({ ok: false, reason: 'extraction_failed' });
+    expect(result).toEqual({ ok: false, kind: 'unreadable', reason: 'extraction_failed' });
     expect(loggedCauses()).toEqual(['timeout']);
     expect(elapsed).toBeGreaterThanOrEqual(1_400);
     expect(elapsed).toBeLessThan(4_000);
@@ -222,7 +260,7 @@ describe('extractDocxText (isolated worker)', () => {
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8 },
     });
 
-    expect(result).toEqual({ ok: false, reason: 'extraction_failed' });
+    expect(result).toEqual({ ok: false, kind: 'unreadable', reason: 'extraction_failed' });
     // Only a Worker can fail with ERR_WORKER_OUT_OF_MEMORY: the parse was not in this process.
     expect(loggedCauses()).toEqual(['out_of_memory']);
     expect(Date.now() - startedAt).toBeLessThan(20_000);
@@ -242,4 +280,145 @@ describe('extractDocxText (isolated worker)', () => {
     const results = await Promise.all(files.map((file) => extractDocxText(file)));
     expect(results.map((r) => r.ok && r.text)).toEqual([1, 2, 3, 4].map((n) => `${PHRASE} ${n}`));
   }, 20_000);
+});
+
+describe('admission and deadlines', () => {
+  /** A Worker factory that records each spawn and exit, in order. */
+  function recordingSpawn(events: Array<string>, inputs: Array<unknown> = []) {
+    let n = 0;
+    return (file: string, options: WorkerOptions) => {
+      const id = n++;
+      inputs.push((options.workerData as { bytes: Uint8Array }).bytes);
+      events.push(`spawn:${id}`);
+      const worker = new Worker(file, options);
+      worker.on('exit', () => events.push(`exit:${id}`));
+      return worker;
+    };
+  }
+
+  it('runs one worker at a time, first in first out', async () => {
+    const files = await Promise.all(
+      ['one', 'two', 'three'].map((w) => buildDocx([`${PHRASE} ${w}`]))
+    );
+    const inputs: Array<unknown> = [];
+    const extractor = createDocxExtractor({ spawn: recordingSpawn([], inputs) });
+    const results = Promise.all(files.map((file) => extractor.extract(file)));
+    expect(extractor.stats()).toMatchObject({ running: 1, queued: 2 });
+    await results;
+    expect(inputs).toEqual(files);
+  }, 20_000);
+
+  it('refuses at once when the queue holds its maximum number of files', async () => {
+    const flood = await docxWithDocumentXml(attributeFloodXml(60_000));
+    const extractor = createDocxExtractor({ maxQueued: 1 });
+    const first = extractor.extract(flood, { timeoutMs: 1_500 });
+    const second = extractor.extract(flood, { timeoutMs: 1_500 });
+    const startedAt = performance.now();
+    expect(await extractor.extract(flood, { timeoutMs: 1_500 })).toEqual({
+      ok: false,
+      kind: 'unavailable',
+    });
+    expect(performance.now() - startedAt).toBeLessThan(100);
+    expect(loggedCauses()).toEqual(['queue_full']);
+    await Promise.all([first, second]);
+  }, 15_000);
+
+  it('refuses at once when the queued input would pass its byte limit', async () => {
+    const flood = await docxWithDocumentXml(attributeFloodXml(60_000));
+    const extractor = createDocxExtractor({ maxQueuedBytes: flood.length + 10 });
+    const first = extractor.extract(flood, { timeoutMs: 1_000 });
+    const second = extractor.extract(flood, { timeoutMs: 1_000 }); // fits
+    expect(await extractor.extract(new Uint8Array(20), { timeoutMs: 1_000 })).toEqual({
+      ok: false,
+      kind: 'unavailable',
+    });
+    expect(extractor.stats().queuedBytes).toBe(flood.length);
+    await Promise.all([first, second]);
+  }, 15_000);
+
+  it('gives up on a file whose deadline passes while it waits, without starting it', async () => {
+    const flood = await docxWithDocumentXml(attributeFloodXml(60_000));
+    const events: Array<string> = [];
+    const extractor = createDocxExtractor({ spawn: recordingSpawn(events) });
+    const first = extractor.extract(flood, { timeoutMs: 1_500 });
+    const startedAt = performance.now();
+    const waiting = await extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 300 });
+    expect(waiting).toEqual({ ok: false, kind: 'unavailable' });
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect(extractor.stats()).toMatchObject({ queued: 0, queuedBytes: 0 });
+    await first;
+    expect(events.filter((e) => e.startsWith('spawn'))).toEqual(['spawn:0']);
+  }, 15_000);
+
+  it('does not start a queued file whose deadline passed before its queue timer fired', async () => {
+    let offset = 0;
+    const events: Array<string> = [];
+    const extractor = createDocxExtractor({
+      clock: () => performance.now() + offset,
+      spawn: recordingSpawn(events),
+    });
+    const first = extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 1e9 });
+    const queued = extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 10_000 });
+    offset = 1e6; // the clock passes the queued file's deadline; its 10 s timer has not fired
+    const startedAt = performance.now();
+    expect(await queued).toEqual({ ok: false, kind: 'unavailable' });
+    expect(performance.now() - startedAt).toBeLessThan(5_000);
+    expect((await first).ok).toBe(true);
+    expect(events.filter((e) => e.startsWith('spawn'))).toEqual(['spawn:0']);
+    expect(loggedCauses()).toEqual(['queue_expired']);
+  }, 20_000);
+
+  it('rejects a result that arrives after the deadline', async () => {
+    let offset = 0;
+    const extractor = createDocxExtractor({ clock: () => performance.now() + offset });
+    const pending = extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 10_000 });
+    offset = 1e6;
+    expect(await pending).toEqual({ ok: false, kind: 'unreadable', reason: 'extraction_failed' });
+    expect(loggedCauses()).toEqual(['late_result']);
+  }, 15_000);
+
+  it('hands the slot on only after the previous worker has exited', async () => {
+    const events: Array<string> = [];
+    const extractor = createDocxExtractor({ spawn: recordingSpawn(events) });
+    await Promise.all([
+      extractor.extract(await buildDocx([PHRASE])),
+      extractor.extract(await buildDocx([PHRASE])),
+    ]);
+    expect(events).toEqual(['spawn:0', 'exit:0', 'spawn:1', 'exit:1']);
+  }, 15_000);
+
+  it('reports a missing worker file, a failed spawn or missing packages as unavailable', async () => {
+    const docx = await buildDocx([PHRASE]);
+    expect(await createDocxExtractor({ findWorkerFile: () => null }).extract(docx)).toEqual({
+      ok: false,
+      kind: 'unavailable',
+    });
+    const throwing = createDocxExtractor({
+      spawn: () => {
+        throw new Error('EMFILE');
+      },
+    });
+    expect(await throwing.extract(docx)).toEqual({ ok: false, kind: 'unavailable' });
+    const brokenDeployment = createDocxExtractor({
+      spawn: (_file, options) =>
+        new Worker(
+          "require('node:worker_threads').parentPort.postMessage({ ok: false, reason: 'worker_unavailable' })",
+          { ...options, eval: true }
+        ),
+    });
+    expect(await brokenDeployment.extract(docx)).toEqual({ ok: false, kind: 'unavailable' });
+    expect(loggedCauses()).toEqual(['worker_missing', 'spawn_failed', 'worker_unavailable']);
+  }, 15_000);
+
+  it('moves the input to the worker when asked, and copies it otherwise', async () => {
+    const extractor = createDocxExtractor();
+    const copied = await buildDocx([PHRASE]);
+    expect((await extractor.extract(copied)).ok).toBe(true);
+    expect(copied.byteLength).toBeGreaterThan(0);
+
+    const moved = await buildDocx([PHRASE]);
+    const result = extractor.extract(moved, { transfer: true });
+    expect(moved.byteLength).toBe(0); // the host no longer holds it
+    expect(await result).toMatchObject({ ok: true, text: PHRASE });
+  }, 15_000);
 });
