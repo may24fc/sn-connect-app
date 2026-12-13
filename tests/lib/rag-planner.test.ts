@@ -1528,6 +1528,57 @@ describe('a turn with the planner', () => {
     expect(hasNegation('Is the draft approved?')).toBe(false);
   });
 
+  it('R8 (owner, after the live run): a rewrite’s -ing/-ed word is grounded by its exact base, one way', () => {
+    const grounded = (
+      rewrite: string,
+      body: string,
+      question = 'and that one?',
+      history: Array<string> = []
+    ) =>
+      rewriteGrounded(
+        prepareAnswerPrompt({
+          question,
+          history,
+          sources: [contextSource('Source', body)],
+          rewrite,
+        })
+      );
+    // The live case: "booking" in the rewrite, "book" in the body.
+    expect(
+      grounded(
+        'the agent booking the photographer for Tuesday morning',
+        'Action: the agent will book the photographer for Tuesday morning.'
+      )
+    ).toBe(true);
+    expect(grounded('the stored records', 'Store the records.')).toBe(true);
+    expect(grounded('the planned campaign', 'Plan the campaign.')).toBe(true);
+    // The base may be in the question or history too.
+    expect(grounded('booking the van', 'The van.', 'can I book it?')).toBe(true);
+    expect(grounded('booking the van', 'The van.', 'and?', ['when do we book?'])).toBe(true);
+    // Short stems never fold: "thing", "string", "bring" (and "-ing" alone).
+    expect(grounded('the thing', 'The th.')).toBe(false);
+    expect(grounded('the string', 'The str.')).toBe(false);
+    expect(grounded('bring it', 'Br it.')).toBe(false);
+    // One way only: a body's "booking" never grounds a rewrite's "book"; "-s" never folds.
+    expect(grounded('book the van', 'Booking the van.')).toBe(false);
+    expect(grounded('plan it', 'Planned it.')).toBe(false);
+    expect(grounded('What is new for staff?', 'The staff news.')).toBe(false);
+    expect(grounded('the bookings', 'Book it.')).toBe(false);
+    // Only the exact base: no other word sharing the stem.
+    expect(grounded('the booked van', 'The bookshelf van.')).toBe(false);
+    // Negators are unaffected: still the user's words only.
+    expect(
+      grounded("Don't publish the roster", 'Publish the roster. Do not edit it.', 'and the roster?')
+    ).toBe(false);
+    expect(
+      grounded(
+        'Neither draft is approved',
+        'Neither roster has been archived. The draft is approved',
+        'Is the draft approved?'
+      )
+    ).toBe(false);
+  });
+
   it.each([
     [
       'a title suffix past the 200-character cut',

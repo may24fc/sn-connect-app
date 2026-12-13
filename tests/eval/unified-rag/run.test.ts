@@ -1394,6 +1394,14 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(check('Is it a 4 week campaign, with an auction on the final Saturday?')).toBe(true);
     expect(check('Point 3: the photographer on Tuesday morning')).toBe(false);
     expect(check("When will the agent book Sam Okafor's photographer?")).toBe(false);
+    // Owner (after the live run): the live rewrite's "booking" is grounded by M1's "book" ...
+    expect(
+      check(
+        'What more can you tell me about the agent booking the photographer for Tuesday morning?'
+      )
+    ).toBe(true);
+    // ... one way only: "booked" needs "book" shown, "bookings" never folds.
+    expect(check('the photographer bookings on Tuesday morning')).toBe(false);
     // Review r4 B6: no plural folding ("photographers", "auctions" are not shown) ...
     expect(framed.text).not.toMatch(/\b(?:photographers|auctions)\b/);
     expect(check('Point 2: the photographers on Tuesday morning')).toBe(false);

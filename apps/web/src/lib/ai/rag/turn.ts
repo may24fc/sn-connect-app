@@ -2495,8 +2495,25 @@ export function ungroundedWords(rewrite: string, shown: GroundingText): Array<st
   const asked = contentWords(shown.questions.join('\n'));
   const available = new Set([...asked, ...contentWords(shown.bodies.join('\n'))]);
   return [...contentWords(rewrite)].filter((word) =>
-    NEGATORS.has(word) ? !asked.has(word) : !available.has(word)
+    NEGATORS.has(word)
+      ? !asked.has(word)
+      : !available.has(word) && !inflectionBases(word).some((base) => available.has(base))
   );
+}
+
+/**
+ * Owner (2026-12-13, after the live run): a one-way inflection fold. A REWRITE word ending in
+ * "-ing" or "-ed" may be grounded by its exact base in what was shown: the stem, the stem + "e",
+ * or the stem with a doubled final consonant undone ("booking" → "book", "stored" → "store",
+ * "planned" → "plan"). The stem and every base have at least 4 letters, so "thing", "string" and
+ * "bring" never fold. Shown words are never shortened or folded ("booking" in a body does not
+ * ground "book"), and nothing else folds (no "-s"/"-es": "news" never grounds "new").
+ */
+function inflectionBases(word: string): Array<string> {
+  const stem = /^(\p{L}+?)(?:ing|ed)$/u.exec(word)?.[1];
+  if (!stem || stem.length < 4) return [];
+  const undoubled = /([^aeiou])\1$/.test(stem) ? [stem.slice(0, -1)] : [];
+  return [stem, `${stem}e`, ...undoubled].filter((base) => base.length >= 4);
 }
 
 /**
