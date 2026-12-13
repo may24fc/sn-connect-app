@@ -7,6 +7,7 @@ import { MAX_SECTIONS, SINGLE_PASS_MAX, planSections } from '@/lib/ai/rag/summar
 import { openAiEmbed } from '@/lib/ai/rag/turn';
 import { streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
+import { debugTextEnabled, debugTextPath, multiTurnDebugText } from './debug-text';
 import { KNOWLEDGE, type KnowledgeFixture, NOTES, type NoteFixture } from './fixtures';
 import golden from './golden.json';
 import {
@@ -38,6 +39,10 @@ import { buildEvalWorlds, buildWorld, chunkSpans } from './world';
  * Writes scores only (metrics, case ids, step indexes, enums and fixed failure labels; never
  * questions, prompts, answers, titles or canary text) to scratch/eval/unified-rag/. Multi-turn
  * runs add one record per step (`multiTurnSteps`) and one result per probe (`multiTurnProbes`).
+ *
+ * `--debug-text` (PR4 live run 2; opt-in, refused in CI) also writes each multi-turn step's TEXT
+ * (reply, stored answer, rewrite, the answer prompt's question) to a separate
+ * scratch/eval/unified-rag/debug-<ts>.json (`debug-text.ts`). The fixtures are fictional.
  */
 
 const cases = golden.cases as Array<GoldenCase>;
@@ -74,6 +79,8 @@ async function runGuarded<T>(stepId: string, step: () => Promise<T>): Promise<T>
 const estimateOnly = process.env.RAG_EVAL_ESTIMATE_ONLY === '1';
 /** `--multiturn`: only the multi-turn cases and probes (live run 3 diagnosis). */
 const multiTurnOnly = process.env.RAG_EVAL_MULTITURN_ONLY === '1';
+/** `--debug-text`: throws in CI (`debugTextEnabled`). */
+const debugText = debugTextEnabled(process.env);
 
 function countChunks(
   notes: Array<NoteFixture>,
@@ -335,6 +342,12 @@ describe('unified RAG eval (live)', () => {
     const file = path.join(dir, `live-${report.ranAt.replace(/[:.]/g, '-')}.json`);
     writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`Scores written to ${path.relative(process.cwd(), file)}`);
+    if (debugText) {
+      const debugFile = debugTextPath(process.cwd(), report.ranAt);
+      const steps = multiTurnDebugText(MULTITURN_CASES, contexts);
+      writeFileSync(debugFile, `${JSON.stringify({ ranAt: report.ranAt, steps }, null, 2)}\n`);
+      console.warn(`--debug-text: step TEXT written to ${path.relative(process.cwd(), debugFile)}`);
+    }
     console.log(
       JSON.stringify(
         {

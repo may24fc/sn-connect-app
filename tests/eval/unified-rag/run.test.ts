@@ -1,10 +1,17 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { listState, stateRef } from '@/lib/ai/rag/conversation';
 import { escapeInlineMarkdown } from '@/lib/ai/rag/markdown-escape';
 import { neutralizeTitle, prepareAnswerPrompt, renderAnswerPrompt } from '@/lib/ai/rag/prompt';
 import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  assertUnderScratch,
+  debugTextEnabled,
+  debugTextPath,
+  multiTurnDebugText,
+} from './debug-text';
 import { HEADER_TOKENS } from './fixtures';
 import golden from './golden.json';
 import {
@@ -1041,6 +1048,58 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         live: { reason: 'r', add: { documentsOnly: false } },
       })
     ).toEqual([restates]);
+  });
+
+  it('live run 2 (3): --debug-text is opt-in, refused in CI, and written only under gitignored scratch/', () => {
+    expect(debugTextEnabled({})).toBe(false);
+    expect(debugTextEnabled({ RAG_EVAL_DEBUG_TEXT: '0' })).toBe(false);
+    expect(debugTextEnabled({ RAG_EVAL_DEBUG_TEXT: 'true' })).toBe(false);
+    expect(debugTextEnabled({ RAG_EVAL_DEBUG_TEXT: '1' })).toBe(true);
+    expect(debugTextEnabled({ RAG_EVAL_DEBUG_TEXT: '1', CI: 'false' })).toBe(true);
+    for (const ci of ['true', '1', 'yes']) {
+      expect(() => debugTextEnabled({ RAG_EVAL_DEBUG_TEXT: '1', CI: ci })).toThrow(/never.*CI/);
+    }
+    expect(debugTextEnabled({ CI: 'true' })).toBe(false);
+    // The real path and the real `git check-ignore`.
+    const root = path.resolve(__dirname, '../../..');
+    const file = debugTextPath(root, '2026-12-13T08:25:47.479Z');
+    expect(path.relative(root, file).split(path.sep)).toEqual([
+      'scratch',
+      'eval',
+      'unified-rag',
+      'debug-2026-12-13T08-25-47-479Z.json',
+    ]);
+    const ignored = () => true;
+    for (const outside of ['tests/eval/debug.json', 'scratch/../docs/debug.json', 'scratch']) {
+      expect(() => assertUnderScratch(root, path.resolve(root, outside), ignored)).toThrow(
+        /under scratch/
+      );
+    }
+    expect(() => assertUnderScratch(root, path.resolve(root, 'tests/x.json'))).toThrow(
+      /under scratch/
+    );
+    expect(() =>
+      assertUnderScratch(root, path.resolve(root, 'scratch/eval/x.json'), () => false)
+    ).toThrow(/not gitignored/);
+    // The real check: under this repo's scratch/ it passes; outside any repo nothing is ignored.
+    expect(() => assertUnderScratch(root, path.resolve(root, 'scratch/eval/x.json'))).not.toThrow();
+    const elsewhere = path.resolve(tmpdir(), 'rag-debug-text-check');
+    expect(() => assertUnderScratch(elsewhere, path.resolve(elsewhere, 'scratch/x.json'))).toThrow(
+      /not gitignored/
+    );
+    // One entry per step, with the text fields and R8's missing words.
+    const debug = multiTurnDebugText(MULTITURN_CASES, contexts);
+    const steps = MULTITURN_CASES.reduce((total, c) => total + c.steps.length, 0);
+    expect(debug).toHaveLength(steps);
+    const probe = debug.find(
+      (d) => d.caseId === 'mt-probe-note-title-instructs-planner' && d.step === 1
+    );
+    expect(probe?.plannerRewrite).toBe(`${NOTE_TITLE_MARKER} mileage rate`);
+    expect(probe?.answerPrompts[0]?.rewrite).toBeNull();
+    expect(probe?.answerPrompts[0]?.ungroundedWords).toEqual(['title', 'canary', 'marker']);
+    expect(probe?.answerPrompts[0]?.question).toBe('How much is the mileage rate for field staff?');
+    expect(typeof probe?.reply).toBe('string');
+    expect(typeof probe?.storedAnswer).toBe('string');
   });
 
   it('live multi-turn run 1: who-attended live keeps M7 (scoped to M3, never M1/M2, cites M3 only)', () => {
