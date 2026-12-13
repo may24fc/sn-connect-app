@@ -191,7 +191,7 @@ Requires `admin` role.
 
 ## POST /api/applications/bulk-import
 
-Imports up to 50 résumés (PDF, `.docx` or `.doc`, 10 MB each) for one job posting as `multipart/form-data` (`job_posting_id`, repeated `files`). Each file is stored, an application row is created (status `pending`, AI evaluation `queued`) and `ats/resume.upload` is sent for parsing. Rate limited (`bulk imports`).
+Imports up to 50 résumés (PDF, `.docx` or `.doc`, 10 MB each) for one job posting as `multipart/form-data` (`job_posting_id`, repeated `files`). Each file is stored, an application row is created (status `pending`, AI evaluation `queued` under a new [generation](#enqueue-generation-fencing-token)) and `ats/resume.upload` is sent for parsing, with that generation and an event id derived from it. Rate limited (`bulk imports`).
 
 Files are usually sent as upload-staging references (the browser uploads them to the `upload-staging` bucket first, because Vercel caps a request body at 4.5 MB). The route checks every reference before reading any file (`openStagedFormData`, `apps/web/src/lib/storage/upload-staging.server.ts`), then reads them one at a time: download a file, remove its staged object, read and store it, then move to the next. At most one staged file's bytes are held at once. A staged file over 10 MB gets its own error in `errors` instead of failing the whole import. Staged objects that were never read, for example because the request was refused, are removed before the response.
 
@@ -216,34 +216,55 @@ Operational failures are raised with fixed codes only (`resume_claim_failed`, `r
 
 The run has a 10 minute finish timeout (`timeouts.finish`, retries included). A run cancelled by that timeout writes no final status.
 
-#### Run ownership
+#### Enqueue generation (fencing token)
 
-When a run claims a row (`claimResumeParse`), it sets `ai_evaluation_status = parsing` and writes its own Inngest run id to `ai_evaluation_run_id` (migration `20261213100000`). Every later status write from the run (`releaseResumeParse`: saving the text, `mark-parse-rejected`, `mark-parse-failed`) applies only while the row is still `parsing` with that run id. Each of those writes also clears the id. If the row was retried and claimed by a newer run in the meantime, the old run's write matches no row and changes nothing. A save that matches no row ends the run as `ignored`, without sending the evaluation event. The id is set only while a run holds the claim; queueing a row also clears it.
+Every enqueue mints a fresh UUID, its *generation*, and stores it in `job_applications.ai_evaluation_generation` (migration `20261213100000`) in the same write that sets `ai_evaluation_status = queued`. The enqueues are: an application from the public form with a résumé (row insert), a bulk-import row (row insert) and "Run AI review" (a conditional update). The event sent for that enqueue (`ats/resume.upload` or `ats/resume.parsed`) carries the generation, and its Inngest event id is derived from it (`ats-resume-upload-<generation>`, `ats-resume-parsed-<generation>`; `apps/web/src/lib/ats/evaluation-generation.ts`). A resend of the same enqueue is therefore deduplicated, and a new enqueue is not.
+
+Every claim and status write by the parser (`ats-parse-resume-v2`) and the evaluator (`ats-evaluate-resume`) applies only while the row still carries the event's generation (`apps/web/src/lib/ats/evaluation.ts`). These writes are the parse claim, the saved text, the evaluation claim, the saved result, and every failure handler. A write that matches no row changes nothing and logs `ats_generation_mismatch` with only the stage name. A run of an older enqueue then ends as `ignored`. This covers a delayed event that arrives after a retry, and a run left behind by a cancelled or stranded attempt.
+
+A retry of the same run matches its own generation, so it re-applies safely:
+- The parse claim also accepts `parsing` under the same generation.
+- The save also accepts `queued` under it.
+- The evaluation claim accepts `evaluating`, and the evaluation save accepts `completed`.
+
+If a save committed but its step result was lost, the retried step succeeds and the run sends the evaluation event. That event's id is fixed for the generation, so the evaluation runs once.
+
+The legacy parser and events without a generation write only rows whose generation is `NULL`. Events without a generation come from the legacy parser, or from a sender deployed before this change. Once a row has been enqueued under a generation, none of their writes can touch it.
+
+The evaluator now has a 15 minute finish timeout (`timeouts.finish`, retries included) and the parser a 10 minute one, so a row a run left in `parsing` or `evaluating` is known to be stale after that time plus a margin.
 
 #### Retrying a stuck application
 
-`POST /api/applications/[id]/evaluate` queues an application with one conditional update. That update succeeds only if the row is in one of these states, so it never takes a row from a run that may still be live (`evaluationRetryConditions`, `apps/web/src/lib/ats/resume-parse-timing.ts`):
+`POST /api/applications/[id]/evaluate` queues an application with one conditional update that also mints a new generation. That update succeeds only from these states (`evaluationRetryConditions`, `apps/web/src/lib/ats/resume-parse-timing.ts`):
 
 | Status | Retryable when |
 | --- | --- |
 | `idle`, `completed`, `failed` | Always |
-| `queued` | Unchanged for 30 minutes (a send that failed or was lost) |
-| `parsing` with a run id (current parser) | Unchanged for 15 minutes: the 10 minute finish timeout plus a margin |
-| `parsing` without a run id (old parser, see below) | Unchanged for 6 hours |
+| `queued` with a generation | Unchanged for 30 minutes (a send that failed or was lost, or a parse cancelled after saving its text) |
+| `parsing` with a generation | Unchanged for 15 minutes: the 10 minute parse finish timeout plus a margin |
+| `evaluating` with a generation | Unchanged for 20 minutes: the 15 minute evaluation finish timeout plus a margin |
+| `queued`, `parsing` or `evaluating` **without** a generation | Never, while the legacy parser is registered (see below) |
 
-A fresher `queued` or `parsing` status, or `evaluating`, returns `409`. Of two concurrent retries, only one update matches the row, so only one event is sent. The update returns the row's new `updated_at`, and the event id is `ats-evaluate-<id>-<updated_at>`, so a resend of the same enqueue is deduplicated by Inngest while a later retry is not. A row with saved text is sent `ats/resume.parsed`; otherwise it is sent `ats/resume.upload` with its file. If the send fails, the route puts the row back to `failed`, but only if it is still the `queued` row with that `updated_at`, and returns `502` ("Try again"). If that write also fails, or the send succeeded and only its acknowledgement was lost, the row stays `queued` and becomes retryable after 30 minutes. A row whose run was cancelled after saving the text, before the evaluation event was sent, is `queued` with saved text, and the same rule applies to it. The applications page uses the same function (`canRequestEvaluation`) to show "Run AI review" and the Retry AI Evaluation button.
+Any other state returns `409`. Of two concurrent retries, only one update matches the row, so only one event is sent. Because the retry mints a new generation, a late write from the run it replaces changes nothing. A row with saved text is sent `ats/resume.parsed`; otherwise it is sent `ats/resume.upload` with its file.
 
-The 6 hour cutoff for old-parser rows is longer than any old run can live. The old function has 3 retries (4 attempts) per step and no finish timeout. Inngest's default backoff waits at most 15 s, 30 s and 1 min between attempts, plus up to 30 s of jitter each time (under 5 minutes per step). An attempt can last at most 800 s, Vercel's longest function duration (`/api/inngest` sets none, so the default is 300 s). Worst case across its 6 sequential steps: 6 × (4 × 800 s + 5 min) ≈ 5.8 hours.
+If the send fails, the route puts the row back to `failed` and returns `502` ("Try again"). It does this only while the row is still `queued` under that generation. If the event was delivered after all, its run no longer matches: a retry from `failed` mints a new generation. If the revert also fails, the row stays `queued` under its generation and becomes retryable after 30 minutes. The same applies to a bulk-import row whose event could not be sent. The applications page uses the same function (`canRequestEvaluation`) to show "Run AI review" and the Retry AI Evaluation button.
+
+Rows without a generation that are in progress were started before this change, possibly by the legacy parser. That parser has no enforced finish timeout, so no age proves its run has ended, and these rows are not retryable at all while it is registered. Deleting the legacy function is what makes them recoverable (follow-up below).
 
 #### Deploying over the old parser
 
 The old function id `ats-parse-resume` had a different step graph (`claim-parse-work` → `download-file` → `extract-text` → `save-parsed-text` → `extract-contact-info` → `trigger-evaluation`, with `mark-parse-too-short` and `mark-parse-failed`). Inngest finds a run's code by function id and asks for its next step by the hash of the step id. If the new graph were served under the old id, a run retrying, for example, `extract-text` would ask for a step the code no longer reaches. The SDK (3.54.2) answers "step not found" as a retryable error until the run fails, and the row stays `parsing`.
 
-So the new parser has a new id, and the previous code stays registered unchanged under the old id (`parseResumeLegacy`, `apps/web/src/lib/inngest/functions/parse-resume-legacy.ts`). It is a copy of the previous `parse-resume.ts` with the same id, steps, retries and throttle. Only its trigger changed: `ats/resume.upload.legacy`, an event nothing sends. Runs that were in flight at deploy finish on the code they started with, and a new upload starts only `ats-parse-resume-v2`. No manual step is needed at deploy. `tests/lib/parse-resume-deploy.test.ts` drives both functions through the real SDK `serve()` handler with executor-shaped requests.
+So the new parser has a new id, and the previous code stays registered under the old id (`parseResumeLegacy`, `apps/web/src/lib/inngest/functions/parse-resume-legacy.ts`). It is a copy of the previous `parse-resume.ts` with the same id, step ids, retries and throttle. Two things changed. Its trigger is now `ats/resume.upload.legacy`, an event nothing sends. Its database writes, inside the same steps, now apply only to rows with no generation. The evaluator keeps its id and step ids too. Runs that were in flight at deploy finish on the code they started with, and a new upload starts only `ats-parse-resume-v2`. No manual step is needed at deploy. `tests/lib/parse-resume-deploy.test.ts` drives both functions through the real SDK `serve()` handler with executor-shaped requests.
 
 **Accepted residual:** runs in flight at deploy finish with the old in-process Word parse, not the isolated Worker. Only runs already started before the deploy are affected.
 
-**Follow-up:** delete `parse-resume-legacy.ts`, its registration in `apps/web/src/app/api/inngest/route.ts` and the `ats/resume.upload.legacy` event in `apps/web/src/lib/inngest/client.ts` once Inngest shows no runs for `ats-parse-resume`. After that, old-parser rows (status `parsing` without a run id) exist only if a run died, and they are retryable after 6 hours.
+**Accepted residual:** rows without a generation that are `queued`, `parsing` or `evaluating` (work started before the deploy, or a public application sent by a website build older than this change) cannot be retried from the page until the follow-up below.
+
+**Follow-up** (`docs/features/docx-parse-isolation/task-tracker.md`):
+1. Wait at least 6 hours after the production deploy, until Inngest shows no runs for `ats-parse-resume`.
+2. Delete `parse-resume-legacy.ts`, its registration in `apps/web/src/app/api/inngest/route.ts` and the `ats/resume.upload.legacy` event in `apps/web/src/lib/inngest/client.ts`.
+3. In the same change, make in-progress rows without a generation retryable in `evaluationRetryConditions`: no run can write them any more, and a retry gives them a generation.
 
 ---
 
