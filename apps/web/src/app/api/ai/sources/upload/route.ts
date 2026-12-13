@@ -1,6 +1,6 @@
-import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { internalErrorResponse } from '@/lib/api/responses';
+import { insertAuditRow } from '@/lib/audit';
 import { logEvent } from '@/lib/observability/logger';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, generateBatchEmbeddings } from '@hr-portal/ai';

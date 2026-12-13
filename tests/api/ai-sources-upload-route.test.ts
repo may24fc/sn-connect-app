@@ -1,6 +1,6 @@
+import { inspect } from 'node:util';
 import { Document, Packer, Paragraph } from 'docx';
 import type { NextRequest } from 'next/server';
-import { inspect } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -54,8 +54,7 @@ function longPolicyParagraphs(): Array<string> {
   return Array.from(
     { length: 40 },
     (_, i) =>
-      `${LEAVE_PHRASE}. Section ${i + 1}: requests go to the rota lead for the Harbour Street branch ` +
-      'at least two weeks ahead, and the roster is published every Friday afternoon for the next fortnight.'
+      `${LEAVE_PHRASE}. Section ${i + 1}: requests go to the rota lead for the Harbour Street branch at least two weeks ahead, and the roster is published every Friday afternoon for the next fortnight.`
   );
 }
 
@@ -128,7 +127,9 @@ function setupAdmin(options?: { embeddingInsertError?: { code: string; message: 
             return { error: null };
           },
         }),
-        select: () => ({ eq: () => ({ single: async () => ({ data: sourceRow(), error: null }) }) }),
+        select: () => ({
+          eq: () => ({ single: async () => ({ data: sourceRow(), error: null }) }),
+        }),
       };
     }),
   };
