@@ -4,9 +4,11 @@ import {
   updateApplicationEvaluationStatus,
 } from '@/lib/ats/evaluation';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
+import { RESUME_PARSE_FINISH_TIMEOUT } from '@/lib/ats/resume-parse-timing';
 import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { logEvent } from '@/lib/observability/logger';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { StepError } from 'inngest';
 import { getLangWatchTracer } from 'langwatch/observability';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { inngest } from '../client';
@@ -35,6 +37,7 @@ type ResumeParseErrorCode =
   | 'resume_unsupported_type'
   | 'resume_extraction_unavailable'
   | 'resume_save_failed'
+  | 'resume_status_write_failed'
   | 'resume_parse_failed';
 
 class ResumeParseError extends Error {
@@ -119,8 +122,8 @@ async function parseResumeFile(
   const markdown = raw === null ? null : normalize(raw);
 
   if (markdown === null || markdown.length < MIN_RESUME_LENGTH) {
-    // The same bytes would fail again, so this ends the run instead of retrying.
-    await updateApplicationEvaluationStatus(applicationId, 'failed');
+    // The same bytes would fail again, so the run ends instead of retrying. The caller records the
+    // status in its own step, so a failed write is retried without reading the file again.
     return { status: 'failed', reason: markdown === null ? 'unreadable' : 'too_short' };
   }
 
@@ -173,12 +176,17 @@ async function parseResumeFile(
  * Downloads the file from Supabase Storage, extracts text,
  * stores the markdown on the application row, and fires
  * `ats/resume.parsed` for AI evaluation.
+ *
+ * The id is new (`-v2`) because the step graph changed: runs of the old graph that are still in
+ * flight at deploy keep the old id, which `parseResumeLegacyDrain` now serves.
  */
 export const parseResume = inngest.createFunction(
   {
-    id: 'ats-parse-resume',
+    id: 'ats-parse-resume-v2',
     retries: 3,
     throttle: { limit: 10, period: '1m' },
+    // Bounds the run, retries included, so a `parsing` status older than this is known stale.
+    timeouts: { finish: RESUME_PARSE_FINISH_TIMEOUT },
   },
   { event: 'ats/resume.upload' },
   async ({ event, step }) => {
@@ -253,6 +261,13 @@ export const parseResume = inngest.createFunction(
         );
 
         if (parsed.status === 'failed') {
+          await step.run('mark-parse-rejected', async () => {
+            try {
+              await updateApplicationEvaluationStatus(applicationId, 'failed');
+            } catch {
+              throw new ResumeParseError('resume_status_write_failed');
+            }
+          });
           const reason =
             parsed.reason === 'unreadable'
               ? 'Resume file could not be read'
@@ -288,8 +303,10 @@ export const parseResume = inngest.createFunction(
             logEvent('error', 'ats_parse_status_write_failed', { reason: 'mark_failed' });
           }
         });
-        // Only the fixed code reaches tracing and Inngest, never the underlying message.
-        const failure = coded(error, 'resume_parse_failed');
+        // Only the fixed code reaches tracing and Inngest, never the underlying message. A StepError
+        // (a step that used up its retries) is passed through as is: Inngest recognises that exact
+        // object and ends the run, where a new error would make it retry the whole function.
+        const failure = error instanceof StepError ? error : coded(error, 'resume_parse_failed');
         workflowSpan.recordException(failure);
         throw failure;
       }

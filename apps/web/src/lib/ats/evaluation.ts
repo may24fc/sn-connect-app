@@ -73,6 +73,36 @@ export async function claimApplicationEvaluationStatus(
   return Boolean(data);
 }
 
+/**
+ * Moves a `parsing` status that was last written before `writtenBefore` back to `queued`. One
+ * conditional update, so of two callers racing on the same row only one wins.
+ */
+export async function requeueParsingApplication(
+  applicationId: string,
+  writtenBefore: Date,
+): Promise<boolean> {
+  const supabase = createSupabaseAdminClient();
+
+  const { data, error } = await supabase
+    .from('job_applications')
+    .update({
+      ai_evaluation_status: 'queued',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', applicationId)
+    .is('deleted_at', null)
+    .eq('ai_evaluation_status', 'parsing')
+    .lt('updated_at', writtenBefore.toISOString())
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to requeue ATS parse: ${error.message}`);
+  }
+
+  return Boolean(data);
+}
+
 export async function resetApplicationEvaluationState(
   applicationId: string,
 ): Promise<void> {

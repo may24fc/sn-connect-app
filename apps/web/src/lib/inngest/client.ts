@@ -38,6 +38,16 @@ type Events = {
       filePath: string;
     };
   };
+  /**
+   * Never sent. Trigger of the old `ats-parse-resume` function, kept only so runs of it that were
+   * in flight at deploy can finish (see parse-resume-drain.ts).
+   */
+  'ats/resume.upload.legacy-drain': {
+    data: {
+      applicationId: string;
+      filePath: string;
+    };
+  };
   'ats/resume.parsed': {
     data: {
       /** UUID of the job_applications row whose resume was parsed. */

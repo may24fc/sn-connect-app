@@ -125,6 +125,12 @@ describe('parse-resume with a .docx', () => {
     expect(result).toEqual({ status: 'failed', reason: 'Resume file could not be read' });
     expect(mocks.updateStatus).toHaveBeenCalledWith('app-1', 'failed');
     expect(s.outputs.get('parse-resume-file')).toEqual({ status: 'failed', reason: 'unreadable' });
+    // The status write is its own step, after the read, so retrying it never reads the file again.
+    expect([...s.outputs.keys()]).toEqual([
+      'claim-parse-work',
+      'parse-resume-file',
+      'mark-parse-rejected',
+    ]);
     expect(s.sendEvent).not.toHaveBeenCalled();
   });
 

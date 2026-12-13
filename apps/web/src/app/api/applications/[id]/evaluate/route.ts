@@ -2,8 +2,10 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase, hasAtsAccess } from '../../../jobs/_lib';
 import {
   getApplicationEvaluationStatus,
+  requeueParsingApplication,
   resetApplicationEvaluationState,
 } from '@/lib/ats/evaluation';
+import { STALE_PARSING_AFTER_MS } from '@/lib/ats/resume-parse-timing';
 import { inngest } from '@/lib/inngest/client';
 
 interface Params {
@@ -49,7 +51,15 @@ export async function POST(_request: NextRequest, { params }: Params) {
     }
 
     const currentStatus = await getApplicationEvaluationStatus(id);
-    if (currentStatus === 'queued' || currentStatus === 'parsing' || currentStatus === 'evaluating') {
+    // A `parsing` status older than the parse run's lifetime has no run behind it (the run was
+    // cancelled, or was stranded by a deploy), so it can be retried instead of blocking forever.
+    const recoveredStaleParse =
+      currentStatus === 'parsing' &&
+      (await requeueParsingApplication(id, new Date(Date.now() - STALE_PARSING_AFTER_MS)));
+    if (
+      !recoveredStaleParse &&
+      (currentStatus === 'queued' || currentStatus === 'parsing' || currentStatus === 'evaluating')
+    ) {
       return NextResponse.json(
         { error: `Application is already being processed (${currentStatus})` },
         { status: 409 },

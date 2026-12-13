@@ -82,6 +82,7 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilterSearchInput } from '@/components/data-display/FilterControls';
+import { isStaleParsing } from '@/lib/ats/resume-parse-timing';
 
 // ── Remove-confirmation dialog state ──
 type RemoveTarget = { id: string; name: string } | null;
@@ -677,7 +678,8 @@ export default function ApplicationsPage(): ReactNode {
                                 <Eye className="mr-2 h-4 w-4" />
                                 View details
                               </DropdownMenuItem>
-                              {!AI_IN_PROGRESS_STATUSES.has(app.ai_evaluation_status) && (
+                              {(!AI_IN_PROGRESS_STATUSES.has(app.ai_evaluation_status) ||
+                                isStaleParsing(app.ai_evaluation_status, app.updated_at)) && (
                                 <DropdownMenuItem onSelect={() => void handleEvaluate(app.id)}>
                                   <Bot className="mr-2 h-4 w-4" />
                                   Run AI review
