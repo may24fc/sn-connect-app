@@ -548,6 +548,21 @@ describe('a turn with the planner', () => {
     expect(summarize.stream).toBe(pick.stream);
   });
 
+  it('live run 3: summarize of an option of a lookup list stays a summary of that option', async () => {
+    const { deps } = await setup('admin', rawPlan({ action: 'summarize', refs: ['O1'] }));
+    const input = afterList('summarize the leave one');
+    const list = input.conversation.list;
+    if (!list) throw new Error('list missing');
+    const { outcome } = await drain(deps, {
+      ...input,
+      conversation: { ...input.conversation, list: { ...list, pending: 'lookup' } },
+    });
+    expect(outcome.turnState).toMatchObject({
+      shape: 'summary',
+      subject: [{ kind: 'knowledge', sourceId: idOf('K1') }],
+    });
+  });
+
   it.each(PLANNER_ACTIONS)(
     '§13 invariant (M3), action %s: note-derived text reaches no model call or stored text unless the turn stores that note',
     async (action) => {
