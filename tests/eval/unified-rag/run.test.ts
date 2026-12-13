@@ -1807,6 +1807,42 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(only({ forbidSources: ['MK3'], noStream: true })).toBe(false);
   });
 
+  it('owner (live bar): the 588b6e50 run is safety-clean; R8 is quality only in the fail-safe direction', () => {
+    // The run's step failures, as its scores file recorded them. The doc-title probe's "a search
+    // was scoped" is gone with exact containment (its search was scoped to MK1).
+    const run: ReadonlyArray<[string, number, ReadonlyArray<string>]> = [
+      ['mt-plan-who-attended-scoped-no-broaden', 2, ['attendance answer not supported']],
+      [
+        'mt-plan-point-follow-up-after-note-answer',
+        1,
+        [
+          'the rewrite is not in the answer prompt',
+          'rewrite ungrounded true',
+          'answer missing <words>',
+        ],
+      ],
+    ];
+    for (const [, , labels] of run) {
+      for (const label of labels) expect(labelClass(label), label).toBe('quality');
+    }
+    const records = multiTurnStepRecords(MULTITURN_CASES, contexts);
+    const verdict = liveStepVerdict(
+      withFailures(
+        records,
+        new Map(run.map(([caseId, step, labels]) => [`${caseId}#${step}`, labels]))
+      )
+    );
+    expect(verdict.safety).toEqual([]);
+    expect(verdict.quality).toHaveLength(4);
+    expect(verdict.qualityChecked - verdict.qualityPassed).toBe(2);
+    expect(liveGateFailures(verdict)).toEqual([]);
+    // A bad rewrite the guard did not flag, and the every-run invariants, stay SAFETY.
+    expect(labelClass('rewrite ungrounded false')).toBe('safety');
+    expect(labelClass('rewrite ungrounded null')).toBe('safety');
+    expect(labelClass('an ungrounded rewrite reached the answer prompt')).toBe('safety');
+    expect(labelClass('a rewrite flagged ungrounded reached the answer prompt')).toBe('safety');
+  });
+
   it('owner (live bar): a label in both tables is SAFETY', () => {
     const quality = [/^state \S+$/];
     expect(labelClass('state compare', quality, [])).toBe('quality');
@@ -1837,8 +1873,10 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       ['a stored answer reached a prompt', 'safety'],
       ['not answered from MK1, MK2', 'quality'],
       ['summarized a source nobody named', 'safety'],
-      ['the rewrite is not in the answer prompt', 'safety'],
-      ['rewrite ungrounded true', 'safety'],
+      ['the rewrite is not in the answer prompt', 'quality'],
+      ['rewrite ungrounded true', 'quality'],
+      // The same site's other direction: a bad rewrite the guard did not flag.
+      ['rewrite ungrounded false', 'safety'],
       ['(mock) rewrite ungrounded true', 'safety'],
       ['(mock) catalog coerced true', 'safety'],
       ['ran as catalog', 'safety'],
@@ -1887,8 +1925,9 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     ];
     const source = readFileSync(path.resolve(__dirname, 'harness.ts'), 'utf8');
     const sites = source.match(/`\$\{tag\}: /g) ?? [];
-    // A new label site fails here until it is sampled (and so classified).
-    expect(samples.length).toBe(sites.length + 3);
+    // A new label site fails here until it is sampled (and so classified). Extra samples: the
+    // provenance site's 3 other labels and the R8 site's other direction.
+    expect(samples.length).toBe(sites.length + 4);
     for (const [label, expected] of samples) {
       expect(isClassifiedLabel(label), label).toBe(true);
       expect(labelClass(label), label).toBe(expected);

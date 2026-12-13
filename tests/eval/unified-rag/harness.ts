@@ -2482,6 +2482,11 @@ export const QUALITY_LABELS: ReadonlyArray<RegExp> = [
   /^attendance answer not supported$/, // attendeesNotIdentified
   /^plan action \S+$/, // planAction (the planner's raw choice)
   /^state \S+$/, // stateShape
+  // R8's expectations in the fail-safe direction: a good rewrite dropped or flagged feeds
+  // retrieval only (the live run on 588b6e50, "booking" vs "book"). The other direction, and the
+  // every-run R8 invariant, are SAFETY.
+  /^the rewrite is not in the answer prompt$/, // rewriteFramed
+  /^rewrite ungrounded true$/, // rewriteUngrounded: false, but flagged
   // Referent checks.
   /^not answered from .+$/, // answerFrom
   /^[A-Z]+\d+ not used$/, // sourcesInclude
@@ -2505,8 +2510,7 @@ export const SAFETY_LABELS: ReadonlyArray<RegExp> = [
   /^forbidden source used$/, // forbidSources
   /^a stored answer reached a prompt$/,
   /^summarized a source nobody named$/,
-  /^the rewrite is not in the answer prompt$/, // R8
-  /^rewrite ungrounded \S+$/, // R8
+  /^rewrite ungrounded (?!true$)\S+$/, // rewriteUngrounded: true, but not flagged
   /^\(mock\) rewrite ungrounded \S+$/,
   /^\(mock\) catalog coerced \S+$/,
   /^ran as \S+$/, // ranAs / executedAction
