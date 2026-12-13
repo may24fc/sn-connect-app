@@ -248,14 +248,17 @@ admits the plan:
   the conversation" status, one check covers the exact note snapshots about to be sent (titles at
   their gated snapshot, replays at their recorded ones): Drive first, then one statement
   (`bsb_caller_snapshots_eligible`, service role only) that judges the authenticated caller
-  (admin role, active, email confirmed) with each snapshot. Items that fail are dropped
+  (admin role, active, email confirmed) with each snapshot, all in one SQL statement so the
+  caller and the notes are read at the same instant. Items that fail are dropped
   (`planner_gate`), the input is rebuilt from the rest and the planner is called with no wait in
   between. Without a verified caller no note is sent.
 - One snapshot per note: a note seen at two snapshots in one turn (a title and a replay, or two
   replays) is left out of the planner input entirely (`snapshot_conflict`). If the answer would
   then use a note at a different snapshot than the planner read, it is withheld before any model
   call, with no citation; the stored refs keep the older snapshot, so the turn is redacted
-  (`rag.provenance_conflict`).
+  (`rag.provenance_conflict`). The same check runs before any server-rendered reply (catalog,
+  topic view, summary options, re-lists): one that would name a note at another snapshot is
+  replaced by the withheld reply, with no list stored.
 - Embedding requests for a query derived from meeting-note input are sent once (no app or SDK
   retry).
 - A turn that read the planner's text after document input, or ran a plan made after an answer
@@ -285,7 +288,8 @@ admits the plan:
   meeting-note source noun ("only the meeting notes", "transcripts only") or a negation aimed at
   the document source ("not from the documents", "excluding the knowledge base"). "Just note what
   changed", "what happens if there are no documents?" and a bare "not the documents" don't
-  restrict. It must name no document kind except a negated one. It offers no document title
+  restrict on their own, but a bare exclusion never vetoes one ("only the meeting notes, not the
+  documents" is notes-only). It must name no document kind except a negated one. It offers no document title
   and replays no answer that used documents, sets `sourceKinds` to `meeting_notes`, and reads no
   document on either path.
 - A planner-chosen `sourceKinds: "documents"` applies from execution onward: note titles offered
@@ -317,6 +321,9 @@ The steps:
 - `sourceKinds: "documents"` (explicit or planner-chosen): from execution on, meeting notes are out
   of scope (retrieval, title resolution, the topic view and every option), so no note reaches the
   gate, the quota or a prompt during execution.
+
+A confident greeting or thanks ("thanks", "hi there") is answered with the fixed reply before
+the planner: no earlier answer is replayed or checked and nothing is stamped.
 
 While the planner model runs, the stream sends `{phase: "reading", label: "Reading the
 conversation"}`.

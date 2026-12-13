@@ -46,6 +46,20 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 review round 2 (2026-12-13, implementer)
+
+Final fix round on `7913517f` (plan §13 round-2 addendum, ADR rows "PR4 r2 · …"). Migration `20261213000003_bsb_caller_snapshots_single_statement` is applied locally only. Every guard was revert-checked: 9 SQL reverts and 10 TS/eval mutations each failed at least one test. That includes restoring the old two-statement body, which the new lock-ordered race test catches. The first pass left three reverts unobserved: the topic view's withheld state, a conditional that could never change the notes-only result (simplified away), and a stamp omitting a replayed snapshot. Tests now catch all three. The live eval was not run (estimate only).
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass (pre-existing Biome warnings only) |
+| focused suites (planner, conversation, eval, route, embeddings) | 314/314 |
+| `pnpm test:affected` | 921/921 (47 files) |
+| `pnpm db:migrate:local`, then `pnpm test:rls` (local) | 436/436 (29 files; provenance file 10/10) |
+| `pnpm eval:rag:live -- --estimate` | 944 requests (unchanged) |
+| `git diff --check` | clean |
+
 ### PR4 review round 1 (2026-12-13, implementer)
 
 Fixes for code-reviewer and security-reviewer-2 (Codex) on `2a0a9275` (plan §13 addendum, ADR rows "PR4 r1 · …"). Migration `20261213000002_bsb_caller_snapshots_eligible` is applied locally only. Every guard was revert-checked: 26 TS mutations, 7 SQL guard reverts and 4 route mutations, and each failed at least one test. The first pass left three guards unobserved: live provenance scoring, the version-only snapshot match and the note-eligibility call (a revoke also bumps the revision). Tests were added for all three (a live step missing its note, field-wise snapshot matches, a note expiring at its current snapshot), and those reverts now fail too. The live eval was not run (estimate only).
@@ -238,3 +252,4 @@ The new RLS file covers:
   - persist's ref budget can't be reached behind the gate's 6-note cap, so it is unit-tested only;
   - `provenance` eval expectations are scored live only when the planner text was read; every run now checks one ref per note.
 - 2026-12-13: PR4 review round 1 fixed (implementer, Opus). B1 one final caller + snapshot check (`bsb_caller_snapshots_eligible`) over the exact planner input after every read and the status yield, no await before the planner; B2 an executed plan after an admitted note replay stores every replayed note, and a performance plan after one goes to the rules path; B3 a note at two snapshots is left out before planning, and an answer that would use a note at another snapshot than the planner read is withheld before any provider call, keeping the older ref (persist redacts); S1 note-derived embeddings are sent once; S2 notes-only needs a source noun or a negation that names documents; S3 document input is recorded (`documentInput` → `context_used`); S4 the two-answer cap applies after every check, over ≤4 candidates; S5 live provenance scoring, the cited-note requirement, mock-only probe rewrite expectation; S6 CHANGELOG; the ai.md clarify nit.
+- 2026-12-13: PR4 review round 2 fixed (implementer, Opus). X1 the caller and every snapshot are judged in one SQL statement (`20261213000003`); X2 every server-rendered reply is checked against the planner's note snapshots before it is emitted (withheld, older ref kept, redacted); X3 confident greetings are answered before the planner (no replay, no stamp); X4 a bare document exclusion never vetoes notes-only; X5 the second-point case needs the fact, and every admitted replay snapshot must be stored (live included).
