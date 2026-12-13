@@ -18,6 +18,8 @@ import { logEvent } from '@/lib/observability/logger';
  * Admission keeps the host's memory bounded: one worker per process, and a FIFO queue of at most
  * `MAX_QUEUED_DOCX_JOBS` waiting files holding at most `MAX_QUEUED_DOCX_BYTES` of input. Past
  * either cap a call is refused at once as `unavailable`. Deadlines use the monotonic clock.
+ * A file only starts if a minimum run window is left before its deadline, so a file that waited
+ * most of its budget is not started only to be cut off and blamed for it.
  */
 
 const MIB = 1024 * 1024;
@@ -46,8 +48,9 @@ export type DocxPackageProblem =
 
 /**
  * `unreadable`: the document's fault (package check, parse error, out of memory, past the
- * deadline); the same bytes will fail again. `unavailable`: not the document's fault (queue full
- * or expired, worker file or packages missing, worker failed to start); worth retrying later.
+ * deadline while running); the same bytes will fail again. `unavailable`: not the document's
+ * fault (queue full or expired, too little time left to start, worker file or packages missing,
+ * worker failed to start or died for another reason); worth retrying later.
  */
 export type DocxExtractionResult =
   | {
@@ -65,6 +68,13 @@ export const DOCX_WORKER_RESOURCE_LIMITS: ResourceLimits = {
   maxOldGenerationSizeMb: 512,
   maxYoungGenerationSizeMb: 16,
 };
+/**
+ * Least time a file must have left when it is granted the worker: 5 s, or half the caller's
+ * timeout when that is shorter. With less left the file is not started and the call is
+ * `unavailable`, because a cut-off there would say nothing about the file.
+ */
+export const MIN_DOCX_RUN_WINDOW_MS = 5_000;
+const MIN_DOCX_RUN_WINDOW_SHARE = 0.5;
 /** Workers running at once in this process. */
 export const MAX_CONCURRENT_DOCX_WORKERS = 1;
 /** Files waiting for the worker, and the input bytes they hold. */
@@ -88,6 +98,7 @@ export interface DocxExtractionOptions {
 type FailureCause =
   | 'queue_full'
   | 'queue_expired'
+  | 'no_time_left'
   | 'worker_missing'
   | 'spawn_failed'
   | 'start_timeout'
@@ -99,14 +110,16 @@ type FailureCause =
   | 'worker_crashed'
   | 'parse_failed';
 
-const UNAVAILABLE_CAUSES: ReadonlyArray<FailureCause> = [
-  'queue_full',
-  'queue_expired',
-  'worker_missing',
-  'spawn_failed',
-  'start_timeout',
-  'worker_unavailable',
-  'bad_message',
+/**
+ * Only these say something about the document: it ran past its deadline, ran out of heap, or the
+ * parser rejected it. Every other cause, including a worker that dies for any other reason after
+ * starting, is the host's and so `unavailable`.
+ */
+const UNREADABLE_CAUSES: ReadonlyArray<FailureCause> = [
+  'timeout',
+  'late_result',
+  'out_of_memory',
+  'parse_failed',
 ];
 
 const WORKER_FILE = 'docx-extract-worker.cjs';
@@ -184,6 +197,8 @@ interface Job {
   bytes: Uint8Array | null;
   size: number;
   deadlineAt: number;
+  /** Least time that must be left before `deadlineAt` for the worker to start. */
+  minRunMs: number;
   options: DocxExtractionOptions;
   resolve: (result: DocxExtractionResult) => void;
   queueTimer?: ReturnType<typeof setTimeout>;
@@ -213,9 +228,9 @@ export function createDocxExtractor(overrides: Partial<DocxExtractorConfig> = {}
     if (typeof outcome === 'string') {
       logEvent('warn', 'docx_extraction_failed', { cause: outcome });
       job.resolve(
-        UNAVAILABLE_CAUSES.includes(outcome)
-          ? { ok: false, kind: 'unavailable' }
-          : { ok: false, kind: 'unreadable', reason: 'extraction_failed' }
+        UNREADABLE_CAUSES.includes(outcome)
+          ? { ok: false, kind: 'unreadable', reason: 'extraction_failed' }
+          : { ok: false, kind: 'unavailable' }
       );
     } else {
       job.resolve(outcome);
@@ -232,20 +247,32 @@ export function createDocxExtractor(overrides: Partial<DocxExtractorConfig> = {}
     }
   }
 
-  /** Takes the slot; it is released only by `finish`, after the worker has exited. */
-  function start(job: Job) {
-    running += 1;
-    // At grant, and immediately before the Worker exists: a job whose deadline passed while it
-    // waited (even if its queue timer has not fired yet) never starts.
-    if (config.clock() >= job.deadlineAt) return finish(job, 'queue_expired');
+  /** The worker file to start a granted job with, or why it cannot start. */
+  function prepareStart(job: Job): { file: string } | { cause: FailureCause } {
+    const timeLeft = () => job.deadlineAt - config.clock();
+    // At grant: a job whose deadline passed while it waited (even if its queue timer has not fired
+    // yet) never starts, nor does one left with less than its minimum run window.
+    if (timeLeft() <= 0) return { cause: 'queue_expired' };
+    if (timeLeft() < job.minRunMs) return { cause: 'no_time_left' };
 
     const file = config.findWorkerFile();
-    if (!file) return finish(job, 'worker_missing');
+    if (!file) return { cause: 'worker_missing' };
     try {
       referenceWorkerPackages();
     } catch {
-      return finish(job, 'worker_missing');
+      return { cause: 'worker_missing' };
     }
+    // Again immediately before the Worker exists: finding the file and packages is file I/O.
+    if (timeLeft() < job.minRunMs) return { cause: 'no_time_left' };
+    return { file };
+  }
+
+  /** Takes the slot; it is released only by `finish`, after the worker has exited. */
+  function start(job: Job) {
+    running += 1;
+    const ready = prepareStart(job);
+    if ('cause' in ready) return finish(job, ready.cause);
+    const { file } = ready;
 
     const bytes = job.bytes as Uint8Array;
     const { options } = job;
@@ -318,10 +345,12 @@ export function createDocxExtractor(overrides: Partial<DocxExtractorConfig> = {}
     options: DocxExtractionOptions = {}
   ): Promise<DocxExtractionResult> {
     return new Promise((resolve) => {
+      const timeoutMs = options.timeoutMs ?? DOCX_EXTRACTION_TIMEOUT_MS;
       const job: Job = {
         bytes,
         size: bytes.byteLength,
-        deadlineAt: config.clock() + (options.timeoutMs ?? DOCX_EXTRACTION_TIMEOUT_MS),
+        deadlineAt: config.clock() + timeoutMs,
+        minRunMs: Math.min(MIN_DOCX_RUN_WINDOW_MS, timeoutMs * MIN_DOCX_RUN_WINDOW_SHARE),
         options,
         resolve,
       };
@@ -337,6 +366,7 @@ export function createDocxExtractor(overrides: Partial<DocxExtractorConfig> = {}
       }
       queue.push(job);
       queuedBytes += job.size;
+      // Waiting past the point where the minimum run window is left would be pointless.
       job.queueTimer = setTimeout(
         () => {
           const index = queue.indexOf(job);
@@ -347,7 +377,7 @@ export function createDocxExtractor(overrides: Partial<DocxExtractorConfig> = {}
           logEvent('warn', 'docx_extraction_failed', { cause: 'queue_expired' });
           resolve({ ok: false, kind: 'unavailable' });
         },
-        Math.max(0, job.deadlineAt - config.clock())
+        Math.max(0, job.deadlineAt - job.minRunMs - config.clock())
       );
     });
   }

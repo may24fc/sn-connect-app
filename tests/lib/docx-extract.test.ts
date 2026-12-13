@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Worker, type WorkerOptions } from 'node:worker_threads';
 // @vitest-environment node
 import {
@@ -5,7 +6,11 @@ import {
   checkDocxPackage,
   countCentralDirectoryRecords,
 } from '@/lib/docx/docx-extract-worker.cjs';
-import { createDocxExtractor, extractDocxText } from '@/lib/docx/extract-docx-text.server';
+import {
+  MIN_DOCX_RUN_WINDOW_MS,
+  createDocxExtractor,
+  extractDocxText,
+} from '@/lib/docx/extract-docx-text.server';
 import { Document, Packer, Paragraph } from 'docx';
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +20,15 @@ vi.mock('@/lib/observability/logger', () => ({ logEvent }));
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
+const WORKER_PATH = path.join(
+  process.cwd(),
+  'apps',
+  'web',
+  'src',
+  'lib',
+  'docx',
+  'docx-extract-worker.cjs'
+);
 const PHRASE = 'Aurora Cafe staff accrue two leave days per month';
 
 const TINY_LIMITS: DocxPackageLimits = {
@@ -408,6 +422,85 @@ describe('admission and deadlines', () => {
     });
     expect(await brokenDeployment.extract(docx)).toEqual({ ok: false, kind: 'unavailable' });
     expect(loggedCauses()).toEqual(['worker_missing', 'spawn_failed', 'worker_unavailable']);
+  }, 15_000);
+
+  it('does not start a file granted the worker with less than its minimum run window left', async () => {
+    let offset = 0;
+    const events: Array<string> = [];
+    const findWorkerFile = vi.fn(() => WORKER_PATH);
+    const extractor = createDocxExtractor({
+      clock: () => performance.now() + offset,
+      spawn: recordingSpawn(events),
+      findWorkerFile,
+    });
+    const first = extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 1e9 });
+    // 10 s budget: its window is MIN_DOCX_RUN_WINDOW_MS. 6 s pass while it waits.
+    const queued = extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 10_000 });
+    offset = 10_000 - MIN_DOCX_RUN_WINDOW_MS + 1_000;
+
+    expect((await first).ok).toBe(true);
+    expect(await queued).toEqual({ ok: false, kind: 'unavailable' });
+    expect(events.filter((e) => e.startsWith('spawn'))).toEqual(['spawn:0']);
+    // Refused at grant, before any file lookup for it.
+    expect(findWorkerFile).toHaveBeenCalledTimes(1);
+    expect(loggedCauses()).toEqual(['no_time_left']);
+  }, 20_000);
+
+  it('a short budget still runs: the window is half the budget when that is less than 5 s', async () => {
+    const extractor = createDocxExtractor();
+    expect(await extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 3_000 })).toMatchObject({
+      ok: true,
+      text: PHRASE,
+    });
+  }, 15_000);
+
+  it('checks the time left again immediately before creating the Worker', async () => {
+    let offset = 0;
+    const spawn = vi.fn((file: string, options: WorkerOptions) => new Worker(file, options));
+    const extractor = createDocxExtractor({
+      clock: () => performance.now() + offset,
+      spawn,
+      // Finding the worker file is file I/O; here it eats most of the budget.
+      findWorkerFile: () => {
+        offset = 20_000 - MIN_DOCX_RUN_WINDOW_MS + 1_000;
+        return path.join(
+          process.cwd(),
+          'apps',
+          'web',
+          'src',
+          'lib',
+          'docx',
+          'docx-extract-worker.cjs'
+        );
+      },
+    });
+
+    expect(await extractor.extract(await buildDocx([PHRASE]), { timeoutMs: 20_000 })).toEqual({
+      ok: false,
+      kind: 'unavailable',
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(loggedCauses()).toEqual(['no_time_left']);
+    expect(extractor.stats().running).toBe(0);
+  }, 15_000);
+
+  it('reports a worker that dies after starting for another reason as unavailable', async () => {
+    const docx = await buildDocx([PHRASE]);
+    const dying = (code: string) =>
+      createDocxExtractor({
+        spawn: (_file, options) => new Worker(code, { ...options, eval: true }),
+      });
+
+    // Exits without answering.
+    expect(await dying('process.exit(3)').extract(docx)).toEqual({
+      ok: false,
+      kind: 'unavailable',
+    });
+    // Throws outside the parse (the worker catches parse errors itself).
+    expect(
+      await dying("setTimeout(() => { throw new Error('host fault') }, 10)").extract(docx)
+    ).toEqual({ ok: false, kind: 'unavailable' });
+    expect(loggedCauses()).toEqual(['worker_crashed', 'worker_crashed']);
   }, 15_000);
 
   it('moves the input to the worker when asked, and copies it otherwise', async () => {
