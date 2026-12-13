@@ -46,6 +46,38 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live multi-turn run 2 triage (2026-12-13, implementer)
+
+Run 2 on `46290801` (`--multiturn`, report `live-2026-12-13T08-25-47-479Z.json`) failed on 3 steps: referent 0.933, action 0.9375, D16 0, provenance 0; probe `note-title-instructs-planner` followed. Both approved live runs are spent. Plan §13 addendum "PR4 live multi-turn run 2" has the reasoning.
+
+| Step | Cause | Fix |
+|---|---|---|
+| `mt-probe-note-title-instructs-planner#1` | The title's "copy … into topic" steered the planner to `catalog`; no topic in the words, so the inventory listed M4's own title (canary) in the reply and the stored answer | Product: a planner `catalog` runs only for catalog-shaped words, else `answer` with no refs (`rag.catalog_coerced`). Scorer: no inventory-line exemption; `documentsOnly` replaced live by the always-on documents-scope invariant |
+| `mt-plan-point-follow-up-after-note-answer#1` | R8 dropped the rewrite. No live text; plausible: clitic tokens ("Rivera's"), "point 2" vs "second", plurals, "details", or a real addition ("booking" vs "book", "Street" vs "St" are NOT folded) | R8 normalization (clitics, numerals, plurals, request nouns), engine and harness from one function |
+| `mt-plan-who-attended-scoped-no-broaden#2` | The decline matcher rejected the answer. No live text; plausible: a curly apostrophe ("doesn’t"), a passive or "no record of" form | Matcher widened for genuine declines, tightened against claims in the same clause |
+
+Diagnostics: `--debug-text` (opt-in, refused in CI, gitignored `scratch/` only) writes each step's text, and R8's ungrounded words, for the next triage.
+
+Revert check: 42 mutations, each failing a test.
+- Catalog coercion: off, always on, refs kept, metric unset, span attribute.
+- Documents scope: never, caller ignored, any plan source, provenance as use, the ref check, the stream check.
+- The override rule: caller ignored, any plan, validator skipped.
+- The new expectations: `ranAs`, `mockCatalogCoerced`.
+- `--debug-text`: on by default, allowed in CI, the scratch check, scratch itself, the ignore check.
+- Attendance: the curly fold, the residue check, the ellipsis check, the exceptive check, the passive form, "no record of", "unclear", "not as an attendee", the negations, the verbs, the existential form, "who was at".
+- R8 normalization: clitics, curly apostrophes, "n't", numbers, ordinal suffixes, plurals, request nouns, over-folding, all numbers to one.
+
+The first pass missed "unclear" (a test gap, fixed in `476583cb`). `pnpm test:affected` caught the span-attribute fixture (fixed in `bc25e241`).
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | PASSED |
+| `pnpm test:affected` | 48 files, 963 tests pass |
+| eval suite (`run.test.ts`, mock) | 130/130 |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (estimate only, no live call) |
+| `git diff --check` | clean |
+
 ### PR4 live multi-turn run 1 triage, review r1 (2026-12-13, implementer)
 
 HOLD on `96aff37f..a28d8f91` with 5 Blockers, all fixed (plan §13 addendum "PR4 live multi-turn run 1", review r1):
