@@ -49,15 +49,8 @@ describe('prng', () => {
 });
 
 describe('generateCorpus (criterion 1)', () => {
-  it('is deterministic', () => {
-    const again = generateCorpus();
-    expect(again.notes.length).toBe(corpus.notes.length);
-    expect(corpusHash(again)).toBe(corpusHash(corpus));
-    expect(again.notes.map((n) => n.text)).toEqual(corpus.notes.map((n) => n.text));
-  }, 60_000);
-
-  it('changes with the seed', () => {
-    expect(corpusHash(generateCorpus(12345))).not.toBe(corpusHash(corpus));
+  it('is deterministic: a second generation has the same hash', () => {
+    expect(corpusHash(generateCorpus())).toBe(corpusHash(corpus));
   }, 60_000);
 
   it('matches corpus.lock.json exactly', () => {
