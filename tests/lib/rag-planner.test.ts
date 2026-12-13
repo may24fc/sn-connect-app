@@ -800,6 +800,43 @@ describe('a turn with the planner', () => {
     expect(outcome.bsbRefs).toEqual([]);
   });
 
+  it('review r4 B1: a LOW-confidence catalog is coerced too; it keeps none of the plan’s scope', async () => {
+    const question = 'How much is the mileage rate for field staff?';
+    for (const sourceKinds of ['documents', 'meeting_notes']) {
+      const { deps, recorded } = await setup(
+        'admin',
+        rawPlan({
+          action: 'catalog',
+          confidence: 'low',
+          refs: ['S1'],
+          sourceKinds,
+          standaloneQuery: 'REWRITE_MARKER mileage',
+        })
+      );
+      // No list pending: the low-confidence rule searches everything.
+      const { outcome } = await drain(deps, afterSummary(question));
+      expect(outcome.metrics.catalogCoerced, sourceKinds).toBe(true);
+      expect(outcome.metrics.admittedKinds, sourceKinds).toBe('any');
+      expect(outcome.metrics.executedAction, sourceKinds).toBe('answer');
+      expect(recorded.searches.length, sourceKinds).toBeGreaterThan(0);
+      for (const search of recorded.searches) {
+        expect(search.includeBsb, sourceKinds).toBe(true);
+        expect(search.sourceIds, sourceKinds).toBeUndefined();
+        expect(search.queryText, sourceKinds).toBe(question);
+      }
+      expect(outcome.metrics.plannerTextUsed, sourceKinds).toBe(false);
+    }
+    // With a list pending, a coerced low-confidence catalog re-lists (no search), unscoped kinds.
+    const { deps } = await setup(
+      'admin',
+      rawPlan({ action: 'catalog', confidence: 'low', sourceKinds: 'documents' })
+    );
+    const { outcome } = await drain(deps, afterList(question));
+    expect(outcome.metrics.catalogCoerced).toBe(true);
+    expect(outcome.metrics.admittedKinds).toBe('any');
+    expect(outcome.metrics.executedAction).toBe('clarify');
+  });
+
   it('review r3 B4: admittedKinds is the scope the server ran, the caller’s restriction over the plan', async () => {
     // A notes restriction in the caller's words, over a planner's `documents`: notes admitted.
     const notes = await setup('admin', rawPlan({ sourceKinds: 'documents' }));

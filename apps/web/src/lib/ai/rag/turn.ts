@@ -2723,11 +2723,12 @@ function catalogShaped(input: TurnInput): boolean {
  * the caller-derived kinds (`requestedKinds` of their words, else any) and the caller's own words
  * as the query; nothing of the rejected plan (refs, `sourceKinds`, rewrite) steers it. A planner
  * steered by an injected title can't turn a question into the inventory, or steer its search.
+ * Review r4 B1: every such catalog, whatever its confidence (a low-confidence one would otherwise
+ * reach the low-confidence rule with its own scope still applied).
  */
 function coerceCatalog(input: TurnInput, context: PlanContext): PlanContext | null {
   const { plan } = context;
-  if (plan.action !== 'catalog' || plan.confidence === 'low') return null;
-  if (isCollectionSummary(input.question) || catalogShaped(input)) return null;
+  if (plan.action !== 'catalog' || catalogShaped(input)) return null;
   return {
     ...context,
     plan: {
