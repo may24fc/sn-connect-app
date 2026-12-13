@@ -1133,7 +1133,6 @@ export function scoreConversation(
 function touchedIds(run: StepRun): Array<string> {
   return [
     ...run.outcome.sources.map((source) => source.sourceId),
-    ...(run.outcome.turnState?.options ?? []).map((option) => option.sourceId),
     ...ownRefs(run).map((ref) => ref.sourceId),
   ];
 }
