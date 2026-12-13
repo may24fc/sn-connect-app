@@ -1529,7 +1529,7 @@ describe('a turn with the planner', () => {
     expect(hasNegation('Is the draft approved?')).toBe(false);
   });
 
-  it('R8 (review r6 B3): one deterministic base per -ing/-ed word', () => {
+  it('R8 (review r6 B3, re-check): one deterministic base per -ing/-ed word; stem and base 4+ letters', () => {
     expect(
       [
         'booking',
@@ -1537,6 +1537,7 @@ describe('a turn with the planner', () => {
         'stored',
         'striped',
         'hoped',
+        'moped',
         'planned',
         'stripped',
         'played',
@@ -1553,7 +1554,8 @@ describe('a turn with the planner', () => {
       'opene',
       'store',
       'stripe',
-      'hope',
+      null,
+      null,
       'plan',
       'strip',
       'play',
@@ -1606,7 +1608,10 @@ describe('a turn with the planner', () => {
     expect(grounded('the striped awning', 'Strip the awning.')).toBe(false);
     expect(grounded('the stripped awning', 'Strip the awning.')).toBe(true);
     expect(grounded('the striped awning', 'A stripe on the awning.')).toBe(true);
-    expect(grounded('they hoped for rain', 'They hope for rain.')).toBe(true);
+    // Re-check r6: the stem (before "e" or undoubling) needs 4+ letters too: "hoped" (stem "hop")
+    // no longer folds to "hope" (accepted cost), and "moped" never folds to "mope".
+    expect(grounded('they hoped for rain', 'They hope for rain.')).toBe(false);
+    expect(grounded('she moped all day', 'She would mope all day.')).toBe(false);
     // Only that base: never the bare stem where the rule says "e" or undoubling.
     expect(grounded('the stored records', 'Stor the records.')).toBe(false);
     expect(grounded('the planned campaign', 'Plann the campaign.')).toBe(false);

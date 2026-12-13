@@ -2506,16 +2506,19 @@ export function ungroundedWords(rewrite: string, shown: GroundingText): Array<st
  * ONE candidate base, fail closed. A REWRITE word ending in "-ing" or "-ed" loses the suffix, and:
  * - a doubled final consonant is undone ("planned" → "plan", "stripped" → "strip");
  * - else a stem ending consonant-vowel-consonant (one vowel before one final consonant, the final
- *   consonant not w/x/y) takes "e" ("stored" → "store", "striped" → "stripe", "hoped" → "hope");
+ *   consonant not w/x/y) takes "e" ("stored" → "store", "striped" → "stripe");
  * - else the stem is the base ("booking" → "book").
- * Only that base, of at least 4 letters, may ground the word: "striped" is never grounded by
- * "strip", and "opened" ("opene") is not grounded by "open" (accepted, fail closed). Shown words
+ * The stem and the base both need at least 4 letters, and only that base may ground the word:
+ * "striped" is never grounded by "strip"; "opened" ("opene") is not grounded by "open", nor
+ * "hoped" (stem "hop") by "hope", nor "moped" by "mope" (accepted, fail closed). Shown words
  * are never shortened or folded ("booking" in a body does not ground "book"), and nothing else
  * folds (no "-s"/"-es": "news" never grounds "new").
  */
 export function inflectionBase(word: string): string | null {
   const stem = /^(\p{L}+?)(?:ing|ed)$/u.exec(word)?.[1];
-  if (!stem) return null;
+  // Re-check r6: the stem itself (before any "e" or undoubling) needs 4+ letters too, so "moped"
+  // (stem "mop") never folds to "mope".
+  if (!stem || stem.length < 4) return null;
   const base = /([^aeiou])\1$/.test(stem)
     ? stem.slice(0, -1)
     : /[^aeiou][aeiou][^aeiouwxy]$/.test(stem)
