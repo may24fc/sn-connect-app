@@ -201,25 +201,52 @@ meeting note, caller RLS for a document). It may also see up to two earlier answ
 knowledge documents the caller can still read: at most 1,500 characters each, neutralized, with
 `[n]` written as `(n)`, and framed as data. An answer that used meeting notes is never replayed.
 
-The plan is `{action, refs, sourceKinds, rewrite, subqueries, confidence}`, with actions `pick`,
-`summarize`, `answer`, `compare`, `topic`, `clarify` and `new`. `refs` can only name labels offered
-this turn. The server then runs fixed steps with today's gates:
-- **pick**: the list's own pending action, with the list question as the request (as for a bare
-  pick);
-- **summarize** a ref;
-- **answer** scoped to refs: nothing is broadened. If the scoped sources are weak, the reply is
-  "I couldn't find that in the selected source. Ask me to search everything.";
-- **compare**: one scoped search per ref, plus one unscoped search per subquery;
-- `sourceKinds: ["documents"]`: no meeting-note chunk reaches the gate, the prompt or the source
-  quota;
-- **clarify**: the server re-lists the pending options itself (`Which one do you mean?`). A low
-  confidence plan also clarifies when options are pending, and otherwise answers unscoped.
+The plan is strict JSON (schema `rag_plan`, built per turn):
 
-If any meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence` are
-used, and the search query is the previous question plus the message. If only documents or replayed
-answers were offered, `rewrite` may be the search query, and the answer's knowledge access level is
-raised to the levels of the offered items. The rewrite reaches the answer prompt only inside a
-data-framed `<rewritten_request>` block, never as the question. The planner's `topic` is not used.
+| Field | Type | Use |
+|---|---|---|
+| `action` | `pick`, `summarize`, `answer`, `compare`, `catalog`, `performance`, `chitchat`, `out_of_scope` or `clarify` | the fixed step to run |
+| `refs` | up to 4 labels, an enum of this turn's labels | a label not offered is dropped |
+| `standaloneQuery` | string | the rewrite; a search query only (see below) |
+| `subqueries` | up to 4 strings | extra compare sides (see below) |
+| `sourceKinds` | `any`, `documents` or `meeting_notes` (one value) | restricts the turn's sources |
+| `confidence` | `high` or `low` | `low` asks or searches everything |
+
+There is no title or topic field; a `request` or `topic` the model sends anyway is discarded. A
+`pick` must name exactly one `O` label and a `summarize` at most one label, or the turn takes the
+rules path. Before any step runs, the server admits the plan:
+- If any meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence`
+  are kept; the search query is the previous question plus the message, and there are no
+  subqueries.
+- Otherwise `standaloneQuery` is the search query and `subqueries` count as compare sides. It
+  reaches the answer prompt (inside a data-framed `<rewritten_request>` block, never as the
+  question) only when no earlier answer was replayed; after a replay it feeds retrieval only.
+- Explicit words in the message ("in the knowledge base", "not the meeting notes") make the turn
+  documents-only whatever the plan says; note titles are then not offered to the planner either.
+- Whatever runs, the turn's knowledge access level is raised to the highest level among the
+  documents and replayed answers the planner read (the delegated reflection turn included).
+
+The steps:
+- **pick**: the list's own pending action on that option, with the list question plus the new
+  message as the request ("the follow-up one, just the action items"); a bare pick uses the list
+  question alone.
+- **summarize** a ref; with no ref, a document named in the caller's own message (title rules),
+  never a title the model wrote.
+- **answer** scoped to refs: nothing is broadened. If the scoped sources are weak, the reply is
+  "I couldn't find that in the selected source. Ask me to search everything."
+- **compare**: one search per distinct source among the refs (two labels for one source are one
+  side) plus one unscoped search per admitted subquery. With fewer than two sides it asks: the
+  pending list again, or "Which two things should I compare? Name both, or ask me to list the
+  options first."
+- **catalog**: the inventory, or a topic view when the caller's message names a topic (rules).
+- **clarify**: the server re-lists the pending options itself (`Which one do you mean?`). Right
+  before it is shown, each option is checked again: a document through the caller's RLS, a meeting
+  note through the live gate at the exact snapshot the list showed. Only the options that pass are
+  shown and stored, renumbered; if none passes, the reply is the no-list reply. A low-confidence
+  plan also clarifies when options are pending, and otherwise answers unscoped.
+- `sourceKinds: "documents"`: meeting notes are out of scope for the whole turn (retrieval, title
+  resolution, the topic view and every option), so no note reaches the gate, the quota or a prompt.
+
 While the planner model runs, the stream sends `{phase: "reading", label: "Reading the
 conversation"}`.
 

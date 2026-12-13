@@ -10,7 +10,7 @@ PR1 (schema) is merged (#100) and its migration `20261212000006` is applied in p
 
 PR2 (state + pick shortcut; fixes "Number 1") is merged (#101).
 
-PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Next: code and security review, then the one approved live eval run on the final code, then the PR.
+PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review round 1 (code-reviewer and security-reviewer-2) is fixed. Next: the one approved live eval run on the final code, then the PR.
 
 ## Tasks
 
@@ -23,10 +23,11 @@ PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/
 - [x] PR2 State + shortcut (fixes "Number 1" after an options list) - merged #101
 
 ### In Progress
-- [ ] PR3 Planner, knowledge-answer replay, multi-turn eval - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr3-planner`; validation below. Next: reviews, the one live eval run (`pnpm eval:rag:live`; estimate 884 requests), PR.
+- [ ] PR3 Planner, knowledge-answer replay, multi-turn eval - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr3-planner`; validation below. Next: the one live eval run (`pnpm eval:rag:live`; estimate 894 requests), PR.
   - [x] Prerequisite (review r2, item 3): lists older than the previous turn are offered only when their true distance is verified (`latestTurnIds`, an id-only read of the last `LIST_WINDOW` turns).
 
 ### Planned
+- [ ] Real-stack coverage of a planner-enabled follow-up (review r1 S8): local Supabase, real route and RLS, a follow-up that runs the planner, and the denied-role case (an employee follow-up after a list must not offer or reach a meeting note). Not added in round 1: it needs a Playwright real-stack lane and live model calls; add it to `e2e/integration/unified-ai-chat.spec.ts` before or with the release.
 - [ ] PR4 (deferred) clickable options
 
 ### Deferred
@@ -35,9 +36,19 @@ PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/
 
 ## Validation
 
-### PR3 (2026-12-12, implementer)
+### PR3 review round 1 (2026-12-13, implementer)
 
-Unit, route and mocked eval, plus the two turn-state rls files against the local stack. No Playwright (plan §8: the real-stack check is the live eval). The live eval was not run; only its estimate.
+Fixes for code-reviewer and security-reviewer-2 (Codex) on `5b8f0390` (ADR rows "PR3 review r1 · …"). Every new test was checked by reverting its guarded line: 16 mutations, each failed at least one test (listed in the round report). The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `npx vitest run tests/lib/rag-planner.test.ts` | 44/44 (13 new: B1 stamp ×2, B2 re-list ×2, B3 ×2, S1 ×2, S2 ×2, S3, S4, S5; schema tests updated) |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 43/43 (1 new: a delegated turn stores the planner's level) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 94/94: 34 multi-turn cases (a fourth probe), probe exposure, citation-based referent scoring |
+| `pnpm eval:rag:live -- --estimate` | 894 requests; not run live |
+
+
+Unit, route and mocked eval, plus the two turn-state rls files against the local stack. No Playwright. The live eval runs the real models over the same in-memory world as CI (fake Supabase, fake gate), not the real stack; the planner-enabled follow-up has no local-stack coverage yet (see Planned). The live eval was not run; only its estimate.
 
 | Command | Result |
 |---|---|
@@ -168,3 +179,4 @@ The new RLS file covers:
   - when note titles were offered and a scoped search of cited refs is weak, the reply asks which source to use (criterion 3) rather than the M7 abstention;
   - extra metadata: `rag.plan_fallback`, `rag.referents_offered` and the `replay_unreadable` drop reason;
   - the PR2 eval step after a meeting-note answer now expects `plan_source = fallback` (no planner in that case), and the PR2 D16 test now allows the document marker in the planner prompt only (C5).
+- 2026-12-13: PR3 review round 1 fixed (implementer, Opus). Blockers: B1 the turn is stamped at the highest level the planner read whatever text is used, the delegated reflection turn included; B2 a re-list re-checks every option right before it is shown (caller RLS, live gate at the shown snapshot) and shows and stores only survivors, else the no-list reply; B3 the plan is admitted before execution (`admitPlan`), and the schema has no `request` or `topic` (catalog mode and topic come from the caller's words). Should-fix: S1 compare sides counted after admission and ref resolution, fewer than two asks; S2 documents-only applies to the whole turn's scope, and explicit words keep note titles from the planner; S3 a named summary resolves only the caller's words; S4 after a replay the rewrite feeds retrieval only; S5 a planner pick carries the new message; S6 referent accuracy scores valid citations, with denominators, and "the second point" checks what was searched; S7 probes must be exposed, plus a fourth probe; S8 the API doc's schema, and the missing real-stack coverage recorded under Planned.
