@@ -681,16 +681,21 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
       { message: NOTE_QUESTION, expect: { stateShape: 'answer' } },
       {
         message: 'and in the knowledge base?',
-        mockPlan: { sourceKinds: 'documents', standaloneQuery: NOTE_QUESTION },
+        // Live multi-turn run 1: the live planner kept the note scope (`sourceKinds: any`, a
+        // scoped search). "In the knowledge base" is restrictive (product rule, 2026-12-13), so
+        // the caller's words bind the turn (`asksForDocumentsOnly`) whatever the planner returns:
+        // the mock now returns `any` too.
+        mockPlan: { standaloneQuery: NOTE_QUESTION },
         expect: {
           planAction: 'answer',
           documentsOnly: true,
           unscopedSearch: true,
-          // §13: the meeting-note answer was replayed (re-gated, with every note it recorded) and
-          // its notes offered, so the planner-written query records all of them (M2); no note
-          // chunk is retrieved or prompted.
-          replayedNotes: 1,
-          provenance: ['M1', 'M2', 'M3', 'B1', 'B2', 'B5'],
+          // §13 rule 4: explicit documents-only replays no note answer and offers no note title,
+          // so the planner read no note: nothing to stamp, and no note ref at all
+          // (`documentsOnly` fails on any).
+          replayedNotes: 0,
+          plannerExcludes: ['kind="meeting note"', '<earlier_answer turn='],
+          referentsDropped: { replay_out_of_scope: 1 },
         },
       },
     ],

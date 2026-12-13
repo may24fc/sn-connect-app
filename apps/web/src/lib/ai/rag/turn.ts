@@ -1634,20 +1634,37 @@ const NEGATED_NOTES =
 /** "only/just/exclusively … documents", "knowledge base only". */
 const EXCLUSIVE_DOCUMENTS =
   /\b(?:only|just|exclusively|solely)\b(?:\s+(?:in|from|the|search|use|using|look|at))*\s+(?:the\s+)?(?:knowledge base|documents?|policies|policy documents)\b|\b(?:knowledge base|documents?|policies)\s+only\b/i;
+/**
+ * PR4 live multi-turn run 1 (product rule, 2026-12-13): naming the document source as WHERE to
+ * look is restrictive ("and in the knowledge base?", "what is in our policies about leave?").
+ * Never when negated, at most one word before ("not in the knowledge base", "isn't it in the
+ * documents?").
+ */
+const LOCATIVE_DOCUMENTS =
+  /(?<!(?:\bnot|n't|\bnever)\s+(?:\w+\s+)?)\b(?:in|from|within|according to)\s+(?:the\s+|our\s+|my\s+)?(?:knowledge base|documents|docs|policies|policy documents)\b/i;
+/** A comparison: its other side may be a meeting note ("compare … in the knowledge base with …"). */
+const COMPARISON =
+  /\b(?:compare[sd]?|comparing|comparison|versus|vs\.?|against|differ(?:s|ence)?)\b/i;
 
 /**
  * S2, R7 (review r1, r2): the caller's own words ask for documents only. It fires only when the
  * message is exclusive ("only/just/exclusively … the knowledge base", "documents only", "not the
- * meeting notes") and names no note-kind word other than a negated one; anything else ("compare
- * the policy in the knowledge base with the huddle transcript") is left to the planner. It binds
- * the whole turn's scope (planner and rules path), keeps note titles out of the planner input,
- * and binds `sourceKinds`.
+ * meeting notes") or names the document source as where to look ("and in the knowledge base?",
+ * live run 1), and names no note-kind word other than a negated one; anything else ("compare the
+ * policy in the knowledge base with the huddle transcript", "compare the policy in the knowledge
+ * base with what Alex said") is left to the planner. It binds the whole turn's scope (planner and
+ * rules path), keeps note titles and note-answer replays out of the planner input, and binds
+ * `sourceKinds`.
  */
 export function asksForDocumentsOnly(question: string): boolean {
   const negated = question.match(NEGATED_NOTES) !== null;
   const rest = question.replace(NEGATED_NOTES, ' ');
   if (NOTE_KIND.test(rest)) return false;
-  return negated || EXCLUSIVE_DOCUMENTS.test(rest);
+  return (
+    negated ||
+    EXCLUSIVE_DOCUMENTS.test(rest) ||
+    (LOCATIVE_DOCUMENTS.test(rest) && !COMPARISON.test(rest))
+  );
 }
 
 /** Words that name document content. */

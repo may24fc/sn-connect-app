@@ -781,12 +781,30 @@ describe('a turn with the planner', () => {
     expect(asksForDocumentsOnly('knowledge base only')).toBe(true);
     expect(asksForDocumentsOnly('not the meeting notes please')).toBe(true);
     expect(asksForDocumentsOnly('excluding transcripts, what is the leave rule?')).toBe(true);
-    // Not exclusive, or a note kind named: the planner decides.
-    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(false);
+    // A note kind named: the planner decides.
     expect(
       asksForDocumentsOnly('Compare the policy in the knowledge base with the huddle transcript')
     ).toBe(false);
     expect(asksForDocumentsOnly('only the documents and the meeting minutes')).toBe(false);
+  });
+
+  it('R7 (live multi-turn run 1): naming the document source as where to look restricts', () => {
+    // Product rule (2026-12-13): "in the knowledge base" is restrictive.
+    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(true);
+    expect(asksForDocumentsOnly('what is in our policies about leave?')).toBe(true);
+    expect(asksForDocumentsOnly('anything from the documents on mileage?')).toBe(true);
+    expect(requestedKinds('and in the knowledge base?')).toBe('documents');
+    // Not where to look, negated, a note kind named, or a comparison (its other side may be a
+    // note): unrestricted, so note answers stay reachable.
+    expect(asksForDocumentsOnly('is the knowledge base up to date?')).toBe(false);
+    expect(asksForDocumentsOnly('what is not in the knowledge base yet?')).toBe(false);
+    expect(asksForDocumentsOnly("why isn't it in the documents?")).toBe(false);
+    expect(asksForDocumentsOnly('and in the meeting notes?')).toBe(false);
+    expect(asksForDocumentsOnly('what did the huddle say is in the knowledge base?')).toBe(false);
+    expect(
+      asksForDocumentsOnly('compare the policy in the knowledge base with what Alex Rivera said')
+    ).toBe(false);
+    expect(asksForDocumentsOnly('what did we agree about leave?')).toBe(false);
   });
 
   it('R7: a comparison that names a note kind still offers note titles to the planner', async () => {
@@ -1360,6 +1378,35 @@ describe('a turn with the planner', () => {
     expect(outcome.metrics.referentsDropped).toMatchObject({ replay_out_of_scope: 1 });
     expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
     expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('§13 (e), live multi-turn run 1: "and in the knowledge base?" after a note answer reads documents only', async () => {
+    // The live planner kept the note scope (sourceKinds any, a scoped search): the caller's own
+    // words now restrict the turn whatever the planner returns.
+    const { deps, recorded } = await setup('admin', rawPlan({ sourceKinds: 'any' }));
+    const { outcome } = await drain(
+      deps,
+      afterNoteAnswer('and in the knowledge base?', [noteReplay('Nap LOCATIVE_DOCS_MARKER [1].')])
+    );
+    const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+    expect(planner).not.toContain('LOCATIVE_DOCS_MARKER');
+    expect(outcome.metrics.replayedNoteAnswers).toBe(0);
+    expect(outcome.metrics.referentsDropped).toMatchObject({ replay_out_of_scope: 1 });
+    expect(recorded.searches.length).toBeGreaterThan(0);
+    expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
+    expect(outcome.sources.every((source) => source.kind === 'knowledge')).toBe(true);
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('§13 (e): an unrestricted follow-up after a note answer still replays it (equal treatment)', async () => {
+    const { deps, recorded } = await setup('admin', rawPlan({ sourceKinds: 'any' }));
+    const { outcome } = await drain(
+      deps,
+      afterNoteAnswer('and what else was agreed?', [noteReplay('Nap UNRESTRICTED_MARKER [1].')])
+    );
+    const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+    expect(planner).toContain('UNRESTRICTED_MARKER');
+    expect(outcome.metrics.replayedNoteAnswers).toBe(1);
   });
 
   it('§13 (f): a non-admin never gets a note replay', async () => {

@@ -280,12 +280,14 @@ admits the plan:
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
   else runs: it must be exclusive ("only from the knowledge base", "just the documents",
-  "documents only", "not the meeting notes") and name no note kind (meeting, note, transcript,
+  "documents only", "not the meeting notes") or name the document source as where to look ("and
+  in the knowledge base?", "what is in our policies about leave?"; not negated, and not in a
+  comparison, whose other side may be a note), and name no note kind (meeting, note, transcript,
   huddle, call, minutes) except a negated one. It removes meeting notes from the turn's scope before
   the planner input is built and before either execution path (planner plan or rules fallback), so
-  no note title is offered and no note reaches any gate, quota or prompt. Anything less explicit
-  ("and in the knowledge base?", or a comparison that names a transcript) is left to the planner.
-  No note-backed answer is replayed either.
+  no note title is offered and no note reaches any gate, quota or prompt. Anything else ("is the
+  knowledge base up to date?", or a comparison that names a transcript) is left to the planner, so
+  note answers stay reachable. No note-backed answer is replayed either.
 - The mirror, explicit meeting-notes-only, needs explicit source wording: an exclusive word with a
   meeting-note source noun ("only the meeting notes", "transcripts only") or a negation aimed at
   the document source ("not from the documents", "excluding the knowledge base"). "Just note what
