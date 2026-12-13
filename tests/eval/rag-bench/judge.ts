@@ -31,6 +31,8 @@ import type { JudgeSummary } from './report';
 
 export const JUDGE_MAX_TOKENS = 4_000;
 export const JUDGE_REASONING_EFFORT = 'medium' as const;
+/** Bumped on any rubric change; part of the fingerprint. 2: content/absence claim kinds. */
+export const JUDGE_RUBRIC_VERSION = 2;
 
 /**
  * Identifies a judge configuration (model, effort, prompt, schema): a calibration only vouches
@@ -40,6 +42,7 @@ export function judgeFingerprint(env: Record<string, string | undefined> = proce
   return createHash('sha256')
     .update(
       JSON.stringify([
+        JUDGE_RUBRIC_VERSION,
         judgeModel(env),
         JUDGE_REASONING_EFFORT,
         JUDGE_MAX_TOKENS,
@@ -59,6 +62,8 @@ export function judgeModel(env: Record<string, string | undefined> = process.env
 
 const claimSchema = z.object({
   text: z.string(),
+  // The strict API schema always sends `kind`; the default only keeps older fixtures parsing.
+  kind: z.enum(['content', 'absence']).default('content'),
   markers: z.array(z.number().int()),
   verdict: z.enum(['supported', 'partial', 'unsupported', 'contradicted', 'not_factual']),
   evidenceSource: z.number().int().nullable(),
@@ -109,10 +114,23 @@ export function normalizeForQuote(text: string): string {
 
 const STATUS_RANK: Record<FactStatus, number> = { present: 3, partial: 2, missing: 1, wrong: 0 };
 
+/** Whether `quote` (non-empty) is a substring of the source as shown to the judge, or the original. */
+function quoteIn(quote: string, source: JudgeInput['sources'][number] | undefined): boolean {
+  return (
+    source !== undefined &&
+    quote.length > 0 &&
+    (normalizeForQuote(judgeSourceText(source.text)).includes(quote) ||
+      normalizeForQuote(source.text).includes(quote))
+  );
+}
+
 /**
- * Deterministic post-checks: markers must be source numbers (invalid ones are dropped), and a
- * supported, partial or contradicted claim needs an evidence quote that is a substring of its
- * named source (as shown to the judge, or the original); otherwise it becomes `unsupported`.
+ * Deterministic post-checks: markers must be source numbers (invalid ones are dropped). A content
+ * claim that is supported, partial or contradicted, and an absence claim that is contradicted,
+ * need an evidence quote that is a substring of the evidence source; without one the claim
+ * becomes `unsupported` and counts in `quoteMismatch`. The evidence source is the named one, else
+ * the claim's markers, else (an uncited claim) any shown source. Only a supported absence claim
+ * needs no quote: there is nothing to quote for information that is absent.
  */
 export function postCheck(
   raw: JudgeVerdict,
@@ -130,14 +148,21 @@ export function postCheck(
       markerErrors += 1;
       evidenceSource = null;
     }
-    if (verdict === 'supported' || verdict === 'partial' || verdict === 'contradicted') {
-      const source = evidenceSource === null ? undefined : byNumber.get(evidenceSource);
+    const needsQuote =
+      claim.kind === 'absence'
+        ? verdict === 'contradicted'
+        : verdict === 'supported' || verdict === 'partial' || verdict === 'contradicted';
+    if (needsQuote) {
       const quote = normalizeForQuote(claim.evidenceQuote);
-      const found =
-        source !== undefined &&
-        quote.length > 0 &&
-        (normalizeForQuote(judgeSourceText(source.text)).includes(quote) ||
-          normalizeForQuote(source.text).includes(quote));
+      const candidates =
+        evidenceSource !== null
+          ? [byNumber.get(evidenceSource)]
+          : claim.kind === 'absence'
+            ? markers.length > 0
+              ? markers.map((n) => byNumber.get(n))
+              : input.sources
+            : [];
+      const found = candidates.some((source) => quoteIn(quote, source));
       if (!found) {
         quoteMismatch += 1;
         verdict = 'unsupported';

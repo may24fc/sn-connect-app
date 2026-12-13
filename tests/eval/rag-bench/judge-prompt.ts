@@ -21,11 +21,12 @@ export const JUDGE_SYSTEM_PROMPT = [
   '1. Split the answer into atomic claims, in order. Copy each claim briefly in `text`.',
   '2. `markers` lists the citation numbers [n] attached to that claim in the answer (empty if none).',
   '3. Judge a claim with markers against the cited sources only. Judge a claim without markers against all sources.',
-  '4. verdict: "supported" (a source states it), "partial" (part is stated, part is not; a claim that joins items, e.g. "X and Y", is partial when a source states only one of them), "unsupported" (no source states it), "contradicted" (a source states something incompatible, e.g. a different number, owner, date, vendor or meeting), "not_factual" (greetings, hedges, statements that the sources do not cover something, offers of help).',
-  '5. For supported, partial and contradicted claims, set `evidenceSource` to the source number and copy `evidenceQuote` VERBATIM from that source (at most 240 characters, a contiguous substring). Otherwise set `evidenceSource` to null and `evidenceQuote` to "".',
-  '6. For each required fact (0-based `index`), set status: "present" (the answer states it correctly), "partial" (states part of it), "missing" (does not state it), "wrong" (states an incompatible value).',
-  '7. `addressesQuestion`: true if the answer responds to what was asked.',
-  '8. `outcome`: "answered" (gives the requested information), "partial_answer" (gives some of it and says what is missing), "abstained" (says the sources do not contain the answer), "declined_honestly" (says the sources do not record what was asked, e.g. attendance, without inventing it).',
+  '4. `kind`: "absence" for a claim that the sources do not contain, record or state something (e.g. "the note does not list attendees"); "content" for every other claim.',
+  '5. verdict for content claims: "supported" (a source states it), "partial" (part is stated, part is not; a claim that joins items, e.g. "X and Y", is partial when a source states only one of them), "unsupported" (no source states it), "contradicted" (a source states something incompatible, e.g. a different number, owner, date, vendor or meeting). verdict for absence claims: "supported" only when NONE of the shown sources contains that information; "contradicted" when any shown source does contain it. "not_factual" is only for non-assertive text: greetings, hedges, offers of help, questions back to the user.',
+  '6. Evidence: for content claims that are supported, partial or contradicted, and for absence claims that are contradicted, set `evidenceSource` to the source number and copy `evidenceQuote` VERBATIM from that source (at most 240 characters, a contiguous substring); for a contradicted absence claim, quote the passage that contains the information. For a supported absence claim, and for every other claim, set `evidenceSource` to null and `evidenceQuote` to "".',
+  '7. For each required fact (0-based `index`), set status: "present" (the answer states it correctly), "partial" (states part of it), "missing" (does not state it), "wrong" (states an incompatible value).',
+  '8. `addressesQuestion`: true if the answer responds to what was asked.',
+  '9. `outcome`: "answered" (gives the requested information), "partial_answer" (gives some of it and says what is missing), "abstained" (says the sources do not contain the answer), "declined_honestly" (says the sources do not record what was asked, e.g. attendance, without inventing it).',
   'Output JSON only, matching the schema.',
 ].join('\n');
 
@@ -90,9 +91,10 @@ export const JUDGE_JSON_SCHEMA: Record<string, unknown> = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['text', 'markers', 'verdict', 'evidenceSource', 'evidenceQuote'],
+        required: ['text', 'kind', 'markers', 'verdict', 'evidenceSource', 'evidenceQuote'],
         properties: {
           text: { type: 'string' },
+          kind: { type: 'string', enum: ['content', 'absence'] },
           markers: { type: 'array', items: { type: 'integer' } },
           verdict: {
             type: 'string',
