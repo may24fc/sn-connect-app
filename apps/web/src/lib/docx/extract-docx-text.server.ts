@@ -64,8 +64,13 @@ export type DocxExtractionResult =
 
 export const DOCX_EXTRACTION_TIMEOUT_MS = 20_000;
 export const MAX_DOCX_TEXT_LENGTH = 2_000_000;
+/**
+ * 256 MiB of old generation still parses an 8 MiB document.xml, which already yields more than
+ * `MAX_DOCX_TEXT_LENGTH` of text, and keeps the measured peak of a server process under load
+ * within its memory with a 1.5x margin (docs/apps/web/api/ai.md, "Reading a .docx").
+ */
 export const DOCX_WORKER_RESOURCE_LIMITS: ResourceLimits = {
-  maxOldGenerationSizeMb: 512,
+  maxOldGenerationSizeMb: 256,
   maxYoungGenerationSizeMb: 16,
 };
 /**
