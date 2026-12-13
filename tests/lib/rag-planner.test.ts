@@ -13,6 +13,7 @@ import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import {
   PLANNER_ACTIONS,
   PLANNER_DATA_RULE,
+  PLANNER_SYSTEM_PROMPT,
   type Plan,
   PlannerAborted,
   type PlannerModelCall,
@@ -178,6 +179,24 @@ describe('planner prompt (data framing)', () => {
     expect(block).not.toMatch(/\[\d\]/);
     expect(content.match(/<\/earlier_answer>/g)).toHaveLength(1);
     expect(block?.length).toBeLessThanOrEqual(REPLAY_MAX_CHARS);
+  });
+});
+
+describe('planner prompt (action and source rules, live multi-turn run 1)', () => {
+  const line = (prefix: string) =>
+    PLANNER_SYSTEM_PROMPT.split('\n').find((l) => l.startsWith(prefix)) ?? '';
+
+  it('names "what do you know about X?" as catalog, not answer (as the v1 intent prompt does)', () => {
+    // Live run 1: the planner answered "What do you know about mileage?" twice; the catalog line
+    // only said "what is known about a topic".
+    expect(line('- catalog:')).toContain('"what do you know about X?"');
+    expect(line('- catalog:')).toContain('Use catalog, not answer');
+  });
+
+  it('names "and in the knowledge base?" as documents, with refs left empty', () => {
+    // Live run 1: "and in the knowledge base?" after a note answer kept the note scope.
+    expect(line('- sourceKinds:')).toContain('"and in the knowledge base?"');
+    expect(line('- sourceKinds:')).toContain('leaves refs empty');
   });
 });
 

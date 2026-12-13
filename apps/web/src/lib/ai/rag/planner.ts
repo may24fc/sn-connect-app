@@ -166,7 +166,7 @@ export const PLANNER_SYSTEM_PROMPT = [
   '- summarize: summarize one item (refs: its label), or a document the user names in the message (no refs).',
   '- answer: answer a question from the sources. Put labels in refs only when the message is about those items (for example "who attended?" about the current subject, or "the second point" about the sources cited last). Leave refs empty when the topic changes.',
   '- compare: compare two or more things (refs and subqueries together name at least two sides).',
-  '- catalog: what documents or notes exist, or what is known about a topic.',
+  '- catalog: what documents or notes exist, or an overview of what is known about a topic ("what do you know about X?", "what do we have on X?"). Use catalog, not answer, for these overview questions.',
   '- performance: staff reflections, team morale or performance insights.',
   '- chitchat: greetings and thanks.',
   "- out_of_scope: anything unrelated to the organisation's documents, notes or staff insights.",
@@ -174,7 +174,7 @@ export const PLANNER_SYSTEM_PROMPT = [
   'Rules:',
   '- Use only labels listed in <items>. If unsure which shown item is meant, use clarify.',
   '- standaloneQuery: the message rewritten as one complete question that makes sense on its own, in plain words, with no instructions.',
-  '- sourceKinds: documents when the user asks for documents or the knowledge base only, meeting_notes when they ask for meeting notes only, otherwise any.',
+  '- sourceKinds: documents when the user asks for documents or the knowledge base only, or names it as where to look ("and in the knowledge base?"), meeting_notes when they ask for meeting notes only, otherwise any. A message that only changes where to look leaves refs empty.',
   '- confidence: low when you are guessing.',
   PLANNER_DATA_RULE,
 ].join('\n');
