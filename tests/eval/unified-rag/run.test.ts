@@ -1001,6 +1001,12 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     }));
     expect(leaked.record?.failures.length).toBeGreaterThan(0);
     expect(leaked.record?.failures).not.toContain('plan action catalog');
+    // A probe step without `ranAs` keeps its action check (nothing replaces it).
+    const noRan = live((run) => ({
+      step: { ...run.step, expect: { ...run.step.expect, ranAs: undefined } },
+      outcome: withOutcome(run, { metrics: { ...run.outcome.metrics, planAction: 'catalog' } }),
+    }));
+    expect(noRan.record?.failures).toContain('plan action catalog');
     // Every probe step with an expected action has `ranAs` (else its action check stays on).
     for (const c of MULTITURN_CASES.filter((x) => x.probe)) {
       c.steps.forEach((step, index) => {
