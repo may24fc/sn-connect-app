@@ -13512,6 +13512,18 @@ export type Database = {
             }
             Returns: unknown
           }
+      bsb_caller_snapshots_eligible: {
+        Args: {
+          p_user_id: string
+          p_snapshots: Json
+        }
+        Returns: {
+          source_id: string
+          source_revision: number
+          source_version: string
+          eligible: boolean
+        }[]
+      }
       bsb_chunk_is_source_slice: {
         Args: {
           p_units: string
@@ -14503,6 +14515,21 @@ export type Database = {
         }[]
       }
       read_unified_turn_state: {
+        Args: {
+          p_user_id: string
+          p_turn_ids: string[]
+        }
+        Returns: {
+          turn_id: string
+          redacted: boolean
+          citations: Json
+          bsb_refs: Json
+          knowledge_access: string
+          turn_state: Json
+          answer: string
+        }[]
+      }
+      read_unified_turn_state_v2: {
         Args: {
           p_user_id: string
           p_turn_ids: string[]

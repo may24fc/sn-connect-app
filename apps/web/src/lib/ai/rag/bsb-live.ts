@@ -2,6 +2,7 @@ import 'server-only';
 import { readDocVersion } from '@/lib/bsb/drive';
 import { type OkfV02, isOkfV02, isPublishable, isSameInstant } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 
 /**
  * Use-time gate for meeting notes. Retrieval already filters on `bsb_source_is_eligible()`, but
@@ -356,4 +357,92 @@ export async function recheckBsbSnapshotSet(
   if (deps.signal?.aborted) throw new GateAborted();
   const ok = !error && data === true;
   return { ok, dropped, dbIneligible: !ok };
+}
+
+/** One exact note snapshot, as a set key: lowercased id, revision, and the version as an instant. */
+export function snapshotKey(ref: Pick<SnapshotRef, 'sourceId' | 'version' | 'revision'>): string {
+  return `${ref.sourceId.toLowerCase()}|${ref.revision}|${Date.parse(ref.version)}`;
+}
+
+export interface CallerSnapshotsResult {
+  /** `snapshotKey`s that passed Drive and the one statement (caller and snapshot together). */
+  eligible: Set<string>;
+  /** Notes whose Google Doc changed or could not be read (by source id). */
+  dropped: Map<string, GateFailure>;
+  /** No caller, or the statement failed or answered something unexpected: nothing passed. */
+  failed: boolean;
+}
+
+const callerSnapshotRow = z.object({
+  source_id: z.string(),
+  source_revision: z.coerce.number(),
+  source_version: z.string(),
+  eligible: z.boolean(),
+});
+
+/**
+ * Multi-turn PR4 round 1, B1: the final check over every note snapshot a planner request is
+ * about to contain (offered titles and replayed answers), with the caller's own eligibility.
+ * Every Google Doc read finishes first (in parallel, each bounded); then ONE statement
+ * (`bsb_caller_snapshots_eligible`) judges the caller (admin role, active, confirmed email: the
+ * persist predicate) and each exact snapshot together, as the last step, so no verdict is older
+ * than another. Per snapshot: the caller can keep the items that still pass. A note without a
+ * Google Doc id, no caller, or a failed statement fails closed. Throws `GateAborted` when the turn
+ * is cancelled. Callers send the planner request with no await after this resolves.
+ */
+export async function recheckCallerSnapshots(
+  deps: BsbLiveDeps,
+  callerId: string | null | undefined,
+  notes: ReadonlyArray<SnapshotRef>
+): Promise<CallerSnapshotsResult> {
+  const resolved: GateDeps = {
+    admin: deps.admin,
+    readVersion: deps.readVersion ?? readDocVersion,
+    timeoutMs: deps.timeoutMs ?? BSB_LIVE_TIMEOUT_MS,
+    now: deps.now ?? (() => new Date()),
+    signal: deps.signal,
+  };
+  if (deps.signal?.aborted) throw new GateAborted();
+  const eligible = new Set<string>();
+  const dropped = new Map<string, GateFailure>();
+  if (!callerId || notes.length === 0 || notes.length > SNAPSHOT_SET_MAX) {
+    return { eligible, dropped, failed: notes.length > 0 };
+  }
+  const failures = await Promise.all(
+    notes.map(async (note): Promise<GateFailure | null> => {
+      if (!note.driveFileId) return 'drive_unavailable';
+      return driveIsFresh(resolved, { ...note, driveFileId: note.driveFileId });
+    })
+  );
+  if (deps.signal?.aborted) throw new GateAborted();
+  const fresh = notes.filter((note, index) => {
+    const failure = failures[index];
+    if (failure) dropped.set(note.sourceId, failure);
+    return !failure;
+  });
+  if (fresh.length === 0) return { eligible, dropped, failed: false };
+  // Last, after every Drive read has answered: one statement for the caller and every snapshot.
+  const call = deps.admin.rpc('bsb_caller_snapshots_eligible', {
+    p_user_id: callerId,
+    p_snapshots: fresh.map((note) => ({
+      id: note.sourceId,
+      revision: note.revision,
+      version: note.version,
+    })),
+  });
+  const { data, error } = await (deps.signal ? call.abortSignal(deps.signal) : call);
+  if (deps.signal?.aborted) throw new GateAborted();
+  const rows = z.array(callerSnapshotRow).safeParse(data);
+  if (error || !rows.success) return { eligible, dropped, failed: true };
+  for (const row of rows.data) {
+    if (!row.eligible) continue;
+    eligible.add(
+      snapshotKey({
+        sourceId: row.source_id,
+        revision: row.source_revision,
+        version: row.source_version,
+      })
+    );
+  }
+  return { eligible, dropped, failed: false };
 }

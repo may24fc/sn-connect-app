@@ -1,4 +1,5 @@
 import 'server-only';
+import { isSameInstant } from '@/lib/bsb/okf';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { BSB_LIVE_MAX_NOTES, type BsbLiveDeps, type GateFailure, gateBsbNotes } from './bsb-live';
@@ -222,11 +223,20 @@ export interface ConversationMetrics {
   dropped: Partial<Record<ReferentDropReason, number>>;
 }
 
+/** A meeting note at the exact snapshot an answer recorded (`bsb_refs`). */
+export interface NoteSnapshotRef extends NoteSnapshot {
+  sourceId: string;
+}
+
 /**
- * A knowledge-only earlier answer that may be replayed to the planner (C5: planner only, never
- * the answer prompt). The SQL read returns answer text only for complete, v2, knowledge-only,
- * unredacted turns of shape `answer`/`summary`/`compare` (M3, C4); the loader also skips turns
- * excluded for this reader. The caller still checks every cited document is readable now.
+ * An earlier answer that may be replayed to the planner (C5: planner only, never the answer
+ * prompt). Plan §13 (2026-12-13): documents and meeting notes get equal treatment, so a
+ * meeting-note (or mixed) answer is a candidate too. `read_unified_turn_state_v2` returns answer
+ * text only for complete, v2, unredacted turns of shape `answer`/`summary`/`compare` built from
+ * documents, meeting notes (current admins only) or both, never staff reflections; the loader
+ * also skips turns excluded for this reader. Before the planner sees one, the turn re-checks it
+ * (`admitReplay`): every cited document readable through the caller's RLS, and every note it used
+ * live for this caller at exactly `notes`' snapshot.
  */
 export interface ReplayCandidate {
   /** Position from the end of `history` (1 = the previous question). */
@@ -235,12 +245,26 @@ export interface ReplayCandidate {
   text: string;
   /** The documents the answer cited (ids). */
   cited: Array<string>;
+  /**
+   * Every meeting note the answer used, at the snapshot it recorded (empty for a documents-only
+   * answer). Each must pass the live gate at exactly this snapshot before a replay.
+   */
+  notes: Array<NoteSnapshotRef>;
+  /** The answer drew on documents (context `knowledge` or `combined`, or unknown). */
+  usesDocuments: boolean;
   /** The level the answer was stamped with. */
   knowledgeAccess: 'all' | 'admin';
 }
 
 /** At most this many earlier answers are replayed to the planner (criterion 10). */
 export const REPLAY_MAX_ANSWERS = 2;
+
+/**
+ * PR4 r1 S4: the loader keeps this many replay candidates, newest first, so the two-answer cap
+ * applies to answers that passed scope and the gates (ineligible ones can't starve a readable
+ * one), while the gate work stays bounded.
+ */
+export const REPLAY_MAX_CANDIDATES = 4;
 
 export interface ConversationState {
   /** Earlier questions, oldest first (never answers). */
@@ -253,7 +277,10 @@ export interface ConversationState {
   list: OptionList | null;
   /** What the most recent summary or comparison was about. */
   subject: Array<StateRef>;
-  /** Knowledge-only earlier answers for the planner, newest first (≤ `REPLAY_MAX_ANSWERS`). */
+  /**
+   * Earlier answers the planner may see, newest first (≤ `REPLAY_MAX_CANDIDATES`; at most
+   * `REPLAY_MAX_ANSWERS` are replayed, after scope and the gates).
+   */
   replay: Array<ReplayCandidate>;
   metrics: ConversationMetrics;
 }
@@ -281,7 +308,16 @@ const turnRowSchema = z.object({
   status: z.string().nullable().optional(),
   answer_version: z.number().int(),
   uses_bsb: z.boolean(),
+  /** What the answer drew on (§13 restrictions); an unknown value reads as unknown. */
+  context_used: z
+    .enum(['knowledge', 'bsb', 'performance', 'combined'])
+    .nullable()
+    .optional()
+    .catch(null),
 });
+
+/** The columns every turn read selects (RLS: meeting-note turns only for admins, D15). */
+const TURN_COLUMNS = 'id, question, status, answer_version, uses_bsb, context_used';
 type TurnRow = z.infer<typeof turnRowSchema>;
 
 const citationRefSchema = z.object({ kind: z.enum(['knowledge', 'bsb']), sourceId: z.string() });
@@ -313,7 +349,10 @@ export interface StoredTurnState {
   knowledgeAccess: 'all' | 'admin';
   /** Null when redacted, missing, or not a valid state. */
   state: TurnState | null;
-  /** Only for complete, knowledge-only answers (SQL enforces it, M3/C4); replayed to the planner. */
+  /**
+   * Only for complete answers of an answer-like shape built from documents, meeting notes or
+   * both (SQL enforces it: v2 §13; the v1 fallback returns knowledge-only answers, M3/C4).
+   */
   answer: string | null;
 }
 
@@ -355,9 +394,44 @@ function toStoredState(raw: unknown): StoredTurnState | null {
   };
 }
 
+/** PostgREST: no function with this name and these arguments (the migration isn't deployed). */
+const FUNCTION_NOT_FOUND = 'PGRST202';
+
+type StateReadFunction = 'read_unified_turn_state_v2' | 'read_unified_turn_state';
+
+async function callStateRead(
+  admin: SupabaseClient,
+  name: StateReadFunction,
+  userId: string,
+  turnIds: ReadonlyArray<string>,
+  signal?: AbortSignal
+): Promise<{ data: unknown; error: unknown }> {
+  let query = admin.rpc(name, {
+    p_user_id: userId,
+    p_turn_ids: turnIds.slice(0, STATE_READ_MAX),
+  });
+  if (signal) query = query.abortSignal(signal);
+  try {
+    const { data, error } = await query;
+    return { data, error };
+  } catch (thrown) {
+    return { data: null, error: thrown };
+  }
+}
+
+function isFunctionMissing(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === FUNCTION_NOT_FOUND
+  );
+}
+
 /**
- * `read_unified_turn_state` for the verified user. Returns null on a database error (logged by
- * code only), so the caller can degrade to questions only.
+ * `read_unified_turn_state_v2` for the verified user (plan §13: meeting-note answers too, for
+ * current admins). If that function definitively doesn't exist yet (PGRST202: this code deployed
+ * before its migration), the v1 read, which returns knowledge-only answers as before. Returns null
+ * on any other database error (logged by code only), so the caller can degrade to questions only.
  */
 export async function readTurnState(
   admin: SupabaseClient,
@@ -367,20 +441,14 @@ export async function readTurnState(
 ): Promise<Map<string, StoredTurnState> | null> {
   const states = new Map<string, StoredTurnState>();
   if (turnIds.length === 0) return states;
-  let query = admin.rpc('read_unified_turn_state', {
-    p_user_id: userId,
-    p_turn_ids: turnIds.slice(0, STATE_READ_MAX),
-  });
-  if (signal) query = query.abortSignal(signal);
-  let data: unknown = null;
-  let error: unknown = null;
-  try {
-    ({ data, error } = await query);
-  } catch (thrown) {
-    error = thrown;
+  let name: StateReadFunction = 'read_unified_turn_state_v2';
+  let { data, error } = await callStateRead(admin, name, userId, turnIds, signal);
+  if (error && isFunctionMissing(error)) {
+    name = 'read_unified_turn_state';
+    ({ data, error } = await callStateRead(admin, name, userId, turnIds, signal));
   }
   if (error) {
-    logDbError('read_unified_turn_state', error);
+    logDbError(name, error);
     return null;
   }
   for (const raw of Array.isArray(data) ? data : []) {
@@ -470,7 +538,7 @@ async function originQuestion(
   }
   let query = deps.supabase
     .from('unified_ai_turns')
-    .select('id, question, status, answer_version, uses_bsb')
+    .select(TURN_COLUMNS)
     .eq('id', originId)
     .eq('thread_id', deps.threadId);
   if (deps.signal) query = query.abortSignal(deps.signal);
@@ -643,27 +711,176 @@ async function latestTurnIds(deps: ConversationDeps): Promise<Array<string> | un
 }
 
 /**
- * Knowledge-only earlier answers the planner may see (C5), newest first: a kept turn (so not
- * redacted, complete, v2, and not stamped `admin` for a reader without admin-level access) whose
- * read returned answer text, that is not a meeting-note turn, and that cites only documents (at
- * least one, so the caller can check they are still readable).
+ * Earlier answers the planner may see (C5; plan §13: documents and meeting notes alike), newest
+ * first: a kept turn (so not redacted, complete, v2, and not stamped `admin` for a reader without
+ * admin-level access) whose read returned answer text, with at least one citation (so the turn
+ * can check its sources are still available). A meeting-note answer additionally needs:
+ * - the reader's meeting-note scope now (role, active account, confirmed email, kill switch);
+ * - the snapshot of every note it used (`bsb_refs`), and every cited note among them, so each can
+ *   be re-gated at exactly that snapshot (`admitReplay`). Otherwise it is not a candidate.
  */
-function replayCandidates(kept: ReadonlyArray<KeptTurn>): Array<ReplayCandidate> {
+function replayCandidates(
+  kept: ReadonlyArray<KeptTurn>,
+  scope: RetrievalScope
+): Array<ReplayCandidate> {
   const replay: Array<ReplayCandidate> = [];
   kept.forEach((turn, index) => {
     const stored = turn.stored;
-    if (replay.length >= REPLAY_MAX_ANSWERS || !stored || turn.row.uses_bsb) return;
+    if (replay.length >= REPLAY_MAX_CANDIDATES || !stored) return;
     if (!(stored.answer && stored.state)) return;
     if (!['answer', 'summary', 'compare'].includes(stored.state.shape)) return;
-    if (stored.cited.length === 0 || stored.cited.some((ref) => ref.kind !== 'knowledge')) return;
+    if (stored.cited.length === 0) return;
+    const notes = [...stored.bsbRefs].map(([sourceId, snapshot]) => ({ sourceId, ...snapshot }));
+    const citedNotes = stored.cited.filter((ref) => ref.kind === 'bsb');
+    const usesNotes =
+      turn.row.uses_bsb ||
+      notes.length > 0 ||
+      citedNotes.length > 0 ||
+      turn.row.context_used === 'bsb' ||
+      turn.row.context_used === 'combined';
+    if (usesNotes) {
+      // §13 rule 2: never without the caller's meeting-note scope, and never a note that can't
+      // be re-gated at its recorded snapshot.
+      if (!scope.includeBsb) return;
+      if (notes.length === 0) return;
+      if (citedNotes.some((ref) => !stored.bsbRefs.has(ref.sourceId))) return;
+    }
     replay.push({
       turn: index + 1,
       text: stored.answer,
-      cited: uniqueRefs(stored.cited).map((ref) => ref.sourceId),
+      cited: uniqueRefs(stored.cited.filter((ref) => ref.kind === 'knowledge')).map(
+        (ref) => ref.sourceId
+      ),
+      notes,
+      // Unknown counts as documents (the restrictive filters fail closed).
+      usesDocuments: turn.row.context_used !== 'bsb',
       knowledgeAccess: stored.knowledgeAccess,
     });
   });
   return replay;
+}
+
+/** The kinds an explicitly restrictive request allows (§13 rule 4); null when not restricted. */
+export type KindRestriction = 'documents' | 'meeting_notes' | null;
+
+/** Why a replay candidate was not shown to the planner (span counters). */
+export type ReplayDropReason =
+  /** A cited document is no longer readable through the caller's RLS. */
+  | 'replay_unreadable'
+  /** A note it used failed the live gate at its recorded snapshot (or wasn't checked). */
+  | 'replay_note_gate'
+  /** It uses a kind this turn excludes: no meeting-note scope, or an explicit restriction. */
+  | 'replay_out_of_scope'
+  /** Its notes would take the turn's stored refs past what persist accepts (fail closed). */
+  | 'replay_ref_budget'
+  /**
+   * PR4 r1 B1: a title or replay left out by the final pre-planner check (the caller's
+   * eligibility and every exact snapshot, one statement after every other read).
+   */
+  | 'planner_gate'
+  /** PR4 r1 B3: a title or replay whose note was seen at two snapshots within the turn. */
+  | 'snapshot_conflict';
+
+/** `persist_unified_turn_answer` refuses more meeting-note refs than this (20261211000003). */
+export const PERSIST_MAX_BSB_REFS = 50;
+
+function countReplay(
+  dropped: Partial<Record<ReplayDropReason, number>>,
+  reason: ReplayDropReason
+): void {
+  dropped[reason] = (dropped[reason] ?? 0) + 1;
+}
+
+/**
+ * §13 rules 2 and 4, first step (no I/O): the candidates this turn may consider at all. A
+ * meeting-note answer needs the turn's meeting-note scope (a non-admin, the kill switch, or an
+ * explicit documents-only request turn it off); an explicit restriction excludes any answer that
+ * drew on the other kind. The survivors' notes are then gated (`replayNotesToGate`).
+ */
+export function replayInScope(
+  candidates: ReadonlyArray<ReplayCandidate>,
+  scope: Pick<RetrievalScope, 'includeBsb'>,
+  restriction: KindRestriction
+): { candidates: Array<ReplayCandidate>; dropped: Partial<Record<ReplayDropReason, number>> } {
+  const dropped: Partial<Record<ReplayDropReason, number>> = {};
+  const kept = candidates.filter((candidate) => {
+    const usesNotes = candidate.notes.length > 0;
+    const outOfScope =
+      (usesNotes && !scope.includeBsb) ||
+      (restriction === 'documents' && usesNotes) ||
+      (restriction === 'meeting_notes' && (candidate.usesDocuments || candidate.cited.length > 0));
+    if (outOfScope) countReplay(dropped, 'replay_out_of_scope');
+    return !outOfScope;
+  });
+  return { candidates: kept, dropped };
+}
+
+/** The notes to gate for these candidates, each at its recorded snapshot. */
+export function replayNotesToGate(
+  candidates: ReadonlyArray<ReplayCandidate>
+): Array<NoteSnapshotRef> {
+  return candidates.flatMap((candidate) => candidate.notes);
+}
+
+function atRecordedSnapshot(live: LiveNote | undefined, note: NoteSnapshotRef): boolean {
+  return (
+    live !== undefined &&
+    live.revision === note.revision &&
+    isSameInstant(live.version, note.version)
+  );
+}
+
+/**
+ * §13 rule 3 (review M2): replayed answers' notes become the turn's provenance refs, which persist
+ * caps at `PERSIST_MAX_BSB_REFS`. With `alreadyRead` (offered note titles) and room for the notes
+ * the answer itself may use (`reserved`), candidates are kept in order while every distinct note
+ * fits; one that wouldn't fit is not replayed, so the persist never fails on provenance.
+ */
+export function withinRefBudget(
+  candidates: ReadonlyArray<ReplayCandidate>,
+  alreadyRead: ReadonlyArray<string>,
+  reserved: number,
+  max: number = PERSIST_MAX_BSB_REFS
+): { replay: Array<ReplayCandidate>; dropped: Partial<Record<ReplayDropReason, number>> } {
+  const dropped: Partial<Record<ReplayDropReason, number>> = {};
+  const notes = new Set(alreadyRead.map((id) => id.toLowerCase()));
+  const replay = candidates.filter((candidate) => {
+    const next = new Set(notes);
+    for (const note of candidate.notes) next.add(note.sourceId.toLowerCase());
+    if (next.size + reserved > max) {
+      countReplay(dropped, 'replay_ref_budget');
+      return false;
+    }
+    for (const id of next) notes.add(id);
+    return true;
+  });
+  return { replay, dropped };
+}
+
+/**
+ * §13 rule 2, last step: a candidate is replayed only if every document it cited is readable now
+ * through the caller's RLS (`readable`, from `regateReferents`) and every note it used passed the
+ * live gate for this caller (`live`, from `gateBsbNotes` with the recorded snapshots) at exactly
+ * the snapshot it recorded. Any failure: not replayed (the turn sees the question only).
+ */
+export function admitReplay(
+  candidates: ReadonlyArray<ReplayCandidate>,
+  readable: ReadonlyMap<string, unknown>,
+  live: ReadonlyMap<string, LiveNote>
+): { replay: Array<ReplayCandidate>; dropped: Partial<Record<ReplayDropReason, number>> } {
+  const dropped: Partial<Record<ReplayDropReason, number>> = {};
+  const replay = candidates.filter((candidate) => {
+    if (!candidate.cited.every((id) => readable.has(id.toLowerCase()))) {
+      countReplay(dropped, 'replay_unreadable');
+      return false;
+    }
+    if (!candidate.notes.every((note) => atRecordedSnapshot(live.get(note.sourceId), note))) {
+      countReplay(dropped, 'replay_note_gate');
+      return false;
+    }
+    return true;
+  });
+  return { replay, dropped };
 }
 
 /**
@@ -690,7 +907,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
   const dropped: ConversationMetrics['dropped'] = {};
   let turnsQuery = deps.supabase
     .from('unified_ai_turns')
-    .select('id, question, status, answer_version, uses_bsb')
+    .select(TURN_COLUMNS)
     .eq('thread_id', deps.threadId)
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
@@ -761,7 +978,7 @@ export async function loadConversationState(deps: ConversationDeps): Promise<Con
     citedRefs,
     list,
     subject,
-    replay: replayCandidates(kept),
+    replay: replayCandidates(kept, deps.scope),
     metrics: { stateMissing, stateReadFailed: false, dropped },
   };
 }

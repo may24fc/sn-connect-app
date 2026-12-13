@@ -1,16 +1,24 @@
+import type { LiveNote } from '@/lib/ai/rag/bsb-live';
 // @vitest-environment node
 import {
   type ConversationState,
   FIXED_TURN_STATE,
+  PERSIST_MAX_BSB_REFS,
+  REPLAY_MAX_CANDIDATES,
+  type ReplayCandidate,
   type TurnState,
+  admitReplay,
   emptyConversation,
   labelReferents,
   listState,
   loadConversationState,
   regateReferents,
+  replayInScope,
+  replayNotesToGate,
   stateForRefs,
   subjectState,
   turnStateSchema,
+  withinRefBudget,
 } from '@/lib/ai/rag/conversation';
 import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -128,6 +136,8 @@ interface TurnFixture {
   status?: string;
   answerVersion?: number;
   usesBsb?: boolean;
+  /** `context_used` on the turn row (default: `bsb` with `usesBsb`, else `knowledge`). */
+  contextUsed?: 'knowledge' | 'bsb' | 'combined' | 'performance';
   /** Not visible through the caller's RLS (a meeting-note turn after a demotion). */
   hidden?: boolean;
   /** The RPC row; omitted = no row (the RPC returns none for an excluded id). */
@@ -170,6 +180,7 @@ function clients(turns: Array<TurnFixture>, options: ClientOptions = {}) {
     status: turn.status ?? 'complete',
     answer_version: turn.answerVersion ?? 2,
     uses_bsb: turn.usesBsb ?? false,
+    context_used: turn.contextUsed ?? (turn.usesBsb ? 'bsb' : 'knowledge'),
     created_at: `2026-12-12T00:00:${String(turn.n).padStart(2, '0')}Z`,
     hidden: turn.hidden ?? false,
   }));
@@ -197,7 +208,8 @@ function clients(turns: Array<TurnFixture>, options: ClientOptions = {}) {
   // Service role: every turn of the thread (the id-only latest-turn read).
   const admin = fakeSupabase({
     tables: { unified_ai_turns: all },
-    rpcs: { read_unified_turn_state: read },
+    // §13: the loader reads v2 (v1's columns); v1 answers only after a PGRST202.
+    rpcs: { read_unified_turn_state_v2: read, read_unified_turn_state: read },
     ...(options.failLatest ? { failingTables: ['unified_ai_turns'] } : {}),
   });
   return { rls, admin, read };
@@ -605,7 +617,8 @@ describe('loadConversationState', () => {
         threadId: THREAD,
       });
       errors.mockRestore();
-      expect(reads).toBe(2);
+      // The window read, then the origin read: v2 is missing (PGRST202), so v1 is tried and is too.
+      expect(reads).toBe(3);
       expect(state.list).toBeNull();
     });
   });
@@ -688,7 +701,7 @@ describe('replay candidates (C5: knowledge-only answers, for the planner)', () =
   ];
   const answerState = subjectState('answer', []);
 
-  it('keeps at most two knowledge-only answers, newest first, with their position and level', async () => {
+  it('S4 (PR4 r1): keeps candidates newest first, with their position and level, up to four', async () => {
     const admin = await scopeFor('admin');
     const { state } = await load(
       [
@@ -718,30 +731,127 @@ describe('replay candidates (C5: knowledge-only answers, for the planner)', () =
     );
     expect(state.history).toEqual(['Q1?', 'Q2?', 'thanks', 'Q4?']);
     expect(state.replay).toEqual([
-      { turn: 1, text: 'A4 [1]', cited: [DOC_A], knowledgeAccess: 'all' },
-      { turn: 3, text: 'A2 [1]', cited: [DOC_B], knowledgeAccess: 'admin' },
+      {
+        turn: 1,
+        text: 'A4 [1]',
+        cited: [DOC_A],
+        notes: [],
+        usesDocuments: true,
+        knowledgeAccess: 'all',
+      },
+      {
+        turn: 3,
+        text: 'A2 [1]',
+        cited: [DOC_B],
+        notes: [],
+        usesDocuments: true,
+        knowledgeAccess: 'admin',
+      },
+      {
+        turn: 4,
+        text: 'A1 [1]',
+        cited: [DOC_A],
+        notes: [],
+        usesDocuments: true,
+        knowledgeAccess: 'all',
+      },
+    ]);
+    // The cap: REPLAY_MAX_CANDIDATES (the planner turn replays at most two of them, after scope
+    // and the gates).
+    const six = await load(
+      Array.from({ length: 6 }, (_, i) => ({
+        n: i + 1,
+        question: `Q${i + 1}?`,
+        stored: { state: answerState, citations: cites(DOC_A), answer: `A${i + 1} [1]` },
+      })),
+      admin
+    );
+    expect(six.state.replay.map((candidate) => candidate.text)).toEqual([
+      'A6 [1]',
+      'A5 [1]',
+      'A4 [1]',
+      'A3 [1]',
+    ]);
+    expect(REPLAY_MAX_CANDIDATES).toBe(4);
+  });
+
+  it('§13: a meeting-note answer is a candidate with every note it recorded, at its snapshot', async () => {
+    const admin = await scopeFor('admin');
+    const { state, read } = await load(
+      [
+        {
+          n: 1,
+          question: 'What did Alex Rivera agree?',
+          usesBsb: true,
+          stored: {
+            state: answerState,
+            citations: cites(NOTE_A, 'bsb'),
+            // NOTE_B was shown to the model but not cited: it is re-gated too (M2).
+            bsbRefs: [
+              { sourceId: NOTE_A, ...SNAPSHOT_1 },
+              { sourceId: NOTE_B, version: SNAPSHOT_1.version, revision: 4 },
+            ],
+            answer: '1. A four week campaign [1].',
+          },
+        },
+      ],
+      admin
+    );
+    expect(read.mock.calls).toHaveLength(1);
+    expect(state.replay).toEqual([
+      {
+        turn: 1,
+        text: '1. A four week campaign [1].',
+        cited: [],
+        notes: [
+          { sourceId: NOTE_A, ...SNAPSHOT_1 },
+          { sourceId: NOTE_B, version: SNAPSHOT_1.version, revision: 4 },
+        ],
+        usesDocuments: false,
+        knowledgeAccess: 'all',
+      },
     ]);
   });
 
-  it('never replays a meeting-note turn, a turn citing a note, a redacted turn or an uncited one', async () => {
+  it('§13: no note-backed candidate without meeting-note scope, a snapshot per note, or a citation', async () => {
+    const employee = await scopeFor('employee');
     const admin = await scopeFor('admin');
+    // Defence in depth: refs on a row whose flag says otherwise still need the BSB scope.
+    const flagless = await load(
+      [
+        {
+          n: 1,
+          question: 'Q1?',
+          stored: {
+            state: answerState,
+            citations: cites(DOC_A),
+            bsbRefs: [{ sourceId: NOTE_A, ...SNAPSHOT_1 }],
+            answer: 'mixed',
+          },
+        },
+      ],
+      employee
+    );
+    expect(flagless.state.replay).toEqual([]);
     const { state } = await load(
       [
-        // Defence in depth: the SQL never returns these answers; the loader skips them anyway.
+        // A meeting-note turn with no snapshot to re-gate.
         {
           n: 1,
           question: 'Q1?',
           usesBsb: true,
-          stored: { state: answerState, citations: cites(DOC_A), answer: 'note answer' },
+          stored: { state: answerState, citations: cites(DOC_A), bsbRefs: [], answer: 'no refs' },
         },
+        // Cites a note it didn't record.
         {
           n: 2,
           question: 'Q2?',
+          usesBsb: true,
           stored: {
             state: answerState,
             citations: cites(NOTE_A, 'bsb'),
-            answer: 'cites a note',
-            bsbRefs: [],
+            bsbRefs: [{ sourceId: NOTE_B, ...SNAPSHOT_1 }],
+            answer: 'cites an unrecorded note',
           },
         },
         {
@@ -780,6 +890,90 @@ describe('replay candidates (C5: knowledge-only answers, for the planner)', () =
     );
     expect(state.replay).toEqual([]);
     expect(state.history).toEqual([]);
+  });
+});
+
+describe('§13 replay admission (pure steps)', () => {
+  const candidate = (overrides: Partial<ReplayCandidate> = {}): ReplayCandidate => ({
+    turn: 1,
+    text: 'answer',
+    cited: [],
+    notes: [],
+    usesDocuments: true,
+    knowledgeAccess: 'all',
+    ...overrides,
+  });
+  const noteA = { sourceId: NOTE_A, ...SNAPSHOT_1 };
+  const live = (snapshot: { version: string; revision: number }): LiveNote =>
+    ({ sourceId: NOTE_A, title: 'Fictional note', driveFileId: 'f', ...snapshot }) as LiveNote;
+
+  it('replayInScope: note answers need meeting-note scope; restrictions exclude the other kind', () => {
+    const documents = candidate({ cited: [DOC_A] });
+    const notes = candidate({ notes: [noteA], usesDocuments: false });
+    const mixed = candidate({ cited: [DOC_A], notes: [noteA] });
+    const all = [documents, notes, mixed];
+    const scoped = (includeBsb: boolean, restriction: 'documents' | 'meeting_notes' | null) =>
+      replayInScope(all, { includeBsb }, restriction);
+    expect(scoped(true, null).candidates).toEqual(all);
+    // Kill switch, a non-admin, or explicit documents-only (scope already off): documents only.
+    expect(scoped(false, null)).toEqual({
+      candidates: [documents],
+      dropped: { replay_out_of_scope: 2 },
+    });
+    expect(scoped(true, 'documents').candidates).toEqual([documents]);
+    // Explicit notes-only: answers that drew on no document.
+    expect(scoped(true, 'meeting_notes')).toEqual({
+      candidates: [notes],
+      dropped: { replay_out_of_scope: 2 },
+    });
+    expect(replayNotesToGate(all)).toEqual([noteA, noteA]);
+  });
+
+  it('admitReplay: every cited document readable and every note live at exactly its snapshot', () => {
+    const readable = new Map([[DOC_A, { accessLevel: 'all' }]]);
+    const ok = candidate({ cited: [DOC_A], notes: [noteA] });
+    expect(admitReplay([ok], readable, new Map([[NOTE_A, live(SNAPSHOT_1)]])).replay).toEqual([ok]);
+    // The same instant in another format still matches.
+    expect(
+      admitReplay(
+        [ok],
+        readable,
+        new Map([[NOTE_A, live({ version: '2026-11-02T09:00:00.000Z', revision: 1 })]])
+      ).replay
+    ).toEqual([ok]);
+    const fails = (liveNotes: Map<string, LiveNote>, docs = readable) =>
+      admitReplay([ok], docs, liveNotes);
+    expect(fails(new Map()).dropped).toEqual({ replay_note_gate: 1 });
+    expect(fails(new Map([[NOTE_A, live({ ...SNAPSHOT_1, revision: 2 })]])).dropped).toEqual({
+      replay_note_gate: 1,
+    });
+    expect(
+      fails(new Map([[NOTE_A, live({ version: '2026-11-03T09:00:00+00:00', revision: 1 })]]))
+        .dropped
+    ).toEqual({ replay_note_gate: 1 });
+    expect(fails(new Map([[NOTE_A, live(SNAPSHOT_1)]]), new Map()).dropped).toEqual({
+      replay_unreadable: 1,
+    });
+  });
+
+  it('withinRefBudget: a replay whose notes would pass persist’s ref cap is not replayed', () => {
+    const many = (prefix: string, n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        sourceId: `0e1a3c51-${prefix}-4aaa-9aaa-${String(i).padStart(12, '0')}`,
+        ...SNAPSHOT_1,
+      }));
+    const first = candidate({ notes: many('1111', 20) });
+    const second = candidate({ turn: 2, notes: many('2222', 20) });
+    const offered = many('3333', 4).map((note) => note.sourceId);
+    // 4 offered + 20 + 20 + 6 reserved = 50: both fit.
+    expect(withinRefBudget([first, second], offered, 6).replay).toHaveLength(2);
+    // One more offered title: the second replay would take the turn to 51.
+    const tight = withinRefBudget([first, second], [...offered, NOTE_A], 6);
+    expect(tight.replay).toEqual([first]);
+    expect(tight.dropped).toEqual({ replay_ref_budget: 1 });
+    // Shared notes count once.
+    expect(withinRefBudget([first, first], offered, 6).replay).toHaveLength(2);
+    expect(PERSIST_MAX_BSB_REFS).toBe(50);
   });
 });
 

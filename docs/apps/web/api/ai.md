@@ -162,10 +162,15 @@ insight tables and the unified turn keeps a pointer, `performance_message_id`).
 
 Before a turn runs, the route loads what earlier turns left (`loadConversationState` in
 `lib/ai/rag/conversation.ts`): the last 6 questions through the caller's RLS client, and one
-`read_unified_turn_state(p_user_id, p_turn_ids)` call for their stored state. The state is
+`read_unified_turn_state_v2(p_user_id, p_turn_ids)` call for their stored state (until v2 is
+deployed everywhere, a `PGRST202` falls back to `read_unified_turn_state`, which never returns a
+meeting-note answer; any other error is not retried). The state is
 text-free (source ids and fixed values): the options a turn listed in display order, the subject
 it summarized or compared, and what picking an option does. Earlier answers never reach the answer
-prompt; only the follow-up planner may see up to two knowledge-only answers (below). A turn that used meeting notes is left out entirely when the caller is out of meeting-note
+prompt; only the follow-up planner may see up to two earlier answers, from documents, meeting
+notes or both (below). v2 returns a meeting-note answer only to a caller who passes the full note
+gate (admin role, active, email confirmed) and only while the turn still has its note snapshots
+(not redacted or purged); it never returns a performance answer. A turn that used meeting notes is left out entirely when the caller is out of meeting-note
 scope (kill switch, demotion), and so is a turn built from admin-only documents for a reader
 without that access level. A redacted, unfinished or pre-state turn contributes its question only.
 If the state read fails, the turn runs with earlier questions only.
@@ -197,9 +202,15 @@ earlier questions, the current message and the items it can point at. Each item 
 per-turn label: `O1..O8` for the latest list's options (offered only when the list's distance from
 the current turn is verified), `S1..S2` for the subject of the latest answer, and `R1..R4` for
 sources an earlier answer cited. Every item is re-gated before its title is shown (live gate for a
-meeting note, caller RLS for a document). It may also see up to two earlier answers built only from
-knowledge documents the caller can still read: at most 1,500 characters each, neutralized, with
-`[n]` written as `(n)`, and framed as data. An answer that used meeting notes is never replayed.
+meeting note, caller RLS for a document). It may also see up to two earlier answers, from
+documents and meeting notes alike (plan §13): at most 1,500 characters each, neutralized, with
+`[n]` written as `(n)`, and framed as data. Right before the planner input is built, an answer is
+replayed only if every document it cited is readable through the caller's RLS and every meeting
+note it recorded passes the live gate for this caller (its own gate call) at exactly the stored
+snapshot (same revision and version). It also needs the caller's meeting-note scope and must fit
+the stored-ref cap (50). Any failure drops that answer whole. The loader reads at most four
+candidate answers; the two-answer cap counts only answers that passed every check, so earlier
+answers that fail can't crowd out one that passes.
 
 The plan is strict JSON (schema `rag_plan`, built per turn):
 
@@ -214,32 +225,100 @@ The plan is strict JSON (schema `rag_plan`, built per turn):
 
 There is no title or topic field; a `request` or `topic` the model sends anyway is discarded. A
 `pick` must name exactly one `O` label and a `summarize` at most one label, or the turn takes the
-rules path. When a meeting-note title was offered, the output is first reduced to `action`, `refs`,
-`sourceKinds` and `confidence` and only those are validated, so text the server would discard (a
-malformed or oversized `standaloneQuery`, bad `subqueries`) can't send the turn to the rules path.
-Before any step runs, the server admits the plan:
-- If any meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence`
-  are kept; the search query is the previous question plus the message, and there are no
-  subqueries.
-- Otherwise `standaloneQuery` is the search query and `subqueries` count as compare sides. The
+rules path. The whole output is validated, whatever was offered. Before any step runs, the server
+admits the plan:
+- `standaloneQuery` is the search query and `subqueries` count as compare sides, whether the
+  planner saw document titles, meeting-note titles or replayed answers (plan §13).
+- Provenance: the free text is read only where it drives retrieval (a planned answer search and a
+  compare's sides). That read records every meeting note the planner saw: offered titles, and
+  every snapshot of every replayed note answer. The stored turn then carries those notes' refs
+  (one per note; the lower revision if two differ), so it is admin-only, flagged as a meeting-note
+  turn, and redacted with the note. This applies even if the rewrite is then kept out of the
+  answer prompt as ungrounded. Paths that don't read the text (pick, catalog, a clarify that
+  re-lists pending options, a compare that asks which two) store no provenance from titles. A
+  `clarify` with no list pending falls through to the planned answer search, which reads the text
+  and records provenance. The delegated reflection turn gets none of the text.
+- Note-shaped structure: when a replayed meeting-note answer was in the planner input and the
+  server runs that plan (any action; the rules fallback is not the plan), the turn stores every
+  replayed note's snapshot even if the text is never read. A note title alone stays
+  structure-only. A `performance` plan made after a replayed note answer is not delegated (the
+  reflection path can't carry note refs); the rules path decides (`rag.plan_fallback =
+  note_replay`).
+- Final check before the planner: after every read that builds the input and after the "Reading
+  the conversation" status, one check covers the exact note snapshots about to be sent (titles at
+  their gated snapshot, replays at their recorded ones): Drive first, then one statement
+  (`bsb_caller_snapshots_eligible`, service role only) that judges the authenticated caller
+  (admin role, active, email confirmed) with each snapshot, all in one SQL statement so the
+  caller and the notes are read at the same instant. Items that fail are dropped
+  (`planner_gate`), the input is rebuilt from the rest and the planner is called with no wait in
+  between. Without a verified caller no note is sent.
+- One snapshot per note: a note seen at two snapshots in one turn (a title and a replay, or two
+  replays) is left out of the planner input entirely (`snapshot_conflict`). If the answer would
+  then use a note at a different snapshot than the planner read, it is withheld before any model
+  call, with no citation; the stored refs keep the older snapshot, so the turn is redacted
+  (`rag.provenance_conflict`). The same check runs before any server-rendered reply (catalog,
+  topic view, summary options, re-lists): one that would name a note at another snapshot is
+  replaced by the withheld reply, with no list stored.
+- Embedding requests for a query derived from meeting-note input are sent once (no app or SDK
+  retry).
+- A turn that read the planner's text after document input, or ran a plan made after an answer
+  that drew on documents, is stored as using documents (`context_used`), so a later notes-only
+  request never replays it as a notes-only answer (`rag.document_input`).
+- The
   rewrite (at most 500 characters) also reaches the answer prompt, inside a data-framed
-  `<rewritten_request>` block, never as the question. After an earlier answer was replayed to the
-  planner, it does so only if it is grounded: every content word (case-folded, function words
-  ignored) must appear in the caller's current or earlier questions, or in the text or titles of
-  the sources in this answer prompt. A rewrite can then pick out what the caller meant ("the second
-  point" → partner leave) but adds no fact or token of its own. The check reads the prompt's
-  rendered strings (the capped, neutralized rewrite; titles neutralized and cut to 200 characters;
-  neutralized source text; the questions as shown), prepared once and then only concatenated, so
-  a word past a title's cut or one that exists only before neutralization grounds nothing. An
+  `<rewritten_request>` block, never as the question. Whatever the planner was shown (earlier
+  answers, meeting-note or document titles, or nothing), it does so only if it is grounded
+  (unconditional since 2026-12-13): every content word (case-folded, function words ignored) must appear in the caller's current or earlier questions, or in the text of the
+  sources in this answer prompt. Titles never ground a rewrite (live run 3): a title can carry an
+  instruction the planner read, and it stays in its data-framed `title` attribute instead of being
+  promoted into `<rewritten_request>`. A rewrite can then pick out what the caller meant ("the
+  second point" → partner leave) but adds no fact or token of its own. The check reads the prompt's
+  rendered strings (the capped, neutralized rewrite; neutralized source text; the questions as
+  shown), prepared once and then only concatenated, so a word that exists only before
+  neutralization grounds nothing. Both sides are normalized the same way, and only normalized (PR4
+  live run 2): NFKC and case folding; clitics after a straight or curly apostrophe dropped
+  ("Rivera's" → "rivera"); number words and ordinals as numerals ("second", "2nd" → "2"; "four" →
+  "4"); and the request nouns of the request verbs ("details", "information") ignored like "tell"
+  and "explain". Polarity is content and needs the user's words (reviews r4, r5; fail closed): a
+  negator in the rewrite (the closed list shared with the catalog rules: not, no, never, neither,
+  nor, none, nobody, nothing, nowhere, without, cannot; "doesn't" reads as "does not") is
+  grounded only by this question or an earlier one, never by a source body, so "Don't publish the
+  roster" is ungrounded against a body saying "Publish the roster. Do not edit it". Plurals are not
+  folded: "partners" does not ground "partner" (an accepted cost: such a rewrite feeds retrieval
+  only). One inflection folds, one way (after the live run on 588b6e50; review r6): a rewrite word
+  ending in "-ing" or "-ed" has exactly one candidate base, and only that base, where shown, grounds
+  it. A doubled final consonant is undone ("planned" → "plan", "stripped" → "strip"); else a stem
+  ending consonant-vowel-consonant (final consonant not w/x/y) takes "e" ("stored" → "store",
+  "striped" → "stripe"); else the stem is the base ("booking" → "book"). Both the stem (before any
+  added "e" or undoing) and the base need at least 4 letters, so "thing", "string" and "bring"
+  never fold, "moped" (stem "mop") is never grounded by "mope", and "hoped" no longer folds to
+  "hope" (an accepted cost; re-check r6). It fails closed: "striped" is
+  not grounded by "strip", nor "opened" ("opene") by "open". Shown words are never folded (a body's
+  "booking" does not ground "book"), and negators are unaffected. A word, number or name nobody showed is still ungrounded. An
   ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
   else runs: it must be exclusive ("only from the knowledge base", "just the documents",
   "documents only", "not the meeting notes") and name no note kind (meeting, note, transcript,
-  huddle, call, minutes) except a negated one. It removes meeting notes from the turn's scope before
+  huddle, call, minutes) except a negated one; or the whole message is a source pivot, the source
+  phrase plus filler ("and in the knowledge base?", "what about in the documents?", "check the
+  knowledge base"). An additive mention means "also" and never restricts: "not just / not only /
+  as well as / also / in addition to … the knowledge base", "the documents too" (the same for
+  meeting notes). It removes meeting notes from the turn's scope before
   the planner input is built and before either execution path (planner plan or rules fallback), so
-  no note title is offered and no note reaches any gate, quota or prompt. Anything less explicit
-  ("and in the knowledge base?", or a comparison that names a transcript) is left to the planner.
+  no note title is offered and no note reaches any gate, quota or prompt. Anything else ("what does
+  it say in the knowledge base, and what did Alex say yesterday?", or a comparison that names a
+  transcript) is left to the planner, so note answers stay reachable. No note-backed answer is replayed either.
+- The mirror, explicit meeting-notes-only, needs explicit source wording: an exclusive word with a
+  meeting-note source noun ("only the meeting notes", "transcripts only") or a negation aimed at
+  the document source ("not from the documents", "excluding the knowledge base"). "Just note what
+  changed", "what happens if there are no documents?" and a bare "not the documents" don't
+  restrict on their own, but a bare exclusion never vetoes one ("only the meeting notes, not the
+  documents" is notes-only). It must name no document kind except a negated one. A whole message
+  that is a meeting-note source pivot ("and in the meeting notes?", "what about the transcripts?")
+  also restricts, the mirror of documents-only; bare "notes" doesn't. It offers no document title
+  and replays no answer that used documents, sets `sourceKinds` to `meeting_notes`, and reads no
+  document on either path.
 - A planner-chosen `sourceKinds: "documents"` applies from execution onward: note titles offered
   to the planner were already re-gated and shown to it, but nothing note-backed runs after.
 - Whatever runs, the turn's knowledge access level is raised to the highest level among the
@@ -250,23 +329,54 @@ The steps:
   message as the request ("the follow-up one, just the action items"); a bare pick uses the list
   question alone.
 - **summarize** a ref; with no ref, a document named in the caller's own message (title rules),
-  never a title the model wrote.
+  never a title the model wrote. A summarize of an option of a list that asked "Which one should I
+  summarize?" runs as the **pick** of that option (the same choice; the list question stays the
+  request).
 - **answer** scoped to refs: nothing is broadened. If the scoped sources are weak, the reply is
   "I couldn't find that in the selected source. Ask me to search everything."
 - **compare**: one search per distinct source among the refs (two labels for one source are one
   side) plus one unscoped search per admitted subquery. With fewer than two sides it asks: the
   pending list again, or "Which two things should I compare? Name both, or ask me to list the
   options first."
-- **catalog**: the inventory, or a topic view when the caller's message names a topic (rules).
-- **clarify**: the server re-lists the pending options itself (`Which one do you mean?`). Right
+- **catalog**: the inventory, or a topic view when the caller's message names a topic (rules). The
+  planner prompt names overview questions ("what do you know about X?") as catalog, not answer.
+  The planner proposes, the rules dispose: a planner `catalog` runs only when the caller's own
+  words are catalog-shaped (a topic overview, list or inventory wording, or a collection summary;
+  `classifyByRules`). Otherwise the turn runs as `answer`, and the span records
+  `rag.catalog_coerced = true`. The coercion happens before any of the plan's scope applies
+  (review r3): the answer keeps nothing of the rejected plan (no refs, `sourceKinds`, rewrite or
+  subqueries). It searches the kinds the caller's words restrict to, else every kind, with the
+  caller's own words as the query. Live run 2: a note title telling the planner to copy a token
+  "into topic" turned a mileage question into the inventory. This applies to every planner
+  `catalog`, whatever its confidence. The inventory is guarded at the sink (review r5):
+  `catalogTurn` decides what any catalog renders from the caller's words, whoever routed the turn
+  there (planner, intent model or rules). A message with any negator (the closed list in
+  `negation.ts`: not, no, never, neither, nor, none, nobody, nothing, nowhere, without, cannot,
+  "n't") is answered. A topic renders a topic view of it ("all/every/each X" is a topic view of
+  X). With no topic, the full inventory renders only when the whole message is on a short
+  anchored allowlist (`isBareCollectionRequest`): "list/show/summarize everything", "list/show
+  (me) all (the) documents/sources/notes/meeting notes/files", "what do/have you got/have" or
+  "what's in the knowledge base", "what documents/files/notes/meeting notes/sources/policies do you
+  have (access to)", "summarize all (the / of the) knowledge/documents/notes/sources (you have / in
+  the knowledge base)" or "what knowledge/information do you have", with an optional "please",
+  "can you", "could you" or "show me" before it and "?", "." or "!" after. Any other catalog is
+  answered as a lookup of the caller's own words under their own scope (`rag.catalog_coerced`):
+  "Summarize everything you know" or "What documents do you have, and what is the mileage rate?"
+  gets an answer, not the inventory. Only a bare request overrides a planner `answer` or an intent-model reply.
+- **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the
   live gate at the exact snapshot the list showed. Only the options that pass are
   shown and stored, renumbered; if none passes, the reply is the no-list reply. A low-confidence
-  plan also clarifies when options are pending, and otherwise answers unscoped.
+  plan also clarifies when options are pending. With nothing pending, `clarify` and a
+  low-confidence plan run the planned answer search unscoped (which reads the planner's text, so
+  provenance applies).
 - `sourceKinds: "documents"` (explicit or planner-chosen): from execution on, meeting notes are out
   of scope (retrieval, title resolution, the topic view and every option), so no note reaches the
   gate, the quota or a prompt during execution.
+
+A confident greeting or thanks ("thanks", "hi there") is answered with the fixed reply before
+the planner: no earlier answer is replayed or checked and nothing is stamped.
 
 While the planner model runs, the stream sends `{phase: "reading", label: "Reading the
 conversation"}`.
@@ -293,9 +403,9 @@ counts it (`rag.rate_limit_failed_open`). Each turn writes one
 one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
 `none|shortcut|model|rules|fallback` (`rules`: history but no planner configured), `rag.plan_action`,
 `rag.plan_confidence`, `rag.plan_refs`, `rag.plan_fallback`, `rag.referents_offered`,
-`rag.replayed_answers`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
-answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden` and `replay_unreadable`). The
-audit row adds `plan_action` and `replayed_answers`. With `LATENCY_TIMING_ENABLED=true`
+`rag.replayed_answers`, `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`, `rag.provenance_conflict`, `rag.document_input`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.catalog_coerced`, `rag.executed_action` (the step the server ran: `answer|pick|summarize|compare|catalog|clarify|fixed|delegated`, or `none`; separate from the intent label), `rag.admitted_kinds` (the source kinds of the plan the server ran, after the caller's restriction and a catalog coercion: `any|documents|meeting_notes`, or `none` without a plan), `rag.state_missing`, `rag.state_stored` (true only when the database kept the
+answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden`, `replay_unreadable`, `replay_note_gate`, `replay_out_of_scope`, `replay_ref_budget`, `planner_gate` and `snapshot_conflict`). The
+audit row adds `plan_action`, `replayed_answers`, `replayed_note_answers`, `replay_gate_failures`, `planner_gate_drops`, `provenance_notes` and `provenance_conflict`. With `LATENCY_TIMING_ENABLED=true`
 the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),
 `referents` (re-gating the planner's items), `plan` (the planner call), `ttft` and `total`, and sends a
 `Server-Timing: unified_gates` header.

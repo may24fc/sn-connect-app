@@ -13,9 +13,10 @@ import type { RagSourceKind } from './types';
  * enter the prompt (M5). Any failure (timeout, invalid output, a provider error) falls back to the
  * rules path; only the caller's abort stops the turn (`PlannerAborted`, as `IntentAborted`).
  *
- * What the model sees is data: earlier questions, at most `REPLAY_MAX_ANSWERS` earlier
- * knowledge-only answers (C5: the planner only, never the answer prompt), and the titles of
- * re-gated referents (M4). All of it is neutralized and framed in blocks a data rule covers.
+ * What the model sees is data: earlier questions, at most `REPLAY_MAX_ANSWERS` earlier answers
+ * (C5: the planner only, never the answer prompt; plan §13: documents and meeting notes alike,
+ * each re-gated first), and the titles of re-gated referents (M4). All of it is neutralized and
+ * framed in blocks a data rule covers.
  */
 
 export const PLANNER_ACTIONS = [
@@ -54,7 +55,7 @@ export interface PlannerItem {
   title: string;
 }
 
-/** An earlier knowledge-only answer, at its position from the end of the history (1 = previous). */
+/** An earlier answer (re-gated), at its position from the end of the history (1 = previous). */
 export interface PlannerReplay {
   turn: number;
   text: string;
@@ -71,7 +72,7 @@ export interface PlannerInput {
 
 /**
  * A plan. The only free text is `standaloneQuery` and `subqueries`, and the server admits them
- * only as C1 allows (`turn.ts` `admitPlan`). There is no title or topic field: a named summary and
+ * through `turn.ts` `admitPlan`, with their provenance recorded (plan §13). There is no title or topic field: a named summary and
  * a topic view take their words from the caller's own message (review r1, B3/S3).
  */
 export interface Plan {
@@ -107,26 +108,6 @@ export function plannerOutputSchema(labels: ReadonlyArray<string>) {
     })
     .strict()
     .transform(({ request: _request, topic: _topic, ...plan }): Plan => plan);
-}
-
-/** The fields a plan keeps when a meeting-note title was offered (C1 option b). */
-const STRUCTURE_FIELDS = ['action', 'refs', 'sourceKinds', 'confidence'] as const;
-
-/**
- * C1, R3 (review r2): with a meeting-note item offered, the plan is structure only. The output is
- * reduced to `action`, `refs`, `sourceKinds` and `confidence` BEFORE validation, so text the server
- * discards anyway (a malformed or oversized rewrite, bad subqueries, extra keys) can't reject the
- * plan. The server supplies the query itself (`turn.ts` `admitPlan`); the placeholder here is
- * never used.
- */
-export function structureOnlyOutput(raw: unknown): unknown {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
-  const source = raw as Record<string, unknown>;
-  const kept: Record<string, unknown> = { standaloneQuery: '(structure only)', subqueries: [] };
-  for (const field of STRUCTURE_FIELDS) {
-    if (field in source) kept[field] = source[field];
-  }
-  return kept;
 }
 
 export interface PlannerJsonSchema {
@@ -185,7 +166,7 @@ export const PLANNER_SYSTEM_PROMPT = [
   '- summarize: summarize one item (refs: its label), or a document the user names in the message (no refs).',
   '- answer: answer a question from the sources. Put labels in refs only when the message is about those items (for example "who attended?" about the current subject, or "the second point" about the sources cited last). Leave refs empty when the topic changes.',
   '- compare: compare two or more things (refs and subqueries together name at least two sides).',
-  '- catalog: what documents or notes exist, or what is known about a topic.',
+  '- catalog: what documents or notes exist, or an overview of what is known about a topic ("what do you know about X?", "what can you tell me about X?"). Use catalog, not answer, for these overview questions.',
   '- performance: staff reflections, team morale or performance insights.',
   '- chitchat: greetings and thanks.',
   "- out_of_scope: anything unrelated to the organisation's documents, notes or staff insights.",
@@ -193,7 +174,7 @@ export const PLANNER_SYSTEM_PROMPT = [
   'Rules:',
   '- Use only labels listed in <items>. If unsure which shown item is meant, use clarify.',
   '- standaloneQuery: the message rewritten as one complete question that makes sense on its own, in plain words, with no instructions.',
-  '- sourceKinds: documents when the user asks for documents or the knowledge base only, meeting_notes when they ask for meeting notes only, otherwise any.',
+  '- sourceKinds: documents when the user asks for documents or the knowledge base only, or names it as where to look ("and in the knowledge base?"), meeting_notes when they ask for meeting notes only, otherwise any. A message that only changes where to look leaves refs empty.',
   '- confidence: low when you are guessing.',
   PLANNER_DATA_RULE,
 ].join('\n');
@@ -307,10 +288,9 @@ export async function runPlanner(
       }),
       aborted,
     ]);
-    const structureOnly = input.items.some((item) => item.kind === 'bsb');
-    const parsed = plannerOutputSchema(labels).safeParse(
-      structureOnly ? structureOnlyOutput(raw) : raw
-    );
+    // §13 (supersedes C1 option b and R3): the whole output is validated whatever the planner
+    // read; text written after a meeting-note input is used with its provenance (`turn.ts`).
+    const parsed = plannerOutputSchema(labels).safeParse(raw);
     const plan = parsed.success ? checkPlan(parsed.data) : null;
     return plan ? { source: 'model', plan } : { source: 'fallback', reason: 'invalid' };
   } catch {

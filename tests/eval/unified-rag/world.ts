@@ -196,6 +196,11 @@ export interface World {
   /** Searches issued (for request accounting). */
   searches: Array<SearchRequest>;
   embedCalls: () => number;
+  /**
+   * The caller's meeting-note eligibility as `bsb_caller_snapshots_eligible` judges it (PR4 r1
+   * B1); tests flip `eligible` to demote the caller mid-turn. `checks` counts the calls.
+   */
+  caller: { eligible: boolean; checks: number };
 }
 
 function sqlEligible(note: NoteFixture): boolean {
@@ -388,6 +393,11 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
 
   const noteRows = notes.map(noteRow);
   const eligibleNotes = notes.filter(sqlEligible);
+  const caller = { eligible: true, checks: 0 };
+  const snapshotOk = snapshotRpc(noteRows, (row) => {
+    const note = notes.find((n) => n.id === row.id);
+    return Boolean(note && sqlEligible(note));
+  });
   const admin = fakeSupabase({
     tables: { bsb_okf_sources: noteRows },
     rpcs: {
@@ -405,6 +415,27 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
         const note = notes.find((n) => n.id === row.id);
         return Boolean(note && sqlEligible(note));
       }),
+      // PR4 r1 B1: the caller's eligibility and every exact snapshot, per snapshot, in one call.
+      bsb_caller_snapshots_eligible: (args) => {
+        caller.checks += 1;
+        const set = args.p_snapshots;
+        if (!args.p_user_id || !Array.isArray(set) || set.length === 0 || set.length > 50) {
+          return { data: null, error: { code: '22023' } };
+        }
+        const data = set.map((entry: { id?: unknown; revision?: unknown; version?: unknown }) => ({
+          source_id: entry.id,
+          source_revision: entry.revision,
+          source_version: entry.version,
+          eligible:
+            caller.eligible &&
+            snapshotOk({
+              p_source_id: entry.id,
+              p_revision: entry.revision,
+              p_version: entry.version,
+            }).data === true,
+        }));
+        return { data, error: null };
+      },
       list_eligible_bsb_sources: () => {
         const sorted = [...eligibleNotes].sort((a, b) =>
           b.approvedVersion.localeCompare(a.approvedVersion)
@@ -491,6 +522,7 @@ export async function buildWorld(options: WorldOptions): Promise<World> {
     notes,
     searches,
     embedCalls: () => embedCount,
+    caller,
   };
 }
 

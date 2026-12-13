@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasNegation } from './negation';
 import type { ChatMessages } from './prompt';
 import { type RagIntent, ragIntentSchema } from './stream-events';
 
@@ -40,12 +41,97 @@ const CHITCHAT =
 const CATALOG = [
   /\bwhat (documents?|docs|files|sources|notes|meeting notes|knowledge|information|info)\b.*\b(have|know|see|access|available|there)\b/i,
   /\bwhat (do|can) you (know|see|access|have)\b(?!.*\babout\b)/i,
-  /\b(list|show)( me)? (all |the )?(available )?(documents?|docs|files|sources|notes|meeting notes)\b/i,
+  // Review r3 B2: a request for a list (the message opens with it), not "list" anywhere.
+  /^\s*(?:(?:and|ok|okay|so|now|then|please|just|can you|could you|would you|will you)[,\s]+)*(list|show)( me)? (all |the )?(available )?(documents?|docs|files|sources|notes|meeting notes)\b/i,
   /\bhow many (documents?|docs|files|sources|notes|meeting notes)\b/i,
   /\bwhich (documents?|docs|files|sources|notes|meeting notes)\b.*\b(have|know|access|available)\b/i,
 ];
 
 const CATALOG_TOPIC = /\bwhat (do|can) you (know|tell me|have) about (.+?)[?.!]*$/i;
+
+/**
+ * Review r3 B2: other overview wordings with a topic, each read into a topic view (group 1 is the
+ * topic): "give me an overview of X", "overview of X", "a summary of what we have on X", "what's
+ * in the knowledge base about X", "what documents do you have on X".
+ */
+const OVERVIEW_TOPICS = [
+  /^\s*(?:(?:please|can you|could you|would you)\s+)*(?:(?:give|show|send) me\s+|i(?:'d| would) like\s+|i want\s+)?(?:an?\s+|the\s+)?(?:quick\s+|brief\s+|short\s+|high[- ]level\s+)?overview\s+(?:of|on|about|for)\s+(.+?)[?.!]*$/i,
+  /^\s*(?:(?:please|can you|could you|would you)\s+)*(?:(?:give|show|send) me\s+|i(?:'d| would) like\s+|i want\s+)?(?:an?\s+|the\s+)?(?:quick\s+|brief\s+|short\s+)?(?:summary|rundown)\s+of\s+(?:what|everything)\s+(?:we|you|i)\s+(?:have|know|hold|has|can see)\s+(?:on|about|regarding|for)\s+(.+?)[?.!]*$/i,
+  /^\s*what(?:'s| is)?\s+(?:there\s+)?in\s+(?:the|our)\s+(?:knowledge base|documents|docs|files)\s+(?:about|on|regarding|for)\s+(.+?)[?.!]*$/i,
+  /^\s*(?:(?:please|can you|could you|would you)\s+)*(?:summari[sz]e|sum up|recap)\s+(?:everything|all|what)\s+(?:you|we)\s+(?:know|have|hold)\s+(?:on|about|regarding|for)\s+(.+?)[?.!]*$/i,
+  /^\s*what\s+(?:documents?|docs|files|sources|notes|meeting notes|information|info)\s+(?:do\s+(?:you|we)\s+have|are\s+there|is\s+there|have\s+you\s+got)\s+(?:on|about|regarding|for|covering)\s+(.+?)[?.!]*$/i,
+];
+
+/**
+ * Review r5 (owner decision 2026-12-13: guard at the sink, fail closed): the ONLY messages the full
+ * inventory renders for, matched against the whole trimmed message: an optional "please", "can
+ * you", "could you" or "show me", then "list/show/summarize everything", "list/show (me) all (the)
+ * documents/sources/notes/meeting notes/files", "what do/have you got/have" or "what's in the
+ * knowledge base", then an optional "?", "." or "!". Nothing else; no leftover-word logic.
+ * Owner (2026-12-13): also the natural inventory wordings "what documents/files/notes/meeting
+ * notes/sources/policies do you have (access to)", "summarize all (the|of the) knowledge/documents/
+ * notes/sources (you have|in the knowledge base)" and "what knowledge/information do you have".
+ */
+const BARE_COLLECTION_REQUEST =
+  /^(?:(?:please|can you|could you|show me)[,\s]+)*(?:(?:list|show|summari[sz]e) everything|(?:list|show)(?: me)? all(?: the)? (?:documents|sources|notes|meeting notes|files)|what (?:do|have) you (?:got|have)|what(?:'s| is) in the knowledge base|what (?:documents|files|notes|meeting notes|sources|policies) do you have(?: access to)?|summari[sz]e all(?: the| of the)? (?:knowledge|documents|notes|sources)(?: you have| in the knowledge base)?|what (?:knowledge|information) do you have)[?.!]?$/i;
+
+/** Review r5: whether the message, as a whole, is one of the bare inventory requests above. */
+export function isBareCollectionRequest(message: string): boolean {
+  const whole = message
+    .trim()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/\s+/g, ' ');
+  return BARE_COLLECTION_REQUEST.test(whole);
+}
+
+/**
+ * Review r5 (owner decision 2026-12-13: guard at the sink, fail closed): what a catalog may render,
+ * from the caller's words alone, whoever asked for it (planner, intent model or rules). A message
+ * with any negator is answered. A topic is a topic view of it. The full inventory needs a bare
+ * collection request (`isBareCollectionRequest`); any other catalog is answered.
+ */
+export function catalogRendering(
+  question: string,
+  topic: string | undefined
+): 'topic' | 'inventory' | 'answer' {
+  if (hasNegation(question)) return 'answer';
+  if (topic) return 'topic';
+  return isBareCollectionRequest(question) ? 'inventory' : 'answer';
+}
+
+/** Leading quantifiers and articles: "all mileage policies" → "mileage policies" (review r4). */
+const QUANTIFIERS = /^(?:(?:all|every|each|any|the|our|your|of|whole|entire|overall)\s+)+/i;
+
+/** A catalog reading: a topic view of `topic`, or no topic (inventory only for a bare request). */
+interface CatalogReading {
+  topic?: string;
+}
+
+/** A catalog wording's topic phrase, quantifiers stripped ("all/every/each X" → X, review r4). */
+function readTopic(phrase: string): CatalogReading {
+  const topic = phrase
+    .replace(/[?.!]+$/, '')
+    .trim()
+    .replace(QUANTIFIERS, '')
+    .trim();
+  return topic ? { topic: topic.slice(0, 200) } : {};
+}
+
+/** Overview and collection-summary wordings, checked before named summaries. */
+function overviewReading(question: string): CatalogReading | undefined {
+  for (const pattern of OVERVIEW_TOPICS) {
+    const phrase = pattern.exec(question)?.[1];
+    if (phrase?.trim()) return readTopic(phrase);
+  }
+  return COLLECTION_SUMMARY.test(question) ? {} : undefined;
+}
+
+/** "What do you know about X?" and list or inventory wordings. */
+function listReading(question: string): CatalogReading | undefined {
+  const phrase = CATALOG_TOPIC.exec(question)?.[3];
+  if (phrase?.trim()) return readTopic(phrase);
+  return CATALOG.some((pattern) => pattern.test(question)) ? {} : undefined;
+}
 
 const SUMMARIZE =
   /^\s*(?:please\s+|can you\s+|could you\s+)?(?:summari[sz]e|give me a summary of|write a summary of|tl;?dr|recap|sum up)\b\s*(.*?)[?.!]*$/i;
@@ -56,11 +142,6 @@ const SUMMARIZE =
  */
 const COLLECTION_SUMMARY =
   /\b(?:summari[sz]e|summary|overview|recap|sum up|tl;?dr)\b(?=.*\b(?:all|everything|every|whole|entire|overall)\b)(?=.*\b(?:knowledge|documents?|docs|files|sources|notes|information|info|everything|you (?:have|know|hold|can see|can access))\b)(?!.*\b(?:about|regarding|called|titled|named)\b)/i;
-
-/** A collection-wide summary ("summarize everything you know") is a catalog question (B4). */
-export function isCollectionSummary(question: string): boolean {
-  return COLLECTION_SUMMARY.test(question.trim());
-}
 
 /** "What is the summary of X" / "the summary of X": a named summary phrased as a question. */
 const SUMMARY_OF =
@@ -114,12 +195,26 @@ function compareSides(question: string): Array<string> {
   return sides.length >= 2 ? sides.slice(0, 4) : [];
 }
 
+function catalogMatch(reading: CatalogReading): RuleMatch {
+  return {
+    intent: 'catalog',
+    confident: true,
+    ...(reading.topic ? { subqueries: [reading.topic] } : {}),
+  };
+}
+
 export function classifyByRules(input: ClassifyInput): RuleMatch {
   const q = input.question.trim();
 
   if (CHITCHAT.test(q)) return { intent: 'chitchat', confident: true };
 
-  if (COLLECTION_SUMMARY.test(q)) return { intent: 'catalog', confident: true };
+  // Review r5 (fail closed): a message with any negator is never a catalog. A bare collection
+  // request is the inventory; overview wordings come next (before named summaries). A catalog
+  // with no topic that isn't a bare request is answered instead (`catalogRendering`, at the sink).
+  const negated = hasNegation(q);
+  if (!negated && isBareCollectionRequest(q)) return { intent: 'catalog', confident: true };
+  const overview = negated ? undefined : overviewReading(q);
+  if (overview) return catalogMatch(overview);
 
   const summarize = SUMMARIZE.exec(q) ?? SUMMARY_OF.exec(q);
   if (summarize) {
@@ -127,11 +222,8 @@ export function classifyByRules(input: ClassifyInput): RuleMatch {
     return { intent: 'summarize', confident: Boolean(targetTitle), targetTitle };
   }
 
-  if (CATALOG.some((pattern) => pattern.test(q))) return { intent: 'catalog', confident: true };
-  const topic = CATALOG_TOPIC.exec(q);
-  if (topic?.[3]) {
-    return { intent: 'catalog', confident: true, subqueries: [topic[3].trim().slice(0, 200)] };
-  }
+  const listed = negated ? undefined : listReading(q);
+  if (listed) return catalogMatch(listed);
 
   if (COMPARE.test(q)) {
     const sides = compareSides(q);
@@ -267,8 +359,8 @@ export async function classifyIntent(
     const parsed = intentModelSchema.safeParse(raw);
     if (!parsed.success) return fromRules(input, rules, 'fallback');
     const out = parsed.data;
-    // A collection-wide summary is a catalog question whatever the model says (B4).
-    if (isCollectionSummary(input.question)) return fromRules(input, rules, 'rules');
+    // A bare collection request is the inventory whatever the model says (B4; review r5).
+    if (isBareCollectionRequest(input.question)) return fromRules(input, rules, 'rules');
     return {
       intent: out.intent,
       standaloneQuery: out.standaloneQuery.trim(),

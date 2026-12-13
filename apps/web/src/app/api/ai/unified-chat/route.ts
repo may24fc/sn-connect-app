@@ -27,7 +27,13 @@ import {
   encodeStreamEvent,
   streamErrorEvent,
 } from '@/lib/ai/rag/stream-events';
-import { type TurnOutcome, openAiEmbed, runRagTurn, turnSpanAttributes } from '@/lib/ai/rag/turn';
+import {
+  type TurnOutcome,
+  contextUsed,
+  openAiEmbed,
+  runRagTurn,
+  turnSpanAttributes,
+} from '@/lib/ai/rag/turn';
 import type { CitationRecord } from '@/lib/ai/rag/types';
 import { RATE_LIMITS, consumeRateLimit, tooManyRequestsResponse } from '@/lib/api/rate-limit';
 import { logActivity } from '@/lib/audit';
@@ -140,15 +146,6 @@ function currentMonth(): string {
     month: '2-digit',
   }).formatToParts(new Date());
   return `${parts.find((part) => part.type === 'year')?.value}-${parts.find((part) => part.type === 'month')?.value}`;
-}
-
-function contextUsed(
-  outcome: Pick<TurnOutcome, 'sources' | 'bsbRefs'>
-): 'knowledge' | 'bsb' | 'combined' {
-  const usesBsb = outcome.bsbRefs.length > 0;
-  const usesKnowledge = outcome.sources.some((source) => source.kind === 'knowledge');
-  if (usesBsb && usesKnowledge) return 'combined';
-  return usesBsb ? 'bsb' : 'knowledge';
 }
 
 interface TurnRecord {
@@ -606,6 +603,8 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
 
         const turn = runRagTurn(
           {
+            // PR4 r1 B1: the final pre-planner check judges this caller's note eligibility.
+            callerId: caller.user.id,
             supabase: caller.supabase,
             admin,
             scope,
@@ -758,6 +757,15 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           plan_source: outcome.metrics.planSource,
           plan_action: outcome.metrics.planAction,
           replayed_answers: outcome.metrics.replayedAnswers,
+          // Plan §13: counts only (never note text, titles or names).
+          replayed_note_answers: outcome.metrics.replayedNoteAnswers,
+          replay_gate_failures:
+            (outcome.metrics.referentsDropped.replay_note_gate ?? 0) +
+            (outcome.metrics.referentsDropped.replay_unreadable ?? 0),
+          // PR4 r1 B1/B3: titles and replays dropped by the final pre-planner check.
+          planner_gate_drops: outcome.metrics.referentsDropped.planner_gate ?? 0,
+          provenance_notes: outcome.metrics.provenanceNotes,
+          provenance_conflict: outcome.metrics.provenanceConflict ?? false,
           referents_dropped: Object.values(outcome.metrics.referentsDropped).reduce<number>(
             (sum, value) => sum + (value ?? 0),
             0
