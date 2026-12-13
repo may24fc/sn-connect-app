@@ -259,6 +259,12 @@ export interface TurnOutcome {
    */
   documentInput?: boolean;
   /**
+   * PR4 r2 X5: the note snapshots of every replayed answer admitted to the planner input, when the
+   * server ran that plan (ids and snapshots only, never text). Recorded apart from the stamp, so
+   * an evaluation can check that each one was stored.
+   */
+  replayedNotes?: Array<NoteSnapshotRef>;
+  /**
    * R2-5: the highest knowledge access level among everything the answer drew on (sources in
    * the prompt, titles an abstention, catalog or option list names), as each was read. Unknown
    * counts as `admin`. Persisted and compared with the reader's level on reload (B4).
@@ -413,7 +419,22 @@ export function toStreamSources(sources: ReadonlyArray<ContextSource>): Array<St
   }));
 }
 
+/**
+ * Every server-rendered reply (catalog, topic view, summary options, re-lists, fixed replies)
+ * goes through here. PR4 r2 X2: before anything is emitted, a reply that names a meeting note at a
+ * different snapshot than one the planner read (`provenanceRefs`) is replaced by the withheld
+ * reply, with no state; its refs stay, and `runRagTurn` keeps the OLDER snapshot of each note, so
+ * persist redacts the turn. Nothing note-derived is streamed.
+ */
 function fixed(outcome: TurnOutcome, text: string): Generator<StreamEvent, TurnOutcome> {
+  if (provenanceConflict(outcome.provenanceRefs, outcome.bsbRefs)) {
+    outcome.metrics.provenanceConflict = true;
+    return emitFixed({ ...outcome, turnState: FIXED_TURN_STATE }, WITHHELD_REPLY);
+  }
+  return emitFixed(outcome, text);
+}
+
+function emitFixed(outcome: TurnOutcome, text: string): Generator<StreamEvent, TurnOutcome> {
   return (function* () {
     yield* fixedAnswer(text);
     return { ...outcome, text };
@@ -583,7 +604,7 @@ function withheldForConflict(
   reply: string
 ): Generator<StreamEvent, TurnOutcome> {
   outcome.metrics.provenanceConflict = true;
-  return fixed({ ...outcome, bsbRefs: bsbRefsOf(sources), turnState: FIXED_TURN_STATE }, reply);
+  return emitFixed({ ...outcome, bsbRefs: bsbRefsOf(sources), turnState: FIXED_TURN_STATE }, reply);
 }
 
 async function* answerFromSources(
@@ -1645,6 +1666,9 @@ const NEGATED_DOCUMENTS =
  */
 const NOTES_SOURCE =
   '(?:meeting\\s+(?:notes?|transcripts?|minutes)|transcripts?|(?:huddle|call)\\s+notes?)';
+/** A bare exclusion of the document source: "not the documents", "no knowledge base". */
+const EXCLUDED_DOCUMENTS =
+  /\b(?:not|no|without)\b(?:\s+(?:in|from|the|any|my|our))*\s+(?:knowledge base|documents?|docs|policy documents)\b/gi;
 /** "only/just/exclusively … the meeting notes", "transcripts only". */
 const EXCLUSIVE_NOTES = new RegExp(
   `\\b(?:only|just|exclusively|solely)\\b(?:\\s+(?:in|from|the|search|use|using|look|at|my|our))*\\s+${NOTES_SOURCE}\\b|\\b${NOTES_SOURCE}\\s+only\\b`,
@@ -1661,7 +1685,11 @@ const EXCLUSIVE_NOTES = new RegExp(
  */
 export function asksForNotesOnly(question: string): boolean {
   const negated = question.match(NEGATED_DOCUMENTS) !== null;
-  const rest = question.replace(NEGATED_DOCUMENTS, ' ');
+  let rest = question.replace(NEGATED_DOCUMENTS, ' ');
+  // PR4 r2 X4: beside an explicit notes-only clause, a bare exclusion of documents ("only the
+  // meeting notes, not the documents") is part of the restriction, not a document-kind word. On
+  // its own it still restricts nothing ("not the documents, what did we agree?").
+  if (EXCLUSIVE_NOTES.test(rest)) rest = rest.replace(EXCLUDED_DOCUMENTS, ' ');
   if (DOCUMENT_KIND.test(rest)) return false;
   return negated || EXCLUSIVE_NOTES.test(rest);
 }
@@ -2817,6 +2845,21 @@ async function* runTurn(
     }
   }
 
+  // PR4 r2 X3: a confident rules greeting or thanks ("thanks", "hi there") is a fixed reply
+  // decided on the message alone, before the planner: no earlier answer is replayed or re-gated,
+  // nothing is stamped, and no model is called. Bare picks are decided above, unchanged.
+  const greeting = classifyByRules({ question: input.question, history: [] });
+  if (greeting.intent === 'chitchat' && greeting.confident) {
+    const outcome = emptyOutcome({
+      intent: 'chitchat',
+      standaloneQuery: input.question,
+      subqueries: [],
+      source: 'rules',
+    });
+    if (input.history.length > 0) outcome.metrics.planSource = 'shortcut';
+    return yield* fixed(outcome, CHITCHAT_REPLY);
+  }
+
   // R2, §13 rule 4: explicit documents-only or notes-only words bind the turn's scope before the
   // planner or the rules path.
   const turnDeps = restrictedDeps(deps, requestedKinds(input.question));
@@ -2856,6 +2899,7 @@ async function* runTurn(
   try {
     throwIfAborted(input.signal);
     if (planning?.type === 'plan') {
+      outcome.replayedNotes = [...planning.context.replayNotes];
       return yield* executePlan(turnDeps, input, planning.context, outcome);
     }
     switch (intent.intent) {
