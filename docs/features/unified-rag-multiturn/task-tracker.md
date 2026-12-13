@@ -46,6 +46,21 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live run 3 fixes, review r3 (2026-12-13, implementer)
+
+The confirm pass on `1a9fde44` resolved (a) and (e). It asked to tighten (b) and (d), which is done:
+- **(b)** The pick evidence compares the answer prompt's question field exactly with `<list question> (follow-up: <message>)`. `parseAnswerPrompt` parses the field as `renderAnswerPrompt` emits it.
+- **(d)** The own-header exemption applies only to a header inside the answer prompt's source section, bound to its number, kind and exact title.
+
+Revert check: 4 mutations (substring request match, the r2 any-line exemption, number unbound, kind unbound), and each fails a test. The first pass missed two, both test gaps: a smuggled-request case that dropped the planner call, and no header moved to another kind. Both tests are fixed.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass |
+| eval suite | 111/111 |
+| `git diff --check` | clean |
+
 ### PR4 live run 3 fixes, review r2 (2026-12-13, implementer)
 
 The code-reviewer's narrow pass on `e7b9360e` accepted `84d3cffb`, R8 and (c). It asked to tighten (a), (b), (d) and (e), which is done (plan §13 addendum "PR4 live run 3"):
