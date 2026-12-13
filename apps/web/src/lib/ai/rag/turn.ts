@@ -69,7 +69,7 @@ import {
   type SourceKindFilter,
   runPlanner,
 } from './planner';
-import { type ChatMessages, buildAnswerMessages } from './prompt';
+import { type ChatMessages, REWRITE_MAX_CHARS, buildAnswerMessages } from './prompt';
 import {
   type SearchFn,
   bsbExpectations,
@@ -249,6 +249,11 @@ export interface TurnOutcome {
     clarified: boolean;
     /** A search scoped to planner refs was weak and abstained without broadening (M7). */
     scopedNoBroaden: boolean;
+    /**
+     * R8: a rewrite written after a replayed answer named something neither the caller nor this
+     * turn's sources say, so it fed retrieval only and stayed out of the answer prompt.
+     */
+    rewriteUngrounded: boolean;
     /** Why a bare pick found nothing to pick (enum), when it did. */
     pickMiss: NoListReason | null;
     /** Earlier turns or refs left out of this turn's context, by reason (loading, C3 filter). */
@@ -299,6 +304,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       replayedAnswers: 0,
       clarified: false,
       scopedNoBroaden: false,
+      rewriteUngrounded: false,
       pickMiss: null,
       referentsDropped: {},
       stateMissing: 0,
@@ -1369,10 +1375,12 @@ interface PlanContext {
    */
   textUsable: boolean;
   /**
-   * The rewrite the answer prompt may carry (framed as data), or null: after a meeting-note title
-   * (C1) or a replayed answer (C5, review r1 S4) the rewrite feeds retrieval only.
+   * The rewrite the answer prompt may carry (framed as data), capped; null after a meeting-note
+   * title (C1), when it feeds retrieval only.
    */
   rewrite: string | null;
+  /** A replayed answer was shown to the planner: the rewrite must be grounded (R8). */
+  replayOffered: boolean;
   /** Knowledge levels of everything the planner read (offered documents, replayed answers). */
   levels: Array<string | null | undefined>;
 }
@@ -1397,18 +1405,35 @@ function followUpQuery(input: TurnInput): string {
   return `${input.history[input.history.length - 1] ?? ''} ${input.question}`.trim();
 }
 
-const DOCUMENTS_WORDS =
-  /\b(?:in|from|only|just|search) (?:the )?(?:knowledge base|documents|policies)\b|\bdocuments? only\b/i;
-const NOT_NOTES = /\b(?:not|no|without|excluding|except) (?:in |from )?(?:the )?meeting notes?\b/i;
+/** Words that name meeting-note content. */
+const NOTE_KIND = /\b(?:meetings?|notes?|transcripts?|huddles?|calls?|minutes)\b/i;
+/** A negated note reference ("not the meeting notes", "without transcripts"): exclusivity. */
+const NEGATED_NOTES =
+  /\b(?:not|no|without|excluding|except)\b(?:\s+(?:in|from|the|any|my|our))*\s+(?:meeting\s+)?(?:notes?|meetings?|transcripts?|huddles?|calls?|minutes)\b/gi;
+/** "only/just/exclusively … documents", "knowledge base only". */
+const EXCLUSIVE_DOCUMENTS =
+  /\b(?:only|just|exclusively|solely)\b(?:\s+(?:in|from|the|search|use|using|look|at))*\s+(?:the\s+)?(?:knowledge base|documents?|policies|policy documents)\b|\b(?:knowledge base|documents?|policies)\s+only\b/i;
 
 /**
- * S2 (review r1): the caller's own words ask for documents only ("and in the knowledge base?",
- * "not the meeting notes"). Decided before the planner input is built, so note titles aren't
- * offered, and it binds `sourceKinds` whatever the model says.
+ * S2, R7 (review r1, r2): the caller's own words ask for documents only. It fires only when the
+ * message is exclusive ("only/just/exclusively … the knowledge base", "documents only", "not the
+ * meeting notes") and names no note-kind word other than a negated one; anything else ("compare
+ * the policy in the knowledge base with the huddle transcript") is left to the planner. It binds
+ * the whole turn's scope (planner and rules path), keeps note titles out of the planner input,
+ * and binds `sourceKinds`.
  */
 export function asksForDocumentsOnly(question: string): boolean {
-  if (NOT_NOTES.test(question)) return true;
-  return DOCUMENTS_WORDS.test(question) && !/\bmeeting notes?\b/i.test(question);
+  const negated = question.match(NEGATED_NOTES) !== null;
+  const rest = question.replace(NEGATED_NOTES, ' ');
+  if (NOTE_KIND.test(rest)) return false;
+  return negated || EXCLUSIVE_DOCUMENTS.test(rest);
+}
+
+/** R2: the explicit restriction, applied to scope before either execution path. */
+function documentsOnlyDeps(deps: TurnDeps, question: string): TurnDeps {
+  return asksForDocumentsOnly(question)
+    ? { ...deps, scope: { ...deps.scope, includeBsb: false } }
+    : deps;
 }
 
 /**
@@ -1575,7 +1600,8 @@ async function* planFollowUp(
       list,
       options,
       textUsable: !notesOffered,
-      rewrite: !notesOffered && replay.length === 0 ? plan.standaloneQuery : null,
+      rewrite: notesOffered ? null : plan.standaloneQuery.slice(0, REWRITE_MAX_CHARS),
+      replayOffered: replay.length > 0,
       levels: levelsRead(regated, replay),
     },
   };
@@ -1639,10 +1665,10 @@ export function renderClarifyOptions(options: ReadonlyArray<Pick<Referent, 'kind
 }
 
 /**
- * B2 (review r1): the options a re-list may show, checked right before it is shown (the planner
- * call was a wait): a document through the caller's RLS, with that read's title and level; a
- * meeting note through the full live gate at exactly the snapshot the list showed, with the
- * gate's title. Only the survivors are shown and stored.
+ * B2, R1 (review r1, r2): the options a re-list may show, checked right before it is shown (the
+ * planner call was a wait): first each document through the caller's RLS, with that read's title
+ * and level; last each meeting note through the full live gate at exactly the snapshot the list
+ * showed, with the gate's title. Only the survivors are shown and stored.
  */
 async function regateOptionsForDisplay(
   deps: TurnDeps,
@@ -1658,15 +1684,17 @@ async function regateOptionsForDisplay(
           : [];
       })
     : [];
-  const gate = notes.length > 0 ? await gateBsbNotes(gateDeps(deps, input), notes) : null;
-  throwIfAborted(input.signal);
-  if (gate) countDrops(outcome, gate.dropped);
   const documents = await Promise.all(
     context.options.map((option) =>
       option.kind === 'knowledge' ? readCallerDocument(deps, input, option.sourceId) : null
     )
   );
   throwIfAborted(input.signal);
+  // R1 (review r2): the exact-snapshot note gate is the last await before the list is rendered
+  // and stored; nothing awaits between it and the caller's synchronous render.
+  const gate = notes.length > 0 ? await gateBsbNotes(gateDeps(deps, input), notes) : null;
+  throwIfAborted(input.signal);
+  if (gate) countDrops(outcome, gate.dropped);
   return context.options.flatMap((option, index): Array<Referent> => {
     if (option.kind === 'knowledge') {
       const doc = documents[index];
@@ -1764,17 +1792,67 @@ function plannedAbstention(
   return fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
 }
 
+/** Function words a rewrite may add without adding content (R8). */
+const GROUNDING_STOP_WORDS = new Set(
+  (
+    'a an the and or but if then than so of to in on at by for with from into about as is are was ' +
+    'were be been being do does did done have has had can could will would shall should may might ' +
+    'must it its this that these those there here what which who whom whose when where why how ' +
+    'i me my we our you your he she they them their his her any all each every some more most ' +
+    'other such no not only also just very much many get gets got please tell give show explain ' +
+    'say said says one ones'
+  ).split(' ')
+);
+
+function contentWords(text: string): Set<string> {
+  const tokens =
+    text
+      .toLowerCase()
+      .normalize('NFKC')
+      .match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(tokens.filter((token) => !GROUNDING_STOP_WORDS.has(token)));
+}
+
+/**
+ * R8 (review r2): after a replayed answer, the planner's rewrite may resolve a reference ("the
+ * second point") but must add no fact or token of its own. Every content word (case-folded,
+ * function words ignored) must be in the caller's current or earlier questions, or in the text
+ * or titles of the sources going into this answer prompt.
+ */
+export function rewriteGrounded(
+  rewrite: string,
+  input: Pick<TurnInput, 'question' | 'history'>,
+  sources: ReadonlyArray<Pick<ContextSource, 'title' | 'text'>>
+): boolean {
+  const asked = contentWords([input.question, ...input.history].join('\n'));
+  const available = contentWords(
+    sources.map((source) => `${source.title}\n${source.text}`).join('\n')
+  );
+  return [...contentWords(rewrite)].every((word) => asked.has(word) || available.has(word));
+}
+
+/**
+ * The answer prompt of a planned step. The rewrite rides along, framed as data, unless a note
+ * title was offered (C1), or a replayed answer was and the rewrite isn't grounded (R8): it then
+ * stays a retrieval query, and the trace records that (a boolean, no text).
+ */
 function answerMessages(
   input: TurnInput,
+  outcome: TurnOutcome,
   context: PlanContext,
   sources: Array<ContextSource>,
   instruction?: string
 ): ChatMessages {
+  let rewrite = context.rewrite;
+  if (rewrite && context.replayOffered && !rewriteGrounded(rewrite, input, sources)) {
+    outcome.metrics.rewriteUngrounded = true;
+    rewrite = null;
+  }
   return buildAnswerMessages({
     question: input.question,
     sources,
     history: input.history,
-    ...(context.rewrite ? { rewrite: context.rewrite } : {}),
+    ...(rewrite ? { rewrite } : {}),
     ...(instruction ? { instruction } : {}),
   });
 }
@@ -1836,7 +1914,7 @@ async function* plannedLookup(
     input,
     outcome,
     sources,
-    answerMessages(input, context, sources),
+    answerMessages(input, outcome, context, sources),
     null,
     WITHHELD_REPLY,
     subjectState('answer', [])
@@ -1905,7 +1983,7 @@ async function* plannedCompare(
     input,
     outcome,
     sources,
-    answerMessages(input, context, sources, COMPARE_INSTRUCTION),
+    answerMessages(input, outcome, context, sources, COMPARE_INSTRUCTION),
     null,
     WITHHELD_REPLY,
     subjectState(
@@ -2180,6 +2258,8 @@ async function* runTurn(
     }
   }
 
+  // R2: explicit documents-only words bind the turn's scope before the planner or the rules path.
+  const turnDeps = documentsOnlyDeps(deps, input.question);
   let intent: IntentResult;
   let planning: Planning | null;
   const planMetrics: PlanMetrics = {
@@ -2193,7 +2273,7 @@ async function* runTurn(
     referentsDropped: {},
   };
   try {
-    ({ intent, planning } = yield* decideIntent(deps, input, planMetrics));
+    ({ intent, planning } = yield* decideIntent(turnDeps, input, planMetrics));
   } catch {
     // B3: cancelled during classification or planning. Stop; never fall back and carry on.
     yield streamErrorEvent('aborted');
@@ -2215,7 +2295,7 @@ async function* runTurn(
   try {
     throwIfAborted(input.signal);
     if (planning?.type === 'plan') {
-      return yield* executePlan(deps, input, planning.context, outcome);
+      return yield* executePlan(turnDeps, input, planning.context, outcome);
     }
     switch (intent.intent) {
       case 'chitchat':
@@ -2227,9 +2307,9 @@ async function* runTurn(
       case 'performance':
         return { ...outcome, status: 'delegated' };
       case 'catalog':
-        return yield* catalogTurn(deps, input, outcome, intent.subqueries[0]);
+        return yield* catalogTurn(turnDeps, input, outcome, intent.subqueries[0]);
       case 'summarize': {
-        const summarized = yield* summarizeTurn(deps, input, intent, outcome);
+        const summarized = yield* summarizeTurn(turnDeps, input, intent, outcome);
         if (summarized) return summarized;
         break; // No target named or found: answer it as a lookup.
       }
@@ -2237,7 +2317,7 @@ async function* runTurn(
         break;
     }
 
-    return yield* lookupTurn(deps, input, intent, outcome);
+    return yield* lookupTurn(turnDeps, input, intent, outcome);
   } catch (error) {
     return yield* turnFailed(input, outcome, error);
   }
@@ -2300,6 +2380,7 @@ export function turnSpanAttributes(
     'rag.replayed_answers': outcome.metrics.replayedAnswers,
     'rag.clarified': outcome.metrics.clarified,
     'rag.scoped_no_broaden': outcome.metrics.scopedNoBroaden,
+    'rag.rewrite_ungrounded': outcome.metrics.rewriteUngrounded,
     'rag.state_missing': outcome.metrics.stateMissing,
     'rag.state_read_failed': outcome.metrics.stateReadFailed,
     'rag.turn_state': outcome.turnState?.shape ?? 'none',

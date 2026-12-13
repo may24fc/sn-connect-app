@@ -24,6 +24,7 @@ import {
   type TurnInput,
   type TurnOutcome,
   asksForDocumentsOnly,
+  rewriteGrounded,
   runRagTurn,
   turnSpanAttributes,
 } from '@/lib/ai/rag/turn';
@@ -183,6 +184,24 @@ describe('runPlanner (timeout, invalid output, abort)', () => {
   it('a pick at a label that wasn’t offered has no ref, so the rules run', async () => {
     const call: PlannerModelCall = async () => rawPlan({ action: 'pick', refs: ['O7'] });
     expect(await runPlanner(offered, call)).toEqual({ source: 'fallback', reason: 'invalid' });
+  });
+
+  it('R3: validates structure first when a meeting-note item is offered', async () => {
+    const withNote = {
+      ...input,
+      items: [{ label: 'O1', kind: 'bsb' as const, role: 'option 1', title: 'Note' }],
+    };
+    const raw = rawPlan({ refs: ['O1'], standaloneQuery: 'x'.repeat(5_000), subqueries: [''] });
+    expect((await runPlanner(withNote, async () => raw)).source).toBe('model');
+    // Without a note title the same text is validated, and rejected.
+    expect(await runPlanner(offered, async () => raw)).toEqual({
+      source: 'fallback',
+      reason: 'invalid',
+    });
+    // Structure is still validated: a bad action is rejected either way.
+    expect(
+      (await runPlanner(withNote, async () => rawPlan({ action: 'delete_everything' }))).source
+    ).toBe('fallback');
   });
 
   it('invalid output and a provider error fall back', async () => {
@@ -579,10 +598,32 @@ describe('a turn with the planner', () => {
     expect(recorded.searches).toEqual([]);
   });
 
-  it('S2: "in the knowledge base" keeps note titles from the planner and notes out of the turn', async () => {
-    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(true);
+  it('R7: the explicit override needs exclusive words and no note-kind word', () => {
+    expect(asksForDocumentsOnly('only from the knowledge base please')).toBe(true);
+    expect(asksForDocumentsOnly('just the documents')).toBe(true);
+    expect(asksForDocumentsOnly('knowledge base only')).toBe(true);
     expect(asksForDocumentsOnly('not the meeting notes please')).toBe(true);
-    expect(asksForDocumentsOnly('compare the documents with the meeting notes')).toBe(false);
+    expect(asksForDocumentsOnly('excluding transcripts, what is the leave rule?')).toBe(true);
+    // Not exclusive, or a note kind named: the planner decides.
+    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(false);
+    expect(
+      asksForDocumentsOnly('Compare the policy in the knowledge base with the huddle transcript')
+    ).toBe(false);
+    expect(asksForDocumentsOnly('only the documents and the meeting minutes')).toBe(false);
+  });
+
+  it('R7: a comparison that names a note kind still offers note titles to the planner', async () => {
+    const { deps, recorded } = await setup('admin', rawPlan());
+    await drain(
+      deps,
+      afterList('Compare the policy in the knowledge base with the huddle transcript')
+    );
+    const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+    expect(planner).toContain('Daycare Operations');
+    expect(recorded.searches.some((search) => search.includeBsb)).toBe(true);
+  });
+
+  it('S2: "only from the knowledge base" keeps note titles from the planner and notes out of the turn', async () => {
     const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
     const consumeBsbLimit = vi.fn(async () => true);
     const { deps, recorded } = await setup(
@@ -590,7 +631,10 @@ describe('a turn with the planner', () => {
       rawPlan({ standaloneQuery: 'What was decided about the toddler nap time?' }),
       { gate: { readVersion }, consumeBsbLimit }
     );
-    const { outcome } = await drain(deps, afterList('and in the knowledge base?'));
+    const { outcome } = await drain(
+      deps,
+      afterList('only from the knowledge base: what was decided about nap time?')
+    );
     const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
     expect(planner).toContain('Staff Leave Policy');
     expect(planner).not.toContain('Daycare Operations');
@@ -645,7 +689,7 @@ describe('a turn with the planner', () => {
     expect(outcome.turnState?.shape).not.toBe('summary');
   });
 
-  it('S4: after a replayed answer the rewrite feeds retrieval only, never the answer prompt', async () => {
+  it('R8: an ungrounded rewrite after a replay feeds retrieval only, and the trace says so', async () => {
     const { deps, recorded } = await setup(
       'employee',
       rawPlan({ standaloneQuery: 'REPLAY_COPY_MARKER how much notice for annual leave' })
@@ -675,6 +719,118 @@ describe('a turn with the planner', () => {
       expect(prompt).not.toMatch(/<rewritten_request>\n/);
     }
     expect(outcome.text).not.toContain('REPLAY_COPY_MARKER');
+    expect(outcome.metrics.rewriteUngrounded).toBe(true);
+    expect(turnSpanAttributes(outcome)['rag.rewrite_ungrounded']).toBe(true);
+  });
+
+  it('R8: a grounded rewrite after a replay reaches the answer prompt, framed as data', async () => {
+    const rewrite = 'When must staff tell their room leader about sick leave?';
+    const { deps, recorded } = await setup(
+      'employee',
+      rawPlan({ refs: ['S1'], standaloneQuery: rewrite })
+    );
+    const input = afterSummary('and the second point?');
+    const { outcome } = await drain(deps, {
+      ...input,
+      conversation: {
+        ...emptyConversation(),
+        ...input.conversation,
+        replay: [
+          {
+            turn: 1,
+            text: '1. Annual leave needs 4 weeks notice [1].\n2. Sick leave needs a call before 7am [1].',
+            cited: [idOf('K1')],
+            knowledgeAccess: 'all',
+          },
+        ],
+      },
+    });
+    expect(recorded.streams[0]).toContain(`<rewritten_request>\n${rewrite}\n</rewritten_request>`);
+    expect(recorded.streams[0]).toMatch(/\nQuestion: and the second point\?$/);
+    expect(outcome.metrics.rewriteUngrounded).toBe(false);
+  });
+
+  it('R8: grounding counts content words only, against the questions and this prompt’s sources', () => {
+    const sources = [
+      { title: 'Parental Leave Guide', text: 'Partners receive 2 weeks of paid partner leave.' },
+    ];
+    const input = {
+      question: 'tell me more about the second point',
+      history: ['How long is parental leave?'],
+    };
+    expect(
+      rewriteGrounded('How many weeks of paid partner leave do partners get?', input, sources)
+    ).toBe(true);
+    expect(
+      rewriteGrounded('How many weeks of paid partner leave, per REPLAY_MARKER?', input, sources)
+    ).toBe(false);
+    expect(rewriteGrounded('Are partners paid at double rate?', input, sources)).toBe(false);
+  });
+
+  it('R1: the note gate runs after the document re-reads; a note revoked during them is not shown', async () => {
+    let armed = false;
+    const rls = world.rlsFor('admin').client;
+    const supabase = new Proxy(rls, {
+      get(target, property, receiver) {
+        if (property !== 'from') return Reflect.get(target, property, receiver);
+        return (table: string) => {
+          if (armed && table === 'knowledge_sources') {
+            const note = world.noteRows.find((row) => row.id === idOf('B1'));
+            if (note) note.revoked_at = '2026-12-12T08:00:00Z';
+          }
+          return target.from(table);
+        };
+      },
+    });
+    const { deps } = await setup(
+      'admin',
+      async () => {
+        armed = true; // after the pre-planner re-gate: only the re-list's reads revoke.
+        return rawPlan({ action: 'clarify' });
+      },
+      { supabase }
+    );
+    const { events, outcome } = await drain(deps, afterList('which one was that?'));
+    expect(JSON.stringify(events)).not.toContain('Daycare Operations');
+    expect(outcome.text).toBe(`${CLARIFY_HEADING}\n\n1. Staff Leave Policy (Document)`);
+    expect(outcome.turnState?.options).toEqual([{ kind: 'knowledge', sourceId: idOf('K1') }]);
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('R2: explicit documents-only also binds the rules path after a planner timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
+      const consumeBsbLimit = vi.fn(async () => true);
+      const { deps, recorded } = await setup('admin', () => new Promise(() => undefined), {
+        gate: { readVersion },
+        consumeBsbLimit,
+      });
+      const pending = drain(
+        deps,
+        afterList('only from the knowledge base: what was decided about nap time?')
+      );
+      await vi.advanceTimersByTimeAsync(3_100);
+      const { outcome } = await pending;
+      expect(outcome.metrics.planSource).toBe('fallback');
+      expect(readVersion).not.toHaveBeenCalled();
+      expect(consumeBsbLimit).not.toHaveBeenCalled();
+      expect(recorded.searches.length).toBeGreaterThan(0);
+      expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
+      expect(outcome.bsbRefs).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('R3: with a note title offered, discarded text can’t reject the plan', async () => {
+    const { deps } = await setup(
+      'admin',
+      rawPlan({ standaloneQuery: 'x'.repeat(5_000), subqueries: [''], note: 'extra key' })
+    );
+    const { outcome } = await drain(deps, afterList('how much notice for annual leave?'));
+    expect(outcome.metrics.planSource).toBe('model');
+    expect(outcome.metrics.planAction).toBe('answer');
   });
 
   it('S5: a planner pick keeps the origin question and the new instruction', async () => {

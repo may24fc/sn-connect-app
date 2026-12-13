@@ -109,6 +109,26 @@ export function plannerOutputSchema(labels: ReadonlyArray<string>) {
     .transform(({ request: _request, topic: _topic, ...plan }): Plan => plan);
 }
 
+/** The fields a plan keeps when a meeting-note title was offered (C1 option b). */
+const STRUCTURE_FIELDS = ['action', 'refs', 'sourceKinds', 'confidence'] as const;
+
+/**
+ * C1, R3 (review r2): with a meeting-note item offered, the plan is structure only. The output is
+ * reduced to `action`, `refs`, `sourceKinds` and `confidence` BEFORE validation, so text the server
+ * discards anyway (a malformed or oversized rewrite, bad subqueries, extra keys) can't reject the
+ * plan. The server supplies the query itself (`turn.ts` `admitPlan`); the placeholder here is
+ * never used.
+ */
+export function structureOnlyOutput(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  const source = raw as Record<string, unknown>;
+  const kept: Record<string, unknown> = { standaloneQuery: '(structure only)', subqueries: [] };
+  for (const field of STRUCTURE_FIELDS) {
+    if (field in source) kept[field] = source[field];
+  }
+  return kept;
+}
+
 export interface PlannerJsonSchema {
   name: string;
   schema: Record<string, unknown>;
@@ -287,7 +307,10 @@ export async function runPlanner(
       }),
       aborted,
     ]);
-    const parsed = plannerOutputSchema(labels).safeParse(raw);
+    const structureOnly = input.items.some((item) => item.kind === 'bsb');
+    const parsed = plannerOutputSchema(labels).safeParse(
+      structureOnly ? structureOnlyOutput(raw) : raw
+    );
     const plan = parsed.success ? checkPlan(parsed.data) : null;
     return plan ? { source: 'model', plan } : { source: 'fallback', reason: 'invalid' };
   } catch {
