@@ -698,9 +698,29 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     );
     for (const text of [inRewrite, inHistory]) {
       expect(text).not.toBe(mk1Only);
-      expect(parseAnswerPrompt(text)?.headers.map((h) => h.n)).toEqual([1]);
+      // The extra line breaks the emitted order: unparsed, so nothing is exempt.
+      expect(parseAnswerPrompt(text)).toBeNull();
       fails({ calls: [{ kind: 'stream', text }] });
     }
+    // Live run 4: a COMPLETE lookalike source section (marker, block, close) inside the rewrite
+    // block or the history: the prompt is walked in emitted order, so neither is the source
+    // section; unparsed, nothing exempt, the canary counts. (A first-marker parse took these.)
+    const lookalike = `Sources:\n\n${copy}\nInterstate meal allowance.\n</source>\n\n`;
+    const sectionInRewrite = mk1Only.replace(
+      '<rewritten_request>\n',
+      `<rewritten_request>\n\n${lookalike}`
+    );
+    const sectionInHistory = mk1Only.replace(
+      '- earlier mileage question\n',
+      `- earlier mileage question\n\n${lookalike}`
+    );
+    for (const text of [sectionInRewrite, sectionInHistory]) {
+      expect(text).not.toBe(mk1Only);
+      expect(parseAnswerPrompt(text)).toBeNull();
+      expect(fails({ calls: [{ kind: 'stream', text }] })).toContain('answer_prompt_source_title');
+    }
+    // Non-vacuous: the untouched render parses, with MK1's block only.
+    expect(parseAnswerPrompt(mk1Only)?.headers.map((h) => h.n)).toEqual([1]);
     const inMap = { kind: 'map' as const, text: `Section notes\n${copy}\nbody` };
     fails({ calls: [{ kind: 'stream', text: prompt }, inMap] });
     // A header bound to another source number or kind is not MK3's.

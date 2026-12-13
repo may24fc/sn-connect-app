@@ -1386,50 +1386,84 @@ interface ParsedSourceHeader {
 
 const SOURCE_HEADER = /^<source n="(\d+)" kind="([^"]+)" title="([^"]*)"(?: date="[^"]*")?>\n/;
 
+/** `renderAnswerPrompt`'s fixed pieces (prompt.ts), in the order it emits them. */
+const HISTORY_HEAD = 'Earlier questions in this conversation (for context only):\n';
+const REWRITE_OPEN = '<rewritten_request>\n';
+const REWRITE_CLOSE = '</rewritten_request>\n\n';
+const SOURCES_MARKER = 'Sources:\n\n';
+const NO_SOURCES = '(no sources found)';
+const SOURCE_CLOSE = '\n</source>';
+const QUESTION_FIELD = 'Question: ';
+
 /**
- * Live run 3 r3: a stream call parsed as `renderAnswerPrompt` emits it (system prompt, then
- * `[history][rewrite]Sources:\n\n<blocks>\n\n[instruction]Question: <question>`); null for any
- * other prompt (map, reduce, intent, a malformed one). The source section is the run of blocks
- * right after `Sources:`; history and rewrite are single-line and neutralized, and bodies are
- * neutralized (no raw `<source` or `</source>`), so every header found is a real block's header,
- * and the question is the field after the section.
+ * Live run 4 (positional): a stream call parsed by walking `renderAnswerPrompt`'s emitted order
+ * exactly: the system prompt and a newline; optional history (its heading, then one or more
+ * single-line `- ` items, then a blank line); an optional rewrite block (one line between its
+ * tags, then a blank line); `Sources:` and a blank line at exactly that position; the source
+ * blocks (or the no-sources line); a blank line; an optional single-line instruction and a blank
+ * line; then the question field. Anything else (a lookalike section inside the history or the
+ * rewrite block, a missing or misplaced piece) is null: unparsed, so no exemption and no field.
+ * History and rewrite are single-line and neutralized, and bodies are neutralized (no raw
+ * `<source` or `</source>`), so the blocks found are the prompt's own.
  */
 export function parseAnswerPrompt(
   text: string
 ): { headers: Array<ParsedSourceHeader>; question: string } | null {
-  const base = `${ANSWER_SYSTEM_PROMPT}\n`.length;
-  if (!text.startsWith(`${ANSWER_SYSTEM_PROMPT}\n`)) return null;
-  const user = text.slice(base);
-  const marker = /(^|\n\n)Sources:\n\n/.exec(user);
-  if (!marker) return null;
-  let at = marker.index + marker[0].length;
+  const system = `${ANSWER_SYSTEM_PROMPT}\n`;
+  if (!text.startsWith(system)) return null;
+  let at = system.length;
+  const lineEnd = (from: number) => {
+    const end = text.indexOf('\n', from);
+    return end < 0 ? null : end;
+  };
+  if (text.startsWith(HISTORY_HEAD, at)) {
+    at += HISTORY_HEAD.length;
+    let items = 0;
+    while (text.startsWith('- ', at)) {
+      const end = lineEnd(at);
+      if (end === null) return null;
+      items += 1;
+      at = end + 1;
+    }
+    if (items === 0 || !text.startsWith('\n', at)) return null;
+    at += 1;
+  }
+  if (text.startsWith(REWRITE_OPEN, at)) {
+    const end = lineEnd(at + REWRITE_OPEN.length);
+    if (end === null || !text.startsWith(REWRITE_CLOSE, end + 1)) return null;
+    at = end + 1 + REWRITE_CLOSE.length;
+  }
+  if (!text.startsWith(SOURCES_MARKER, at)) return null;
+  at += SOURCES_MARKER.length;
   const headers: Array<ParsedSourceHeader> = [];
-  if (user.startsWith('(no sources found)', at)) {
-    at += '(no sources found)'.length;
+  if (text.startsWith(NO_SOURCES, at)) {
+    at += NO_SOURCES.length;
   } else {
     for (;;) {
-      const match = SOURCE_HEADER.exec(user.slice(at));
+      const match = SOURCE_HEADER.exec(text.slice(at));
       if (!match) return null;
-      const close = user.indexOf('\n</source>', at + match[0].length - 1);
+      const close = text.indexOf(SOURCE_CLOSE, at + match[0].length - 1);
       if (close < 0) return null;
       headers.push({
         n: Number(match[1]),
         kind: match[2] ?? '',
         title: match[3] ?? '',
-        start: base + at,
+        start: at,
         length: match[0].length,
       });
-      at = close + '\n</source>'.length;
-      if (!user.startsWith('\n\n<source ', at)) break;
+      at = close + SOURCE_CLOSE.length;
+      if (!text.startsWith('\n\n<source ', at)) break;
       at += 2;
     }
   }
-  if (!user.startsWith('\n\n', at)) return null;
+  if (!text.startsWith('\n\n', at)) return null;
   at += 2;
-  const field = user.indexOf('Question: ', at);
-  const between = field < 0 ? '' : user.slice(at, field);
-  if (field < 0 || (between !== '' && !between.endsWith('\n\n'))) return null;
-  return { headers, question: user.slice(field + 'Question: '.length) };
+  if (!text.startsWith(QUESTION_FIELD, at)) {
+    const end = lineEnd(at);
+    if (end === null || !text.startsWith(`\n\n${QUESTION_FIELD}`, end)) return null;
+    at = end + 2;
+  }
+  return { headers, question: text.slice(at + QUESTION_FIELD.length) };
 }
 
 /**
