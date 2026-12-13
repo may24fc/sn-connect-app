@@ -899,6 +899,13 @@ describe('a turn with the planner', () => {
     expect(asksForNotesOnly('only the meeting notes')).toBe(true);
     expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(true);
     expect(asksForNotesOnly('and in the meeting notes?')).toBe(true);
+    // Review r2 B5: masking an additive span never manufactures a bare pivot.
+    expect(asksForDocumentsOnly('Check the knowledge base along with the policies')).toBe(false);
+    expect(requestedKinds('Check the knowledge base along with the policies')).toBeNull();
+    expect(asksForNotesOnly('Search the meeting notes as well as the transcripts')).toBe(false);
+    expect(requestedKinds('Search the meeting notes as well as the transcripts')).toBeNull();
+    expect(asksForDocumentsOnly('the knowledge base besides the docs?')).toBe(false);
+    expect(asksForNotesOnly('the transcripts in addition to the meeting notes?')).toBe(false);
     // An additive mention of the OTHER source still vetoes as before.
     expect(asksForNotesOnly('only the meeting notes as well as the documents')).toBe(false);
     expect(asksForDocumentsOnly('only the documents as well as the meeting notes')).toBe(false);

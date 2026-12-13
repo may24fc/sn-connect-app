@@ -1649,8 +1649,8 @@ const DOCUMENTS_PIVOT = sourcePivot('(?:knowledge base|documents|docs|policies|p
 /**
  * Owner decision (2026-12-13): an ADDITIVE mention of a source means "also", never "only": "not
  * just in the knowledge base", "not only the meeting notes", "as well as the documents", "also in
- * the knowledge base". Its spans are removed before the exclusive and pivot checks of that same
- * source (a mention of the other source still vetoes as before). A trailing "too" or "as well"
+ * the knowledge base". Its spans are masked only for the exclusive check of that same source
+ * (a bare pivot is matched on the original message, review r2 B5) (a mention of the other source still vetoes as before). A trailing "too" or "as well"
  * ("the documents too?") is no pivot filler, so it doesn't restrict either; no trailing match here,
  * which would also cut "X as well" out of "X as well as Y".
  */
@@ -1673,10 +1673,13 @@ const ADDITIVE_DOCUMENTS = additiveSource(DOCUMENTS_SOURCE);
  * `sourceKinds`.
  */
 export function asksForDocumentsOnly(question: string): boolean {
-  const asked = question.replace(ADDITIVE_DOCUMENTS, ' ');
-  if (DOCUMENTS_PIVOT.test(asked)) return true;
-  const negated = asked.match(NEGATED_NOTES) !== null;
-  const rest = asked.replace(NEGATED_NOTES, ' ');
+  // Review r2 B5: a bare pivot is the ORIGINAL message; masking an additive span could leave one
+  // behind ("check the knowledge base along with the policies"). The mask serves only to see
+  // whether a separate exclusive phrase remains.
+  if (DOCUMENTS_PIVOT.test(question)) return true;
+  const masked = question.replace(ADDITIVE_DOCUMENTS, ' ');
+  const negated = masked.match(NEGATED_NOTES) !== null;
+  const rest = masked.replace(NEGATED_NOTES, ' ');
   if (NOTE_KIND.test(rest)) return false;
   return negated || EXCLUSIVE_DOCUMENTS.test(rest);
 }
@@ -1720,14 +1723,15 @@ const ADDITIVE_NOTES = additiveSource(NOTES_SOURCE);
  * `meeting_notes`, and the scope reads no document (planner and rules path).
  */
 export function asksForNotesOnly(question: string): boolean {
-  const asked = question.replace(ADDITIVE_NOTES, ' ');
-  if (NOTES_PIVOT.test(asked)) return true;
-  const negated = asked.match(NEGATED_DOCUMENTS) !== null;
+  // Review r2 B5, the mirror: pivots on the original message, the mask for the exclusive check.
+  if (NOTES_PIVOT.test(question)) return true;
+  const masked = question.replace(ADDITIVE_NOTES, ' ');
+  const negated = masked.match(NEGATED_DOCUMENTS) !== null;
   // PR4 r2 X4: a bare exclusion of documents ("only the meeting notes, not the documents") is
   // part of a restriction, not a document-kind word, so it never vetoes one. It restricts nothing
   // on its own: the result still needs an exclusive notes clause or a negation aimed at documents
   // ("not the documents, what did we agree?" stays unrestricted).
-  const rest = asked.replace(NEGATED_DOCUMENTS, ' ').replace(EXCLUDED_DOCUMENTS, ' ');
+  const rest = masked.replace(NEGATED_DOCUMENTS, ' ').replace(EXCLUDED_DOCUMENTS, ' ');
   if (DOCUMENT_KIND.test(rest)) return false;
   return negated || EXCLUSIVE_NOTES.test(rest);
 }
