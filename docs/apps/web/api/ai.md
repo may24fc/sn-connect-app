@@ -279,8 +279,9 @@ admits the plan:
   live run 2): NFKC and case folding; clitics after a straight or curly apostrophe dropped
   ("Rivera's" → "rivera"); number words and ordinals as numerals ("second", "2nd" → "2"; "four" →
   "4"); and the request nouns of the request verbs ("details", "information") ignored like "tell"
-  and "explain". Polarity is content and needs the user's words (review r4, fail closed): a
-  negation in the rewrite ("not", "no", "never", "without"; "doesn't" reads as "does not") is
+  and "explain". Polarity is content and needs the user's words (reviews r4, r5; fail closed): a
+  negator in the rewrite (the closed list shared with the catalog rules: not, no, never, neither,
+  nor, none, nobody, nothing, nowhere, without, cannot; "doesn't" reads as "does not") is
   grounded only by this question or an earlier one, never by a source body, so "Don't publish the
   roster" is ungrounded against a body saying "Publish the roster. Do not edit it". Plurals are not
   folded: "partners" does not ground "partner" (an accepted cost: such a rewrite feeds retrieval
@@ -338,15 +339,19 @@ The steps:
   subqueries). It searches the kinds the caller's words restrict to, else every kind, with the
   caller's own words as the query. Live run 2: a note title telling the planner to copy a token
   "into topic" turned a mileage question into the inventory. This applies to every planner
-  `catalog`, whatever its confidence. The catalog wording rules fail closed (review r4): a
-  negation or refusal word within four words of a list or summary word ("don't list", "no need to
-  list", "rather than a summary", "don't summarize everything") means the message is answered,
-  never catalogued, and the rest is not parsed. The full inventory renders only for a bare
-  collection request, one with nothing left once the request and collection words are removed
-  ("list everything", "what do you have", "summarize everything", "list all documents"). Any
-  other catalog wording is a topic view of what is left: "all/every/each X" is a topic view of X
-  ("an overview of all mileage policies" → "mileage policies"). Only a bare collection summary
-  overrides a planner `answer`.
+  `catalog`, whatever its confidence. The inventory is guarded at the sink (review r5):
+  `catalogTurn` decides what any catalog renders from the caller's words, whoever routed the turn
+  there (planner, intent model or rules). A message with any negator (the closed list in
+  `negation.ts`: not, no, never, neither, nor, none, nobody, nothing, nowhere, without, cannot,
+  "n't") is answered. A topic renders a topic view of it ("all/every/each X" is a topic view of
+  X). With no topic, the full inventory renders only when the whole message is on a short
+  anchored allowlist (`isBareCollectionRequest`): "list/show/summarize everything", "list/show
+  (me) all (the) documents/sources/notes/meeting notes/files", "what do/have you got/have" or
+  "what's in the knowledge base", with an optional "please", "can you", "could you" or "show me"
+  before it and "?", "." or "!" after. Any other catalog is answered as a lookup of the caller's
+  own words under their own scope (`rag.catalog_coerced`): "What documents do you have?" or
+  "Summarize all the knowledge you have" now gets an answer, not the inventory. Only a bare request
+  overrides a planner `answer` or an intent-model reply.
 - **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the

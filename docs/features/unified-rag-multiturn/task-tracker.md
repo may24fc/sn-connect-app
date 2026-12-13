@@ -46,6 +46,29 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live multi-turn run 2, review r5 (2026-12-13, implementer)
+
+The narrow re-check of `26ec7697..fbba7f1d` resolved B1. It found B2, B5, B6 and one new item failing open. Owner decision: change the structure, don't widen matchers (plan §13 addendum "PR4 review r5"):
+- **Catalog: the guard is at the sink.** `catalogTurn` applies `catalogRendering` whoever routed the turn there. Any negator means answer; a topic means a topic view; the full inventory needs a whole-message match on the `isBareCollectionRequest` allowlist; anything else is answered on the caller's words and scope (`catalogCoerced`). This covers the intent-model path too. The residue logic and refusal window are gone.
+- **Attendance:** the exact abstain text, or the whole reply as an anchored decline template. The clause matcher, the name guard and the fixture `people` field are removed.
+- **R8:** one closed negator list (`negation.ts`), shared by the catalog rules, the engine and the harness, and grounded only by the user's words.
+
+Product-visible cost: "What documents do you have?" and "Summarize all the knowledge you have" now get an answer, not the inventory. The golden catalog cases (`catalog-employee`, `catalog-admin`, `acceptance-summarize-all-knowledge`) and the inventory provenance tests now ask in allowlist wordings.
+
+Revert check: 18 mutations, and each fails a test except one: the sink's separate fallback scope on the planner path. That branch could never run, because `coerceCatalog` makes the same decision first, so the argument was removed (`11e13dd5`). `pnpm test:affected` caught three inventory tests that still used old wordings (fixed in `44aaefa4`).
+
+The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | PASSED (pre-existing Biome warnings only) |
+| `pnpm test:affected` | 49 files, 1047 tests pass |
+| eval + planner + intent suites | 360/360 (131 + 123 + 106) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged; estimate only, no live call) |
+| `pnpm eval:rag:live -- --estimate` | 944 requests (unchanged) |
+| `git diff --check` | clean |
+
 ### PR4 live multi-turn run 2, review r4 (2026-12-13, implementer)
 
 The narrow re-check of `7b5c92ce..26ec7697` resolved B3 and B4. It found B1, B2, B5 and B6 still open, plus a new catalog blocker. Owner decision: fail-closed simple rules over matcher widening (plan §13 addendum "PR4 review r4"):
