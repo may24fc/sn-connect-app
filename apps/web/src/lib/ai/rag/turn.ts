@@ -2676,8 +2676,17 @@ async function* executePlan(
       }
       return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
     }
-    case 'summarize':
+    case 'summarize': {
+      // Live run 3: after a list that asked "Which one should I summarize?", the planner prompt
+      // allows `pick` (planner.ts:164) and `summarize` with that option's label (planner.ts:165)
+      // for the same choice. Run it as the pick: the list's request and origin, never the bare
+      // follow-up ("the follow-up one") as the summary's request.
+      const option = refs[0] ? optionFor(context, refs[0]) : null;
+      if (option && list?.pending === 'summarize') {
+        return yield* runPick(deps, input, outcome, option, list, input.question);
+      }
       return yield* plannedSummary(deps, input, outcome, context, refs[0]);
+    }
     case 'compare':
       return yield* plannedCompareOrClarify(deps, input, outcome, context, refs, pending);
     case 'out_of_scope':

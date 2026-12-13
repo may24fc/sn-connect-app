@@ -529,6 +529,25 @@ describe('a turn with the planner', () => {
     expect(recorded.streams[0]).toContain('Summarize the leave or operations notes');
   });
 
+  it('live run 3: summarize with an option label after a summarize list runs as that pick', async () => {
+    const run = async (action: 'pick' | 'summarize') => {
+      const { deps, recorded } = await setup('admin', rawPlan({ action, refs: ['O1'] }));
+      const { outcome } = await drain(deps, afterList('the leave one please'));
+      return { outcome, stream: recorded.streams[0] ?? '' };
+    };
+    const pick = await run('pick');
+    const summarize = await run('summarize');
+    expect(summarize.outcome.metrics.planAction).toBe('summarize');
+    expect(summarize.outcome.turnState).toEqual(pick.outcome.turnState);
+    expect(summarize.outcome.turnState).toMatchObject({ shape: 'summary', origin: ORIGIN });
+    expect(summarize.outcome.sources.map((source) => source.sourceId)).toEqual([idOf('K1')]);
+    // The list's request, with the follow-up; never the bare follow-up as the request.
+    expect(summarize.stream).toContain(
+      'Summarize the leave or operations notes (follow-up: the leave one please)'
+    );
+    expect(summarize.stream).toBe(pick.stream);
+  });
+
   it.each(PLANNER_ACTIONS)(
     '§13 invariant (M3), action %s: note-derived text reaches no model call or stored text unless the turn stores that note',
     async (action) => {
