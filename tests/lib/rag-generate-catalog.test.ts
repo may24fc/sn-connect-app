@@ -498,6 +498,7 @@ describe('turnSpanAttributes', () => {
       abstained: false,
       refused: null,
       bsbRefs: [],
+      provenanceRefs: [],
       metrics: {
         candidates: 5,
         selected: 1,
@@ -514,8 +515,11 @@ describe('turnSpanAttributes', () => {
         planRefs: 1,
         planFallback: null,
         referentsOffered: 3,
-        referentsDropped: { turn_redacted: 2, replay_unreadable: 1 },
+        referentsDropped: { turn_redacted: 2, replay_unreadable: 1, replay_note_gate: 1 },
         replayedAnswers: 1,
+        replayedNoteAnswers: 1,
+        plannerTextUsed: true,
+        provenanceNotes: 2,
         clarified: false,
         scopedNoBroaden: true,
         rewriteUngrounded: true,
@@ -553,6 +557,11 @@ describe('turnSpanAttributes', () => {
       'rag.state_missing': 1,
       'rag.referents_dropped.turn_redacted': 2,
       'rag.referents_dropped.replay_unreadable': 1,
+      // §13 rule 6: counts and booleans only.
+      'rag.replayed_note_answers': 1,
+      'rag.planner_text_used': true,
+      'rag.provenance_notes': 2,
+      'rag.referents_dropped.replay_note_gate': 1,
       'rag.turn_state': 'summary',
     });
     // A null enum is left out rather than sent as undefined.
