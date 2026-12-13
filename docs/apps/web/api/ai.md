@@ -433,7 +433,7 @@ The Worker's output streams are discarded. Failures are logged as `docx_extracti
 | Queued input | 40 MiB |
 | **Total** | **about 420 MiB** |
 
-**Measured peak and function memory.** On the production build (`next start`, separate dist dir, local Supabase), worst-case uploads were sent concurrently to this route in two waves while the server process's resident memory (Windows working set) was sampled every 100 ms. Wave 1: an element flood (heap-cap case) holding the Worker, then four 9.9 MB files (39.6 MB together, each with a 19 MiB `document.xml` that also runs into the heap cap, plus stored random media), then a 120,000-attribute flood. Wave 2: the attribute flood first (20 s deadline), then the same four files and the element flood. Everything that was not refused ended in `400` or `503`, and nothing was stored.
+**Measured peak and function memory.** On the production build (`next start`, separate dist dir, local Supabase), worst-case uploads were sent concurrently to the knowledge upload route (`POST /api/ai/sources/upload`) in two waves while the server process's resident memory (Windows working set) was sampled every 100 ms. Wave 1: an element flood (heap-cap case) holding the Worker, then four 9.9 MB files (39.6 MB together, each with a 19 MiB `document.xml` that also runs into the heap cap, plus stored random media), then a 120,000-attribute flood. Wave 2: the attribute flood first (20 s deadline), then the same four files and the element flood. Everything that was not refused ended in `400` or `503`, and nothing was stored.
 
 | Worker heap limit | Idle process | Peak (sampled) | Peak (OS peak working set) | Peak x 1.5 | Fits 2,048 MiB? |
 | --- | --- | --- | --- | --- | --- |
@@ -441,6 +441,8 @@ The Worker's output streams are discarded. Failures are logged as `docx_extracti
 | 256 MiB (shipped) | 631 MiB | 1,137 MiB | 1,169 MiB | 1,754 MiB | Yes |
 
 The idle figure is the whole app on one local `next start` process. A Vercel function instance loads only its own route, so it should start lower. The cap was lowered from 512 MiB to 256 MiB so that the peak times 1.5 stays below 2,048 MiB.
+
+These figures were measured on the knowledge upload route only. Bulk import (`/api/applications/bulk-import`) and the résumé parser (`/api/inngest`) share the same Worker and queue limits but were not measured separately. Bulk import also holds the request's other data: it reads staged files one at a time (download, read, then release), so at most one staged file's bytes are held at once, but files sent directly in the request body (up to Vercel's 4.5 MB body limit) are held by the request itself.
 
 Function memory cannot be set per route in `apps/web/vercel.json`: with Fluid compute, Vercel ignores `functions.*.memory` there (it warns at build time). Memory comes from the project's **Settings → Functions → Function CPU**: *Standard*, 2 GB / 1 vCPU, is the default (and the only option on Hobby); *Performance* is 4 GB / 2 vCPU. The routes that read Word files (`/api/ai/sources/upload`, `/api/applications/bulk-import`, `/api/inngest`) need at least Standard, and the budget above assumes it. Keep the project on Standard or higher. Vercel's 4.5 MB request body limit also caps what an upload can bring into the queue; the measurement used the route's own 10 MB limit, so it is conservative for uploads. Résumés reach the queue from storage, not from the request body.
 

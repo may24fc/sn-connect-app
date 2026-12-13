@@ -18,7 +18,7 @@ Management of job applications submitted through job postings. Supports listing 
 | `GET` | `/api/applications/[id]` | admin | Get application detail with job posting |
 | `PATCH` | `/api/applications/[id]` | admin | Update application status |
 | `DELETE` | `/api/applications/[id]` | admin | Soft-delete an application |
-| `POST` | `/api/applications/[id]/evaluate` | admin | Persist interview/evaluation details |
+| `POST` | `/api/applications/[id]/evaluate` | admin | Queue the AI review (parses the résumé first if needed) |
 | `POST` | `/api/applications/[id]/hire` | admin | Hire an approved application and update headcount atomically |
 | `POST` | `/api/applications/bulk-import` | admin | Bulk import applications |
 
@@ -193,6 +193,8 @@ Requires `admin` role.
 
 Imports up to 50 résumés (PDF, `.docx` or `.doc`, 10 MB each) for one job posting as `multipart/form-data` (`job_posting_id`, repeated `files`). Each file is stored, an application row is created (status `pending`, AI evaluation `queued`) and `ats/resume.upload` is sent for parsing. Rate limited (`bulk imports`).
 
+Files are usually sent as upload-staging references (the browser uploads them to the `upload-staging` bucket first, because Vercel caps a request body at 4.5 MB). The route checks every reference before reading any file (`openStagedFormData`, `apps/web/src/lib/storage/upload-staging.server.ts`), then reads them one at a time: download a file, remove its staged object, read and store it, then move to the next. At most one staged file's bytes are held at once. A staged file over 10 MB gets its own error in `errors` instead of failing the whole import. Staged objects that were never read, for example because the request was refused, are removed before the response.
+
 ### Requirements
 
 The caller needs ATS access (`hasAtsAccess`: an admin role or an ATS access grant).
@@ -212,13 +214,36 @@ The Inngest function `ats-parse-resume-v2` (`apps/web/src/lib/inngest/functions/
 
 Operational failures are raised with fixed codes only (`resume_claim_failed`, `resume_download_failed`, `resume_unsupported_type`, `resume_extraction_unavailable`, `resume_save_failed`, `resume_status_write_failed`, `resume_parse_failed`), so Inngest's run history and tracing never hold a driver message, file name or résumé text. A step that used up its retries reaches the function as Inngest's own `StepError`, which is rethrown unchanged after `mark-parse-failed`: Inngest only ends the run when it gets that exact error back, and would otherwise retry the whole function.
 
-The run has a 10 minute finish timeout (`timeouts.finish`, retries included). A run cancelled by it writes no final status, so a `parsing` status older than 15 minutes (the timeout plus a margin; `STALE_PARSING_AFTER_MS` in `apps/web/src/lib/ats/resume-parse-timing.ts`) has no run behind it. For such a row the evaluate route (`POST /api/applications/[id]/evaluate`) moves it back to `queued` with one conditional update (`status = parsing` and `updated_at` before the cutoff, so of two racing retries only one wins) and sends the upload again; the applications page shows "Run AI review" for it. A fresher `parsing` status still returns `409`.
+The run has a 10 minute finish timeout (`timeouts.finish`, retries included). A run cancelled by that timeout writes no final status.
+
+#### Run ownership
+
+When a run claims a row (`claimResumeParse`), it sets `ai_evaluation_status = parsing` and writes its own Inngest run id to `ai_evaluation_run_id` (migration `20261213100000`). Every later status write from the run (`releaseResumeParse`: saving the text, `mark-parse-rejected`, `mark-parse-failed`) applies only while the row is still `parsing` with that run id. Each of those writes also clears the id. If the row was retried and claimed by a newer run in the meantime, the old run's write matches no row and changes nothing. A save that matches no row ends the run as `ignored`, without sending the evaluation event. The id is set only while a run holds the claim; queueing a row also clears it.
+
+#### Retrying a stuck application
+
+`POST /api/applications/[id]/evaluate` queues an application with one conditional update. That update succeeds only if the row is in one of these states, so it never takes a row from a run that may still be live (`evaluationRetryConditions`, `apps/web/src/lib/ats/resume-parse-timing.ts`):
+
+| Status | Retryable when |
+| --- | --- |
+| `idle`, `completed`, `failed` | Always |
+| `queued` | Unchanged for 30 minutes (a send that failed or was lost) |
+| `parsing` with a run id (current parser) | Unchanged for 15 minutes: the 10 minute finish timeout plus a margin |
+| `parsing` without a run id (old parser, see below) | Unchanged for 6 hours |
+
+A fresher `queued` or `parsing` status, or `evaluating`, returns `409`. Of two concurrent retries, only one update matches the row, so only one event is sent. The update returns the row's new `updated_at`, and the event id is `ats-evaluate-<id>-<updated_at>`, so a resend of the same enqueue is deduplicated by Inngest while a later retry is not. A row with saved text is sent `ats/resume.parsed`; otherwise it is sent `ats/resume.upload` with its file. If the send fails, the route puts the row back to `failed`, but only if it is still the `queued` row with that `updated_at`, and returns `502` ("Try again"). If that write also fails, or the send succeeded and only its acknowledgement was lost, the row stays `queued` and becomes retryable after 30 minutes. A row whose run was cancelled after saving the text, before the evaluation event was sent, is `queued` with saved text, and the same rule applies to it. The applications page uses the same function (`canRequestEvaluation`) to show "Run AI review" and the Retry AI Evaluation button.
+
+The 6 hour cutoff for old-parser rows is longer than any old run can live. The old function has 3 retries (4 attempts) per step and no finish timeout. Inngest's default backoff waits at most 15 s, 30 s and 1 min between attempts, plus up to 30 s of jitter each time (under 5 minutes per step). An attempt can last at most 800 s, Vercel's longest function duration (`/api/inngest` sets none, so the default is 300 s). Worst case across its 6 sequential steps: 6 × (4 × 800 s + 5 min) ≈ 5.8 hours.
 
 #### Deploying over the old parser
 
-The old function id `ats-parse-resume` had a different step graph (`claim-parse-work` → `download-file` → `extract-text` → `save-parsed-text` → `extract-contact-info` → `trigger-evaluation`, with `mark-parse-too-short` and `mark-parse-failed`). Inngest finds a run's code by function id and asks for its next step by the hash of the step id, so serving the new graph under the old id would leave a run that is retrying, say, `extract-text` asking for a step the code no longer reaches: the SDK (3.54.2) answers "step not found" as a retryable error until the run fails, and the row stays `parsing`.
+The old function id `ats-parse-resume` had a different step graph (`claim-parse-work` → `download-file` → `extract-text` → `save-parsed-text` → `extract-contact-info` → `trigger-evaluation`, with `mark-parse-too-short` and `mark-parse-failed`). Inngest finds a run's code by function id and asks for its next step by the hash of the step id. If the new graph were served under the old id, a run retrying, for example, `extract-text` would ask for a step the code no longer reaches. The SDK (3.54.2) answers "step not found" as a retryable error until the run fails, and the row stays `parsing`.
 
-So the old id stays registered as a drain (`parseResumeLegacyDrain`, `parse-resume-drain.ts`). It declares the old step ids in the old order, but no step does the old work: the first step of a run that has not run yet hands the résumé to `ats-parse-resume-v2` (releasing the run's `parsing` claim first) with an event id fixed per run, `ats-parse-resume-handoff-<runId>`, so a retried hand-off is deduplicated by Inngest. Steps store only `{ handedOff: true }`. A run that had already saved its text only sends the evaluation trigger, and failures still end in `mark-parse-too-short` or `mark-parse-failed`. Its trigger is `ats/resume.upload.legacy-drain`, an event nothing sends, so a new upload starts only the new function and no event runs both. This needs no manual step at deploy; remove the drain once Inngest shows no runs for the old id. `tests/lib/parse-resume-deploy.test.ts` drives both functions through the real SDK `serve()` handler with executor-shaped requests.
+So the new parser has a new id, and the previous code stays registered unchanged under the old id (`parseResumeLegacy`, `apps/web/src/lib/inngest/functions/parse-resume-legacy.ts`). It is a copy of the previous `parse-resume.ts` with the same id, steps, retries and throttle. Only its trigger changed: `ats/resume.upload.legacy`, an event nothing sends. Runs that were in flight at deploy finish on the code they started with, and a new upload starts only `ats-parse-resume-v2`. No manual step is needed at deploy. `tests/lib/parse-resume-deploy.test.ts` drives both functions through the real SDK `serve()` handler with executor-shaped requests.
+
+**Accepted residual:** runs in flight at deploy finish with the old in-process Word parse, not the isolated Worker. Only runs already started before the deploy are affected.
+
+**Follow-up:** delete `parse-resume-legacy.ts`, its registration in `apps/web/src/app/api/inngest/route.ts` and the `ats/resume.upload.legacy` event in `apps/web/src/lib/inngest/client.ts` once Inngest shows no runs for `ats-parse-resume`. After that, old-parser rows (status `parsing` without a run id) exist only if a run died, and they are retryable after 6 hours.
 
 ---
 
