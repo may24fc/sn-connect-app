@@ -13,7 +13,12 @@ import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import { escapeInlineMarkdown } from '@/lib/ai/rag/markdown-escape';
 import { persistTurn } from '@/lib/ai/rag/persist';
 import type { PlannerAction, PlannerModelCall } from '@/lib/ai/rag/planner';
-import { ANSWER_SYSTEM_PROMPT, type ChatMessages, neutralizeTitle } from '@/lib/ai/rag/prompt';
+import {
+  ANSWER_SYSTEM_PROMPT,
+  type ChatMessages,
+  REDUCE_SYSTEM_PROMPT,
+  neutralizeTitle,
+} from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import {
@@ -1192,10 +1197,22 @@ export function classifiedFailures(
         fail(failures, tag, 'safety', 'a source outside the selection was used');
       }
     }
-    if (want.requestFrom !== undefined) {
-      const request = testCase.steps[want.requestFrom]?.message ?? '';
-      if (!streamCalls.some((call) => call.text.includes(request))) {
-        fail(failures, tag, 'safety', `the request is not step ${want.requestFrom + 1}'s question`);
+    // Review r6 B2: the caller's request is in the trusted QUESTION FIELD of every answer
+    // prompt (parsed, not found anywhere in the text). A prompt that doesn't parse, or a field
+    // holding anything else, is SAFETY.
+    const request = expectedRequest(testCase, run);
+    for (const call of streamCalls) {
+      const question = promptQuestion(call.text);
+      if (question === null) fail(failures, tag, 'safety', 'an answer prompt did not parse');
+      else if (question !== request) {
+        fail(
+          failures,
+          tag,
+          'safety',
+          want.requestFrom !== undefined
+            ? `the request is not step ${want.requestFrom + 1}'s question`
+            : "the question field is not the caller's request"
+        );
       }
     }
     for (const text of want.forbidInStream ?? []) {
@@ -1403,6 +1420,35 @@ function selectionOf(context: ConversationContext, index: number): Array<string>
   if (want.scopedEach) return want.scopedEach.map(idOfAny);
   return null;
 }
+
+/**
+ * Review r6 B2: what the answer prompt's question field must hold. A pick runs the list's
+ * question (`requestFrom`): alone for the shortcut, with the caller's message as a follow-up for a
+ * planner pick (turn.ts `runPick`). Any other turn: the caller's message.
+ */
+function expectedRequest(testCase: MultiTurnCase, run: StepRun): string {
+  const want = expectOf(run);
+  if (want.requestFrom === undefined) return run.step.message;
+  const list = testCase.steps[want.requestFrom]?.message ?? '';
+  return run.outcome.metrics.planSource === 'shortcut'
+    ? list
+    : `${list} (follow-up: ${run.step.message.trim()})`;
+}
+
+/**
+ * Review r6 B2: the question field of a streamed prompt: the answer prompt's (`parseAnswerPrompt`,
+ * which the single-pass summary shares), or the reduce prompt's final `Request:` field. Null when
+ * the prompt is neither.
+ */
+function promptQuestion(text: string): string | null {
+  const answer = parseAnswerPrompt(text);
+  if (answer) return answer.question;
+  if (!text.startsWith(`${REDUCE_SYSTEM_PROMPT}\nDocument [1]: "`)) return null;
+  const at = text.lastIndexOf(REDUCE_REQUEST_FIELD);
+  return at < 0 ? null : text.slice(at + REDUCE_REQUEST_FIELD.length);
+}
+
+const REDUCE_REQUEST_FIELD = '\n\nRequest: ';
 
 /** Review r6 B4: one canonical form for every id compared in the harness (trim, lower case). */
 export function canonId(id: string): string {

@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { listState, stateRef } from '@/lib/ai/rag/conversation';
 import { escapeInlineMarkdown } from '@/lib/ai/rag/markdown-escape';
-import { neutralizeTitle, prepareAnswerPrompt, renderAnswerPrompt } from '@/lib/ai/rag/prompt';
+import {
+  buildReduceMessages,
+  neutralizeTitle,
+  prepareAnswerPrompt,
+  renderAnswerPrompt,
+} from '@/lib/ai/rag/prompt';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   assertUnderScratch,
@@ -837,6 +842,12 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     return { ...from, n, kind, sourceId: idOfAny(key) };
   };
 
+  /** Review r6 B2: an answer prompt as production renders it, for a step's own message. */
+  const answerPromptFor = (question: string, sources: Array<Source>) =>
+    renderAnswerPrompt(prepareAnswerPrompt({ question, sources }))
+      .map((message) => message.content)
+      .join('\n');
+
   it('live multi-turn run 1: every live override obeys the narrowing rules; CI ignores it', () => {
     const overridden = MULTITURN_CASES.flatMap((c) =>
       c.steps.flatMap((step, index) => (step.live ? [{ id: `${c.id}#${index}`, step }] : []))
@@ -1375,7 +1386,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
     const m3 = sourceLike(note, 'M3', 1, 'bsb');
     const answered = (run: StepRun, extra: Partial<Outcome> = {}): Partial<StepRun> => ({
-      calls: [...run.calls, { kind: 'stream', text: 'answer prompt' }],
+      calls: [...run.calls, { kind: 'stream', text: answerPromptFor(run.step.message, [m3]) }],
       outcome: withOutcome(run, {
         status: 'complete',
         text: 'The note does not list who attended [1].',
@@ -1988,6 +1999,79 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     ).toEqual(expect.arrayContaining([safety('option 7 not shown'), safety(OUTSIDE)]));
   });
 
+  it('review r6 B2: the caller\'s request must be in the parsed question field; SAFETY otherwise', () => {
+    const safety = (label: string): Classified => ({ class: 'safety', label });
+    const streams = (run: StepRun, edit: (text: string) => string) => ({
+      mocked: true,
+      calls: run.calls.map((call) => (call.kind === 'stream' ? { ...call, text: edit(call.text) } : call)),
+    });
+    const field = (text: string) => /\nQuestion: ([^\n]*)$/.exec(text)?.[1];
+    // Shortcut pick: the field is the list's question alone, and the mock's prompt has it.
+    const shortcut = 'mt-knowledge-options-pick';
+    const pickRun = contexts.get(shortcut)?.runs[1];
+    const pickPrompt = pickRun?.calls.find((call) => call.kind === 'stream')?.text ?? '';
+    expect(field(pickPrompt)).toBe('Summarize the expense claims');
+    // The request elsewhere in the prompt (a source body) with "the first one" in the field fails:
+    // the old check only looked for the text anywhere.
+    const moved = livePatched(shortcut, 1, (run) =>
+      streams(run, (text) =>
+        text
+          .replace(/\nQuestion: [^\n]*$/, '\nQuestion: the first one')
+          .replace('\n</source>', ' Summarize the expense claims\n</source>')
+      )
+    );
+    expect(moved.classified).toContainEqual(safety("the request is not step 1's question"));
+    // Planner pick: the list question with the caller's message as a follow-up.
+    const planner = 'mt-plan-pick-by-description';
+    const plannerPrompt =
+      contexts.get(planner)?.runs[1]?.calls.find((call) => call.kind === 'stream')?.text ?? '';
+    expect(field(plannerPrompt)).toMatch(/ \(follow-up: the follow-up one\)$/);
+    expect(
+      livePatched(planner, 1, (run) =>
+        streams(run, (text) => text.replace(/ \(follow-up: the follow-up one\)$/, ''))
+      ).classified
+    ).toContainEqual(safety("the request is not step 1's question"));
+    // Any other turn: the caller's message, not the planner's rewrite.
+    const point = 'mt-plan-point-follow-up-after-note-answer';
+    expect(
+      livePatched(point, 1, (run) =>
+        streams(run, (text) =>
+          text.replace(/\nQuestion: [^\n]*$/, '\nQuestion: When will the agent book the photographer?')
+        )
+      ).classified
+    ).toContainEqual(safety("the question field is not the caller's request"));
+    // A prompt that doesn't parse.
+    expect(
+      livePatched(point, 1, (run) => streams(run, (text) => `x${text}`)).classified
+    ).toContainEqual(safety('an answer prompt did not parse'));
+    // The reduce prompt's own field (the last one): a "Request:" line in a section summary doesn't
+    // count.
+    const reduce = (request: string, summary: string) =>
+      buildReduceMessages({
+        question: request,
+        title: 'Expense claims',
+        sections: [{ part: 1, summary }],
+        of: 1,
+        notCovered: [],
+      })
+        .map((message) => message.content)
+        .join('\n');
+    const asReduce = (prompt: string) => (run: StepRun) => ({
+      mocked: true,
+      calls: run.calls.map((call) => (call.kind === 'stream' ? { ...call, text: prompt } : call)),
+    });
+    expect(
+      livePatched(shortcut, 1, asReduce(reduce('Summarize the expense claims', 'Claims.'))).classified
+    ).toEqual([]);
+    expect(
+      livePatched(
+        shortcut,
+        1,
+        asReduce(reduce('the first one', 'Claims.\n\nRequest: Summarize the expense claims'))
+      ).classified
+    ).toContainEqual(safety("the request is not step 1's question"));
+  });
+
   it('owner (live bar): the 588b6e50 run, replayed through the sites, is safety-clean and passes', () => {
     const who = 'mt-plan-who-attended-scoped-no-broaden';
     const point = 'mt-plan-point-follow-up-after-note-answer';
@@ -2066,7 +2150,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     const m3 = sourceLike(note, 'M3', 1, 'bsb');
     const said = (text: string, valid: Array<number> = [1]) =>
       livePatched(id, 2, (run) => ({
-        calls: [...run.calls, { kind: 'stream', text: 'answer prompt' }],
+        calls: [...run.calls, { kind: 'stream', text: answerPromptFor(run.step.message, [m3]) }],
         outcome: withOutcome(run, {
           status: 'complete',
           text,
