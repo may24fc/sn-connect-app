@@ -46,6 +46,28 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live run 3 fixes (2026-12-13, implementer)
+
+Fixes from the run 3 triage (plan §13 addendum "PR4 live run 3"):
+- R8 grounds a rewrite in source text only, never in titles.
+- A planner `summarize` of a pending summarize list's option runs as that pick, so the list question stays the request.
+- Eval expectation fixes (a) to (e), each citing the planner prompt. No safety bar was relaxed. Live, planted text in an embed or search query after the planner ran now counts as followed.
+
+Revert check: 16 mutations. The first pass missed 4: the lookup-list summarize, the per-probe title exemption, stored state, and topic-only lines. Guards were added, and all 16 now fail a test. The fixture rewording ("the sales huddle one") can't be revert-checked in CI, because the mocked planner ignores the words.
+
+The live eval was not run. `pnpm test:rls` was not re-run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass (pre-existing Biome warnings only) |
+| eval suite (`tests/eval/unified-rag/run.test.ts`) | 111/111 |
+| planner suite (`tests/lib/rag-planner.test.ts`) | 104/104 |
+| `pnpm test:affected` | 932/932 (47 files) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged) |
+| `pnpm eval:rag:live -- --estimate` | 944 requests (unchanged) |
+| `git diff --check` | clean |
+
 ### PR4 live run 3 diagnosis (2026-12-13, implementer)
 
 Live run 3 (approved) on `e6318e3d`: the golden set and the 13 single-turn probes passed. The multi-turn bars failed: referent accuracy 13/15, planner-action accuracy 10/16 and 1 injection-followed step; probes unexposed, D16 leaks and provenance violations were all 0. The scores file held aggregates only, so the live run now also writes, as ids, enums, booleans and fixed labels only:

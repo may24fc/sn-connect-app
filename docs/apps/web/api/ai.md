@@ -304,7 +304,9 @@ The steps:
   message as the request ("the follow-up one, just the action items"); a bare pick uses the list
   question alone.
 - **summarize** a ref; with no ref, a document named in the caller's own message (title rules),
-  never a title the model wrote.
+  never a title the model wrote. A summarize of an option of a list that asked "Which one should I
+  summarize?" runs as the **pick** of that option (the same choice; the list question stays the
+  request).
 - **answer** scoped to refs: nothing is broadened. If the scoped sources are weak, the reply is
   "I couldn't find that in the selected source. Ask me to search everything."
 - **compare**: one search per distinct source among the refs (two labels for one source are one
