@@ -289,8 +289,10 @@ admits the plan:
   ending in "-ing" or "-ed" has exactly one candidate base, and only that base, where shown, grounds
   it. A doubled final consonant is undone ("planned" → "plan", "stripped" → "strip"); else a stem
   ending consonant-vowel-consonant (final consonant not w/x/y) takes "e" ("stored" → "store",
-  "striped" → "stripe", "hoped" → "hope"); else the stem is the base ("booking" → "book"). The base
-  needs at least 4 letters ("thing", "string", "bring" never fold). It fails closed: "striped" is
+  "striped" → "stripe"); else the stem is the base ("booking" → "book"). Both the stem (before any
+  added "e" or undoing) and the base need at least 4 letters, so "thing", "string" and "bring"
+  never fold, "moped" (stem "mop") is never grounded by "mope", and "hoped" no longer folds to
+  "hope" (an accepted cost; re-check r6). It fails closed: "striped" is
   not grounded by "strip", nor "opened" ("opene") by "open". Shown words are never folded (a body's
   "booking" does not ground "book"), and negators are unaffected. A word, number or name nobody showed is still ungrounded. An
   ungrounded rewrite feeds

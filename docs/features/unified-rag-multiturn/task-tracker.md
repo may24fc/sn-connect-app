@@ -46,6 +46,33 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 re-check of review r6: five remaining edges (2026-12-13, implementer)
+
+The re-check of `022feede..1e9a465f` found no new Blockers, and one remaining edge in each fix. All five are closed (plan §13 addendum "PR4 re-check of review r6"):
+1. **Fold.** The stem and the base both need 4+ letters. "moped" vs "mope" is ungrounded, and "hoped" no longer folds (accepted).
+2. **Selection.** Every source block sent to the model on a selection step (answer-prompt headers, reduce and map titles) must be in the selection. Otherwise it is SAFETY.
+3. **Reduce request.** `parseReducePrompt` parses the reduce request positionally. Any second `Request:` marker or other deviation fails parsing, which is SAFETY.
+4. **Persisted citations.** Containment and forbidden-citation checks also read the persisted citations and the non-provenance refs, canonicalized.
+5. **Compare eligibility.** It reads the base `planAction` only.
+
+Revert check: 23 mutations (item 1: 2, item 5: 2, item 3: 4, item 2: 8, item 4: 7), and all 23 fail a test on the final code.
+- The first pass left 4 alive, all test gaps, now covered (`7e1bc448`, `7b4f649d`): a reduce prompt with no sections, a title spanning lines, a block whose source id is outside the selection, and a block with only its kind label changed.
+- One cause: the "no section" repro was vacuous. The reduce system prompt mentions `<section_summary>`, so the unanchored match cut into the head. It is now anchored on the emitted open tag.
+
+Replaying the 588b6e50 run through the sites gives SAFETY empty, quality 84/86 (0.977), and a gate with no failures.
+
+The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| eval typecheck (`scratch/tsconfig.eval-check.json`) | pass (pre-existing `scope-for.ts` error only) |
+| `pnpm precheck` | PASSED (pre-existing `fake-supabase.ts` Biome error, warnings only) |
+| `pnpm test:affected` | 49 files, 1078 tests pass |
+| eval + planner + intent suites | 391/391 |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged; estimate only, no live call) |
+| `git diff --check` | clean |
+
 ### PR4 review r6: structural classes, exact scope checks, one fold base (2026-12-13, implementer)
 
 Review r6 on `588b6e50..022feede` held with 5 Blockers, all fixed (plan §13 addendum "PR4 review r6"):

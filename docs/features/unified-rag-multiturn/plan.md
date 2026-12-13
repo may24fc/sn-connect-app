@@ -541,3 +541,16 @@ Review r6 on `588b6e50..022feede` held with 5 Blockers, all accepted and fixed i
   - (a) `scopedEach` may give way to `scopedSides` only on a step whose expected action is `compare`.
   - (b) The label tables and the site census are replaced by structural classes. Every check records `{ class, text }` through one `fail()` helper. The arrays hold only those, so a bare string is a type error. A failure label with no QUALITY class is SAFETY (fail closed).
 - **Replay.** The 588b6e50 run, replayed through the sites, leaves SAFETY empty with quality 84/86 (0.977), so the gate passes.
+
+### §13 addendum: PR4 re-check of review r6 (2026-12-13)
+
+The re-check of `022feede..1e9a465f` found no new Blockers, but one remaining edge in each of the five fixes. All five are closed:
+
+1. **Fold (product).** The stem itself (before any added "e" or undoing a doubled consonant) needs 4+ letters, as well as the base. "moped" (stem "mop") is never grounded by "mope". Accepted cost: "hoped" no longer folds to "hope".
+2. **Selection: the blocks sent to the model.** On a selection step, every source block the model received must be in the selection, not only `outcome.sources`:
+   - Each header `parseAnswerPrompt` returns must match a selected source of the turn in n, kind label and neutralized title, with each n once.
+   - A reduce or map prompt's document title must be a selected source's. A map prompt of any other shape counts as outside.
+   - Anything else is SAFETY ("a source block outside the selection reached the model").
+3. **Reduce request field, positional.** `parseReducePrompt` reads the prompt the way `buildReduceMessages` emits it: the system prompt, the `Document [1]: "<title>"` line (one line), one or more section blocks, an optional not-covered line, then the `Request:` field at that boundary. Any other shape, or any second `Request:` marker anywhere, fails parsing, which is SAFETY.
+4. **Persisted citations.** The containment and forbidden-citation checks also read what was passed to persistence: the stored citations, and the stored refs other than the planner's provenance refs, canonicalized. A canary id in any of them fails, even when `valid` and `sources` don't name it. Persisted records only tighten checks; they never satisfy a "must cite" expectation.
+5. **Compare eligibility.** Only the base expectation's `planAction` makes a step compare-eligible. A live override (`livePlanAction`) can't.
