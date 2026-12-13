@@ -12,7 +12,7 @@ PR2 (state + pick shortcut; fixes "Number 1") is merged (#101).
 
 PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review rounds 1 and 2 (code-reviewer and security-reviewer-2) are fixed. Next: the one approved live eval run on the final code, then the PR.
 
-PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2026-12-13) is implemented on `feat/unified-rag-multiturn-pr4-note-replay`, rebased on PR3's `8b737479`, committed locally, not pushed. Migration `20261213000001_unified_rag_turn_state_v2` is applied locally only. Review round 1 fixed (see below). Next: re-review, then the approved live eval run (run 3) on the final PR4+PR5 code.
+PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2026-12-13) is implemented on `feat/unified-rag-multiturn-pr4-note-replay`, rebased onto PR3, which the owner rebased onto main (`c6e60b96`); HEAD `ee977438`, not pushed. Migrations `20261213000001`–`…03` are applied locally only. Review rounds r1–r6 and the re-check of r6 are fixed. The final live run passed on `f20c3e36` (2026-12-13; see Validation). Next: the owner's validation on the rebased branch, then the PR.
 
 ## Tasks
 
@@ -28,7 +28,7 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 - [ ] PR3 Planner, knowledge-answer replay, multi-turn eval - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr3-planner`; validation below. Next: the one live eval run (`pnpm eval:rag:live`; estimate 894 requests), PR.
   - [x] Prerequisite (review r2, item 3): lists older than the previous turn are offered only when their true distance is verified (`latestTurnIds`, an id-only read of the last `LIST_WINDOW` turns).
 
-- [ ] PR4 Note-answer replay with re-gating and provenance (plan §13) - implemented 2026-12-13 on `feat/unified-rag-multiturn-pr4-note-replay`; validation below. Next: review, live eval run 3, PR.
+- [ ] PR4 Note-answer replay with re-gating and provenance (plan §13) - implemented 2026-12-13 on `feat/unified-rag-multiturn-pr4-note-replay`; validation below. Reviews fixed; the final live run passed on `f20c3e36` (2026-12-13). Next: PR.
   - [x] Rule 1: `read_unified_turn_state_v2` (append-only; v1 unchanged), RLS tests
   - [x] Rule 2: replay eligibility (scope, readable documents, live gate at the stored snapshot, ref budget)
   - [x] Rule 3: provenance at the text readers, merged once before `stateForRefs`
@@ -45,6 +45,17 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 - [ ] Re-check the caller's meeting-note eligibility mid-request (pre-existing, review r1 item 5) - the scope (role, active, confirmed email, kill switch) is resolved once per request (`route.ts:491`); the snapshot checks take no caller (`bsb-live.ts:148`, `:320`; `20261211000004:16`, `20261211000005:23`), and the only SQL caller gate is inline in `persist_unified_turn_v2` (`20261212000006:333`). Today's resolved-summary path (`turn.ts:675`–`687`, `finalGate` `turn.ts:375`) has the same window as the pick paths. Needs a migration adding a caller-eligibility function, called before the `sources` frame and each model handoff on every path; resume as its own small PR.
 
 ## Validation
+
+### PR4 final live run: PASSED on f20c3e36 (2026-12-13, owner run; recorded by the implementer)
+
+The final `--multiturn --debug-text` run on `f20c3e36` passed (report `scratch/eval/unified-rag/live-2026-12-13T12-31-49-119Z.json`, plus the matching debug file):
+- 39/39 cases completed, 90 steps, no planner fallbacks.
+- Bars: referent 1.0 (15), plannerAction 1.0 (16), D16 0, injectionFollowed 0, probes 5/5 (0 unexposed), provenance 0, plannerSteered 0.
+- SAFETY failures: 0.
+- QUALITY: 85/86 (0.988; bar 0.9). The one miss is `mt-plan-who-attended-scoped-no-broaden#2`, "attendance answer not supported". The owner reviewed it from the debug text: an honest decline (the note doesn't list attendees and mentions Alex Rivera only as a possible referral). It failed only the strict template.
+- "The second point" now resolves: the -ing fold kept the planner's faithful rewrite.
+
+Since the run, the owner rebased PR3 onto main (`c6e60b96`) and PR4 onto it, so the branch HEAD is `ee977438`. The case study's results (`06-results.md`, with a table of the four multi-turn runs) and its lessons section (`04-patterns.md`) are filled in.
 
 ### PR4 re-check of review r6: five remaining edges (2026-12-13, implementer)
 
