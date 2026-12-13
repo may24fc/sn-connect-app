@@ -695,9 +695,9 @@ describe('a turn with the planner', () => {
     expect(named).toEqual(await run(null, 'What do you know about sunscreen?'));
     expect(named.state?.shape).toBe('topic');
     expect(named.text).toContain('sunscreen');
-    // Inventory wording with no topic: the inventory (no search), whatever the planner sent.
-    const unnamed = await run('TOPIC_MARKER', 'what documents do you have?');
-    expect(unnamed).toEqual(await run(null, 'what documents do you have?'));
+    // A bare collection request: the inventory (no search), whatever the planner sent.
+    const unnamed = await run('TOPIC_MARKER', 'what do you have?');
+    expect(unnamed).toEqual(await run(null, 'what do you have?'));
     expect(unnamed.searches).toEqual([]);
     expect(unnamed.text).not.toContain('TOPIC_MARKER');
   });
@@ -731,16 +731,33 @@ describe('a turn with the planner', () => {
       expect(['answer', 'fixed']).toContain(outcome.turnState?.shape);
       expect(JSON.stringify(outcome)).not.toContain('TOPIC_MARKER');
     }
-    // Catalog-shaped words keep the catalog: a topic, inventory wording, a collection summary.
+    // Catalog-shaped words keep the catalog: a topic, or a bare collection request (review r5).
     for (const question of [
       'What do you know about sunscreen?',
       'What can you tell me about nap time?',
-      'what documents do you have?',
-      'Summarize everything you know',
+      'what do you have?',
+      'Summarize everything',
     ]) {
       const { outcome } = await run(question);
       expect(outcome.metrics.catalogCoerced).toBe(false);
       expect(outcome.intent).toBe('catalog');
+    }
+    // Review r5: collection wording off the allowlist with no topic, or any negator, is answered.
+    for (const question of [
+      'what documents do you have?',
+      'Summarize everything you know',
+      'I am not asking you for a full overview of everything',
+      'What do you know about sunscreen? Nothing urgent.',
+    ]) {
+      const { outcome, recorded } = await run(question);
+      expect(outcome.metrics.catalogCoerced, question).toBe(true);
+      expect(outcome.metrics.executedAction, question).toBe('answer');
+      expect(recorded.searches.length, question).toBeGreaterThan(0);
+      expect(
+        recorded.searches.every((search) => !search.sourceIds?.length),
+        question
+      ).toBe(true);
+      expect(outcome.text, question).not.toContain('Meeting notes');
     }
     // Review r3 B2: overview wordings with a topic render a topic view (a search on the topic),
     // never the generic inventory.
@@ -815,13 +832,59 @@ describe('a turn with the planner', () => {
     );
     expect(refused.outcome.metrics.executedAction).toBe('answer');
     expect(refused.outcome.turnState?.shape).not.toBe('options');
-    // A bare collection summary still overrides the plan: the inventory, nothing searched.
-    const bare = await run('Summarize everything you know');
+    // A bare collection request still overrides the plan: the inventory, nothing searched.
+    const bare = await run('Summarize everything');
     expect(bare.outcome.metrics.executedAction).toBe('catalog');
     expect(bare.recorded.searches).toEqual([]);
     // A topic overview does not override an answer plan (it is no collection summary).
     const topic = await run('Give me an overview of all sunscreen');
     expect(topic.outcome.metrics.executedAction).toBe('answer');
+    // Review r5: nor does collection wording off the allowlist.
+    const offList = await run('Summarize everything you know');
+    expect(offList.outcome.metrics.executedAction).toBe('answer');
+  });
+
+  it('review r5: the inventory guard sits at the sink; an intent-model catalog is answered too', async () => {
+    // A first turn (no history, no planner): the rules aren't confident, so the intent model runs.
+    const viaModel = async (question: string, reply: Record<string, unknown>) => {
+      const intentCall = vi.fn(async () => reply);
+      const { deps, recorded } = await setup('admin', rawPlan(), { intentCall });
+      const { outcome } = await drain(deps, { question, history: [] });
+      return { outcome, recorded, called: intentCall.mock.calls.length > 0 };
+    };
+    const catalogReply = {
+      intent: 'catalog',
+      standaloneQuery: 'REWRITE_MARKER everything',
+      targetTitle: null,
+      subqueries: [],
+    };
+    for (const question of [
+      "Don't summarize everything you know, just tell me the mileage rate",
+      'I am not asking you for a full overview of everything',
+      'Give me everything on file please',
+    ]) {
+      const { outcome, recorded, called } = await viaModel(question, catalogReply);
+      expect(called, question).toBe(true);
+      expect(outcome.metrics.catalogCoerced, question).toBe(true);
+      expect(outcome.metrics.executedAction, question).toBe('answer');
+      expect(outcome.intent, question).toBe('lookup');
+      expect(recorded.searches.length, question).toBeGreaterThan(0);
+      // The caller's words are the query, not the model's rewrite.
+      for (const search of recorded.searches) expect(search.queryText, question).toBe(question);
+      expect(outcome.text, question).not.toContain('Meeting notes');
+    }
+    // A model topic with a negator in the message: answered, never a topic view.
+    const negatedTopic = await viaModel('Nothing on sunscreen yet?', {
+      ...catalogReply,
+      subqueries: ['sunscreen'],
+    });
+    expect(negatedTopic.called).toBe(true);
+    expect(negatedTopic.outcome.metrics.executedAction).toBe('answer');
+    // "Give me an overview of information access": a topic view or an answer, never the inventory.
+    const access = await viaModel('Give me an overview of information access', catalogReply);
+    expect(['answer', 'catalog']).toContain(access.outcome.metrics.executedAction);
+    expect(access.outcome.text).not.toContain('Meeting notes');
+    expect(access.outcome.turnState?.shape).not.toBe('options');
   });
 
   it('review r4 B1: a LOW-confidence catalog is coerced too; it keeps none of the plan’s scope', async () => {
@@ -2202,7 +2265,7 @@ describe('a turn with the planner', () => {
     it('X2: a catalog that reads a replayed note at a newer snapshot streams nothing note-derived', async () => {
       const { planner, overrides } = changeNoteDuringPlanning('B1', rawPlan({ action: 'catalog' }));
       const { deps } = await setup('admin', planner, { gate: overrides.gate });
-      const { events, outcome } = await drain(deps, afterNoteAnswer('what notes are there?'));
+      const { events, outcome } = await drain(deps, afterNoteAnswer('list all notes'));
       expect(outcome.metrics.planAction).toBe('catalog');
       expect(outcome.metrics.provenanceConflict).toBe(true);
       const streamed = JSON.stringify(events);
@@ -2231,7 +2294,7 @@ describe('a turn with the planner', () => {
 
     it('X2: the same catalog with the note unchanged names it', async () => {
       const { deps } = await setup('admin', rawPlan({ action: 'catalog' }));
-      const { events, outcome } = await drain(deps, afterNoteAnswer('what notes are there?'));
+      const { events, outcome } = await drain(deps, afterNoteAnswer('list all notes'));
       expect(outcome.metrics.provenanceConflict).toBeUndefined();
       expect(JSON.stringify(events)).toContain('Daycare Operations');
     });

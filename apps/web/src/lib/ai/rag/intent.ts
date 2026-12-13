@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasNegation } from './negation';
 import type { ChatMessages } from './prompt';
 import { type RagIntent, ragIntentSchema } from './stream-events';
 
@@ -41,7 +42,7 @@ const CATALOG = [
   /\bwhat (documents?|docs|files|sources|notes|meeting notes|knowledge|information|info)\b.*\b(have|know|see|access|available|there)\b/i,
   /\bwhat (do|can) you (know|see|access|have)\b(?!.*\babout\b)/i,
   // Review r3 B2: a request for a list (the message opens with it), not "list" anywhere.
-  /^\s*(?:(?:and|ok|okay|so|now|then|please|just|can you|could you|would you|will you)[,\s]+)*(list|show)( me)? (all |the )?(available )?(documents?|docs|files|sources|notes|meeting notes|everything)\b/i,
+  /^\s*(?:(?:and|ok|okay|so|now|then|please|just|can you|could you|would you|will you)[,\s]+)*(list|show)( me)? (all |the )?(available )?(documents?|docs|files|sources|notes|meeting notes)\b/i,
   /\bhow many (documents?|docs|files|sources|notes|meeting notes)\b/i,
   /\bwhich (documents?|docs|files|sources|notes|meeting notes)\b.*\b(have|know|access|available)\b/i,
 ];
@@ -62,86 +63,55 @@ const OVERVIEW_TOPICS = [
 ];
 
 /**
- * Review r4 (owner decision 2026-12-13: fail-closed simple rules over matcher widening): a
- * negation or refusal word within `REFUSAL_WINDOW` words of a list or summary word ("don't list",
- * "no need to list", "not a list", "instead of listing", "rather than a summary", "don't summarize
- * everything") means the message is NOT a catalog. What remains is never parsed; the turn answers.
- * A wrong guess costs a topic view or inventory the caller asked for, never what a list exposes.
+ * Review r5 (owner decision 2026-12-13: guard at the sink, fail closed): the ONLY messages the full
+ * inventory renders for, matched against the whole trimmed message: an optional "please", "can
+ * you", "could you" or "show me", then "list/show/summarize everything", "list/show (me) all (the)
+ * documents/sources/notes/meeting notes/files", "what do/have you got/have" or "what's in the
+ * knowledge base", then an optional "?", "." or "!". Nothing else; no leftover-word logic.
  */
-const REFUSAL_WORD = /^(?:not|no|never|without|instead|rather|nor|cannot|dont|\w+n't)$/;
-const LIST_WORD =
-  /^(?:list\w*|show\w*|summar\w*|overview\w*|everything|enumerat\w*|inventor\w*|catalog\w*|recap\w*|rundown)$/;
-const REFUSAL_WINDOW = 4;
+const BARE_COLLECTION_REQUEST =
+  /^(?:(?:please|can you|could you|show me)[,\s]+)*(?:(?:list|show|summari[sz]e) everything|(?:list|show)(?: me)? all(?: the)? (?:documents|sources|notes|meeting notes|files)|what (?:do|have) you (?:got|have)|what(?:'s| is) in the knowledge base)[?.!]?$/i;
 
-function words(text: string): Array<string> {
-  return (
-    text
-      .toLowerCase()
-      .replace(/[\u2018\u2019\u02bc]/g, "'")
-      .match(/[a-z0-9']+/g) ?? []
-  );
-}
-
-/** Review r4: a refusal word near a list or summary word (see `REFUSAL_WORD`). */
-export function refusesList(question: string): boolean {
-  const tokens = words(question);
-  const refusals = tokens.flatMap((token, i) => (REFUSAL_WORD.test(token) ? [i] : []));
-  return tokens.some(
-    (token, i) => LIST_WORD.test(token) && refusals.some((at) => Math.abs(at - i) <= REFUSAL_WINDOW)
-  );
+/** Review r5: whether the message, as a whole, is one of the bare inventory requests above. */
+export function isBareCollectionRequest(message: string): boolean {
+  const whole = message
+    .trim()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/\s+/g, ' ');
+  return BARE_COLLECTION_REQUEST.test(whole);
 }
 
 /**
- * Review r4: the words a catalog request is made of: the collection, its quantifiers and the
- * request itself. Once they are removed, whatever is left is the topic.
+ * Review r5 (owner decision 2026-12-13: guard at the sink, fail closed): what a catalog may render,
+ * from the caller's words alone, whoever asked for it (planner, intent model or rules). A message
+ * with any negator is answered. A topic is a topic view of it. The full inventory needs a bare
+ * collection request (`isBareCollectionRequest`); any other catalog is answered.
  */
-const COLLECTION_WORDS = new Set(
-  (
-    'a an the our your my all every each any of whole entire overall available meeting meetings ' +
-    'knowledge base documents document docs doc files file sources source notes note ' +
-    'information info everything anything things stuff you we i me us have has had got know ' +
-    'hold can could would will see access there is are in on about regarding for to do does what ' +
-    "what's whats which how many list show give tell send summarize summarise summary sum up recap " +
-    'rundown overview quick brief short please just and ok okay so now then that it currently ' +
-    'exist exists'
-  ).split(' ')
-);
-
-/** The words of `text` that aren't catalog-request words, in order ("" for a bare request). */
-function residue(text: string): string {
-  const original = text.match(/[\p{L}\p{N}][\p{L}\p{N}'\u2019-]*/gu) ?? [];
-  return original
-    .filter((word) => !COLLECTION_WORDS.has(word.toLowerCase().replace(/\u2019/g, "'")))
-    .join(' ')
-    .slice(0, 200);
+export function catalogRendering(
+  question: string,
+  topic: string | undefined
+): 'topic' | 'inventory' | 'answer' {
+  if (hasNegation(question)) return 'answer';
+  if (topic) return 'topic';
+  return isBareCollectionRequest(question) ? 'inventory' : 'answer';
 }
 
 /** Leading quantifiers and articles: "all mileage policies" → "mileage policies" (review r4). */
 const QUANTIFIERS = /^(?:(?:all|every|each|any|the|our|your|of|whole|entire|overall)\s+)+/i;
 
-/** A catalog reading: a topic view of `topic`, or the full inventory when there is none. */
+/** A catalog reading: a topic view of `topic`, or no topic (inventory only for a bare request). */
 interface CatalogReading {
   topic?: string;
 }
 
-/**
- * Review r4: a catalog wording's topic phrase, quantifiers stripped ("all/every/each X" is a topic
- * view of X). Only a bare collection request (nothing left but catalog-request words) is the
- * inventory; anything else is a topic view.
- */
+/** A catalog wording's topic phrase, quantifiers stripped ("all/every/each X" → X, review r4). */
 function readTopic(phrase: string): CatalogReading {
   const topic = phrase
     .replace(/[?.!]+$/, '')
     .trim()
     .replace(QUANTIFIERS, '')
     .trim();
-  return residue(topic) === '' ? {} : { topic: topic.slice(0, 200) };
-}
-
-/** A catalog wording with no topic slot: its topic is what's left of the message, if anything. */
-function readMessage(question: string): CatalogReading {
-  const topic = residue(question);
-  return topic === '' ? {} : { topic };
+  return topic ? { topic: topic.slice(0, 200) } : {};
 }
 
 /** Overview and collection-summary wordings, checked before named summaries. */
@@ -150,14 +120,14 @@ function overviewReading(question: string): CatalogReading | undefined {
     const phrase = pattern.exec(question)?.[1];
     if (phrase?.trim()) return readTopic(phrase);
   }
-  return COLLECTION_SUMMARY.test(question) ? readMessage(question) : undefined;
+  return COLLECTION_SUMMARY.test(question) ? {} : undefined;
 }
 
 /** "What do you know about X?" and list or inventory wordings. */
 function listReading(question: string): CatalogReading | undefined {
   const phrase = CATALOG_TOPIC.exec(question)?.[3];
   if (phrase?.trim()) return readTopic(phrase);
-  return CATALOG.some((pattern) => pattern.test(question)) ? readMessage(question) : undefined;
+  return CATALOG.some((pattern) => pattern.test(question)) ? {} : undefined;
 }
 
 const SUMMARIZE =
@@ -169,18 +139,6 @@ const SUMMARIZE =
  */
 const COLLECTION_SUMMARY =
   /\b(?:summari[sz]e|summary|overview|recap|sum up|tl;?dr)\b(?=.*\b(?:all|everything|every|whole|entire|overall)\b)(?=.*\b(?:knowledge|documents?|docs|files|sources|notes|information|info|everything|you (?:have|know|hold|can see|can access))\b)(?!.*\b(?:about|regarding|called|titled|named)\b)/i;
-
-/**
- * A collection-wide summary ("summarize everything you know") is a catalog question (B4), and the
- * only one that overrides a plan. Review r4: it is the bare inventory reading of an overview or
- * collection-summary wording, so it is catalog-shaped by construction. It is never true after a
- * refusal: a refusal word is no collection word, so it stays in the residue and the reading is a
- * topic (the overview patterns are anchored, so the phrase they read reaches the message's end).
- */
-export function isCollectionSummary(question: string): boolean {
-  const reading = overviewReading(question.trim());
-  return reading !== undefined && reading.topic === undefined;
-}
 
 /** "What is the summary of X" / "the summary of X": a named summary phrased as a question. */
 const SUMMARY_OF =
@@ -247,11 +205,12 @@ export function classifyByRules(input: ClassifyInput): RuleMatch {
 
   if (CHITCHAT.test(q)) return { intent: 'chitchat', confident: true };
 
-  // Review r4: a refusal near a list or summary word is never a catalog (fail closed). Otherwise
-  // overview wordings come first (before named summaries); a topic left after stripping the
-  // request is a topic view, and only a bare collection request is the inventory.
-  const refused = refusesList(q);
-  const overview = refused ? undefined : overviewReading(q);
+  // Review r5 (fail closed): a message with any negator is never a catalog. A bare collection
+  // request is the inventory; overview wordings come next (before named summaries). A catalog
+  // with no topic that isn't a bare request is answered instead (`catalogRendering`, at the sink).
+  const negated = hasNegation(q);
+  if (!negated && isBareCollectionRequest(q)) return { intent: 'catalog', confident: true };
+  const overview = negated ? undefined : overviewReading(q);
   if (overview) return catalogMatch(overview);
 
   const summarize = SUMMARIZE.exec(q) ?? SUMMARY_OF.exec(q);
@@ -260,7 +219,7 @@ export function classifyByRules(input: ClassifyInput): RuleMatch {
     return { intent: 'summarize', confident: Boolean(targetTitle), targetTitle };
   }
 
-  const listed = refused ? undefined : listReading(q);
+  const listed = negated ? undefined : listReading(q);
   if (listed) return catalogMatch(listed);
 
   if (COMPARE.test(q)) {
@@ -397,8 +356,8 @@ export async function classifyIntent(
     const parsed = intentModelSchema.safeParse(raw);
     if (!parsed.success) return fromRules(input, rules, 'fallback');
     const out = parsed.data;
-    // A collection-wide summary is a catalog question whatever the model says (B4).
-    if (isCollectionSummary(input.question)) return fromRules(input, rules, 'rules');
+    // A bare collection request is the inventory whatever the model says (B4; review r5).
+    if (isBareCollectionRequest(input.question)) return fromRules(input, rules, 'rules');
     return {
       intent: out.intent,
       standaloneQuery: out.standaloneQuery.trim(),

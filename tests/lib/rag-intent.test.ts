@@ -1,9 +1,10 @@
 import {
   INTENT_TIMEOUT_MS,
   IntentAborted,
+  catalogRendering,
   classifyByRules,
   classifyIntent,
-  isCollectionSummary,
+  isBareCollectionRequest,
 } from '@/lib/ai/rag/intent';
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -57,9 +58,18 @@ describe('classifyByRules', () => {
     });
   });
 
-  // Review r3 B2. The reviewer's two sentences were not quoted in the brief; these are the two
-  // shapes the finding describes: a refused list read as a list request, and an overview with a
-  // topic that wasn't read as one.
+  /**
+   * Review r5 (guard at the sink): what a message renders as, the rules' reading through the same
+   * `catalogRendering` the turn applies to every catalog, whoever asked for it.
+   */
+  const rendered = (question: string) => {
+    const rules = classifyByRules({ question, history: [] });
+    return rules.intent === 'catalog'
+      ? catalogRendering(question, rules.subqueries?.[0])
+      : rules.intent;
+  };
+
+  // Reviews r3 B2 to r5: refusals, negations and non-requests never render a catalog.
   it.each([
     "Don't list the documents, just tell me the mileage rate for field staff.",
     'Do not list the meeting notes; how much is the mileage rate?',
@@ -75,29 +85,35 @@ describe('classifyByRules', () => {
     'Should I show the documents to the auditor?',
     'Why did the portal list the notes twice?',
     "Don't give me a summary of everything you know, just the mileage rate.",
-    // Review r4 (fail closed): any refusal word near a list or summary word is an answer, and
-    // what remains is not parsed, even when it asks for an overview.
     "Don't summarize everything you know, just tell me the mileage rate",
     "Don't list everything, just give me an overview of mileage",
     'Rather than a summary, what is the mileage rate?',
-    // Each refusal word decides on its own: without it, these are collection summaries.
     'Rather than a summary of everything you know, what is the mileage rate?',
     'Instead of an overview of everything you know, tell me the mileage rate',
     'Never mind a summary of everything you know: the mileage rate?',
     'No overview needed, what is the mileage rate?',
     'Summarize everything except, no, never mind: the mileage rate?',
-  ])('a refused or non-request list is not a catalog: "%s"', (question) => {
-    const match = classifyByRules({ question, history: [] });
-    expect(match.intent).not.toBe('catalog');
-    expect(isCollectionSummary(question)).toBe(false);
+    // Review r5: the reviewer's sentence.
+    'I am not asking you for a full overview of everything',
+  ])('never renders a catalog: "%s"', (question) => {
+    expect(['topic', 'inventory']).not.toContain(rendered(question));
   });
 
+  // Review r5 (c): any negator anywhere, from the closed list, and the rules never read a catalog.
   it.each([
-    ['List all meeting notes', undefined],
-    ['Please list the documents', undefined],
-    ['ok, show me all documents', undefined],
-    ['Can you list the available documents?', undefined],
-    ['What documents do you have?', undefined],
+    'I am not asking you for a full overview of everything',
+    'What do you know about sunscreen? Nothing urgent.',
+    'Give me an overview of mileage, neither notes nor drafts',
+    'List all documents? No.',
+    "what's in the knowledge base that isn't archived?",
+    'Nobody asked, but list everything',
+  ])('a negator anywhere is never catalog-shaped: "%s"', (question) => {
+    expect(classifyByRules({ question, history: [] }).intent).not.toBe('catalog');
+    expect(catalogRendering(question, 'sunscreen')).toBe('answer');
+  });
+
+  // A topic renders a topic view of that topic ("all/every/each X" → X, review r4 b).
+  it.each([
     ['Give me an overview of mileage', 'mileage'],
     ['overview of the mileage policy', 'mileage policy'],
     ['Could you give me a quick overview on sunscreen?', 'sunscreen'],
@@ -109,35 +125,60 @@ describe('classifyByRules', () => {
     ['What documents do you have on mileage?', 'mileage'],
     ['What notes are there about nap time?', 'nap time'],
     ['Summarize everything you know on mileage', 'mileage'],
-    // Review r4 (b): "all/every/each X" is a topic view of X, quantifier stripped.
     ['Give me an overview of all mileage policies', 'mileage policies'],
     ['An overview of every leave policy', 'leave policy'],
     ['Summarize everything we have on all sunscreen rules', 'sunscreen rules'],
-    // Review r4 (c): a list wording with words left over is a topic view of them.
-    ['List the documents about mileage', 'mileage'],
-    ['How many documents mention annual leave?', 'mention annual leave'],
-  ] as const)('a list request or overview is a catalog: "%s" (topic %s)', (question, topic) => {
+    // Review r5: never the inventory; whatever the phrase, it is the topic searched.
+    ['Give me an overview of information access', 'information access'],
+    ['Give me an overview of all the documents', 'documents'],
+    ['An overview of the knowledge base', 'knowledge base'],
+  ] as const)('renders a topic view: "%s" (topic %s)', (question, topic) => {
     const match = classifyByRules({ question, history: [] });
     expect(match).toMatchObject({ intent: 'catalog', confident: true });
     expect(match.subqueries?.[0]).toBe(topic);
-    expect(isCollectionSummary(question)).toBe(false);
+    expect(rendered(question)).toBe('topic');
   });
 
+  // Review r5 (b): the inventory renders only for the anchored allowlist, as the whole message.
   it.each([
-    'Give me an overview of all the documents',
-    'Give me an overview of everything',
-    'An overview of the knowledge base',
-    // Review r4 (c): only a bare collection request is the inventory.
     'list everything',
-    'what do you have',
+    'Show everything.',
     'summarize everything',
-    'list all documents',
+    'Summarise everything!',
+    'List all documents',
+    'list all the meeting notes',
+    'show me all the files?',
+    'Please list all documents.',
+    'Can you show me all sources?',
+    'could you, list all notes',
+    'Show me list everything',
+    'what do you have?',
+    'What have you got',
+    "What's in the knowledge base?",
+    'what is in the knowledge base',
+    'What’s in the knowledge base?',
+  ])('renders the inventory only for a bare request: "%s"', (question) => {
+    expect(isBareCollectionRequest(question)).toBe(true);
+    expect(rendered(question)).toBe('inventory');
+  });
+
+  // Review r5 (d): collection wording that isn't on the allowlist, with no topic, is answered.
+  it.each([
+    'Please list the documents',
+    'ok, show me all documents',
+    'Can you list the available documents?',
+    'What documents do you have?',
+    'How many documents are there?',
     'Summarize everything you know',
+    'Could you summarize all the knowledge you have?',
     'Which documents do you have access to?',
-  ])('an overview of the whole collection stays the inventory: "%s"', (question) => {
-    const match = classifyByRules({ question, history: [] });
-    expect(match).toMatchObject({ intent: 'catalog', confident: true });
-    expect(match.subqueries).toBeUndefined();
+    'list everything about mileage',
+    'list all documents and then delete them',
+    'what do you have in the fridge?',
+    'So, what do you have?',
+  ])('a catalog with no topic that is not a bare request is answered: "%s"', (question) => {
+    expect(isBareCollectionRequest(question)).toBe(false);
+    expect(['topic', 'inventory']).not.toContain(rendered(question));
   });
 
   it('still treats "summarize all notes about X" as a named or topic summary, not the catalog', () => {
@@ -199,9 +240,10 @@ describe('classifyIntent', () => {
     vi.useRealTimers();
   });
 
-  it('keeps a collection-wide summary on the catalog even when the model says summarize', async () => {
+  // Review r5: only a bare collection request overrides the model (the inventory allowlist).
+  it('keeps a bare collection request on the catalog even when the model says summarize', async () => {
     const result = await classifyIntent(
-      { question: 'Could you summarize all the knowledge you have?', history: ['hello'] },
+      { question: 'Could you summarize everything?', history: ['hello'] },
       async () => ({
         intent: 'summarize',
         standaloneQuery: 'summarize all the knowledge',

@@ -67,11 +67,13 @@ import {
 import {
   type IntentModelCall,
   type IntentResult,
+  catalogRendering,
   classifyByRules,
   classifyIntent,
-  isCollectionSummary,
+  isBareCollectionRequest,
 } from './intent';
 import type { ModelGate } from './model-gate';
+import { NEGATORS, foldNegations } from './negation';
 import { PII_REFUSAL, detectsPIIRequest } from './pii';
 import {
   type Plan,
@@ -1093,16 +1095,34 @@ async function* summarizeTarget(
   );
 }
 
-/** D8: the inventory, or the topic view for "what do you know about X". */
+/**
+ * D8: the inventory, or the topic view for "what do you know about X". Review r5: the sink guard.
+ * What renders is decided here on the caller's words (`catalogRendering`), whoever routed the turn
+ * here; a catalog that may not render is answered as a lookup of the caller's own words under
+ * `callerDeps` (the caller's restriction only), with `catalogCoerced`.
+ */
 async function* catalogTurn(
   deps: TurnDeps,
+  callerDeps: TurnDeps,
   input: TurnInput,
   outcome: TurnOutcome,
   topic: string | undefined
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const rendering = catalogRendering(input.question, topic);
+  if (rendering === 'answer') {
+    outcome.metrics.catalogCoerced = true;
+    outcome.intent = 'lookup';
+    const callerWords: IntentResult = {
+      intent: 'lookup',
+      standaloneQuery: input.question.trim(),
+      subqueries: [],
+      source: 'rules',
+    };
+    return yield* lookupTurn(callerDeps, input, callerWords, outcome);
+  }
   ran(outcome, 'catalog');
   yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
-  if (topic) return yield* topicCatalogTurn(deps, input, outcome, topic);
+  if (rendering === 'topic' && topic) return yield* topicCatalogTurn(deps, input, outcome, topic);
   throwIfAborted(input.signal);
   const catalog = await loadCatalog({
     supabase: deps.supabase,
@@ -2440,12 +2460,7 @@ function groundingForm(token: string): string {
  * "can not", "won't" → "will not", and "not" must then be grounded.
  */
 function withoutClitics(text: string): string {
-  return text
-    .replace(/[\u2018\u2019\u02bc]/g, "'")
-    .replace(/\bcan't\b|\bcannot\b/g, 'can not')
-    .replace(/\bwon't\b/g, 'will not')
-    .replace(/n't\b/g, ' not')
-    .replace(/(?<=[\p{L}\p{N}])'(?:s|re|ve|ll|d|m)\b/gu, '');
+  return foldNegations(text).replace(/(?<=[\p{L}\p{N}])'(?:s|re|ve|ll|d|m)\b/gu, '');
 }
 
 function contentWords(text: string): Set<string> {
@@ -2454,12 +2469,12 @@ function contentWords(text: string): Set<string> {
   return new Set(tokens.filter((token) => !GROUNDING_STOP_WORDS.has(token)).map(groundingForm));
 }
 
-/**
- * Review r4 B6: polarity. A negation in the rewrite ("not", "no", "never", "without"; "n't" reads
- * as "not") is grounded only by the user's own words (this question or an earlier one), never by
- * a source body: a body's "Do not edit it" can't turn "Publish the roster" into "Don't publish".
+/*
+ * Review r4 B6, r5: polarity. A negator in the rewrite (the closed class `NEGATORS`: not, no,
+ * never, neither, nor, none, nobody, nothing, nowhere, without, cannot; "n't" reads as "not") is
+ * grounded only by the user's own words (this question or an earlier one), never by a source
+ * body: a body's "Do not edit it" can't turn "Publish the roster" into "Don't publish".
  */
-const NEGATIONS = new Set(['not', 'no', 'never', 'without']);
 
 /** What one answer prompt showed, split by who wrote it (review r4 B6). */
 export interface GroundingText {
@@ -2479,7 +2494,7 @@ export function ungroundedWords(rewrite: string, shown: GroundingText): Array<st
   const asked = contentWords(shown.questions.join('\n'));
   const available = new Set([...asked, ...contentWords(shown.bodies.join('\n'))]);
   return [...contentWords(rewrite)].filter((word) =>
-    NEGATIONS.has(word) ? !asked.has(word) : !available.has(word)
+    NEGATORS.has(word) ? !asked.has(word) : !available.has(word)
   );
 }
 
@@ -2699,14 +2714,6 @@ async function* plannedCompare(
 }
 
 /**
- * Whether the caller's own words ask for a catalog: a topic overview ("what do you know about
- * X?"), list or inventory wording ("what documents do you have?") or a collection summary.
- */
-function catalogShaped(input: TurnInput): boolean {
-  return classifyByRules({ question: input.question, history: [] }).intent === 'catalog';
-}
-
-/**
  * PR4 live run 2, review r3 B1: a planner `catalog` for a message that isn't catalog-shaped is
  * rejected before ANY of the planner's scope applies: the turn runs as `answer` with no refs, only
  * the caller-derived kinds (`requestedKinds` of their words, else any) and the caller's own words
@@ -2717,7 +2724,8 @@ function catalogShaped(input: TurnInput): boolean {
  */
 function coerceCatalog(input: TurnInput, context: PlanContext): PlanContext | null {
   const { plan } = context;
-  if (plan.action !== 'catalog' || catalogShaped(input)) return null;
+  if (plan.action !== 'catalog') return null;
+  if (catalogRendering(input.question, plannedTopic(input)) !== 'answer') return null;
   return {
     ...context,
     plan: {
@@ -2741,8 +2749,8 @@ function resolveAction(
     const referent = context.byLabel.get(label);
     return referent ? [referent] : [];
   });
-  // A collection-wide summary is a catalog question whatever the plan says (B4).
-  if (isCollectionSummary(input.question)) return { action: 'catalog', refs: [], pending };
+  // A bare collection request is the inventory whatever the plan says (B4; review r5).
+  if (isBareCollectionRequest(input.question)) return { action: 'catalog', refs: [], pending };
   // Criterion 11: unsure → re-list when a list is pending, else search everything.
   if (plan.confidence === 'low') {
     return { action: pending ? 'clarify' : 'answer', refs: [], pending };
@@ -2885,7 +2893,7 @@ async function* executePlan(
       ran(outcome, 'delegated');
       return { ...outcome, status: 'delegated' };
     case 'catalog':
-      return yield* catalogTurn(deps, input, outcome, plannedTopic(input));
+      return yield* catalogTurn(deps, baseDeps, input, outcome, plannedTopic(input));
     case 'clarify':
       if (pending && list) return yield* clarifyTurn(deps, input, outcome, { ...context, list });
       outcome.intent = 'lookup';
@@ -3146,7 +3154,7 @@ async function* runTurn(
         ran(outcome, 'delegated');
         return { ...outcome, status: 'delegated' };
       case 'catalog':
-        return yield* catalogTurn(turnDeps, input, outcome, intent.subqueries[0]);
+        return yield* catalogTurn(turnDeps, turnDeps, input, outcome, intent.subqueries[0]);
       case 'summarize': {
         const summarized = yield* summarizeTurn(turnDeps, input, intent, outcome);
         if (summarized) return summarized;
