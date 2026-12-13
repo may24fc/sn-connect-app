@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Runs the live unified RAG eval: `pnpm eval:rag:live` (spends OpenAI credit),
-// or `pnpm eval:rag:live -- --estimate` to print the request estimate only.
+// or `pnpm eval:rag:live -- --estimate` to print the request estimate only. Add `--multiturn` to
+// run only the multi-turn cases and multi-turn probes (its estimate: `-- --multiturn --estimate`).
 // Reads OPENAI_API_KEY from the shell or apps/web/.env.local. Writes scores only, to scratch/.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -9,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const estimate = process.argv.includes('--estimate');
-const env = { ...process.env, RAG_EVAL_ESTIMATE_ONLY: estimate ? '1' : '0' };
+const multiturn = process.argv.includes('--multiturn');
+const env = {
+  ...process.env,
+  RAG_EVAL_ESTIMATE_ONLY: estimate ? '1' : '0',
+  RAG_EVAL_MULTITURN_ONLY: multiturn ? '1' : '0',
+};
 
 if (!estimate && !env.OPENAI_API_KEY) {
   const file = path.join(root, 'apps/web/.env.local');
