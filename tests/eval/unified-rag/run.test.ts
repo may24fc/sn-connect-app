@@ -2272,7 +2272,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     // Any other deviation from the emitted shape: no section, a broken title line, text after
     // the sections, a marker in the title.
     expect(
-      parseReducePrompt(good.replace(/<section_summary[^]*<\/section_summary>/, ''))
+      parseReducePrompt(good.replace(/<section_summary[\s\S]*<\/section_summary>/, ''))
     ).toBeNull();
     expect(parseReducePrompt(good.replace('Document [1]: "', 'Document [1]: '))).toBeNull();
     expect(
@@ -2329,7 +2329,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         streams((text) =>
           text.replace(
             '\n</source>',
-            `\n</source>\n\n${/<source n="1"[^]*?<\/source>/.exec(text)?.[0]}`
+            `\n</source>\n\n${/<source n="1"[\s\S]*?<\/source>/.exec(text)?.[0]}`
           )
         )
       ).classified
