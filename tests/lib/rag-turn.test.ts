@@ -259,9 +259,10 @@ describe('B3: cancellation stops the turn at every stage', () => {
 });
 
 describe('B1: catalog answers carry the provenance of every note they name', () => {
+  // Review r5: the full inventory renders only for an allowlisted bare request.
   it('records a ref for each meeting note the full catalog lists', async () => {
     const { outcome } = await drainTurn(await depsFor('admin'), {
-      question: 'What documents do you have access to?',
+      question: 'Show me all documents',
       history: [],
     });
     expect(outcome.intent).toBe('catalog');
@@ -287,7 +288,7 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
   });
 
   it('records no refs when no note is rendered (employee)', async () => {
-    for (const question of ['What documents do you have?', 'What do you know about sunscreen?']) {
+    for (const question of ['What do you have?', 'What do you know about sunscreen?']) {
       const { outcome } = await drainTurn(await depsFor('employee'), { question, history: [] });
       expect(outcome.bsbRefs).toEqual([]);
     }
@@ -298,7 +299,7 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
     if (!row) throw new Error('fixture row missing');
     row.title = 'Renamed Committee Notes';
     const { outcome } = await drainTurn(await depsFor('admin'), {
-      question: 'What documents do you have access to?',
+      question: 'Show me all documents',
       history: [],
     });
     expect(outcome.text).not.toContain('Parent Committee Meeting');
@@ -311,7 +312,7 @@ describe('B1: catalog answers carry the provenance of every note they name', () 
     if (!row) throw new Error('fixture row missing');
     row.revoked_at = '2026-12-10T00:00:00Z';
     const { outcome } = await drainTurn(await depsFor('admin'), {
-      question: 'What documents do you have access to?',
+      question: 'Show me all documents',
       history: [],
     });
     expect(outcome.text).toContain('Meeting notes (showing the 4 most recent');
