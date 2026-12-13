@@ -266,9 +266,9 @@ admits the plan:
   request never replays it as a notes-only answer (`rag.document_input`).
 - The
   rewrite (at most 500 characters) also reaches the answer prompt, inside a data-framed
-  `<rewritten_request>` block, never as the question. After an earlier answer was replayed to the
-  planner, or any meeting-note title was offered, it does so only if it is grounded: every content word (case-folded, function words
-  ignored) must appear in the caller's current or earlier questions, or in the text of the
+  `<rewritten_request>` block, never as the question. Whatever the planner was shown (earlier
+  answers, meeting-note or document titles, or nothing), it does so only if it is grounded
+  (unconditional since 2026-12-13): every content word (case-folded, function words ignored) must appear in the caller's current or earlier questions, or in the text of the
   sources in this answer prompt. Titles never ground a rewrite (live run 3): a title can carry an
   instruction the planner read, and it stays in its data-framed `title` attribute instead of being
   promoted into `<rewritten_request>`. A rewrite can then pick out what the caller meant ("the

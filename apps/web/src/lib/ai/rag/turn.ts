@@ -1593,11 +1593,6 @@ interface PlanContext {
    * the context as planned; `plannedLookup`/`plannedCompare` set it from `text.read` (stamped).
    */
   rewrite: string | null;
-  /**
-   * The planner read earlier-answer text or a meeting-note title, so the rewrite reaches the answer
-   * prompt only when grounded (R8; §13 applies it to note titles and note-backed replays alike).
-   */
-  replayOffered: boolean;
   /** Knowledge levels of everything the planner read (offered documents, replayed answers). */
   levels: Array<string | null | undefined>;
   /**
@@ -1995,8 +1990,6 @@ async function* planFollowUp(
       notesSeen,
       // Set only from `text.read` (stamped); capped and neutralized where it is prepared (R8).
       rewrite: null,
-      // R8 grounding for any earlier-answer text (documents or notes) and any note title.
-      replayOffered: replay.length > 0 || notesSeen,
       levels: levelsRead({ ...regated, referents }, replay),
       replayNotes: replay.flatMap((candidate) => candidate.notes),
       replayDocuments,
@@ -2331,7 +2324,7 @@ function contentWords(text: string): Set<string> {
 }
 
 /**
- * R8 (review r2, final pass): after a replayed answer, the planner's rewrite may resolve a
+ * R8 (review r2, final pass; unconditional since 2026-12-13): the planner's rewrite may resolve a
  * reference ("the second point") but must add no fact or token of its own. It reads the prompt in
  * its rendered form (`prepareAnswerPrompt`: the capped, neutralized rewrite; neutralized,
  * truncated titles; neutralized bodies; the questions as shown), the same strings
@@ -2354,9 +2347,9 @@ export function rewriteGrounded(prepared: PreparedAnswerPrompt): boolean {
 }
 
 /**
- * The answer prompt of a planned step. The rewrite rides along, framed as data, unless the planner
- * read an earlier answer or a note title (§13) and the rewrite isn't grounded (R8): it then stays
- * a retrieval query, and the trace records that (a boolean, no text).
+ * The answer prompt of a planned step. The rewrite rides along, framed as data, only when it is
+ * grounded (R8), whatever the planner was shown: otherwise it stays a retrieval query, and the
+ * trace records that (a boolean, no text).
  */
 function answerMessages(
   input: TurnInput,
@@ -2372,7 +2365,9 @@ function answerMessages(
     ...(context.rewrite ? { rewrite: context.rewrite } : {}),
     ...(instruction ? { instruction } : {}),
   });
-  if (prepared.rewrite && context.replayOffered && !rewriteGrounded(prepared)) {
+  // R8 for every rewrite (user, 2026-12-13: equal treatment of documents and notes, faithfulness
+  // to sources). This reverses PR3 C1 option b: document titles alone no longer let a rewrite ride.
+  if (prepared.rewrite && !rewriteGrounded(prepared)) {
     outcome.metrics.rewriteUngrounded = true;
     return renderAnswerPrompt({ ...prepared, rewrite: null });
   }

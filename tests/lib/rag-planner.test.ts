@@ -649,21 +649,40 @@ describe('a turn with the planner', () => {
     }
   );
 
-  it('C1: with only documents offered, the rewrite is the query, framed as data, and raises the level', async () => {
+  it('C1 (R8 unconditional, 2026-12-13): with only documents offered, an ungrounded rewrite is the query only; the level still rises', async () => {
+    // PR3 C1 option b let any rewrite ride into the answer prompt after document titles alone.
+    // Reversed on purpose (equal treatment of documents and notes, faithfulness to sources): every
+    // rewrite reaches the answer prompt only when grounded in the shown questions or source bodies.
     const { deps, recorded } = await setup(
       'admin',
       rawPlan({ standaloneQuery: 'How much notice is needed for annual leave REWRITE_MARKER?' })
     );
     // The subject is an admin-only document; the answer itself cites an `all` one.
     const { outcome } = await drain(deps, afterSummary('And how much notice?', 'K4'));
+    const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+    expect(planner).not.toContain('<earlier_answer turn=');
+    expect(planner).not.toContain('kind="meeting note"');
     expect(recorded.searches[0]?.queryText).toContain('REWRITE_MARKER');
     const prompt = recorded.streams[0] ?? '';
-    expect(prompt).toMatch(
-      /<rewritten_request>\n[^\n]*REWRITE_MARKER[^\n]*\n<\/rewritten_request>/
-    );
+    expect(prompt).not.toContain('<rewritten_request>\n');
+    expect(prompt).not.toContain('REWRITE_MARKER');
+    expect(outcome.metrics.rewriteUngrounded).toBe(true);
     expect(prompt).toMatch(/\nQuestion: And how much notice\?$/);
     expect(outcome.sources.every((source) => source.accessLevel === 'all')).toBe(true);
     expect(outcome.knowledgeAccess).toBe('admin');
+  });
+
+  it('C1 (R8 unconditional): with only documents offered, a grounded rewrite is still framed as data', async () => {
+    const { deps, recorded } = await setup(
+      'admin',
+      rawPlan({ standaloneQuery: 'how much notice for annual leave' })
+    );
+    const { outcome } = await drain(deps, afterSummary('And how much notice?', 'K4'));
+    const prompt = recorded.streams[0] ?? '';
+    expect(prompt).toMatch(
+      /<rewritten_request>\nhow much notice for annual leave\n<\/rewritten_request>/
+    );
+    expect(outcome.metrics.rewriteUngrounded).toBe(false);
   });
 
   it('B3: catalog mode and topic come from the caller’s words; a planner topic changes nothing', async () => {

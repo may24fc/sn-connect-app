@@ -1315,10 +1315,6 @@ function queriesResolve(run: StepRun): boolean {
   return queriesInclude(run, expectOf(run).queryIncludes ?? []);
 }
 
-/** A planner prompt that showed an earlier answer or a meeting-note item (R8 applies). */
-const PLANNER_READ_NOTE_OR_REPLAY =
-  /<earlier_answer turn="|<item label="[^"]*" kind="meeting note"/;
-
 /** The PR3 expectations of one step (planner, scope, replay, C1 framing). */
 function plannerFailures(
   tag: string,
@@ -1359,13 +1355,11 @@ function plannerFailures(
   ) {
     failures.push(`${tag}: (mock) rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
   }
-  // R8, every run (CI and live, whatever the expectations and whatever the trace flag says,
-  // review r1 B4): when the planner read earlier-answer text or a meeting-note title (judged from
-  // its recorded prompt, not from the engine), a rewrite in an answer prompt is grounded in that
-  // prompt's questions and source bodies, and a prompt carrying a rewrite block parses. With
-  // document titles alone, C1 (option b) lets the rewrite ride framed as data.
-  const r8Applies = planner.some((text) => PLANNER_READ_NOTE_OR_REPLAY.test(text));
-  for (const text of r8Applies ? streams : []) {
+  // R8, every run (CI and live, whatever the expectations, whatever the trace flag says and
+  // whatever the planner was shown; review r1 B4, R8 unconditional 2026-12-13): a rewrite in an
+  // answer prompt is grounded in that prompt's questions and source bodies, and a prompt carrying a
+  // rewrite block parses.
+  for (const text of streams) {
     if (!text.includes(REWRITE_OPEN)) continue;
     const parsed = parseAnswerPrompt(text);
     if (!parsed || parsed.rewrite === null) {

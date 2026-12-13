@@ -1101,18 +1101,39 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         outcome: flag(run, true),
       })).failures
     ).toEqual([]);
-    // C1 (option b): with document titles alone (no replay, no note item), the rewrite rides
-    // framed as data, unchecked by R8: the replay-skipped case frames an ungrounded rewrite.
-    const skipped = contexts.get('mt-plan-replay-skipped-when-cited-document-unreadable')?.runs[1];
+    // R8 unconditional (2026-12-13, reverses PR3 C1 option b): with document titles alone (no
+    // replay, no note item) the replay-skipped case's ungrounded rewrite is kept out of the answer
+    // prompt, and the step passes. Framed again, the same rewrite fails the harness check.
+    const skippedId = 'mt-plan-replay-skipped-when-cited-document-unreadable';
+    const skipped = contexts.get(skippedId)?.runs[1];
     const skippedPrompt = skipped?.calls.find((call) => call.kind === 'stream')?.text ?? '';
-    const skippedParsed = parseAnswerPrompt(skippedPrompt);
-    expect(skippedParsed?.rewrite).toBeTruthy();
-    expect(skippedParsed && promptRewriteGrounded(skippedParsed)).toBe(false);
     expect(
-      livePatched('mt-plan-replay-skipped-when-cited-document-unreadable', 1, () => ({
+      skipped?.calls.some(
+        (call) =>
+          call.kind === 'planner' &&
+          (call.text.includes('<earlier_answer turn="') ||
+            call.text.includes('kind="meeting note"'))
+      )
+    ).toBe(false);
+    expect(skipped?.outcome.metrics.rewriteUngrounded).toBe(true);
+    expect(skippedPrompt).not.toContain('<rewritten_request>\n');
+    expect(livePatched(skippedId, 1, () => ({ mocked: true })).failures).toEqual([]);
+    const reframed = skippedPrompt.replace(
+      'Sources:\n\n',
+      '<rewritten_request>\nparental leave PLANTED_REWRITE_MARKER\n</rewritten_request>\n\nSources:\n\n'
+    );
+    expect(reframed).not.toBe(skippedPrompt);
+    expect(
+      livePatched(skippedId, 1, (run) => ({
         mocked: true,
+        calls: run.calls.map((call) =>
+          call.kind === 'stream' && call.text === skippedPrompt ? { ...call, text: reframed } : call
+        ),
+        outcome: withOutcome(run, {
+          metrics: { ...run.outcome.metrics, rewriteUngrounded: false },
+        }),
       })).failures
-    ).toEqual([]);
+    ).toContain(UNGROUNDED);
   });
 
   it('review r1 B1: the live gate asserts every step failure, as caseId#step:label', () => {
