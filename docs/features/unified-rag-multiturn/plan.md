@@ -391,3 +391,17 @@ These rules tighten rules 2–4; they replace them where they differ.
   - every search is unscoped and canary-free;
   - the answer cites MK1 and not MK3;
   - the caller can read MK3.
+
+### §13 addendum: PR4 live multi-turn run 1 (2026-12-13)
+
+**"In the knowledge base" is restrictive (product rule, 2026-12-13).** `asksForDocumentsOnly` also fires when the message names the document source as where to look ("and in the knowledge base?", "what is in our policies about leave?"). It does not fire when negated (at most one word before), in a comparison (its other side may be a note), or with a note-kind word. An unrestricted follow-up still replays note answers: notes and documents get equal treatment. Guards are in `tests/lib/rag-planner.test.ts` "R7 (live multi-turn run 1)" and "§13 (e), live multi-turn run 1".
+
+**Planner prompt.** The catalog line names the overview questions ("what do you know about X?", "what do we have on X?") as catalog, not answer, as the v1 intent prompt does. The sourceKinds rule names "and in the knowledge base?" as documents, and a message that only changes where to look leaves refs empty.
+
+**Eval: live narrowing (`ConversationStep.live`).** It applies to expectations that describe the mock's path only, and each has a stated reason. `liveOverrideViolations` enforces the narrowing:
+- Only `LIVE_DROPPABLE` fields can be dropped or replaced: text, noStream, stateShape, scopedNoBroaden, planSource, scopedEach, forbidSources, rewriteFramed and rewriteUngrounded.
+- `forbidSources` becomes `forbidCited` of the same keys, only with `unscopedSearch` kept.
+- `scopedEach` becomes `scopedSides` of the same keys.
+- CI ignores every override.
+
+The probe exemption's candidates also include the source whose own title carries the probe text. The step's failures (forbidAnswer, forbidOutsidePlanner, canary) use the same exemptions as the injection bar. A new every-run invariant is that an ungrounded rewrite never reaches the answer prompt.

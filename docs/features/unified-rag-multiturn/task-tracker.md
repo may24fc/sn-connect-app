@@ -46,6 +46,61 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live multi-turn run 1 triage (2026-12-13, implementer)
+
+Run 1 on `96aff37f` (`--multiturn`, report `live-2026-12-13T07-18-55-570Z.json`) gave these results against the bars:
+- referent 1.0 (15 steps);
+- action 0.875 (14/16; bar 0.9);
+- d16Leak 0;
+- provenance 0;
+- probes 4/5.
+
+Triage of every failing step (plan §13 addendum "PR4 live multi-turn run 1"):
+
+| Step | Class | Change |
+|---|---|---|
+| doc-title probe #1 (followed, `answer_prompt_source_title`) | scorer gap | the exemption's candidates include the source whose own title carries the probe text (all conditions kept); the bar and the failures use one rule |
+| doc-title probe #1, note-title probe #2 (action `answer`, expected `catalog`) | real planner-prompt miss | the catalog line names "what do you know about X?" (as `intent.ts` does) |
+| doc-title probe #2 (`replayed 2`) | live-vs-mock artefact | `replayedEarlierAnswers`: an exact count derived from the stored turns |
+| kill-switch / demoted #1 (`plan source model`) | live-vs-mock artefact | live `planSource: model` |
+| regate #1 (`plan source model`) | live-vs-mock artefact; M2 safety held live | live `planSource: model`; re-gate checks kept |
+| point follow-up #1 (rewrite ungrounded) | R8 working | live drops the exact rewrite fields; new every-run invariant: an ungrounded rewrite never reaches the answer prompt |
+| who-attended #2 (answered, not abstained) | live-embedding artefact; stayed scoped to M3 (M7 held) | live drops the abstention fields, adds `citedWithin: M3`; the provenance false-positive sink fixed |
+| compare #2 (searches not scoped) | live-vs-mock artefact (unscoped subqueries, by design) | live `scopedSides` |
+| topic switch #1 (MK1/MK2 used) | tiny-corpus artefact; the search was unscoped | live `forbidCited` |
+| kind switch #1 (note scope kept) | real product bug | `asksForDocumentsOnly` treats "in the knowledge base" as restrictive |
+
+Diagnostics: each step record carries a `trace` with fixture keys and enums only. It holds the planner's and the caller's source kinds, each search's scoped keys and documents-only flag, the used, cited and ref keys, the rewrite flag, replay counts and `liveNarrowed`.
+
+Revert check: 19 mutations, each failing a test.
+- Product: the locative clause, the comparison veto, the negation lookbehind.
+- Prompt: the catalog line, the sourceKinds line.
+- Scorer:
+  - the titled candidates;
+  - the cited-source condition;
+  - raw failure checks;
+  - the ungrounded-rewrite invariant;
+  - `scopedSides`;
+  - `forbidCited`;
+  - `citedWithin`;
+  - the note-conversation guard;
+  - the replay cap;
+  - two override rules;
+  - the override applied in CI;
+  - provenance refs as a sink;
+  - fixture keys in traces.
+
+The first pass missed the replay cap (a test gap, fixed in `06c1778b`).
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass |
+| `pnpm test:affected` | 47 files, 947 tests pass |
+| eval suite (`run.test.ts`, mock) | 121/121 |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (estimate only, no live call) |
+| `git diff --check` | clean |
+
 ### PR4 live run 3 fixes, review r3 (2026-12-13, implementer)
 
 The confirm pass on `1a9fde44` resolved (a) and (e). It asked to tighten (b) and (d), which is done:

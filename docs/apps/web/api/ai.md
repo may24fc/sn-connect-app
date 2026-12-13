@@ -315,7 +315,8 @@ The steps:
   side) plus one unscoped search per admitted subquery. With fewer than two sides it asks: the
   pending list again, or "Which two things should I compare? Name both, or ask me to list the
   options first."
-- **catalog**: the inventory, or a topic view when the caller's message names a topic (rules).
+- **catalog**: the inventory, or a topic view when the caller's message names a topic (rules). The
+  planner prompt names overview questions ("what do you know about X?") as catalog, not answer.
 - **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the
