@@ -405,9 +405,9 @@ The file type comes from the extension only (an extension is required). A declar
 A `.docx` is read before anything is stored, by `extractDocxText` (`apps/web/src/lib/docx/extract-docx-text.server.ts`), which every route that reads Word files uses. Both steps run in a `worker_threads` Worker (`docx-extract-worker.cjs`), never in the request's own thread:
 
 1. **Package check (inflate budget).** First the central-directory records JSZip will read are counted, before JSZip opens the archive: the walk starts from the last end-of-central-directory record, as JSZip does, and follows each record by its own lengths with bounds checks, so a ZIP stored inside an entry is not counted. JSZip reads records for as long as their signature continues and ignores the count and size in the end record, so this is the count that matters; more than 1,000 is refused, and a zip64 archive is refused as not a Word package. Then at most 1,000 entries, 20 MiB inflated per entry and 50 MiB in total. Each entry is inflated as a stream, its output discarded and the bytes that actually come out counted (sizes declared in the ZIP headers are not trusted); the check stops once a budget is exceeded, and the overshoot is bounded by the output of one input block (about 16.5 MiB). This bounds inflated bytes only, not the cost of parsing.
-2. **Parse.** mammoth reads the raw text. Its XML parser (xmldom) builds the whole document in memory, and its cost is not bounded by any byte budget: a few KiB of compressed XML can need more than 1 GB of heap, and one element with many attributes takes quadratic time (60,000 attributes take about 17 s). The Worker bounds it: a 512 MiB old-generation heap limit (16 MiB young generation) and a deadline after which the Worker is terminated (20 s on this route). The text is cut at 2,000,000 characters.
+2. **Parse.** mammoth reads the raw text. Its XML parser (xmldom) builds the whole document in memory, and its cost is not bounded by any byte budget: a few KiB of compressed XML can need more than 1 GB of heap, and one element with many attributes takes quadratic time (60,000 attributes take about 17 s). The Worker bounds it: a 256 MiB old-generation heap limit (16 MiB young generation; enough for an 8 MiB `document.xml`, which already yields more than the 2,000,000-character text cap) and a deadline after which the Worker is terminated (20 s on this route). The text is cut at 2,000,000 characters.
 
-**Admission.** One Worker runs at a time per server process. Up to 4 more files can wait, first in first out, holding at most 40 MiB of input between them; a file that does not fit is refused at once. Deadlines use the monotonic clock and cover the wait: a file whose deadline passes while it waits is never started (this is checked when it reaches the front of the queue, just before its Worker is created), and a result that arrives after the deadline is discarded. The slot is handed to the next file only after the previous Worker has exited.
+**Admission.** One Worker runs at a time per server process. Up to 4 more files can wait, first in first out, holding at most 40 MiB of input between them; a file that does not fit is refused at once. Deadlines use the monotonic clock and cover the wait. A file only starts with a minimum run window left before its deadline: 5 s, or half the caller's timeout when that is shorter. This is checked when the file reaches the front of the queue and again just before its Worker is created (after the worker file and packages are looked up). A file left with less time is not started and the call is `unavailable`, because a cut-off then would say nothing about the file. A queued file stops waiting once only its window is left. A result that arrives after the deadline is discarded. The slot is handed to the next file only after the previous Worker has exited.
 
 **Outcomes.** A failure is either `unreadable` (the file's fault, and the same bytes will fail again) or `unavailable` (the server's state; worth retrying). Responses from this route:
 
@@ -415,23 +415,34 @@ A `.docx` is read before anything is stored, by `extractDocxText` (`apps/web/src
 | --- | --- | --- | --- |
 | Package over the inflate budget or entry limit (`unreadable`) | `400` | "This Word file is too large once unpacked. Save a smaller copy as .docx and upload that." | Nothing |
 | Not a Word package, missing parts, corrupt entry (`unreadable`) | `400` | "This is not a valid .docx file. Open it in Word, save it as .docx, and upload that." | Nothing |
-| Parse error, out of heap, past the deadline (`unreadable`) | `400` | "This Word file could not be read. Open it in Word, save it as .docx, and upload that." | Nothing |
-| Queue full, deadline passed while waiting, Worker file or packages missing, Worker failed to start (`unavailable`) | `503` | "Word files cannot be read right now. Try again in a few minutes." | Nothing |
+| Parse error, out of heap, past the deadline while running (`unreadable`) | `400` | "This Word file could not be read. Open it in Word, save it as .docx, and upload that." | Nothing |
+| Queue full, too little time left to start, Worker file or packages missing, Worker failed to start, Worker exited or threw for any other reason after starting (`unavailable`) | `503` | "Word files cannot be read right now. Try again in a few minutes." | Nothing |
 
-The Worker's output streams are discarded. Failures are logged as `docx_extraction_failed` with a fixed `cause` only: `timeout`, `late_result`, `out_of_memory`, `worker_crashed`, `parse_failed` (unreadable) and `queue_full`, `queue_expired`, `worker_missing`, `spawn_failed`, `start_timeout`, `worker_unavailable`, `bad_message` (unavailable).
+The Worker's output streams are discarded. Failures are logged as `docx_extraction_failed` with a fixed `cause` only: `timeout`, `late_result`, `out_of_memory`, `parse_failed` (unreadable; only these say something about the file) and `queue_full`, `queue_expired`, `no_time_left`, `worker_missing`, `spawn_failed`, `start_timeout`, `worker_crashed`, `worker_unavailable`, `bad_message` (unavailable).
 
 **Worst-case memory per server process** for Word reading (the input sizes assume this route's 10 MB upload limit):
 
 | Part | Bound |
 | --- | --- |
-| Worker V8 heap: 512 MiB old-generation heap limit + 16 MiB young generation | 528 MiB |
+| Worker V8 heap: 256 MiB old-generation heap limit + 16 MiB young generation | 272 MiB |
 | Worker fixed overhead (thread, Node bootstrap, mammoth and jszip loaded; measured) | about 21 MiB |
 | Inflated package data held outside the heap (ArrayBuffers are not covered by the heap limit), bounded by the inflate budget | 50 MiB |
 | Inflate-check overshoot (one input block's output, discarded) | 16.5 MiB |
 | The running file's input, in the Worker | 10 MiB |
 | The running file's input, still held by the caller (the résumé parser moves it instead of copying, so 0 there) | 10 MiB |
 | Queued input | 40 MiB |
-| **Total** | **about 676 MiB** |
+| **Total** | **about 420 MiB** |
+
+**Measured peak and function memory.** On the production build (`next start`, separate dist dir, local Supabase), worst-case uploads were sent concurrently to this route in two waves while the server process's resident memory (Windows working set) was sampled every 100 ms. Wave 1: an element flood (heap-cap case) holding the Worker, then four 9.9 MB files (39.6 MB together, each with a 19 MiB `document.xml` that also runs into the heap cap, plus stored random media), then a 120,000-attribute flood. Wave 2: the attribute flood first (20 s deadline), then the same four files and the element flood. Everything that was not refused ended in `400` or `503`, and nothing was stored.
+
+| Worker heap limit | Idle process | Peak (sampled) | Peak (OS peak working set) | Peak x 1.5 | Fits 2,048 MiB? |
+| --- | --- | --- | --- | --- | --- |
+| 512 MiB (first measurement) | 647 MiB | 1,405 MiB | 1,413 MiB | 2,120 MiB | No |
+| 256 MiB (shipped) | 631 MiB | 1,137 MiB | 1,169 MiB | 1,754 MiB | Yes |
+
+The idle figure is the whole app on one local `next start` process. A Vercel function instance loads only its own route, so it should start lower. The cap was lowered from 512 MiB to 256 MiB so that the peak times 1.5 stays below 2,048 MiB.
+
+Function memory cannot be set per route in `apps/web/vercel.json`: with Fluid compute, Vercel ignores `functions.*.memory` there (it warns at build time). Memory comes from the project's **Settings → Functions → Function CPU**: *Standard*, 2 GB / 1 vCPU, is the default (and the only option on Hobby); *Performance* is 4 GB / 2 vCPU. The routes that read Word files (`/api/ai/sources/upload`, `/api/applications/bulk-import`, `/api/inngest`) need at least Standard, and the budget above assumes it. Keep the project on Standard or higher. Vercel's 4.5 MB request body limit also caps what an upload can bring into the queue; the measurement used the route's own 10 MB limit, so it is conservative for uploads. Résumés reach the queue from storage, not from the request body.
 
 The heap limit, deadline and queue are enforced inside the server process. The remaining hardening option is an operating-system-enforced child process (its own address-space limit), which would also bound memory that V8 does not account for.
 
