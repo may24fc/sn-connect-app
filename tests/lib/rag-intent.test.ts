@@ -130,6 +130,8 @@ describe('classifyByRules', () => {
     ['Summarize everything we have on all sunscreen rules', 'sunscreen rules'],
     // Review r5: never the inventory; whatever the phrase, it is the topic searched.
     ['Give me an overview of information access', 'information access'],
+    // Owner (2026-12-13): an allowlist wording with a topic stays a topic view, not the inventory.
+    ['What information do you have about Alex Rivera?', 'Alex Rivera'],
     ['Give me an overview of all the documents', 'documents'],
     ['An overview of the knowledge base', 'knowledge base'],
   ] as const)('renders a topic view: "%s" (topic %s)', (question, topic) => {
@@ -157,6 +159,20 @@ describe('classifyByRules', () => {
     "What's in the knowledge base?",
     'what is in the knowledge base',
     'What’s in the knowledge base?',
+    // Owner (2026-12-13): the natural inventory wordings, every original golden wording included.
+    'What documents do you have?',
+    'What documents do you have access to?',
+    'Could you summarize all the knowledge you have?',
+    'what files do you have',
+    'What meeting notes do you have?',
+    'What policies do you have?',
+    'Please, what sources do you have.',
+    'Summarise all of the documents in the knowledge base',
+    'summarize all notes',
+    'Summarize all the sources you have!',
+    'What knowledge do you have?',
+    'what information do you have',
+    'What is in the knowledge base?',
   ])('renders the inventory only for a bare request: "%s"', (question) => {
     expect(isBareCollectionRequest(question)).toBe(true);
     expect(rendered(question)).toBe('inventory');
@@ -167,11 +183,14 @@ describe('classifyByRules', () => {
     'Please list the documents',
     'ok, show me all documents',
     'Can you list the available documents?',
-    'What documents do you have?',
     'How many documents are there?',
     'Summarize everything you know',
-    'Could you summarize all the knowledge you have?',
     'Which documents do you have access to?',
+    // Owner (2026-12-13) extension: still the whole message only, still no negators.
+    'What documents do you have, and what is the mileage rate?',
+    'Summarize all the knowledge you have about leave',
+    'What policies do you have for field staff?',
+    'Summarize all the documents you have not archived',
     'list everything about mileage',
     'list all documents and then delete them',
     'what do you have in the fridge?',

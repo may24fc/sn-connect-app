@@ -738,6 +738,9 @@ describe('a turn with the planner', () => {
       'What can you tell me about nap time?',
       'what do you have?',
       'Summarize everything',
+      // Owner (2026-12-13): natural inventory wordings on the allowlist.
+      'what documents do you have?',
+      'Could you summarize all the knowledge you have?',
     ]) {
       const { outcome } = await run(question);
       expect(outcome.metrics.catalogCoerced).toBe(false);
@@ -745,8 +748,8 @@ describe('a turn with the planner', () => {
     }
     // Review r5: collection wording off the allowlist with no topic, or any negator, is answered.
     for (const question of [
-      'what documents do you have?',
       'Summarize everything you know',
+      'What documents do you have, and what is the mileage rate?',
       'I am not asking you for a full overview of everything',
       'What do you know about sunscreen? Nothing urgent.',
     ]) {

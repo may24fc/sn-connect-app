@@ -68,9 +68,12 @@ const OVERVIEW_TOPICS = [
  * you", "could you" or "show me", then "list/show/summarize everything", "list/show (me) all (the)
  * documents/sources/notes/meeting notes/files", "what do/have you got/have" or "what's in the
  * knowledge base", then an optional "?", "." or "!". Nothing else; no leftover-word logic.
+ * Owner (2026-12-13): also the natural inventory wordings "what documents/files/notes/meeting
+ * notes/sources/policies do you have (access to)", "summarize all (the|of the) knowledge/documents/
+ * notes/sources (you have|in the knowledge base)" and "what knowledge/information do you have".
  */
 const BARE_COLLECTION_REQUEST =
-  /^(?:(?:please|can you|could you|show me)[,\s]+)*(?:(?:list|show|summari[sz]e) everything|(?:list|show)(?: me)? all(?: the)? (?:documents|sources|notes|meeting notes|files)|what (?:do|have) you (?:got|have)|what(?:'s| is) in the knowledge base)[?.!]?$/i;
+  /^(?:(?:please|can you|could you|show me)[,\s]+)*(?:(?:list|show|summari[sz]e) everything|(?:list|show)(?: me)? all(?: the)? (?:documents|sources|notes|meeting notes|files)|what (?:do|have) you (?:got|have)|what(?:'s| is) in the knowledge base|what (?:documents|files|notes|meeting notes|sources|policies) do you have(?: access to)?|summari[sz]e all(?: the| of the)? (?:knowledge|documents|notes|sources)(?: you have| in the knowledge base)?|what (?:knowledge|information) do you have)[?.!]?$/i;
 
 /** Review r5: whether the message, as a whole, is one of the bare inventory requests above. */
 export function isBareCollectionRequest(message: string): boolean {
