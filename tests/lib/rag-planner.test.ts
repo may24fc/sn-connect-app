@@ -1673,6 +1673,28 @@ describe('a turn with the planner', () => {
       };
     }
 
+    it('S3: a document answer that shapes a note summary records the turn as using documents', async () => {
+      const { deps } = await setup('admin', rawPlan({ action: 'pick', refs: ['O2'] }));
+      const docAnswer: ReplayCandidate = {
+        turn: 1,
+        text: 'Annual leave needs four weeks notice [1].',
+        cited: [idOf('K1')],
+        notes: [],
+        usesDocuments: true,
+        knowledgeAccess: 'all',
+      };
+      const { outcome } = await drain(
+        deps,
+        afterListAndNoteAnswer('the operations one', [docAnswer])
+      );
+      expect(outcome.metrics.replayedAnswers).toBe(1);
+      expect(outcome.metrics.plannerTextUsed).toBe(false);
+      expect(outcome.sources.length).toBeGreaterThan(0);
+      expect(outcome.sources.every((source) => source.kind === 'bsb')).toBe(true);
+      expect(outcome.documentInput).toBe(true);
+      expect(contextUsed(outcome)).toBe('combined');
+    });
+
     it('S4: the replay cap counts admitted answers: two ineligible note answers don’t starve a readable third', async () => {
       const revoked = idOf('B2');
       const row = world.noteRows.find((r) => r.id === revoked);
