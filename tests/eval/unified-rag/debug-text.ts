@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { groundingWords } from '@/lib/ai/rag/turn';
+import { ungroundedWords } from '@/lib/ai/rag/turn';
 import { type ConversationContext, type MultiTurnCase, parseAnswerPrompt } from './harness';
 
 /**
@@ -25,7 +25,7 @@ export interface DebugTextStep {
     rewrite: string | null;
     question: string;
     /**
-     * Content words of the planner's rewrite (turn.ts `groundingWords`) found in neither this
+     * Content words of the planner's rewrite (turn.ts `ungroundedWords`) found in neither this
      * prompt's questions nor its source bodies: what R8 would drop it for.
      */
     ungroundedWords: Array<string>;
@@ -103,13 +103,11 @@ export function multiTurnDebugText(
       const answerPrompts = run.calls.flatMap((call) => {
         const parsed = call.kind === 'stream' ? parseAnswerPrompt(call.text) : null;
         if (!parsed) return [];
-        const available = groundingWords(
-          [parsed.question, ...parsed.history, ...parsed.headers.map((h) => h.body)].join('\n')
-        );
-        const ungroundedWords = rewrite
-          ? [...groundingWords(rewrite)].filter((word) => !available.has(word))
-          : [];
-        return [{ rewrite: parsed.rewrite, question: parsed.question, ungroundedWords }];
+        const shown = [parsed.question, ...parsed.history, ...parsed.headers.map((h) => h.body)];
+        const ungrounded = rewrite ? ungroundedWords(rewrite, shown.join('\n')) : [];
+        return [
+          { rewrite: parsed.rewrite, question: parsed.question, ungroundedWords: ungrounded },
+        ];
       });
       return {
         caseId: testCase.id,

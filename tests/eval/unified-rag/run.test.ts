@@ -1314,6 +1314,8 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(check('Is the campaign 4 weeks, with an auction on the final Saturday?')).toBe(true);
     expect(check('Point 3: the photographer on Tuesday morning')).toBe(false);
     expect(check("When will the agent book Sam Okafor's photographer?")).toBe(false);
+    // Review r3 B6: polarity is content in the harness check too.
+    expect(check("Why doesn't the agent book the photographer on Tuesday?")).toBe(false);
   });
 
   it('review r1 B4: a rewrite in the answer prompt is grounded in that prompt, whatever the flag says', () => {

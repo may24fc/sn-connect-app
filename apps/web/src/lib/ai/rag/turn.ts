@@ -2330,14 +2330,17 @@ function plannedAbstention(
   return fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
 }
 
-/** Function words a rewrite may add without adding content (R8). */
+/**
+ * Function words a rewrite may add without adding content (R8). Polarity is content (review r3
+ * B6): "no", "not", "never" and "without" (and the "not" of "n't") must be grounded like any word.
+ */
 const GROUNDING_STOP_WORDS = new Set(
   (
     'a an the and or but if then than so of to in on at by for with from into about as is are was ' +
     'were be been being do does did done have has had can could will would shall should may might ' +
     'must it its this that these those there here what which who whom whose when where why how ' +
     'i me my we our you your he she they them their his her any all each every some more most ' +
-    'other such no not only also just very much many get gets got please tell give show explain ' +
+    'other such only also just very much many get gets got please tell give show explain ' +
     'say said says one ones ' +
     // PR4 live run 2: the request nouns of "tell/give/explain" carry no fact either.
     'detail details information info specifics elaborate describe'
@@ -2373,43 +2376,73 @@ const NUMBER_WORDS: Readonly<Record<string, string>> = {
 };
 
 /**
- * One token's grounding form (PR4 live run 2: normalization only, the same on both sides): a
- * number word or ordinal ("2nd") is its numeral; a regular plural is its singular ("weeks",
- * "policies", "boxes"); "-ss", "-us" and "-is" words and short words are kept.
+ * One token's grounding form, the same on both sides (PR4 live run 2): a number word or ordinal
+ * ("2nd") is its numeral. Plurals are not folded here (`pluralCounterparts`).
  */
 function groundingForm(token: string): string {
-  const number = NUMBER_WORDS[token] ?? /^(\d+)(?:st|nd|rd|th)$/.exec(token)?.[1];
-  if (number) return number;
-  if (token.length < 4 || /\d/.test(token) || /(?:ss|us|is)$/.test(token)) return token;
-  if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`;
-  if (/(?:s|x|z|ch|sh)es$/.test(token)) return token.slice(0, -2);
-  return token.endsWith('s') ? token.slice(0, -1) : token;
+  return NUMBER_WORDS[token] ?? /^(\d+)(?:st|nd|rd|th)$/.exec(token)?.[1] ?? token;
+}
+
+/** Words never read as a regular plural (review r3 B6: "news" is not "new" + s). */
+const NOT_PLURAL = /(?:ss|us|is|ews)$/;
+
+/** The singulars a regular plural may stand for, each of at least 4 letters. */
+function singularsOf(word: string): Array<string> {
+  if (/\d/.test(word) || NOT_PLURAL.test(word) || !word.endsWith('s')) return [];
+  const candidates = word.endsWith('ies')
+    ? [`${word.slice(0, -3)}y`]
+    : /(?:s|x|z|ch|sh)es$/.test(word)
+      ? [word.slice(0, -2), word.slice(0, -1)]
+      : [word.slice(0, -1)];
+  return candidates.filter((stem) => stem.length >= 4);
+}
+
+/**
+ * Review r3 B6: a word's exact singular or plural counterparts. A pair counts only when the
+ * plural reads back to the singular under `singularsOf` (stem of 4+ letters; never "-ss", "-us",
+ * "-is", "-ews"), so "partners" ↔ "partner" and "weeks" ↔ "week" pair, "news" and "new" don't.
+ */
+function pluralCounterparts(word: string): Array<string> {
+  const plurals = [
+    `${word}s`,
+    `${word}es`,
+    ...(word.endsWith('y') ? [`${word.slice(0, -1)}ies`] : []),
+  ];
+  return [...singularsOf(word), ...plurals.filter((plural) => singularsOf(plural).includes(word))];
 }
 
 /**
  * Clitics after an apostrophe (straight or curly) carry no fact: a possessive or contraction
- * ("Rivera's", "it's", "we'll", "I'm", "they're", "I've", "she'd") keeps its word, and a
- * negative contraction keeps its auxiliary ("doesn't" → "does", "can't" → "can", "won't" →
- * "will"), a function word like "not" itself.
+ * ("Rivera's", "it's", "we'll", "I'm", "they're", "I've", "she'd") keeps its word. A negative
+ * contraction keeps its polarity (review r3 B6): "doesn't" → "does not", "can't"/"cannot" →
+ * "can not", "won't" → "will not", and "not" must then be grounded.
  */
 function withoutClitics(text: string): string {
   return text
     .replace(/[\u2018\u2019\u02bc]/g, "'")
-    .replace(/\bcan't\b/g, 'can')
-    .replace(/\bwon't\b/g, 'will')
-    .replace(/n't\b/g, '')
+    .replace(/\bcan't\b|\bcannot\b/g, 'can not')
+    .replace(/\bwon't\b/g, 'will not')
+    .replace(/n't\b/g, ' not')
     .replace(/(?<=[\p{L}\p{N}])'(?:s|re|ve|ll|d|m)\b/gu, '');
-}
-
-/** R8's content words (exported for the eval's independent prompt check, review r1 B4). */
-export function groundingWords(text: string): Set<string> {
-  return contentWords(text);
 }
 
 function contentWords(text: string): Set<string> {
   const tokens =
     withoutClitics(text.normalize('NFKC').toLowerCase()).match(/[\p{L}\p{N}]+/gu) ?? [];
   return new Set(tokens.filter((token) => !GROUNDING_STOP_WORDS.has(token)).map(groundingForm));
+}
+
+/**
+ * R8's check, shared by the engine and the eval (review r1 B4, r3 B6): the content words of
+ * `rewrite` found in `shown` (the questions and source bodies of one prompt) neither as they are
+ * nor as their exact singular or plural counterpart. Only a rewrite word is matched to a
+ * counterpart; shown words are never shortened.
+ */
+export function ungroundedWords(rewrite: string, shown: string): Array<string> {
+  const available = contentWords(shown);
+  return [...contentWords(rewrite)].filter(
+    (word) => !available.has(word) && !pluralCounterparts(word).some((form) => available.has(form))
+  );
 }
 
 /**
@@ -2428,11 +2461,12 @@ function contentWords(text: string): Set<string> {
  */
 export function rewriteGrounded(prepared: PreparedAnswerPrompt): boolean {
   if (!prepared.rewrite) return true;
-  const asked = contentWords([prepared.question, ...prepared.history].join('\n'));
-  const available = contentWords(prepared.sources.map((source) => source.text).join('\n'));
-  return [...contentWords(prepared.rewrite)].every(
-    (word) => asked.has(word) || available.has(word)
-  );
+  const shown = [
+    prepared.question,
+    ...prepared.history,
+    ...prepared.sources.map((source) => source.text),
+  ].join('\n');
+  return ungroundedWords(prepared.rewrite, shown).length === 0;
 }
 
 /**

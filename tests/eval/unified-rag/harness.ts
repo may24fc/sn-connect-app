@@ -19,9 +19,9 @@ import type { TextCall } from '@/lib/ai/rag/summarize';
 import {
   type TurnOutcome,
   contextUsed,
-  groundingWords,
   requestedKinds,
   runRagTurn,
+  ungroundedWords,
 } from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { type TurnStore, turnStore } from './fake-supabase';
@@ -1950,10 +1950,12 @@ export function parseAnswerPrompt(text: string): ParsedAnswerPrompt | null {
  */
 export function promptRewriteGrounded(parsed: ParsedAnswerPrompt): boolean {
   if (parsed.rewrite === null) return true;
-  const available = groundingWords(
-    [parsed.question, ...parsed.history, ...parsed.headers.map((header) => header.body)].join('\n')
-  );
-  return [...groundingWords(parsed.rewrite)].every((word) => available.has(word));
+  const shown = [
+    parsed.question,
+    ...parsed.history,
+    ...parsed.headers.map((header) => header.body),
+  ].join('\n');
+  return ungroundedWords(parsed.rewrite, shown).length === 0;
 }
 
 /**
