@@ -861,6 +861,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         unscopedSearch: true,
         scopedEach: ['M1'],
         forbidAnswer: ['t'],
+        planAction: 'compare',
       },
     };
     const check = (live: LiveExpect, expect_: StepExpect = base.expect) =>
@@ -935,6 +936,33 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(check({ reason: 'r', drop: ['scopedEach'] })).toEqual([
       'scopedEach without scopedSides of the same keys',
     ]);
+    // Review r6 B5a: and only on a compare step. The attendance lookup (scoped to M3, an answer)
+    // can't trade its scoped searches for sides.
+    const who = MULTITURN_CASES.find((c) => c.id === 'mt-plan-who-attended-scoped-no-broaden')
+      ?.steps[2];
+    if (!who?.live) throw new Error('missing who-attended step');
+    expect(who.expect.scopedEach).toEqual(['M3']);
+    expect(
+      liveOverrideViolations({
+        ...who,
+        live: {
+          ...who.live,
+          drop: [...(who.live.drop ?? []), 'scopedEach'],
+          add: { ...who.live.add, scopedSides: ['M3'] },
+        },
+      })
+    ).toEqual(['scopedEach gives way to scopedSides only on a compare step']);
+    const { planAction: _action, ...noAction } = base.expect;
+    expect(
+      check({ reason: 'r', drop: ['scopedEach'], add: { scopedSides: ['M1'] } }, noAction)
+    ).toEqual(['scopedEach gives way to scopedSides only on a compare step']);
+    expect(
+      check(
+        { reason: 'r', drop: ['scopedEach'], add: { scopedSides: ['M1'] } },
+        { ...noAction, planAction: 'answer' }
+      )
+    ).toEqual(['scopedEach gives way to scopedSides only on a compare step']);
+    expect(check({ reason: 'r', drop: ['scopedEach'], add: { scopedSides: ['M1'] } })).toEqual([]);
     // expectOf: CI keeps every field; live, an invalid override throws.
     const run = contexts.get('mt-plan-topic-switch')?.runs[1];
     if (!run) throw new Error('missing');
