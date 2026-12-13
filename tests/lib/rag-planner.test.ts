@@ -718,6 +718,8 @@ describe('a turn with the planner', () => {
       // Review r3 B2: an explicit refusal of a list is no list request.
       "Don't list the documents, just tell me how much notice for annual leave.",
       'No need to list anything: how much notice for annual leave?',
+      // Review r4: the reviewer's sentence; any refusal near a list or summary word.
+      "Don't summarize everything you know, just tell me how much notice for annual leave",
     ]) {
       const { outcome, recorded } = await run(question);
       expect(outcome.metrics.planAction).toBe('catalog');
@@ -747,6 +749,8 @@ describe('a turn with the planner', () => {
       "What's in the knowledge base about sunscreen?",
       'A summary of what we have on sunscreen',
       'What documents do you have on sunscreen?',
+      // Review r4 (b): a quantified topic is a topic view of it, not the inventory.
+      'Give me an overview of all sunscreen',
     ]) {
       const { outcome, recorded } = await run(question);
       expect(outcome.metrics.catalogCoerced, question).toBe(false);
@@ -798,6 +802,26 @@ describe('a turn with the planner', () => {
     expect(recorded.searches.length).toBeGreaterThan(0);
     expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
     expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('review r4 (2d): the rules force a catalog over a planner answer only for catalog-shaped words', async () => {
+    const run = async (question: string) => {
+      const { deps, recorded } = await setup('admin', rawPlan());
+      const { outcome } = await drain(deps, afterSummary(question));
+      return { outcome, recorded };
+    };
+    const refused = await run(
+      "Don't summarize everything you know, just tell me how much notice for annual leave"
+    );
+    expect(refused.outcome.metrics.executedAction).toBe('answer');
+    expect(refused.outcome.turnState?.shape).not.toBe('options');
+    // A bare collection summary still overrides the plan: the inventory, nothing searched.
+    const bare = await run('Summarize everything you know');
+    expect(bare.outcome.metrics.executedAction).toBe('catalog');
+    expect(bare.recorded.searches).toEqual([]);
+    // A topic overview does not override an answer plan (it is no collection summary).
+    const topic = await run('Give me an overview of all sunscreen');
+    expect(topic.outcome.metrics.executedAction).toBe('answer');
   });
 
   it('review r4 B1: a LOW-confidence catalog is coerced too; it keeps none of the plan’s scope', async () => {

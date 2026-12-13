@@ -75,6 +75,13 @@ describe('classifyByRules', () => {
     'Should I show the documents to the auditor?',
     'Why did the portal list the notes twice?',
     "Don't give me a summary of everything you know, just the mileage rate.",
+    // Review r4 (fail closed): any refusal word near a list or summary word is an answer, and
+    // what remains is not parsed, even when it asks for an overview.
+    "Don't summarize everything you know, just tell me the mileage rate",
+    "Don't list everything, just give me an overview of mileage",
+    'Rather than a summary, what is the mileage rate?',
+    'No overview needed, what is the mileage rate?',
+    'Summarize everything except, no, never mind: the mileage rate?',
   ])('a refused or non-request list is not a catalog: "%s"', (question) => {
     const match = classifyByRules({ question, history: [] });
     expect(match.intent).not.toBe('catalog');
@@ -88,7 +95,7 @@ describe('classifyByRules', () => {
     ['Can you list the available documents?', undefined],
     ['What documents do you have?', undefined],
     ['Give me an overview of mileage', 'mileage'],
-    ['overview of the mileage policy', 'the mileage policy'],
+    ['overview of the mileage policy', 'mileage policy'],
     ['Could you give me a quick overview on sunscreen?', 'sunscreen'],
     ['A summary of what we have on mileage, please.', 'mileage, please'],
     ['Summary of what we have on nap time', 'nap time'],
@@ -98,8 +105,13 @@ describe('classifyByRules', () => {
     ['What documents do you have on mileage?', 'mileage'],
     ['What notes are there about nap time?', 'nap time'],
     ['Summarize everything you know on mileage', 'mileage'],
-    // A refusal elsewhere doesn't hide an overview request.
-    ["Don't list everything, just give me an overview of mileage", 'mileage'],
+    // Review r4 (b): "all/every/each X" is a topic view of X, quantifier stripped.
+    ['Give me an overview of all mileage policies', 'mileage policies'],
+    ['An overview of every leave policy', 'leave policy'],
+    ['Summarize everything we have on all sunscreen rules', 'sunscreen rules'],
+    // Review r4 (c): a list wording with words left over is a topic view of them.
+    ['List the documents about mileage', 'mileage'],
+    ['How many documents mention annual leave?', 'mention annual leave'],
   ] as const)('a list request or overview is a catalog: "%s" (topic %s)', (question, topic) => {
     const match = classifyByRules({ question, history: [] });
     expect(match).toMatchObject({ intent: 'catalog', confident: true });
@@ -111,6 +123,13 @@ describe('classifyByRules', () => {
     'Give me an overview of all the documents',
     'Give me an overview of everything',
     'An overview of the knowledge base',
+    // Review r4 (c): only a bare collection request is the inventory.
+    'list everything',
+    'what do you have',
+    'summarize everything',
+    'list all documents',
+    'Summarize everything you know',
+    'Which documents do you have access to?',
   ])('an overview of the whole collection stays the inventory: "%s"', (question) => {
     const match = classifyByRules({ question, history: [] });
     expect(match).toMatchObject({ intent: 'catalog', confident: true });
