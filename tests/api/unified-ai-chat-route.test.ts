@@ -1270,6 +1270,28 @@ describe('performance turns (D10)', () => {
     expect(mocks.softDeleteConversation).not.toHaveBeenCalled();
   });
 
+  it('stores the level a planner stamped on a delegated turn (review r1 B1)', async () => {
+    session();
+    adminClient();
+    turnYielding(
+      [],
+      outcome({
+        intent: 'performance',
+        status: 'delegated',
+        text: '',
+        sources: [],
+        citations: [],
+        valid: [],
+        knowledgeAccess: 'admin',
+      })
+    );
+    await events(await ask({ message: 'How is the fictional team feeling?' }));
+    expect(persistCalls()[0]).toMatchObject({
+      p_context_used: 'performance',
+      p_knowledge_access: 'admin',
+    });
+  });
+
   it('adopts the winner when a concurrent first reflection turn linked first (B3)', async () => {
     session('admin', {
       unified_ai_threads: (calls) =>

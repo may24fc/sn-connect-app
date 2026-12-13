@@ -24,11 +24,13 @@ import {
 import {
   type ConversationState,
   FIXED_TURN_STATE,
+  type LabelledRef,
   type NoteSnapshot,
   type OptionList,
   type OptionRef,
   type Referent,
   type ReferentDropReason,
+  type ReplayCandidate,
   type TurnState,
   labelReferents,
   listState,
@@ -1305,16 +1307,20 @@ async function* pickTurn(
 
 /**
  * Runs a chosen option (the shortcut, or a planner `pick`): the list's pending action on exactly
- * that option, with the list's origin question as the request (M6). A meeting-note option runs
- * only at the snapshot the list showed.
+ * that option, with the list's origin question as the request (M6). A planner pick also carries
+ * the caller's new message ("the follow-up one, just the action items", review r1 S5); a bare pick
+ * has nothing to add ("1" is not a request). A meeting-note option runs only at the snapshot the
+ * list showed.
  */
 async function* runPick(
   deps: TurnDeps,
   input: TurnInput,
   outcome: TurnOutcome,
   ref: OptionRef,
-  list: OptionList
+  list: OptionList,
+  followUp?: string
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const request = followUp ? `${list.request} (follow-up: ${followUp.trim()})` : list.request;
   if (list.pending === 'summarize') {
     outcome.intent = 'summarize';
     if (ref.kind === 'bsb' && !ref.snapshot) return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
@@ -1323,12 +1329,12 @@ async function* runPick(
       input,
       outcome,
       targetFromRef(ref),
-      list.request,
+      request,
       list.originTurnId
     );
   }
   outcome.intent = 'lookup';
-  return yield* scopedLookup(deps, input, outcome, ref, list.request, list.originTurnId);
+  return yield* scopedLookup(deps, input, outcome, ref, request, list.originTurnId);
 }
 
 // ---------------------------------------------------------------------------
@@ -1345,6 +1351,10 @@ export const POINT_CLARIFY_REPLY =
 
 export const CLARIFY_HEADING = 'Which one do you mean?';
 
+/** S1: a compare with fewer than two sides the server can search, and no list to re-show. */
+export const COMPARE_CLARIFY_REPLY =
+  'Which two things should I compare? Name both, or ask me to list the options first.';
+
 interface PlanContext {
   plan: Plan;
   /** The referents offered to the planner (re-gated), by label. */
@@ -1354,11 +1364,16 @@ interface PlanContext {
   /** That list's re-gated options, in display order. */
   options: Array<Referent>;
   /**
-   * C1: false when any meeting-note title was offered. Then only `action`, `refs`, `sourceKinds`
-   * and `confidence` are used; the model's text (rewrite, request, subqueries) is not.
+   * C1: false when any meeting-note title was offered. `plan` is then already stripped to
+   * `action`, `refs`, `sourceKinds` and `confidence` (`admitPlan`).
    */
   textUsable: boolean;
-  /** Knowledge levels the planner's text drew on (offered documents, replayed answers). */
+  /**
+   * The rewrite the answer prompt may carry (framed as data), or null: after a meeting-note title
+   * (C1) or a replayed answer (C5, review r1 S4) the rewrite feeds retrieval only.
+   */
+  rewrite: string | null;
+  /** Knowledge levels of everything the planner read (offered documents, replayed answers). */
   levels: Array<string | null | undefined>;
 }
 
@@ -1380,6 +1395,44 @@ type PlanMetrics = Pick<
 /** The rules path's follow-up query: the previous question plus the message (#7). */
 function followUpQuery(input: TurnInput): string {
   return `${input.history[input.history.length - 1] ?? ''} ${input.question}`.trim();
+}
+
+const DOCUMENTS_WORDS =
+  /\b(?:in|from|only|just|search) (?:the )?(?:knowledge base|documents|policies)\b|\bdocuments? only\b/i;
+const NOT_NOTES = /\b(?:not|no|without|excluding|except) (?:in |from )?(?:the )?meeting notes?\b/i;
+
+/**
+ * S2 (review r1): the caller's own words ask for documents only ("and in the knowledge base?",
+ * "not the meeting notes"). Decided before the planner input is built, so note titles aren't
+ * offered, and it binds `sourceKinds` whatever the model says.
+ */
+export function asksForDocumentsOnly(question: string): boolean {
+  if (NOT_NOTES.test(question)) return true;
+  return DOCUMENTS_WORDS.test(question) && !/\bmeeting notes?\b/i.test(question);
+}
+
+/**
+ * C1 (review r1, B3): what of the plan the server acts on, settled before any execution decision.
+ * After a meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence`
+ * survive: the query is the rules path's and there are no subqueries. The caller's explicit
+ * documents-only words bind `sourceKinds` (S2).
+ */
+function admitPlan(
+  plan: Plan,
+  input: TurnInput,
+  notesOffered: boolean,
+  documentsOnly: boolean
+): Plan {
+  const sourceKinds: SourceKindFilter = documentsOnly ? 'documents' : plan.sourceKinds;
+  if (!notesOffered) return { ...plan, sourceKinds };
+  return {
+    action: plan.action,
+    refs: plan.refs,
+    sourceKinds,
+    confidence: plan.confidence,
+    standaloneQuery: followUpQuery(input),
+    subqueries: [],
+  };
 }
 
 /** `sourceKinds`, applied before selection, so a filtered kind never reaches the gate or quota. */
@@ -1412,6 +1465,33 @@ function addDrops(
   }
 }
 
+/** The referents the planner may be offered: none of the notes when the caller asked for documents. */
+function offeredReferents(input: TurnInput, documentsOnly: boolean): Array<LabelledRef> {
+  const conversation = input.conversation;
+  if (!conversation) return [];
+  return labelReferents({
+    list: conversation.list,
+    subject: conversation.subject,
+    citedRefs: conversation.citedRefs ?? [],
+  }).filter((item) => !documentsOnly || item.ref.kind === 'knowledge');
+}
+
+/** B1: the knowledge levels of everything the planner read (offered documents, replayed answers). */
+function levelsRead(
+  regated: Awaited<ReturnType<typeof regateReferents>>,
+  replay: ReadonlyArray<ReplayCandidate>
+): Array<string | null | undefined> {
+  return [
+    ...regated.referents
+      .filter((referent) => referent.kind === 'knowledge')
+      .map((referent) => referent.accessLevel),
+    ...replay.flatMap((candidate) => [
+      candidate.knowledgeAccess,
+      ...candidate.cited.map((id) => regated.readable.get(id.toLowerCase())?.accessLevel ?? null),
+    ]),
+  ];
+}
+
 /**
  * Re-gates the referents (M4), keeps the replayable answers whose cited documents are still
  * readable (criterion 10), then calls the planner. Throws only when the turn is aborted; every
@@ -1424,13 +1504,8 @@ async function* planFollowUp(
   metrics: PlanMetrics
 ): AsyncGenerator<StreamEvent, Planning> {
   const conversation = input.conversation;
-  const labelled = conversation
-    ? labelReferents({
-        list: conversation.list,
-        subject: conversation.subject,
-        citedRefs: conversation.citedRefs ?? [],
-      })
-    : [];
+  const documentsOnly = asksForDocumentsOnly(input.question);
+  const labelled = offeredReferents(input, documentsOnly);
   const candidates = conversation?.replay ?? [];
   const startedAt = performance.now();
   let regated: Awaited<ReturnType<typeof regateReferents>>;
@@ -1487,17 +1562,11 @@ async function* planFollowUp(
   ).finally(() => deps.timing?.('plan', planStartedAt));
   if (result.source === 'fallback') return { type: 'fallback', reason: result.reason };
 
-  const { plan } = result;
+  const notesOffered = regated.referents.some((referent) => referent.kind === 'bsb');
+  const plan = admitPlan(result.plan, input, notesOffered, documentsOnly);
   const options = regated.referents
     .filter((referent) => referent.role === 'option')
     .sort((a, b) => Number(a.label.slice(1)) - Number(b.label.slice(1)));
-  const offeredLevels = regated.referents
-    .filter((referent) => referent.kind === 'knowledge')
-    .map((referent) => referent.accessLevel);
-  const replayLevels = replay.flatMap((candidate) => [
-    candidate.knowledgeAccess,
-    ...candidate.cited.map((id) => regated.readable.get(id.toLowerCase())?.accessLevel ?? null),
-  ]);
   return {
     type: 'plan',
     context: {
@@ -1505,8 +1574,9 @@ async function* planFollowUp(
       byLabel: new Map(regated.referents.map((referent) => [referent.label, referent])),
       list,
       options,
-      textUsable: !regated.referents.some((referent) => referent.kind === 'bsb'),
-      levels: [...offeredLevels, ...replayLevels],
+      textUsable: !notesOffered,
+      rewrite: !notesOffered && replay.length === 0 ? plan.standaloneQuery : null,
+      levels: levelsRead(regated, replay),
     },
   };
 }
@@ -1569,14 +1639,58 @@ export function renderClarifyOptions(options: ReadonlyArray<Pick<Referent, 'kind
 }
 
 /**
- * Clarify: the server re-lists the re-gated options (no model text). The new list keeps the
- * pending action and the original request (`origin`), and records the shown notes' snapshots.
+ * B2 (review r1): the options a re-list may show, checked right before it is shown (the planner
+ * call was a wait): a document through the caller's RLS, with that read's title and level; a
+ * meeting note through the full live gate at exactly the snapshot the list showed, with the
+ * gate's title. Only the survivors are shown and stored.
  */
-function clarifyTurn(
+async function regateOptionsForDisplay(
+  deps: TurnDeps,
+  input: TurnInput,
   outcome: TurnOutcome,
   context: PlanContext & { list: OptionList }
-): Generator<StreamEvent, TurnOutcome> {
-  const { list, options } = context;
+): Promise<Array<Referent>> {
+  const notes = deps.scope.includeBsb
+    ? context.options.flatMap((option) => {
+        const snapshot = option.kind === 'bsb' ? optionFor(context, option)?.snapshot : undefined;
+        return snapshot
+          ? [{ sourceId: option.sourceId, version: snapshot.version, revision: snapshot.revision }]
+          : [];
+      })
+    : [];
+  const gate = notes.length > 0 ? await gateBsbNotes(gateDeps(deps, input), notes) : null;
+  throwIfAborted(input.signal);
+  if (gate) countDrops(outcome, gate.dropped);
+  const documents = await Promise.all(
+    context.options.map((option) =>
+      option.kind === 'knowledge' ? readCallerDocument(deps, input, option.sourceId) : null
+    )
+  );
+  throwIfAborted(input.signal);
+  return context.options.flatMap((option, index): Array<Referent> => {
+    if (option.kind === 'knowledge') {
+      const doc = documents[index];
+      return doc ? [{ ...option, title: doc.title, accessLevel: doc.accessLevel }] : [];
+    }
+    const live = gate?.live.get(option.sourceId);
+    return live ? [{ ...option, title: live.title, live }] : [];
+  });
+}
+
+/**
+ * Clarify: the server re-lists the options that pass their checks now (no model text), renumbered;
+ * if none does, the fixed no-list reply. The new list keeps the pending action and the original
+ * request (`origin`), and records the shown notes' snapshots.
+ */
+async function* clarifyTurn(
+  deps: TurnDeps,
+  input: TurnInput,
+  outcome: TurnOutcome,
+  context: PlanContext & { list: OptionList }
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const { list } = context;
+  const options = await regateOptionsForDisplay(deps, input, outcome, context);
+  if (options.length === 0) return yield* fixed(outcome, NO_LIST_REPLY);
   outcome.metrics.clarified = true;
   outcome.intent = list.pending === 'summarize' ? 'summarize' : 'lookup';
   outcome.bsbRefs = options.flatMap((option) =>
@@ -1597,7 +1711,7 @@ function clarifyTurn(
     options.map((option) => stateRef(option.kind, option.sourceId)),
     list.originTurnId
   );
-  return fixed(outcome, renderClarifyOptions(options));
+  return yield* fixed(outcome, renderClarifyOptions(options));
 }
 
 /**
@@ -1650,11 +1764,6 @@ function plannedAbstention(
   return fixed(outcome, abstentionAnswer(documentTitles(retrieved)));
 }
 
-/** The retrieval query (C1): the rewrite only when no meeting-note title was offered. */
-function plannedQuery(input: TurnInput, context: PlanContext): string {
-  return context.textUsable ? context.plan.standaloneQuery : followUpQuery(input);
-}
-
 function answerMessages(
   input: TurnInput,
   context: PlanContext,
@@ -1665,7 +1774,7 @@ function answerMessages(
     question: input.question,
     sources,
     history: input.history,
-    ...(context.textUsable ? { rewrite: context.plan.standaloneQuery } : {}),
+    ...(context.rewrite ? { rewrite: context.rewrite } : {}),
     ...(instruction ? { instruction } : {}),
   });
 }
@@ -1684,7 +1793,8 @@ async function* plannedLookup(
   outOfScope: boolean
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
-  const query = plannedQuery(input, context);
+  // The admitted rewrite (C1: the rules path's query after a meeting-note title was offered).
+  const query = context.plan.standaloneQuery;
   const ids = new Set(refs.map((ref) => ref.sourceId.toLowerCase()));
   const embedding = await deps.embed(query, input.signal);
   throwIfAborted(input.signal);
@@ -1733,27 +1843,42 @@ async function* plannedLookup(
   );
 }
 
+interface CompareSide {
+  query: string;
+  sourceId?: string;
+}
+
 /**
- * `compare`: one search per ref, restricted to that source, plus (when the rewrite is usable)
- * one unscoped search per subquery; then the compare selection (D9).
+ * S1 (review r1): the sides a compare will actually search, counted after C1 (`admitPlan` already
+ * dropped the subqueries) and after resolving refs: one per distinct source (two labels for the
+ * same source are one side), then one per distinct admitted subquery.
+ */
+function compareSides(context: PlanContext, refs: ReadonlyArray<Referent>): Array<CompareSide> {
+  const query = context.plan.standaloneQuery;
+  const sides = new Map<string, CompareSide>();
+  for (const ref of refs) {
+    const sourceId = ref.sourceId.toLowerCase();
+    sides.set(`${ref.kind}:${sourceId}`, { query, sourceId });
+  }
+  for (const subquery of context.plan.subqueries) {
+    sides.set(`q:${subquery.toLowerCase()}`, { query: subquery });
+  }
+  return [...sides.values()];
+}
+
+/**
+ * `compare`: one search per side (a ref's search restricted to that source, a subquery's
+ * unscoped); then the compare selection (D9). The caller checked there are at least two sides.
  */
 async function* plannedCompare(
   deps: TurnDeps,
   input: TurnInput,
   outcome: TurnOutcome,
   context: PlanContext,
-  refs: ReadonlyArray<Referent>
+  refs: ReadonlyArray<Referent>,
+  sides: ReadonlyArray<CompareSide>
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
-  const query = plannedQuery(input, context);
-  const sides: Array<{ query: string; sourceId?: string }> = refs.map((ref) => ({
-    query,
-    sourceId: ref.sourceId.toLowerCase(),
-  }));
-  if (context.textUsable) {
-    for (const subquery of context.plan.subqueries) sides.push({ query: subquery });
-  }
-  if (sides.length < 2) sides.push({ query });
   const lists = await searchSides(deps, input, sides);
   outcome.metrics.candidates = lists.reduce((sum, list) => sum + list.length, 0);
   const perSide = lists.map((list, index) => {
@@ -1810,16 +1935,19 @@ function resolveAction(
   return { action: plan.action, refs, pending };
 }
 
-/** C1: the planner's topic is never rendered; the topic view uses the user's own words. */
-function plannedTopic(input: TurnInput, plan: Plan): string | undefined {
+/**
+ * C1, B3 (review r1): whether a catalog turn is the inventory or a topic view, and its topic, come
+ * from the caller's own words (the rules), never from the planner.
+ */
+function plannedTopic(input: TurnInput): string | undefined {
   const rules = classifyByRules({ question: input.question, history: [] });
-  if (rules.intent === 'catalog' && rules.subqueries?.[0]) return rules.subqueries[0];
-  return plan.topic ? input.question.trim().slice(0, 200) : undefined;
+  return rules.intent === 'catalog' ? rules.subqueries?.[0] : undefined;
 }
 
 /**
  * `summarize`: one ref → that source directly (an option at its shown snapshot); no ref → today's
- * title resolution, with the model's title hint only when C1 allows it; nothing found → a lookup.
+ * title resolution over the caller's own words; nothing found → a lookup. S3 (review r1): the
+ * model can't name a source; a conversational reference resolves only through the label map.
  */
 async function* plannedSummary(
   deps: TurnDeps,
@@ -1841,9 +1969,7 @@ async function* plannedSummary(
       input.question
     );
   }
-  const title =
-    (context.textUsable ? context.plan.request : null) ??
-    classifyByRules({ question: input.question, history: [] }).targetTitle;
+  const title = classifyByRules({ question: input.question, history: [] }).targetTitle;
   if (title) {
     const intent: IntentResult = {
       intent: 'summarize',
@@ -1863,19 +1989,60 @@ async function* plannedSummary(
  * The execution map (plan §4.4). The plan only chooses among fixed steps; every step retrieves
  * and gates this turn's sources itself, and the model's text is used only as C1 allows.
  */
-async function* executePlan(
+/**
+ * S2 (review r1): a documents-only plan runs with meeting notes out of scope for the whole turn:
+ * retrieval (so notes can't take the search's slots), title resolution, the topic view, and every
+ * option a step may pick or re-list. No note reaches the gate, the quota or a prompt.
+ */
+function documentsOnlyTurn(
+  deps: TurnDeps,
+  context: PlanContext
+): { deps: TurnDeps; context: PlanContext } {
+  if (context.plan.sourceKinds !== 'documents') return { deps, context };
+  const isDocument = (referent: Referent) => referent.kind === 'knowledge';
+  return {
+    deps: { ...deps, scope: { ...deps.scope, includeBsb: false } },
+    context: {
+      ...context,
+      byLabel: new Map([...context.byLabel].filter(([, referent]) => isDocument(referent))),
+      options: context.options.filter(isDocument),
+    },
+  };
+}
+
+/** `compare` with fewer than two real sides asks which (S1); it never fills a side itself. */
+async function* plannedCompareOrClarify(
   deps: TurnDeps,
   input: TurnInput,
+  outcome: TurnOutcome,
   context: PlanContext,
+  refs: ReadonlyArray<Referent>,
+  pending: boolean
+): AsyncGenerator<StreamEvent, TurnOutcome> {
+  const sides = compareSides(context, refs);
+  if (sides.length >= 2) {
+    return yield* plannedCompare(deps, input, outcome, context, refs, sides);
+  }
+  const list = context.list;
+  if (pending && list) return yield* clarifyTurn(deps, input, outcome, { ...context, list });
+  outcome.metrics.clarified = true;
+  return yield* fixed(outcome, COMPARE_CLARIFY_REPLY);
+}
+
+async function* executePlan(
+  baseDeps: TurnDeps,
+  input: TurnInput,
+  baseContext: PlanContext,
   outcome: TurnOutcome
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
-  // C1: model text inherits the provenance of what the model read.
-  if (context.textUsable) {
-    drawsOn(
-      outcome,
-      context.levels.map((level) => ({ kind: 'knowledge', accessLevel: level }))
-    );
-  }
+  // B1 (review r1): an accepted plan shaped this turn after the model read these inputs, so the
+  // turn is stamped at the highest level among them, whatever text is used and whatever runs
+  // (the delegated performance turn included).
+  drawsOn(
+    outcome,
+    baseContext.levels.map((level) => ({ kind: 'knowledge', accessLevel: level }))
+  );
+  const { deps, context } = documentsOnlyTurn(baseDeps, baseContext);
   const { action, refs, pending } = resolveAction(input, context);
   outcome.intent = intentForAction(action, context);
   const list = context.list;
@@ -1886,20 +2053,22 @@ async function* executePlan(
     case 'performance':
       return { ...outcome, status: 'delegated' };
     case 'catalog':
-      return yield* catalogTurn(deps, input, outcome, plannedTopic(input, context.plan));
+      return yield* catalogTurn(deps, input, outcome, plannedTopic(input));
     case 'clarify':
-      if (pending && list) return yield* clarifyTurn(outcome, { ...context, list });
+      if (pending && list) return yield* clarifyTurn(deps, input, outcome, { ...context, list });
       outcome.intent = 'lookup';
       return yield* plannedLookup(deps, input, outcome, context, [], false);
     case 'pick': {
       const option = refs[0] ? optionFor(context, refs[0]) : null;
-      if (option && list) return yield* runPick(deps, input, outcome, option, list);
+      if (option && list) {
+        return yield* runPick(deps, input, outcome, option, list, input.question);
+      }
       return yield* fixed(outcome, NOT_AVAILABLE_REPLY);
     }
     case 'summarize':
       return yield* plannedSummary(deps, input, outcome, context, refs[0]);
     case 'compare':
-      return yield* plannedCompare(deps, input, outcome, context, refs);
+      return yield* plannedCompareOrClarify(deps, input, outcome, context, refs, pending);
     case 'out_of_scope':
       return yield* plannedLookup(deps, input, outcome, context, [], true);
     default:

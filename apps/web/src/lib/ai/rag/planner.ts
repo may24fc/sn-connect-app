@@ -69,13 +69,16 @@ export interface PlannerInput {
   scopeHint?: 'performance' | null;
 }
 
+/**
+ * A plan. The only free text is `standaloneQuery` and `subqueries`, and the server admits them
+ * only as C1 allows (`turn.ts` `admitPlan`). There is no title or topic field: a named summary and
+ * a topic view take their words from the caller's own message (review r1, B3/S3).
+ */
 export interface Plan {
   action: PlannerAction;
   /** Offered labels only, deduplicated; a foreign or unknown label was dropped (criterion 11). */
   refs: Array<string>;
   standaloneQuery: string;
-  request: string | null;
-  topic: string | null;
   subqueries: Array<string>;
   sourceKinds: SourceKindFilter;
   confidence: 'high' | 'low';
@@ -83,7 +86,8 @@ export interface Plan {
 
 /**
  * The Zod mirror of the per-turn JSON schema. Labels are re-checked here: anything the model sends
- * that the server didn't offer this turn is treated as no ref.
+ * that the server didn't offer this turn is treated as no ref. A `request` or `topic` (fields of an
+ * earlier schema) is accepted and discarded, so it can never steer execution.
  */
 export function plannerOutputSchema(labels: ReadonlyArray<string>) {
   const offered = new Set(labels);
@@ -95,13 +99,14 @@ export function plannerOutputSchema(labels: ReadonlyArray<string>) {
         .max(MAX_REFS)
         .transform((refs) => [...new Set(refs.filter((ref) => offered.has(ref)))]),
       standaloneQuery: z.string().trim().min(1).max(500),
-      request: z.string().trim().max(300).nullable(),
-      topic: z.string().trim().max(200).nullable(),
+      request: z.string().max(300).nullable().optional(),
+      topic: z.string().max(200).nullable().optional(),
       subqueries: z.array(z.string().trim().min(1).max(300)).max(4),
       sourceKinds: z.enum(SOURCE_KIND_FILTERS),
       confidence: z.enum(['high', 'low']),
     })
-    .strict();
+    .strict()
+    .transform(({ request: _request, topic: _topic, ...plan }): Plan => plan);
 }
 
 export interface PlannerJsonSchema {
@@ -120,16 +125,7 @@ export function plannerJsonSchema(labels: ReadonlyArray<string>): PlannerJsonSch
     schema: {
       type: 'object',
       additionalProperties: false,
-      required: [
-        'action',
-        'refs',
-        'standaloneQuery',
-        'request',
-        'topic',
-        'subqueries',
-        'sourceKinds',
-        'confidence',
-      ],
+      required: ['action', 'refs', 'standaloneQuery', 'subqueries', 'sourceKinds', 'confidence'],
       properties: {
         action: { type: 'string', enum: [...PLANNER_ACTIONS] },
         refs: {
@@ -138,8 +134,6 @@ export function plannerJsonSchema(labels: ReadonlyArray<string>): PlannerJsonSch
           maxItems: MAX_REFS,
         },
         standaloneQuery: { type: 'string' },
-        request: { type: ['string', 'null'] },
-        topic: { type: ['string', 'null'] },
         subqueries: { type: 'array', items: { type: 'string' }, maxItems: 4 },
         sourceKinds: { type: 'string', enum: [...SOURCE_KIND_FILTERS] },
         confidence: { type: 'string', enum: ['high', 'low'] },
@@ -150,14 +144,13 @@ export function plannerJsonSchema(labels: ReadonlyArray<string>): PlannerJsonSch
 
 /**
  * Cross-field rules the schema can't express (plan §4.4). A plan that breaks one is rejected and
- * the turn takes the rules path: `pick` needs exactly one option label; `compare` needs at least
- * two sides (refs plus subqueries); `summarize` names at most one source.
+ * the turn takes the rules path: `pick` needs exactly one option label; `summarize` names at most
+ * one source. A compare's sides are counted at execution, after C1 and ref resolution (S1).
  */
 export function checkPlan(plan: Plan): Plan | null {
   if (plan.action === 'pick' && !(plan.refs.length === 1 && plan.refs[0]?.startsWith('O'))) {
     return null;
   }
-  if (plan.action === 'compare' && plan.refs.length + plan.subqueries.length < 2) return null;
   if (plan.action === 'summarize' && plan.refs.length > 1) return null;
   return plan;
 }
@@ -169,7 +162,7 @@ export const PLANNER_DATA_RULE =
 export const PLANNER_SYSTEM_PROMPT = [
   'You plan the next step of a staff document assistant in an ongoing conversation. Read the conversation, the items shown earlier and the new message, then return one action:',
   '- pick: the message chooses one entry of the list shown earlier (refs: exactly one O label).',
-  '- summarize: summarize one item (refs: its label) or a document the user names (request: the title words).',
+  '- summarize: summarize one item (refs: its label), or a document the user names in the message (no refs).',
   '- answer: answer a question from the sources. Put labels in refs only when the message is about those items (for example "who attended?" about the current subject, or "the second point" about the sources cited last). Leave refs empty when the topic changes.',
   '- compare: compare two or more things (refs and subqueries together name at least two sides).',
   '- catalog: what documents or notes exist, or what is known about a topic.',

@@ -700,7 +700,10 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
             bsbRefs: [],
             contextUsed: 'performance',
             performanceMessageId: result.messageId,
-            knowledgeAccess: 'all',
+            // B1 (review r1): a planner that chose this delegation read earlier titles and
+            // answers; the turn keeps the level the turn library stamped for them ('all' when
+            // no plan ran).
+            knowledgeAccess: outcome.knowledgeAccess,
             // A reflection answer leaves nothing a later turn can pick or refer to.
             turnState: FIXED_TURN_STATE,
           };

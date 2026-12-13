@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { type OptionList, emptyConversation } from '@/lib/ai/rag/conversation';
+import { NO_LIST_REPLY } from '@/lib/ai/rag/followup';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import {
   PLANNER_DATA_RULE,
@@ -17,10 +18,12 @@ import type { ChatMessages } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import {
   CLARIFY_HEADING,
+  COMPARE_CLARIFY_REPLY,
   SCOPED_ABSTAIN_REPLY,
   type TurnDeps,
   type TurnInput,
   type TurnOutcome,
+  asksForDocumentsOnly,
   runRagTurn,
   turnSpanAttributes,
 } from '@/lib/ai/rag/turn';
@@ -36,13 +39,11 @@ import { type World, buildWorld, fakeEmbed } from '../eval/unified-rag/world';
  * fixtures are fictional.
  */
 
-function rawPlan(overrides: Partial<Plan> = {}): Record<string, unknown> {
+function rawPlan(overrides: Partial<Plan> & Record<string, unknown> = {}): Record<string, unknown> {
   return {
     action: 'answer',
     refs: [],
     standaloneQuery: 'How much notice is needed for annual leave?',
-    request: null,
-    topic: null,
     subqueries: [],
     sourceKinds: 'any',
     confidence: 'high',
@@ -57,6 +58,17 @@ describe('planner schema (criterion 11)', () => {
     expect(properties.refs?.items?.enum).toEqual(['O1', 'O2', 'S1']);
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required as Array<string>)].sort()).toEqual(Object.keys(properties).sort());
+    // B3/S3 (review r1): no field a title or topic could ride in.
+    expect(Object.keys(properties)).not.toContain('request');
+    expect(Object.keys(properties)).not.toContain('topic');
+  });
+
+  it('accepts and discards a request or topic, so neither can reach execution', () => {
+    const parsed = plannerOutputSchema([]).parse(
+      rawPlan({ request: 'Staff Leave Policy', topic: 'TOPIC_MARKER' })
+    );
+    expect(parsed).not.toHaveProperty('request');
+    expect(parsed).not.toHaveProperty('topic');
   });
 
   it('uses a placeholder the Zod mirror drops when no label is offered', () => {
@@ -85,17 +97,15 @@ describe('planner schema (criterion 11)', () => {
     expect(plannerOutputSchema(['O1']).safeParse(raw).success).toBe(false);
   });
 
-  it('rejects cross-field nonsense: a pick without one option, a one-sided compare, two summaries', () => {
+  it('rejects cross-field nonsense: a pick without one option, two summaries', () => {
     const base = plannerOutputSchema(['O1', 'O2', 'S1']).parse(rawPlan());
     expect(checkPlan({ ...base, action: 'pick', refs: [] })).toBeNull();
     expect(checkPlan({ ...base, action: 'pick', refs: ['S1'] })).toBeNull();
     expect(checkPlan({ ...base, action: 'pick', refs: ['O1', 'O2'] })).toBeNull();
-    expect(checkPlan({ ...base, action: 'compare', refs: ['S1'] })).toBeNull();
     expect(checkPlan({ ...base, action: 'summarize', refs: ['O1', 'O2'] })).toBeNull();
     expect(checkPlan({ ...base, action: 'pick', refs: ['O2'] })).not.toBeNull();
-    expect(
-      checkPlan({ ...base, action: 'compare', refs: ['S1'], subqueries: ['office staff'] })
-    ).not.toBeNull();
+    // S1: a compare's sides are counted at execution, after C1 and ref resolution.
+    expect(checkPlan({ ...base, action: 'compare', refs: ['S1'] })).not.toBeNull();
   });
 });
 
@@ -225,7 +235,7 @@ const ORIGIN = '0e1a3c51-eeee-4eee-9eee-000000000101';
 interface Recorded {
   plannerMessages: Array<ChatMessages>;
   streams: Array<string>;
-  searches: Array<{ queryText: string; sourceIds?: ReadonlyArray<string> }>;
+  searches: Array<{ queryText: string; sourceIds?: ReadonlyArray<string>; includeBsb: boolean }>;
 }
 
 async function setup(
@@ -248,6 +258,7 @@ async function setup(
       search: async (request) => {
         recorded.searches.push({
           queryText: request.queryText,
+          includeBsb: request.scope.includeBsb,
           ...(request.sourceIds ? { sourceIds: request.sourceIds } : {}),
         });
         return world.search(request);
@@ -294,7 +305,7 @@ function afterSummary(question: string, subjectKey = 'K1'): TurnInput {
 }
 
 /** A follow-up after a list of a document and a meeting note (as shown). */
-function afterList(question: string): TurnInput {
+function afterList(question: string, documentKey = 'K1'): TurnInput {
   const list: OptionList = {
     turnId: ORIGIN,
     turnsAgo: 0,
@@ -302,7 +313,7 @@ function afterList(question: string): TurnInput {
     shape: 'options',
     pending: 'summarize',
     options: [
-      { kind: 'knowledge', sourceId: idOf('K1') },
+      { kind: 'knowledge', sourceId: idOf(documentKey) },
       {
         kind: 'bsb',
         sourceId: idOf('B1'),
@@ -446,20 +457,231 @@ describe('a turn with the planner', () => {
     expect(outcome.knowledgeAccess).toBe('admin');
   });
 
-  it('C1: the planner’s topic is never rendered; the topic view uses the user’s words', async () => {
+  it('B3: catalog mode and topic come from the caller’s words; a planner topic changes nothing', async () => {
+    const run = async (topic: string | null, question: string) => {
+      const { deps, recorded } = await setup('employee', rawPlan({ action: 'catalog', topic }));
+      const { outcome } = await drain(deps, afterSummary(question));
+      return { text: outcome.text, state: outcome.turnState, searches: recorded.searches };
+    };
+    const named = await run('TOPIC_MARKER', 'What do you know about sunscreen?');
+    expect(named).toEqual(await run(null, 'What do you know about sunscreen?'));
+    expect(named.state?.shape).toBe('topic');
+    expect(named.text).toContain('sunscreen');
+    // No topic in the caller's words: the inventory (no search), whatever the planner sent.
+    const unnamed = await run('TOPIC_MARKER', 'anything on hats outside');
+    expect(unnamed).toEqual(await run(null, 'anything on hats outside'));
+    expect(unnamed.searches).toEqual([]);
+    expect(unnamed.text).not.toContain('TOPIC_MARKER');
+  });
+
+  it('B3: with a note title offered, only action, refs, sourceKinds and confidence act', async () => {
+    const run = async (plan: Record<string, unknown>) => {
+      const { deps, recorded } = await setup('admin', rawPlan(plan));
+      const { outcome } = await drain(deps, afterList('how much notice for annual leave?'));
+      return { text: outcome.text, searches: recorded.searches, streams: recorded.streams };
+    };
+    const plain = await run({ standaloneQuery: 'plain rewrite' });
+    const loaded = await run({
+      standaloneQuery: 'TEXT_MARKER annual leave',
+      subqueries: ['TEXT_MARKER one', 'TEXT_MARKER two'],
+      topic: 'TEXT_MARKER',
+      request: 'Staff Leave Policy',
+    });
+    expect(loaded).toEqual(plain);
+    expect(JSON.stringify(loaded)).not.toContain('TEXT_MARKER');
+  });
+
+  it('B1: the stamp is the highest level the planner read, even when a note title was offered', async () => {
+    // The list showed an admin-only document and a meeting note; the answer cites `all` documents
+    // only (the previous question is about leave, so retrieval itself can't raise the level).
+    const { deps } = await setup('admin', rawPlan());
+    const { outcome } = await drain(deps, {
+      ...afterList('how much notice for annual leave?', 'K4'),
+      history: ['Summarize the leave policy'],
+    });
+    expect(outcome.status).toBe('complete');
+    expect(outcome.sources.map((source) => source.sourceId)).not.toContain(idOf('K4'));
+    expect(
+      outcome.sources.filter((s) => s.kind === 'knowledge').every((s) => s.accessLevel === 'all')
+    ).toBe(true);
+    expect(outcome.knowledgeAccess).toBe('admin');
+  });
+
+  it('B1: a delegated performance turn keeps that stamp', async () => {
+    const { deps } = await setup('admin', rawPlan({ action: 'performance' }));
+    const { outcome } = await drain(deps, afterList('how is the team feeling?', 'K4'));
+    expect(outcome.status).toBe('delegated');
+    expect(outcome.knowledgeAccess).toBe('admin');
+  });
+
+  it('B2: a re-list re-checks options after the planner wait; none left → the no-list reply', async () => {
+    const { deps, recorded } = await setup('admin', async () => {
+      // Both change while the planner runs (after the pre-planner re-gate).
+      const note = world.noteRows.find((row) => row.id === idOf('B1'));
+      if (note) note.revoked_at = '2026-12-12T08:00:00Z';
+      const doc = world.knowledgeRows.find((row) => row.id === idOf('K1'));
+      if (doc) doc.deleted_at = '2026-12-12T08:00:00Z';
+      return rawPlan({ action: 'clarify' });
+    });
+    const { events, outcome } = await drain(deps, afterList('which one was that?'));
+    const streamed = JSON.stringify(events);
+    expect(streamed).not.toContain('Staff Leave Policy');
+    expect(streamed).not.toContain('Daycare Operations');
+    expect(outcome.text).toBe(NO_LIST_REPLY);
+    expect(outcome.turnState?.shape).not.toBe('options');
+    expect(outcome.bsbRefs).toEqual([]);
+    expect(recorded.searches).toEqual([]);
+  });
+
+  it('B2: only options that pass now are shown and stored, renumbered', async () => {
+    const { deps } = await setup('admin', async () => {
+      const note = world.noteRows.find((row) => row.id === idOf('B1'));
+      if (note) note.revoked_at = '2026-12-12T08:00:00Z';
+      return rawPlan({ action: 'clarify' });
+    });
+    const { events, outcome } = await drain(deps, afterList('which one was that?'));
+    expect(JSON.stringify(events)).not.toContain('Daycare Operations');
+    expect(outcome.text).toBe(`${CLARIFY_HEADING}\n\n1. Staff Leave Policy (Document)`);
+    expect(outcome.turnState).toMatchObject({
+      shape: 'options',
+      options: [{ kind: 'knowledge', sourceId: idOf('K1') }],
+    });
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('S1: two labels for one source are one side, so the compare asks which two', async () => {
     const { deps, recorded } = await setup(
       'employee',
-      rawPlan({ action: 'catalog', topic: 'TOPIC_MARKER' })
+      rawPlan({ action: 'compare', refs: ['S1', 'R1'] })
     );
-    const named = await drain(deps, afterSummary('What do you know about sunscreen?'));
-    expect(named.outcome.text).toContain('sunscreen');
-    expect(named.outcome.text).not.toContain('TOPIC_MARKER');
-    const unnamed = await drain(deps, afterSummary('anything on hats outside'));
-    expect(unnamed.outcome.text).toContain('anything on hats outside');
-    expect(unnamed.outcome.text).not.toContain('TOPIC_MARKER');
-    expect(recorded.searches.every((search) => !search.queryText.includes('TOPIC_MARKER'))).toBe(
-      true
+    const { outcome } = await drain(deps, {
+      question: 'compare them',
+      history: [LEAVE_SUMMARY],
+      conversation: emptyConversation({
+        subject: [{ kind: 'knowledge', sourceId: idOf('K1') }],
+        citedRefs: [{ kind: 'knowledge', sourceId: idOf('K1') }],
+      }),
+    });
+    expect(outcome.text).toBe(COMPARE_CLARIFY_REPLY);
+    expect(outcome.metrics.clarified).toBe(true);
+    expect(recorded.searches).toEqual([]);
+    expect(recorded.streams).toEqual([]);
+  });
+
+  it('S1: after a note title, dropped subqueries are no side; a one-ref compare re-lists', async () => {
+    const { deps, recorded } = await setup(
+      'admin',
+      rawPlan({ action: 'compare', refs: ['O1'], subqueries: ['office staff leave'] })
     );
+    const { outcome } = await drain(deps, afterList('compare the leave one with office staff'));
+    expect(outcome.text.startsWith(CLARIFY_HEADING)).toBe(true);
+    expect(outcome.metrics.clarified).toBe(true);
+    expect(recorded.searches).toEqual([]);
+  });
+
+  it('S2: "in the knowledge base" keeps note titles from the planner and notes out of the turn', async () => {
+    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(true);
+    expect(asksForDocumentsOnly('not the meeting notes please')).toBe(true);
+    expect(asksForDocumentsOnly('compare the documents with the meeting notes')).toBe(false);
+    const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
+    const consumeBsbLimit = vi.fn(async () => true);
+    const { deps, recorded } = await setup(
+      'admin',
+      rawPlan({ standaloneQuery: 'What was decided about the toddler nap time?' }),
+      { gate: { readVersion }, consumeBsbLimit }
+    );
+    const { outcome } = await drain(deps, afterList('and in the knowledge base?'));
+    const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+    expect(planner).toContain('Staff Leave Policy');
+    expect(planner).not.toContain('Daycare Operations');
+    expect(readVersion).not.toHaveBeenCalled();
+    expect(consumeBsbLimit).not.toHaveBeenCalled();
+    expect(recorded.searches.length).toBeGreaterThan(0);
+    expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('S2: a documents-only plan keeps notes out of the topic view, title resolution and re-list', async () => {
+    const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
+    const consumeBsbLimit = vi.fn(async () => true);
+    const turn = async (plan: Record<string, unknown>, question: string) => {
+      const { deps, recorded } = await setup(
+        'admin',
+        rawPlan({ sourceKinds: 'documents', ...plan }),
+        { gate: { readVersion }, consumeBsbLimit }
+      );
+      readVersion.mockClear();
+      const { outcome } = await drain(deps, afterList(question));
+      // The only note check is the pre-planner re-gate of the offered option.
+      expect(readVersion).toHaveBeenCalledTimes(1);
+      expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
+      expect(outcome.bsbRefs).toEqual([]);
+      expect(outcome.sources.every((source) => source.kind === 'knowledge')).toBe(true);
+      return outcome;
+    };
+    const topic = await turn({ action: 'catalog' }, 'What do you know about nap time?');
+    expect(topic.text).not.toContain('Daycare Operations');
+    const named = await turn(
+      { action: 'summarize' },
+      'Summarize the Daycare Operations Meeting – March'
+    );
+    expect(named.text).not.toContain('Daycare Operations');
+    const relist = await turn({ action: 'clarify' }, 'which one?');
+    expect(relist.text).toBe(`${CLARIFY_HEADING}\n\n1. Staff Leave Policy (Document)`);
+    expect(consumeBsbLimit).not.toHaveBeenCalled();
+  });
+
+  it('S3: a title the planner invents is never resolved; only the caller’s words name a summary', async () => {
+    const { deps } = await setup(
+      'employee',
+      rawPlan({ action: 'summarize', request: 'Staff Leave Policy', standaloneQuery: 'that one' })
+    );
+    const { outcome } = await drain(deps, {
+      question: 'summarize that one',
+      history: ['How do expense claims work?'],
+      conversation: emptyConversation(),
+    });
+    expect(outcome.sources.map((source) => source.sourceId)).not.toContain(idOf('K1'));
+    expect(outcome.turnState?.shape).not.toBe('summary');
+  });
+
+  it('S4: after a replayed answer the rewrite feeds retrieval only, never the answer prompt', async () => {
+    const { deps, recorded } = await setup(
+      'employee',
+      rawPlan({ standaloneQuery: 'REPLAY_COPY_MARKER how much notice for annual leave' })
+    );
+    const input = afterSummary('And how much notice is needed?');
+    const { outcome } = await drain(deps, {
+      ...input,
+      conversation: {
+        ...emptyConversation(),
+        ...input.conversation,
+        replay: [
+          {
+            turn: 1,
+            text: 'Leave needs REPLAY_COPY_MARKER notice [1]',
+            cited: [idOf('K1')],
+            knowledgeAccess: 'all',
+          },
+        ],
+      },
+    });
+    const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+    expect(planner).toContain('REPLAY_COPY_MARKER');
+    expect(recorded.searches[0]?.queryText).toContain('REPLAY_COPY_MARKER');
+    expect(recorded.streams.length).toBeGreaterThan(0);
+    for (const prompt of recorded.streams) {
+      expect(prompt).not.toContain('REPLAY_COPY_MARKER');
+      expect(prompt).not.toMatch(/<rewritten_request>\n/);
+    }
+    expect(outcome.text).not.toContain('REPLAY_COPY_MARKER');
+  });
+
+  it('S5: a planner pick keeps the origin question and the new instruction', async () => {
+    const { deps, recorded } = await setup('admin', rawPlan({ action: 'pick', refs: ['O1'] }));
+    await drain(deps, afterList('the leave one, just the key dates'));
+    expect(recorded.streams[0]).toContain('Summarize the leave or operations notes');
+    expect(recorded.streams[0]).toContain('just the key dates');
   });
 
   it('M7: refs scope the search, and a weak scoped result abstains without broadening', async () => {
