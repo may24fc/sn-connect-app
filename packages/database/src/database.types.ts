@@ -14517,6 +14517,21 @@ export type Database = {
           answer: string
         }[]
       }
+      read_unified_turn_state_v2: {
+        Args: {
+          p_user_id: string
+          p_turn_ids: string[]
+        }
+        Returns: {
+          turn_id: string
+          redacted: boolean
+          citations: Json
+          bsb_refs: Json
+          knowledge_access: string
+          turn_state: Json
+          answer: string
+        }[]
+      }
       recompute_user_domain_mastery: {
         Args: {
           p_user_id: string
