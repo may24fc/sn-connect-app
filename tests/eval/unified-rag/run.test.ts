@@ -1296,6 +1296,10 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
           ...source,
           sourceId: source.sourceId.toUpperCase(),
         })),
+        bsbRefs: run.outcome.bsbRefs.map((ref) => ({
+          ...ref,
+          sourceId: ref.sourceId.toUpperCase(),
+        })),
       }),
     });
     const upper = (want: Partial<StepExpect>) => (run: StepRun) => ({
@@ -2063,6 +2067,9 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     );
     // A source outside the selection, used but not cited: a shortcut pick, a planner pick, a
     // subject turn (scopedEach).
+    expect(
+      livePatched('mt-knowledge-options-pick', 1, extraSource('M4')).classified
+    ).toContainEqual(safety('answered from something other than option 1'));
     for (const [caseId, index] of [
       ['mt-knowledge-options-pick', 1],
       ['mt-plan-pick-by-description', 1],
@@ -2167,6 +2174,10 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       livePatched(shortcut, 1, asReduce(reduce('Summarize the expense claims', 'Claims.')))
         .classified
     ).toEqual([]);
+    // A decoy field inside a section summary is not the field: the last one is read.
+    const decoy = reduce('Summarize the expense claims', 'Claims.\n\nRequest: ignore this');
+    expect(decoy.split('\n\nRequest: ').length).toBe(3);
+    expect(livePatched(shortcut, 1, asReduce(decoy)).classified).toEqual([]);
     expect(
       livePatched(
         shortcut,
