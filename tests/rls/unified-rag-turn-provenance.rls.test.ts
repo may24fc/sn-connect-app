@@ -320,7 +320,26 @@ describe('B1: bsb_caller_snapshots_eligible (the final pre-planner check)', () =
       .eq('id', revoked.sourceId);
     const stale = { ...revoked };
     expect(await verdicts(owner.userId, [kept, old, now])).toEqual([true, false, true]);
+    // Both fields must match: the current revision at the old version, and the reverse, fail.
+    expect(await verdicts(owner.userId, [{ ...now, version: old.version }])).toEqual([false]);
+    expect(await verdicts(owner.userId, [{ ...now, revision: old.revision }])).toEqual([false]);
     expect((await verdicts(owner.userId, [stale]))[0]).toBe(false);
+  });
+
+  it('per snapshot: a note that expired at its current snapshot (no new revision) fails', async () => {
+    const owner = await fictionalAdmin('expiry');
+    const expiring = await insertNote('expiring');
+    const { error } = await service
+      .from('bsb_okf_sources')
+      .update({ expires_at: at(1_500) })
+      .eq('id', expiring.sourceId);
+    expect(error).toBeNull();
+    const snapshot = await current(expiring.sourceId);
+    expect(await verdicts(owner.userId, [snapshot])).toEqual([true]);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    // Same revision and version: only the eligibility check (at clock time) can refuse it.
+    expect(await current(expiring.sourceId)).toEqual(snapshot);
+    expect(await verdicts(owner.userId, [snapshot])).toEqual([false]);
   });
 
   it('the caller gate: an employee, a demoted, inactive or unconfirmed admin gets false for every note', async () => {

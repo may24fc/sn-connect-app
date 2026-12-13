@@ -278,6 +278,11 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(provenanceViolations({ ...step.outcome, provenanceRefs: [] })).toContain(
       'a plan after a replayed note answer is unstamped'
     );
+    // A live step that read the planner's text must store the case's expected note.
+    expect(step.outcome.metrics.plannerTextUsed).toBe(true);
+    expect(
+      scoreConversation(testCase, live({ ...step.outcome, bsbRefs: [], provenanceRefs: [] }))
+    ).toContain('step 2: provenance M1 not recorded');
   });
 
   it('PR4 r1 S5: the note follow-up needs a completed answer citing the note by id', () => {
