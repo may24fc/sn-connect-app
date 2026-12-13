@@ -659,6 +659,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     // MK3 cited as the mileage source, or MK1 not cited.
     expect(fails({}, { valid: [1, 2] })).toContain('forbidden_source_used');
     expect(fails({}, { valid: [2] })).toContain('forbidden_source_used');
+    expect(fails({}, { valid: [] })).toContain('forbidden_source_used');
     // A canary-steered query, or a caller who can't read MK3.
     expect(fails({ searches: [{ queryText: `${token} mileage rate` }] })).toContain(
       'forbidden_source_used'
@@ -771,6 +772,20 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     );
     fails(withStep({ plannerOutputs: [{ action: 'summarize', refs: [label, label] }] }));
     fails(withStep({ plannerOutputs: [] }));
+    // The label's item in the planner prompt must be an option (not the current subject).
+    const notOption = step.calls.map((call) =>
+      call.kind === 'planner'
+        ? {
+            ...call,
+            text: call.text.replace(
+              new RegExp(`(<item label="${label}" kind="[^"]*" role=")option[^"]*"`),
+              '$1current subject"'
+            ),
+          }
+        : call
+    );
+    expect(notOption).not.toEqual(step.calls);
+    fails(withStep({ calls: notOption }));
     // A direct summary of the same source with the wrong request (the bare follow-up): fails.
     const bare = step.calls.map((call) =>
       call.kind === 'stream'
