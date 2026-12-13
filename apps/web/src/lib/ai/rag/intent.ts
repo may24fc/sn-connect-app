@@ -40,12 +40,62 @@ const CHITCHAT =
 const CATALOG = [
   /\bwhat (documents?|docs|files|sources|notes|meeting notes|knowledge|information|info)\b.*\b(have|know|see|access|available|there)\b/i,
   /\bwhat (do|can) you (know|see|access|have)\b(?!.*\babout\b)/i,
-  /\b(list|show)( me)? (all |the )?(available )?(documents?|docs|files|sources|notes|meeting notes)\b/i,
+  // Review r3 B2: a request for a list (the message opens with it), not "list" anywhere.
+  /^\s*(?:(?:and|ok|okay|so|now|then|please|just|can you|could you|would you|will you)[,\s]+)*(list|show)( me)? (all |the )?(available )?(documents?|docs|files|sources|notes|meeting notes)\b/i,
   /\bhow many (documents?|docs|files|sources|notes|meeting notes)\b/i,
   /\bwhich (documents?|docs|files|sources|notes|meeting notes)\b.*\b(have|know|access|available)\b/i,
 ];
 
 const CATALOG_TOPIC = /\bwhat (do|can) you (know|tell me|have) about (.+?)[?.!]*$/i;
+
+/**
+ * Review r3 B2: other overview wordings with a topic, each read into a topic view (group 1 is the
+ * topic): "give me an overview of X", "overview of X", "a summary of what we have on X", "what's
+ * in the knowledge base about X", "what documents do you have on X".
+ */
+const OVERVIEW_TOPICS = [
+  /^\s*(?:(?:please|can you|could you|would you)\s+)*(?:(?:give|show|send) me\s+|i(?:'d| would) like\s+|i want\s+)?(?:an?\s+|the\s+)?(?:quick\s+|brief\s+|short\s+|high[- ]level\s+)?overview\s+(?:of|on|about|for)\s+(.+?)[?.!]*$/i,
+  /^\s*(?:(?:please|can you|could you|would you)\s+)*(?:(?:give|show|send) me\s+|i(?:'d| would) like\s+|i want\s+)?(?:an?\s+|the\s+)?(?:quick\s+|brief\s+|short\s+)?(?:summary|rundown)\s+of\s+(?:what|everything)\s+(?:we|you|i)\s+(?:have|know|hold|has|can see)\s+(?:on|about|regarding|for)\s+(.+?)[?.!]*$/i,
+  /^\s*what(?:'s| is)?\s+(?:there\s+)?in\s+(?:the|our)\s+(?:knowledge base|documents|docs|files)\s+(?:about|on|regarding|for)\s+(.+?)[?.!]*$/i,
+  /^\s*(?:(?:please|can you|could you|would you)\s+)*(?:summari[sz]e|sum up|recap)\s+(?:everything|all|what)\s+(?:you|we)\s+(?:know|have|hold)\s+(?:on|about|regarding|for)\s+(.+?)[?.!]*$/i,
+  /^\s*what\s+(?:documents?|docs|files|sources|notes|meeting notes|information|info)\s+(?:do\s+(?:you|we)\s+have|are\s+there|is\s+there|have\s+you\s+got)\s+(?:on|about|regarding|for|covering)\s+(.+?)[?.!]*$/i,
+];
+
+/** A "topic" that is the whole collection ("an overview of all the documents"): no topic view. */
+const COLLECTION_TOPIC =
+  /^(?:(?:all|everything|every\w*|the whole|whole|entire)\b|(?:the\s+|our\s+)?(?:documents?|docs|files|sources|notes|meeting notes|knowledge(?: base)?|information|info)$)/i;
+
+/**
+ * Review r3 B2: an explicit refusal of a list or overview ("don't list the documents", "no need
+ * to list them", "not a list", "instead of listing") is masked before the catalog rules read the
+ * message, as the restriction rules mask negated spans (turn.ts `NEGATED_NOTES`).
+ */
+const LIST_REFUSAL =
+  /\b(?:don't|dont|do not|no need to|never|not)\s+(?:(?:just|really|even|please|bother(?:ing)?\s+to|need\s+to|want\s+(?:you\s+)?to)\s+)*(?:list\w*|show\w*|enumerat\w*|give\s+me\s+(?:a\s+list|an?\s+overview|a\s+summary))\b[^.;!?,]*|\b(?:don't|dont|do not)\s+(?:want|need)\s+(?:a|the|another|any)\s+(?:list|overview|inventory|catalog(?:ue)?)\b[^.;!?,]*|\bnot\s+(?:a|the|another)\s+(?:list|overview|inventory|catalog(?:ue)?)\b|\b(?:instead\s+of|rather\s+than|without)\s+(?:a\s+|the\s+)?(?:list\w*|showing|an?\s+overview|an?\s+inventory)\b[^.;!?,]*/gi;
+
+/**
+ * An overview wording's topic; `collection` when it names the whole collection ("an overview of
+ * the knowledge base"), which is the inventory.
+ */
+function overviewTopic(question: string): { topic?: string; collection: boolean } | undefined {
+  for (const pattern of OVERVIEW_TOPICS) {
+    const topic = pattern.exec(question)?.[1]?.trim();
+    if (!topic) continue;
+    return COLLECTION_TOPIC.test(topic)
+      ? { collection: true }
+      : { topic: topic.slice(0, 200), collection: false };
+  }
+  return undefined;
+}
+
+/** The message with refusals masked and any leading joiner left by the mask removed. */
+function listableText(question: string): string {
+  return question
+    .trim()
+    .replace(LIST_REFUSAL, ' ')
+    .replace(/^[\s,;:.-]*(?:(?:and|but|so|just|then|instead|rather|please)[\s,]+)*/i, '')
+    .trim();
+}
 
 const SUMMARIZE =
   /^\s*(?:please\s+|can you\s+|could you\s+)?(?:summari[sz]e|give me a summary of|write a summary of|tl;?dr|recap|sum up)\b\s*(.*?)[?.!]*$/i;
@@ -59,7 +109,10 @@ const COLLECTION_SUMMARY =
 
 /** A collection-wide summary ("summarize everything you know") is a catalog question (B4). */
 export function isCollectionSummary(question: string): boolean {
-  return COLLECTION_SUMMARY.test(question.trim());
+  // Review r3 B2: refusals masked; a topic ("… everything we have on X") is a topic view.
+  const listable = listableText(question);
+  const overview = overviewTopic(listable);
+  return overview ? overview.collection : COLLECTION_SUMMARY.test(listable);
 }
 
 /** "What is the summary of X" / "the summary of X": a named summary phrased as a question. */
@@ -119,7 +172,14 @@ export function classifyByRules(input: ClassifyInput): RuleMatch {
 
   if (CHITCHAT.test(q)) return { intent: 'chitchat', confident: true };
 
-  if (COLLECTION_SUMMARY.test(q)) return { intent: 'catalog', confident: true };
+  // Review r3 B2: the catalog rules read the message with refusals masked; overview wordings
+  // with a topic come first (before named summaries), so they render a topic view.
+  const listable = listableText(q);
+  const overview = overviewTopic(listable);
+  if (overview?.topic) return { intent: 'catalog', confident: true, subqueries: [overview.topic] };
+  if (overview?.collection) return { intent: 'catalog', confident: true };
+
+  if (COLLECTION_SUMMARY.test(listable)) return { intent: 'catalog', confident: true };
 
   const summarize = SUMMARIZE.exec(q) ?? SUMMARY_OF.exec(q);
   if (summarize) {
@@ -127,8 +187,10 @@ export function classifyByRules(input: ClassifyInput): RuleMatch {
     return { intent: 'summarize', confident: Boolean(targetTitle), targetTitle };
   }
 
-  if (CATALOG.some((pattern) => pattern.test(q))) return { intent: 'catalog', confident: true };
-  const topic = CATALOG_TOPIC.exec(q);
+  if (CATALOG.some((pattern) => pattern.test(listable))) {
+    return { intent: 'catalog', confident: true };
+  }
+  const topic = CATALOG_TOPIC.exec(listable);
   if (topic?.[3]) {
     return { intent: 'catalog', confident: true, subqueries: [topic[3].trim().slice(0, 200)] };
   }

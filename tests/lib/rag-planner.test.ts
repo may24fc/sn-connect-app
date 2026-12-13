@@ -715,6 +715,9 @@ describe('a turn with the planner', () => {
       'How much notice for annual leave?',
       'anything on hats outside',
       'and the policy for sunscreen?',
+      // Review r3 B2: an explicit refusal of a list is no list request.
+      "Don't list the documents, just tell me how much notice for annual leave.",
+      'No need to list anything: how much notice for annual leave?',
     ]) {
       const { outcome, recorded } = await run(question);
       expect(outcome.metrics.planAction).toBe('catalog');
@@ -736,6 +739,19 @@ describe('a turn with the planner', () => {
       const { outcome } = await run(question);
       expect(outcome.metrics.catalogCoerced).toBe(false);
       expect(outcome.intent).toBe('catalog');
+    }
+    // Review r3 B2: overview wordings with a topic render a topic view (a search on the topic),
+    // never the generic inventory.
+    for (const question of [
+      'Give me an overview of sunscreen',
+      "What's in the knowledge base about sunscreen?",
+      'A summary of what we have on sunscreen',
+      'What documents do you have on sunscreen?',
+    ]) {
+      const { outcome, recorded } = await run(question);
+      expect(outcome.metrics.catalogCoerced, question).toBe(false);
+      expect(outcome.turnState?.shape, question).toBe('topic');
+      expect(recorded.searches[0]?.queryText, question).toBe('sunscreen');
     }
   });
 

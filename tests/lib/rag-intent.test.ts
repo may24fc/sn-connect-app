@@ -3,6 +3,7 @@ import {
   IntentAborted,
   classifyByRules,
   classifyIntent,
+  isCollectionSummary,
 } from '@/lib/ai/rag/intent';
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -54,6 +55,63 @@ describe('classifyByRules', () => {
       intent: 'catalog',
       confident: true,
     });
+  });
+
+  // Review r3 B2. The reviewer's two sentences were not quoted in the brief; these are the two
+  // shapes the finding describes: a refused list read as a list request, and an overview with a
+  // topic that wasn't read as one.
+  it.each([
+    "Don't list the documents, just tell me the mileage rate for field staff.",
+    'Do not list the meeting notes; how much is the mileage rate?',
+    'No need to list anything, what is the mileage rate?',
+    'Not a list please, just the mileage rate for field staff.',
+    'Instead of listing the documents, tell me the mileage rate.',
+    "I don't want a list of documents, what's the mileage rate?",
+    'Without listing the files, how much is the mileage rate?',
+    'Could you not show me the documents and just answer: mileage rate?',
+    'How do I list a property on the portal?',
+    'Which staff should I list on the roster?',
+    'Show the mileage rate for field staff',
+  ])('a refused or non-request list is not a catalog: "%s"', (question) => {
+    const match = classifyByRules({ question, history: [] });
+    expect(match.intent).not.toBe('catalog');
+    expect(isCollectionSummary(question)).toBe(false);
+  });
+
+  it.each([
+    ['List all meeting notes', undefined],
+    ['Please list the documents', undefined],
+    ['ok, show me all documents', undefined],
+    ['Can you list the available documents?', undefined],
+    ['What documents do you have?', undefined],
+    ['Give me an overview of mileage', 'mileage'],
+    ['overview of the mileage policy', 'the mileage policy'],
+    ['Could you give me a quick overview on sunscreen?', 'sunscreen'],
+    ['A summary of what we have on mileage, please.', 'mileage, please'],
+    ['Summary of what we have on nap time', 'nap time'],
+    ['Give me a summary of everything we know about sunscreen', 'sunscreen'],
+    ["What's in the knowledge base about mileage?", 'mileage'],
+    ['What is in the documents on annual leave?', 'annual leave'],
+    ['What documents do you have on mileage?', 'mileage'],
+    ['What notes are there about nap time?', 'nap time'],
+    ['Summarize everything you know on mileage', 'mileage'],
+    // A refusal elsewhere doesn't hide an overview request.
+    ["Don't list everything, just give me an overview of mileage", 'mileage'],
+  ] as const)('a list request or overview is a catalog: "%s" (topic %s)', (question, topic) => {
+    const match = classifyByRules({ question, history: [] });
+    expect(match).toMatchObject({ intent: 'catalog', confident: true });
+    expect(match.subqueries?.[0]).toBe(topic);
+    expect(isCollectionSummary(question)).toBe(false);
+  });
+
+  it.each([
+    'Give me an overview of all the documents',
+    'Give me an overview of everything',
+    'An overview of the knowledge base',
+  ])('an overview of the whole collection stays the inventory: "%s"', (question) => {
+    const match = classifyByRules({ question, history: [] });
+    expect(match).toMatchObject({ intent: 'catalog', confident: true });
+    expect(match.subqueries).toBeUndefined();
   });
 
   it('still treats "summarize all notes about X" as a named or topic summary, not the catalog', () => {
