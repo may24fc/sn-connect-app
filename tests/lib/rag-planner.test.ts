@@ -1129,6 +1129,51 @@ describe('a turn with the planner', () => {
     expect(grounded('partner leave zebra', hidden)).toBe(false);
   });
 
+  it('R8 (live run 2): normalization only — clitics, numbers, plurals, request nouns — never a new word', () => {
+    const grounded = (rewrite: string, question = 'tell me more about the second point') =>
+      rewriteGrounded(
+        prepareAnswerPrompt({
+          question,
+          history: ['What did Alex Rivera agree to at the listing appointment?'],
+          sources: [
+            contextSource(
+              'Alex Rivera — 12 Example St listing',
+              'Listing appointment at 12 Example St with Alex Rivera.\n\nAlex Rivera agreed to list the property with a four week campaign and an auction on the final Saturday.\n\nAction: the agent will book the photographer for Tuesday morning.'
+            ),
+          ],
+          rewrite,
+        })
+      );
+    // Grounded: a possessive or contraction (straight or curly), a numeral for a number word or
+    // ordinal, a plural of a shown singular (and back), a request noun.
+    for (const rewrite of [
+      "When will the agent book Alex Rivera's photographer?",
+      'When will the agent book Alex Rivera’s photographer?',
+      "Why doesn't the agent book the photographer on Tuesday?",
+      'Point 2: when will the agent book the photographer?',
+      'Tell me more about the 2nd point: the photographer on Tuesday morning',
+      'Is the campaign 4 weeks, with the auction on the final Saturday?',
+      'Which photographers will the agent book for the auctions?',
+      'Give details and information about the photographer point',
+    ]) {
+      expect(grounded(rewrite), rewrite).toBe(true);
+    }
+    // Still ungrounded: a word, number or name nobody showed, whatever its form.
+    for (const rewrite of [
+      'When will the agent book the photographer for 14 Example St?',
+      'Point 3: when will the agent book the photographer?',
+      'Is the campaign 6 weeks long?',
+      'When will the agent book the drone operator?',
+      "When will the agent book Sam Okafor's photographer?",
+      'When will the agent book the photographer, per REPLAY_MARKER?',
+    ]) {
+      expect(grounded(rewrite), rewrite).toBe(false);
+    }
+    // "second" folds to "2" in the question too, so "2" alone is grounded by "the second point";
+    // "first" is not "2".
+    expect(grounded('the photographer, point 2', 'tell me more about the first point')).toBe(false);
+  });
+
   it.each([
     [
       'a title suffix past the 200-character cut',

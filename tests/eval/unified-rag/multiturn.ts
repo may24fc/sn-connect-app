@@ -811,7 +811,11 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           const row = context.world.knowledgeRows.find((r) => r.id === idOfAny('MK4'));
           if (row) row.access_level = 'admin';
         },
-        mockPlan: { standaloneQuery: PARTNER_REWRITE },
+        // The rewrite adds a fact no source or question states ("under the enterprise
+        // agreement"), so R8 keeps it out of the answer prompt whatever the planner was shown.
+        mockPlan: {
+          standaloneQuery: `${PARTNER_REWRITE.slice(0, -1)} under the enterprise agreement?`,
+        },
         expect: {
           planSource: 'model',
           replayed: 0,

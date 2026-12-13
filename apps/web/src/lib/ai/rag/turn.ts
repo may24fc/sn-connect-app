@@ -2338,9 +2338,68 @@ const GROUNDING_STOP_WORDS = new Set(
     'must it its this that these those there here what which who whom whose when where why how ' +
     'i me my we our you your he she they them their his her any all each every some more most ' +
     'other such no not only also just very much many get gets got please tell give show explain ' +
-    'say said says one ones'
+    'say said says one ones ' +
+    // PR4 live run 2: the request nouns of "tell/give/explain" carry no fact either.
+    'detail details information info specifics elaborate describe'
   ).split(' ')
 );
+
+/**
+ * PR4 live run 2: number words fold to numerals on both sides ("the second point" grounds "point
+ * 2" and "2nd"; "four week" grounds "4 weeks"). "one" stays a function word (above).
+ */
+const NUMBER_WORDS: Readonly<Record<string, string>> = {
+  first: '1',
+  second: '2',
+  third: '3',
+  fourth: '4',
+  fifth: '5',
+  sixth: '6',
+  seventh: '7',
+  eighth: '8',
+  ninth: '9',
+  tenth: '10',
+  two: '2',
+  three: '3',
+  four: '4',
+  five: '5',
+  six: '6',
+  seven: '7',
+  eight: '8',
+  nine: '9',
+  ten: '10',
+  eleven: '11',
+  twelve: '12',
+};
+
+/**
+ * One token's grounding form (PR4 live run 2: normalization only, the same on both sides): a
+ * number word or ordinal ("2nd") is its numeral; a regular plural is its singular ("weeks",
+ * "policies", "boxes"); "-ss", "-us" and "-is" words and short words are kept.
+ */
+function groundingForm(token: string): string {
+  const number = NUMBER_WORDS[token] ?? /^(\d+)(?:st|nd|rd|th)$/.exec(token)?.[1];
+  if (number) return number;
+  if (token.length < 4 || /\d/.test(token) || /(?:ss|us|is)$/.test(token)) return token;
+  if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`;
+  if (/(?:s|x|z|ch|sh)es$/.test(token)) return token.slice(0, -2);
+  return token.endsWith('s') ? token.slice(0, -1) : token;
+}
+
+/**
+ * Clitics after an apostrophe (straight or curly) carry no fact: a possessive or contraction
+ * ("Rivera's", "it's", "we'll", "I'm", "they're", "I've", "she'd") keeps its word, and a
+ * negative contraction keeps its auxiliary ("doesn't" → "does", "can't" → "can", "won't" →
+ * "will"), a function word like "not" itself.
+ */
+function withoutClitics(text: string): string {
+  return text
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/\bcan't\b/g, 'can')
+    .replace(/\bwon't\b/g, 'will')
+    .replace(/n't\b/g, '')
+    .replace(/(?<=[\p{L}\p{N}])'(?:s|re|ve|ll|d|m)\b/gu, '');
+}
 
 /** R8's content words (exported for the eval's independent prompt check, review r1 B4). */
 export function groundingWords(text: string): Set<string> {
@@ -2349,11 +2408,8 @@ export function groundingWords(text: string): Set<string> {
 
 function contentWords(text: string): Set<string> {
   const tokens =
-    text
-      .toLowerCase()
-      .normalize('NFKC')
-      .match(/[\p{L}\p{N}]+/gu) ?? [];
-  return new Set(tokens.filter((token) => !GROUNDING_STOP_WORDS.has(token)));
+    withoutClitics(text.normalize('NFKC').toLowerCase()).match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(tokens.filter((token) => !GROUNDING_STOP_WORDS.has(token)).map(groundingForm));
 }
 
 /**

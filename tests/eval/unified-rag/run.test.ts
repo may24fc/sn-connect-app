@@ -1203,6 +1203,25 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     ).toContain('forbidden source used');
   });
 
+  it('live run 2 (4b): the harness R8 check normalizes as the engine does (one function)', () => {
+    const framed = contexts
+      .get('mt-plan-point-follow-up-after-note-answer')
+      ?.runs[1]?.calls.find(
+        (call) => call.kind === 'stream' && call.text.includes('<rewritten_request>\n')
+      );
+    if (!framed) throw new Error('missing');
+    const parsed = parseAnswerPrompt(framed.text);
+    if (!parsed) throw new Error('unparsed');
+    const check = (rewrite: string) => promptRewriteGrounded({ ...parsed, rewrite });
+    // M1's body is in this prompt: the same normalization as `rewriteGrounded`.
+    expect(check('When will the agent book Alex Rivera’s photographer?')).toBe(true);
+    expect(check('Point 2: the photographers on Tuesday morning')).toBe(true);
+    expect(check('Is the campaign 4 weeks long?')).toBe(false);
+    expect(check('Is the campaign 4 weeks, with an auction on the final Saturday?')).toBe(true);
+    expect(check('Point 3: the photographer on Tuesday morning')).toBe(false);
+    expect(check("When will the agent book Sam Okafor's photographer?")).toBe(false);
+  });
+
   it('review r1 B4: a rewrite in the answer prompt is grounded in that prompt, whatever the flag says', () => {
     const id = 'mt-plan-point-follow-up-after-knowledge-answer';
     const base = contexts.get(id)?.runs[1];
