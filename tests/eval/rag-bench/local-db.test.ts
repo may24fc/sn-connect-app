@@ -62,6 +62,8 @@ describe('assertLocalTarget', () => {
     'http://localhost.example.com',
     'http://notlocalhost:54321',
     'http://127.0.0.1@example.com',
+    'http://localhost@remote.example/',
+    'http://127.0.0.1@remote.example:54321/',
     'http://example.com/#@127.0.0.1',
   ])('refuses the non-loopback URL %s', (url) => {
     expect(refusal(() => assertLocalTarget(url, {}))).toBe('not_loopback');
