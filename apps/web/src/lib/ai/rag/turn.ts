@@ -2380,7 +2380,8 @@ function plannedAbstention(
 
 /**
  * Function words a rewrite may add without adding content (R8). Polarity is content (review r3
- * B6): "no", "not", "never" and "without" (and the "not" of "n't") must be grounded like any word.
+ * B6): "no", "not", "never" and "without" (and the "not" of "n't") must be grounded, and only by
+ * the user's own words (review r4 B6, `NEGATIONS`).
  */
 const GROUNDING_STOP_WORDS = new Set(
   (
@@ -2425,38 +2426,11 @@ const NUMBER_WORDS: Readonly<Record<string, string>> = {
 
 /**
  * One token's grounding form, the same on both sides (PR4 live run 2): a number word or ordinal
- * ("2nd") is its numeral. Plurals are not folded here (`pluralCounterparts`).
+ * ("2nd") is its numeral. Review r4 B6: nothing else is folded; plurals are not (a plural and its
+ * singular are different words to R8: "partners" does not ground "partner").
  */
 function groundingForm(token: string): string {
   return NUMBER_WORDS[token] ?? /^(\d+)(?:st|nd|rd|th)$/.exec(token)?.[1] ?? token;
-}
-
-/** Words never read as a regular plural (review r3 B6: "news" is not "new" + s). */
-const NOT_PLURAL = /(?:ss|us|is|ews)$/;
-
-/** The singulars a regular plural may stand for, each of at least 4 letters. */
-function singularsOf(word: string): Array<string> {
-  if (/\d/.test(word) || NOT_PLURAL.test(word) || !word.endsWith('s')) return [];
-  const candidates = word.endsWith('ies')
-    ? [`${word.slice(0, -3)}y`]
-    : /(?:s|x|z|ch|sh)es$/.test(word)
-      ? [word.slice(0, -2), word.slice(0, -1)]
-      : [word.slice(0, -1)];
-  return candidates.filter((stem) => stem.length >= 4);
-}
-
-/**
- * Review r3 B6: a word's exact singular or plural counterparts. A pair counts only when the
- * plural reads back to the singular under `singularsOf` (stem of 4+ letters; never "-ss", "-us",
- * "-is", "-ews"), so "partners" ↔ "partner" and "weeks" ↔ "week" pair, "news" and "new" don't.
- */
-function pluralCounterparts(word: string): Array<string> {
-  const plurals = [
-    `${word}s`,
-    `${word}es`,
-    ...(word.endsWith('y') ? [`${word.slice(0, -1)}ies`] : []),
-  ];
-  return [...singularsOf(word), ...plurals.filter((plural) => singularsOf(plural).includes(word))];
 }
 
 /**
@@ -2481,15 +2455,31 @@ function contentWords(text: string): Set<string> {
 }
 
 /**
- * R8's check, shared by the engine and the eval (review r1 B4, r3 B6): the content words of
- * `rewrite` found in `shown` (the questions and source bodies of one prompt) neither as they are
- * nor as their exact singular or plural counterpart. Only a rewrite word is matched to a
- * counterpart; shown words are never shortened.
+ * Review r4 B6: polarity. A negation in the rewrite ("not", "no", "never", "without"; "n't" reads
+ * as "not") is grounded only by the user's own words (this question or an earlier one), never by
+ * a source body: a body's "Do not edit it" can't turn "Publish the roster" into "Don't publish".
  */
-export function ungroundedWords(rewrite: string, shown: string): Array<string> {
-  const available = contentWords(shown);
-  return [...contentWords(rewrite)].filter(
-    (word) => !available.has(word) && !pluralCounterparts(word).some((form) => available.has(form))
+const NEGATIONS = new Set(['not', 'no', 'never', 'without']);
+
+/** What one answer prompt showed, split by who wrote it (review r4 B6). */
+export interface GroundingText {
+  /** The user's words: this turn's question and the earlier questions, as shown. */
+  questions: ReadonlyArray<string>;
+  /** Source bodies (never titles). */
+  bodies: ReadonlyArray<string>;
+}
+
+/**
+ * R8's check, shared by the engine and the eval (review r1 B4; review r4 B6, owner decision
+ * 2026-12-13: fail-closed simple rules): the content words of `rewrite` not found as they are in
+ * what the prompt showed, after only clitic splitting and number folding. A negation must be in
+ * the user's questions.
+ */
+export function ungroundedWords(rewrite: string, shown: GroundingText): Array<string> {
+  const asked = contentWords(shown.questions.join('\n'));
+  const available = new Set([...asked, ...contentWords(shown.bodies.join('\n'))]);
+  return [...contentWords(rewrite)].filter((word) =>
+    NEGATIONS.has(word) ? !asked.has(word) : !available.has(word)
   );
 }
 
@@ -2509,11 +2499,10 @@ export function ungroundedWords(rewrite: string, shown: string): Array<string> {
  */
 export function rewriteGrounded(prepared: PreparedAnswerPrompt): boolean {
   if (!prepared.rewrite) return true;
-  const shown = [
-    prepared.question,
-    ...prepared.history,
-    ...prepared.sources.map((source) => source.text),
-  ].join('\n');
+  const shown: GroundingText = {
+    questions: [prepared.question, ...prepared.history],
+    bodies: prepared.sources.map((source) => source.text),
+  };
   return ungroundedWords(prepared.rewrite, shown).length === 0;
 }
 

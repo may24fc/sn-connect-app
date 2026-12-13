@@ -1,7 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { ungroundedWords } from '@/lib/ai/rag/turn';
-import { type ConversationContext, type MultiTurnCase, parseAnswerPrompt } from './harness';
+import {
+  type ConversationContext,
+  type MultiTurnCase,
+  groundingOf,
+  parseAnswerPrompt,
+} from './harness';
 
 /**
  * PR4 live run 2: `--debug-text` (opt-in, never in CI). The live report is metadata only; this
@@ -103,8 +108,7 @@ export function multiTurnDebugText(
       const answerPrompts = run.calls.flatMap((call) => {
         const parsed = call.kind === 'stream' ? parseAnswerPrompt(call.text) : null;
         if (!parsed) return [];
-        const shown = [parsed.question, ...parsed.history, ...parsed.headers.map((h) => h.body)];
-        const ungrounded = rewrite ? ungroundedWords(rewrite, shown.join('\n')) : [];
+        const ungrounded = rewrite ? ungroundedWords(rewrite, groundingOf(parsed)) : [];
         return [
           { rewrite: parsed.rewrite, question: parsed.question, ungroundedWords: ungrounded },
         ];

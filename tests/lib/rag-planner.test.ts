@@ -1289,7 +1289,7 @@ describe('a turn with the planner', () => {
     expect(grounded('partner leave zebra', hidden)).toBe(false);
   });
 
-  it('R8 (live run 2): normalization only — clitics, numbers, plurals, request nouns — never a new word', () => {
+  it('R8 (live run 2, review r4): normalization only — clitics, numbers, request nouns — never a new word', () => {
     const grounded = (rewrite: string, question = 'tell me more about the second point') =>
       rewriteGrounded(
         prepareAnswerPrompt({
@@ -1305,14 +1305,13 @@ describe('a turn with the planner', () => {
         })
       );
     // Grounded: a possessive or contraction (straight or curly), a numeral for a number word or
-    // ordinal, a plural of a shown singular (and back), a request noun.
+    // ordinal, a request noun.
     for (const rewrite of [
       "When will the agent book Alex Rivera's photographer?",
       'When will the agent book Alex Rivera’s photographer?',
       'Point 2: when will the agent book the photographer?',
       'Tell me more about the 2nd point: the photographer on Tuesday morning',
-      'Is the campaign 4 weeks, with the auction on the final Saturday?',
-      'Which photographers will the agent book for the auctions?',
+      'Is it a 4 week campaign, with the auction on the final Saturday?',
       'Give details and information about the photographer point',
     ]) {
       expect(grounded(rewrite), rewrite).toBe(true);
@@ -1327,6 +1326,9 @@ describe('a turn with the planner', () => {
       'When will the agent book the photographer, per REPLAY_MARKER?',
       // Review r3 B6: polarity is content.
       "Why doesn't the agent book the photographer on Tuesday?",
+      // Review r4 B6: no plural folding; a plural nobody showed is a new word.
+      'Is the campaign 4 weeks, with the auction on the final Saturday?',
+      'Which photographers will the agent book for the auctions?',
     ]) {
       expect(grounded(rewrite), rewrite).toBe(false);
     }
@@ -1335,17 +1337,26 @@ describe('a turn with the planner', () => {
     expect(grounded('the photographer, point 2', 'tell me more about the first point')).toBe(false);
   });
 
-  it('R8 (review r3 B6): polarity is content; plurals pair only with their exact counterpart', () => {
-    const grounded = (rewrite: string, body: string, question = 'what about that one?') =>
+  it('R8 (review r4 B6): a negation is grounded only by the user’s words; plurals never fold', () => {
+    const grounded = (
+      rewrite: string,
+      body: string,
+      question = 'what about that one?',
+      history: Array<string> = []
+    ) =>
       rewriteGrounded(
         prepareAnswerPrompt({
           question,
-          history: [],
+          history,
           sources: [contextSource('Source', body)],
           rewrite,
         })
       );
-    // Polarity: "n't", "not", "no", "never", "without" must be grounded.
+    // The reviewer's case: the body's "Do not" grounds no negation of a different verb, or any.
+    expect(
+      grounded("Don't publish the roster", 'Publish the roster. Do not edit it.', 'and the roster?')
+    ).toBe(false);
+    // Polarity: "n't", "not", "no", "never", "without" absent from the questions → ungrounded.
     expect(grounded("Don't show the public schedule", 'Show the public schedule.')).toBe(false);
     expect(grounded('Do not show the public schedule', 'Show the public schedule.')).toBe(false);
     expect(grounded("Can't staff claim mileage?", 'Staff claim mileage.')).toBe(false);
@@ -1355,31 +1366,32 @@ describe('a turn with the planner', () => {
       false
     );
     expect(grounded('No mileage for staff', 'Mileage for staff.')).toBe(false);
-    // Grounded when the body or the question says it.
+    // A source body never grounds a negation, even word for word.
     expect(grounded("Don't show the public schedule", 'Do not show the public schedule.')).toBe(
-      true
+      false
     );
-    expect(grounded("Staff can't claim mileage", 'Staff cannot claim mileage.')).toBe(true);
+    expect(grounded("Staff can't claim mileage", 'Staff cannot claim mileage.')).toBe(false);
+    expect(grounded('Staff never claim mileage', 'Staff never claim mileage.')).toBe(false);
+    // The user's words ground it: this question or an earlier one.
     expect(
       grounded("Why doesn't staff claim mileage?", 'Staff claim mileage.', "why can't they?")
     ).toBe(true);
-    // Plurals: "news" never grounds "new", nor "new" "news"; a real pair grounds both ways.
+    expect(
+      grounded('Staff claim mileage without receipts', 'Staff claim mileage receipts.', 'and?', [
+        'Can I claim without receipts?',
+      ])
+    ).toBe(true);
+    // No plural folding, either way (accepted cost: "partners" no longer grounds "partner").
+    expect(grounded('how to analyse it', 'The analyses.')).toBe(false);
+    expect(grounded('the analyses', 'How to analyse it.')).toBe(false);
+    expect(grounded('paid partner leave', 'Partners receive paid leave.')).toBe(false);
+    expect(grounded('paid leave for partners', 'Each partner receives paid leave.')).toBe(false);
+    expect(grounded('the leave policies', 'The leave policy.')).toBe(false);
     expect(grounded('What is new for staff?', 'The staff news.')).toBe(false);
-    expect(grounded('Staff news', 'The new staff.')).toBe(false);
-    expect(grounded('paid partner leave', 'Partners receive paid leave.')).toBe(true);
-    expect(grounded('paid leave for partners', 'Each partner receives paid leave.')).toBe(true);
-    expect(grounded('the leave policies', 'The leave policy.')).toBe(true);
-    expect(grounded('the leave policy', 'The leave policies.')).toBe(true);
-    expect(grounded('the houses', 'The house.')).toBe(true);
-    // Short stems and "-ss/-us/-is" words never pair.
-    expect(grounded('the bus', 'The bu.')).toBe(false);
-    expect(grounded('the status', 'The statu.')).toBe(false);
-    expect(grounded('the class', 'The clas.')).toBe(false);
-    expect(grounded('the analysis', 'The analysi.')).toBe(false);
-    expect(grounded('two cats', 'Two cat.')).toBe(false);
-    // "-ews" never strips, even with a 4-letter stem (conservative: "views" is not paired).
-    expect(grounded('staff views', 'Staff view.')).toBe(false);
-    // Numbers and ordinals unchanged.
+    // The same word grounds, as ever.
+    expect(grounded('paid partner leave', 'Each partner receives paid leave.')).toBe(true);
+    // Clitics and numbers unchanged.
+    expect(grounded("the roster's owner", 'The roster owner.')).toBe(true);
     expect(grounded('point 2', 'Second point.')).toBe(true);
     expect(grounded('point 3', 'Second point.')).toBe(false);
   });

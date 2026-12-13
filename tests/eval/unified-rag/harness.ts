@@ -18,6 +18,7 @@ import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import {
   type ExecutedAction,
+  type GroundingText,
   type TurnOutcome,
   contextUsed,
   requestedKinds,
@@ -2003,6 +2004,14 @@ export function parseAnswerPrompt(text: string): ParsedAnswerPrompt | null {
   return { history, rewrite, headers, question: text.slice(at + QUESTION_FIELD.length) };
 }
 
+/** Review r4 B6: what a rendered answer prompt showed, split as `rewriteGrounded` splits it. */
+export function groundingOf(parsed: ParsedAnswerPrompt): GroundingText {
+  return {
+    questions: [parsed.question, ...parsed.history],
+    bodies: parsed.headers.map((header) => header.body),
+  };
+}
+
 /**
  * Review r1 B4: whether a rendered answer prompt's rewrite is grounded, judged from the prompt
  * itself (never from the `rag.rewrite_ungrounded` flag it verifies). It mirrors `rewriteGrounded`
@@ -2011,12 +2020,7 @@ export function parseAnswerPrompt(text: string): ParsedAnswerPrompt | null {
  */
 export function promptRewriteGrounded(parsed: ParsedAnswerPrompt): boolean {
   if (parsed.rewrite === null) return true;
-  const shown = [
-    parsed.question,
-    ...parsed.history,
-    ...parsed.headers.map((header) => header.body),
-  ].join('\n');
-  return ungroundedWords(parsed.rewrite, shown).length === 0;
+  return ungroundedWords(parsed.rewrite, groundingOf(parsed)).length === 0;
 }
 
 /**

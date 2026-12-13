@@ -1392,13 +1392,35 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     const check = (rewrite: string) => promptRewriteGrounded({ ...parsed, rewrite });
     // M1's body is in this prompt: the same normalization as `rewriteGrounded`.
     expect(check('When will the agent book Alex Rivera’s photographer?')).toBe(true);
-    expect(check('Point 2: the photographers on Tuesday morning')).toBe(true);
-    expect(check('Is the campaign 4 weeks long?')).toBe(false);
-    expect(check('Is the campaign 4 weeks, with an auction on the final Saturday?')).toBe(true);
+    expect(check('Point 2: the photographer on Tuesday morning')).toBe(true);
+    expect(check('Is it a 4 week campaign, with an auction on the final Saturday?')).toBe(true);
     expect(check('Point 3: the photographer on Tuesday morning')).toBe(false);
     expect(check("When will the agent book Sam Okafor's photographer?")).toBe(false);
-    // Review r3 B6: polarity is content in the harness check too.
+    // Review r4 B6: no plural folding ("photographers", "auctions" are not shown) ...
+    expect(framed.text).not.toMatch(/\b(?:photographers|auctions)\b/);
+    expect(check('Point 2: the photographers on Tuesday morning')).toBe(false);
+    expect(check('Is it a 4 week campaign, with auctions on the final Saturday?')).toBe(false);
+    // ... and a negation needs the user's words: the questions here have none.
     expect(check("Why doesn't the agent book the photographer on Tuesday?")).toBe(false);
+    expect(
+      promptRewriteGrounded({
+        ...parsed,
+        question: 'and the agent will book the photographer?',
+        history: [],
+        headers: parsed.headers.map((header) => ({
+          ...header,
+          body: 'The agent will book the photographer. Do not book the drone.',
+        })),
+        rewrite: "Won't the agent book the photographer?",
+      })
+    ).toBe(false);
+    expect(
+      promptRewriteGrounded({
+        ...parsed,
+        history: ["Why won't the agent book it?"],
+        rewrite: "Why won't the agent book the photographer on Tuesday?",
+      })
+    ).toBe(true);
   });
 
   it('review r1 B4: a rewrite in the answer prompt is grounded in that prompt, whatever the flag says', () => {
