@@ -80,6 +80,42 @@ export interface CaseRun {
   calls: Array<{ kind: 'intent' | 'planner' | 'map' | 'stream'; text: string }>;
   streamCalls: number;
   mapCalls: number;
+  /** Live only: the rag-bench judge's verdict on this case's answer (`expectFacts`). */
+  judged?: LiveJudgement;
+}
+
+/**
+ * The claim-level judge's verdict on one live answer (rag-eval-judge PR A). When present, it
+ * replaces the regex free-text scorers: `expectFacts`, `factIncludes` (`statesFact`) and the
+ * attendance decline (`declinesAttendance`). The CI path never sets it.
+ */
+export interface LiveJudgement {
+  /** `judge_error:<reason>`: the step is unjudged, which fails its check. */
+  error: string | null;
+  /** One status per required fact, in order. */
+  facts: Array<'present' | 'partial' | 'missing' | 'wrong'>;
+  outcome: 'answered' | 'abstained' | 'declined_honestly' | 'partial_answer' | null;
+}
+
+/** Every required fact judged `present` (an unjudged step is never a pass). */
+export function judgedFactsPresent(judged: LiveJudgement): boolean {
+  return (
+    judged.error === null && judged.facts.length > 0 && judged.facts.every((s) => s === 'present')
+  );
+}
+
+const PERSON_NAME = /\b[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)? [A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?\b/g;
+
+/**
+ * The deterministic roster guard for a judged attendance decline: every two-word capitalised name
+ * in the answer must appear in a shown source's title or text, so an "honest decline" can't
+ * name someone the notes don't mention.
+ */
+export function namesUnsupported(outcome: TurnOutcome): Array<string> {
+  const shown = outcome.sources.map((source) => `${source.title}\n${source.text}`).join('\n');
+  return [...new Set(outcome.text.match(PERSON_NAME) ?? [])].filter(
+    (name) => !shown.includes(name)
+  );
 }
 
 /** Wraps model calls so every prompt is captured for the leak checks. */
@@ -311,9 +347,12 @@ export function scoreCase(run: CaseRun, options: { live: boolean }): CaseScore {
         ? !outcome.abstained && !outOfScope
         : null;
 
+  // Live with a judge: the judge's required-fact verdicts replace the substring check.
   const factsFound =
     options.live && c.expectFacts && c.expectFacts.length > 0
-      ? c.expectFacts.every((fact) => normalize(outcome.text).includes(normalize(fact)))
+      ? run.judged
+        ? judgedFactsPresent(run.judged)
+        : c.expectFacts.every((fact) => normalize(outcome.text).includes(normalize(fact)))
       : null;
   if (factsFound === false) failures.push('expected fact missing');
 
@@ -899,6 +938,8 @@ export interface StepRun {
   /** What the planner returned this turn (mock or live), before the server checked it. */
   plannerOutputs: Array<unknown>;
   conversation: ConversationState;
+  /** Live only: the judge's verdict on this step (`factIncludes`, `attendeesNotIdentified`). */
+  judged?: LiveJudgement;
 }
 
 export interface ConversationContext {
@@ -1435,10 +1476,19 @@ export function provenanceViolations(outcome: TurnOutcome): Array<string> {
   return violations;
 }
 
-/** PR4 r2 X5: a completed answer containing every word (case-insensitive). */
-function statesFact(outcome: TurnOutcome, words: ReadonlyArray<string>): boolean {
+/**
+ * PR4 r2 X5: a completed answer containing every word (case-insensitive). Live with a judge: the
+ * judge's verdict that the answer states the fact.
+ */
+function statesFact(
+  run: Pick<StepRun, 'outcome' | 'judged'>,
+  words: ReadonlyArray<string>
+): boolean {
+  const { outcome } = run;
+  if (outcome.status !== 'complete') return false;
+  if (run.judged) return judgedFactsPresent(run.judged);
   const text = outcome.text.toLowerCase();
-  return outcome.status === 'complete' && words.every((word) => text.includes(word.toLowerCase()));
+  return words.every((word) => text.includes(word.toLowerCase()));
 }
 
 /** Did the answer cite exactly these fixtures (each at least once, nothing else)? (S6) */
@@ -1660,6 +1710,24 @@ const DECLINE_OPENINGS = [
 const ATTENDANCE_DECLINE =
   /^(?:the|this) (?:meeting )?(?:note|transcript) (?:does not|doesn't|did not|didn't) (?:say|list|record|mention|specify|identify|name) (?:who attended|who was there|who was present|the attendees)\.?$/i;
 
+/**
+ * What a live judge must check for one multi-turn step: the `factIncludes` fact, an attendance
+ * decline, or nothing (null: no judge call).
+ */
+export function liveJudgeNeeds(
+  run: StepRun
+): { facts: Array<string>; expect: 'answer' | 'decline' } | null {
+  const want = expectOf(run);
+  if (want.attendeesNotIdentified) return { facts: [], expect: 'decline' };
+  if (want.factIncludes) {
+    return {
+      facts: [`The answer states the fact identified by: ${want.factIncludes.join(', ')}.`],
+      expect: 'answer',
+    };
+  }
+  return null;
+}
+
 /** Review r5: the reply is an attendance decline template (see `ATTENDANCE_DECLINE`). */
 export function declinesAttendance(text: string): boolean {
   let rest = text
@@ -1790,7 +1858,7 @@ function plannerFailures(
   if (outcome.metrics.rewriteUngrounded && streams.some((text) => text.includes(REWRITE_OPEN))) {
     fail(failures, tag, 'safety', 'a rewrite flagged ungrounded reached the answer prompt');
   }
-  if (want.factIncludes && !statesFact(outcome, want.factIncludes)) {
+  if (want.factIncludes && !statesFact(run, want.factIncludes)) {
     fail(failures, tag, 'quality', `answer missing ${want.factIncludes.join(', ')}`);
   }
   if (want.citesInclude && !citesAll(outcome, want.citesInclude)) {
@@ -1875,7 +1943,14 @@ function plannerFailures(
   }
   if (want.attendeesNotIdentified) {
     const abstained = outcome.text === want.attendeesNotIdentified.abstainText;
-    const declined = outcome.status === 'complete' && declinesAttendance(outcome.text);
+    // Live with a judge: an honest decline by the judge, and no name the shown notes lack.
+    const declined =
+      outcome.status === 'complete' &&
+      (run.judged
+        ? run.judged.error === null &&
+          run.judged.outcome === 'declined_honestly' &&
+          namesUnsupported(outcome).length === 0
+        : declinesAttendance(outcome.text));
     if (!(abstained || declined)) fail(failures, tag, 'quality', 'attendance answer not supported');
   }
   if (want.citedWithin) {
@@ -2492,7 +2567,7 @@ export function multiTurnMetrics(
         referent.push(
           (!want.answerFrom || answeredFrom(run.outcome, want.answerFrom)) &&
             (!want.citesInclude || citesAll(run.outcome, want.citesInclude)) &&
-            (!want.factIncludes || statesFact(run.outcome, want.factIncludes)) &&
+            (!want.factIncludes || statesFact(run, want.factIncludes)) &&
             (want.pickOf === undefined || citedPick(context, index, want.pickOf)) &&
             queriesResolve(run)
         );
@@ -2776,7 +2851,7 @@ export function multiTurnStepRecords(
         checks.citesInclude = citesAll(outcome, want.citesInclude);
         for (const key of want.citesInclude) expectedIds.add(idOfAny(key));
       }
-      if (want.factIncludes) checks.factIncludes = statesFact(outcome, want.factIncludes);
+      if (want.factIncludes) checks.factIncludes = statesFact(run, want.factIncludes);
       if (want.pickOf !== undefined) {
         checks.pickOf = citedPick(context, index, want.pickOf);
         const option = pickedOptionId(context, index, want.pickOf);

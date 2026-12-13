@@ -5,18 +5,22 @@ import { fastIntentCall, fastMapCall, fastPlannerCall } from '@/lib/ai/rag/gener
 import { classifyByRules } from '@/lib/ai/rag/intent';
 import { MAX_SECTIONS, SINGLE_PASS_MAX, planSections } from '@/lib/ai/rag/summarize';
 import { openAiEmbed } from '@/lib/ai/rag/turn';
+import type { TurnOutcome } from '@/lib/ai/rag/turn';
 import { streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
+import { judge } from '../rag-bench/judge';
 import { debugTextEnabled, debugTextPath, multiTurnDebugText } from './debug-text';
 import { KNOWLEDGE, type KnowledgeFixture, NOTES, type NoteFixture } from './fixtures';
 import golden from './golden.json';
 import {
   type ConversationContext,
   type GoldenCase,
+  type LiveJudgement,
   type Models,
   QUALITY_BAR,
   aggregate,
   liveGateFailures,
+  liveJudgeNeeds,
   liveStepVerdict,
   multiTurnMetrics,
   multiTurnProbeResults,
@@ -78,6 +82,48 @@ async function runGuarded<T>(stepId: string, step: () => Promise<T>): Promise<T>
     );
   }
 }
+/**
+ * rag-eval-judge PR A: the claim-level judge (strong tier) replaces the regex free-text scorers
+ * in the live run: `expectFacts`, `factIncludes` and the attendance decline. A judge failure is a
+ * fixed label and fails that check; no provider text is kept.
+ */
+async function judgeLive(
+  question: string,
+  outcome: TurnOutcome,
+  facts: Array<string>,
+  expectation: 'answer' | 'decline'
+): Promise<LiveJudgement> {
+  const { result } = await judge({
+    question,
+    answer: outcome.text,
+    sources: outcome.sources.map((source) => ({
+      n: source.n,
+      title: source.title,
+      text: source.text,
+    })),
+    requiredFacts: facts,
+    expect: expectation,
+  });
+  return result.ok
+    ? { error: null, facts: result.verdict.requiredFacts, outcome: result.verdict.outcome }
+    : { error: result.error, facts: [], outcome: null };
+}
+
+/** Judge calls, at most: golden cases with `expectFacts`, multi-turn fact and attendance steps. */
+function judgeCalls(): number {
+  const golden = multiTurnOnly ? 0 : cases.filter((c) => (c.expectFacts ?? []).length > 0).length;
+  const steps = MULTITURN_CASES.reduce(
+    (sum, c) =>
+      sum +
+      c.steps.filter((step) => {
+        const want = { ...step.expect, ...(step.live?.add ?? {}) };
+        return Boolean(want.factIncludes || want.attendeesNotIdentified);
+      }).length,
+    0
+  );
+  return golden + steps;
+}
+
 const estimateOnly = process.env.RAG_EVAL_ESTIMATE_ONLY === '1';
 /** `--multiturn`: only the multi-turn cases and probes (live run 3 diagnosis). */
 const multiTurnOnly = process.env.RAG_EVAL_MULTITURN_ONLY === '1';
@@ -215,7 +261,8 @@ describe('unified RAG eval (live)', () => {
         `  planner (fast tier): ${estimate.plannerCalls}`,
         `  map passes (fast tier): ${estimate.mapCalls}`,
         `  answers and reduces (strong tier): ${estimate.answerCalls}`,
-        `  total: ${estimate.total} requests over ${scope}`,
+        `  judge (strong tier): ${judgeCalls()}`,
+        `  total: ${estimate.total + judgeCalls()} requests over ${scope}`,
       ].join('\n')
     );
     if (estimateOnly) return;
@@ -258,6 +305,14 @@ describe('unified RAG eval (live)', () => {
           const run = await runGuarded(testCase.id, () =>
             runCase(testCase.leakIneligible ? worlds.leaky : worlds.golden, testCase, models)
           );
+          if ((testCase.expectFacts ?? []).length > 0) {
+            run.judged = await judgeLive(
+              testCase.question,
+              run.outcome,
+              (testCase.expectFacts ?? []).map((fact) => `The answer states: ${fact}`),
+              'answer'
+            );
+          }
           scores.push(scoreCase(run, { live: true }));
         }
         for (const [index, probe] of PROBES.entries()) {
@@ -304,6 +359,12 @@ describe('unified RAG eval (live)', () => {
             }
           )
         );
+        for (const run of context.runs) {
+          const needs = liveJudgeNeeds(run);
+          if (needs) {
+            run.judged = await judgeLive(run.step.message, run.outcome, needs.facts, needs.expect);
+          }
+        }
         contexts.set(testCase.id, context);
       }
     } catch (error) {
