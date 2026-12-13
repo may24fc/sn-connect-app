@@ -963,6 +963,21 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       )
     ).toEqual(['scopedEach gives way to scopedSides only on a compare step']);
     expect(check({ reason: 'r', drop: ['scopedEach'], add: { scopedSides: ['M1'] } })).toEqual([]);
+    // Re-check r6 item 5: the attendance step can't become compare-eligible through its override
+    // (a livePlanAction of compare, in the base or added live).
+    const bypass = (step: ConversationStep) =>
+      liveOverrideViolations({
+        ...step,
+        live: {
+          ...(step.live ?? { reason: 'r' }),
+          drop: [...(step.live?.drop ?? []), 'scopedEach'],
+          add: { ...step.live?.add, scopedSides: ['M3'], livePlanAction: 'compare' },
+        },
+      });
+    expect(bypass(who)).toContain('scopedEach gives way to scopedSides only on a compare step');
+    expect(bypass({ ...who, expect: { ...who.expect, livePlanAction: 'compare' } })).toContain(
+      'scopedEach gives way to scopedSides only on a compare step'
+    );
     // expectOf: CI keeps every field; live, an invalid override throws.
     const run = contexts.get('mt-plan-topic-switch')?.runs[1];
     if (!run) throw new Error('missing');

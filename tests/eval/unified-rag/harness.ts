@@ -739,7 +739,8 @@ function covers(wide: unknown, narrow: ReadonlyArray<unknown>): boolean {
  *   list keeps every key (an empty or shrunk list is a violation), any other value is unchanged;
  * - `forbidSources` may give way only to `forbidCited` covering its keys, with `unscopedSearch`
  *   kept; `scopedEach` only to `scopedSides` of the same keys, and only on a step whose expected
- *   action is `compare` (review r6 B5a); it is never replaced by another set.
+ *   action is `compare` in the BASE expectation (review r6 B5a; no override can make a step
+ *   eligible); it is never replaced by another set.
  */
 export function liveOverrideViolations(step: ConversationStep): Array<string> {
   const live = step.live;
@@ -781,7 +782,9 @@ export function liveOverrideViolations(step: ConversationStep): Array<string> {
           violations.push('scopedEach without scopedSides of the same keys');
         }
         // Review r6 B5a: sides exist only on a compare; any other step keeps every search scoped.
-        if ((effective.livePlanAction ?? effective.planAction) !== 'compare') {
+        // Re-check: eligibility is the BASE expectation's planAction only, so a live override
+        // (`livePlanAction`, or a planAction it adds) can't make a step compare-eligible.
+        if (step.expect.planAction !== 'compare') {
           violations.push('scopedEach gives way to scopedSides only on a compare step');
         }
       } else if (!(Array.isArray(now) && sameKeys(now as Array<string>, keys))) {
