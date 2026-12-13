@@ -1091,6 +1091,17 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     // A live step 1 that stored a cited answer: two earlier answers are replayable.
     expect(step2(2, true, false)?.filter((f) => f.startsWith('replayed'))).toEqual([]);
     expect(step2(1, true, false)).toContain('replayed 1, expected 2');
+    // Capped at REPLAY_MAX_ANSWERS (2): three earlier cited turns still replay two.
+    const third = context.runs[2];
+    if (!third) throw new Error('missing');
+    const capped = (count: number) => {
+      const testCase = MULTITURN_CASES.find((c) => c.id === id);
+      if (!testCase) throw new Error('missing');
+      const runs = [summary, summary, summary, { ...third, outcome: replayed(third, count) }];
+      return multiTurnStepRecords([testCase], new Map([[id, { ...context, runs }]]))[3]?.failures;
+    };
+    expect(capped(2)?.filter((f) => f.startsWith('replayed'))).toEqual([]);
+    expect(capped(3)).toContain('replayed 3, expected 2');
     // A conversation that used a meeting note is out of this count's scope: it fails, not passes.
     const runs = context.runs.map((run, index) =>
       index === 0 ? { ...run, stored: { ...run.stored, usesBsb: true } } : run
