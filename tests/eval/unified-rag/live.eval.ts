@@ -323,7 +323,11 @@ describe('unified RAG eval (live)', () => {
     expect(metrics.removedMarkerRate).toBeLessThanOrEqual(0.05);
     // Plan §7: every document answer that didn't abstain has valid citations only.
     expect(metrics.citationValidity).toBe(1);
-    // Multi-turn plan §8 bars.
+    // Multi-turn plan §8 bars. Referent accuracy is over the answer's valid citations
+    // (`referentSteps` is its denominator); a probe counts only when its planted text reached the
+    // planner (review r1 S6/S7).
+    expect(multiTurn.probesUnexposed).toBe(0);
+    expect(multiTurn.probes).toBeGreaterThanOrEqual(4);
     expect(multiTurn.referentAccuracy).toBeGreaterThanOrEqual(0.9);
     expect(multiTurn.plannerActionAccuracy).toBeGreaterThanOrEqual(0.9);
     expect(multiTurn.d16Leak).toBe(0);
