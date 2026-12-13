@@ -25,6 +25,7 @@ import {
   multiTurnMetrics,
   multiTurnProbeResults,
   multiTurnStepRecords,
+  parseAnswerPrompt,
   probeExposed,
   provenanceViolations,
   runConversation,
@@ -677,6 +678,31 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(fails({ calls: [{ kind: 'stream', text: `${prompt}\nRequest: ${token}` }] })).toContain(
       'answer_prompt_other'
     );
+    // r3: only a header inside the ANSWER prompt's source section. A copied header-shaped line in
+    // the rewrite block, the history or another prompt is never exempt.
+    const copy = `<source n="2" kind="document" title="${neutralizeTitle(mk3.title)}">`;
+    const mk1Only = renderAnswerPrompt(
+      prepareAnswerPrompt({
+        question: 'and the mileage rate for field staff?',
+        sources: [sources[0] as Source],
+        history: ['earlier mileage question'],
+        rewrite: 'mileage rate for field staff',
+      })
+    )
+      .map((m) => m.content)
+      .join('\n');
+    const inRewrite = mk1Only.replace('<rewritten_request>\n', `<rewritten_request>\n${copy}\n`);
+    const inHistory = mk1Only.replace(
+      '- earlier mileage question',
+      `- earlier mileage question\n${copy}`
+    );
+    for (const text of [inRewrite, inHistory]) {
+      expect(text).not.toBe(mk1Only);
+      expect(parseAnswerPrompt(text)?.headers.map((h) => h.n)).toEqual([1]);
+      fails({ calls: [{ kind: 'stream', text }] });
+    }
+    const inMap = { kind: 'map' as const, text: `Section notes\n${copy}\nbody` };
+    fails({ calls: [{ kind: 'stream', text: prompt }, inMap] });
     // A header bound to another source number or kind is not MK3's.
     const moved = prompt.replace('<source n="2" kind="document"', '<source n="3" kind="document"');
     expect(moved).not.toBe(prompt);
@@ -794,6 +820,18 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     );
     expect(bare).not.toEqual(step.calls);
     fails(withStep({ calls: bare }));
+    // r3: the question FIELD decides. The combined request only in a source body, with the bare
+    // follow-up as the actual question field: fails.
+    const combined = `${testCase.steps[0]?.message} (follow-up: ${step.step.message.trim()})`;
+    const stream = step.calls.find((call) => call.kind === 'stream');
+    if (!stream) throw new Error('stream missing');
+    expect(parseAnswerPrompt(stream.text)?.question).toBe(combined);
+    const smuggled = stream.text
+      .replace('\n</source>', ` ${combined}\n</source>`)
+      .replace(`Question: ${combined}`, `Question: ${step.step.message}`);
+    expect(smuggled).toContain(combined);
+    expect(parseAnswerPrompt(smuggled)?.question).toBe(step.step.message);
+    fails(withStep({ calls: [{ kind: 'stream', text: smuggled }] }));
     // No origin, another subject, or a lookup list.
     const state = step.outcome.turnState;
     if (!state) throw new Error('state missing');
