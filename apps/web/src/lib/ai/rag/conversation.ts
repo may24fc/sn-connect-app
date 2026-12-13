@@ -259,6 +259,13 @@ export interface ReplayCandidate {
 /** At most this many earlier answers are replayed to the planner (criterion 10). */
 export const REPLAY_MAX_ANSWERS = 2;
 
+/**
+ * PR4 r1 S4: the loader keeps this many replay candidates, newest first, so the two-answer cap
+ * applies to answers that passed scope and the gates (ineligible ones can't starve a readable
+ * one), while the gate work stays bounded.
+ */
+export const REPLAY_MAX_CANDIDATES = 4;
+
 export interface ConversationState {
   /** Earlier questions, oldest first (never answers). */
   history: Array<string>;
@@ -270,7 +277,10 @@ export interface ConversationState {
   list: OptionList | null;
   /** What the most recent summary or comparison was about. */
   subject: Array<StateRef>;
-  /** Knowledge-only earlier answers for the planner, newest first (≤ `REPLAY_MAX_ANSWERS`). */
+  /**
+   * Earlier answers the planner may see, newest first (≤ `REPLAY_MAX_CANDIDATES`; at most
+   * `REPLAY_MAX_ANSWERS` are replayed, after scope and the gates).
+   */
   replay: Array<ReplayCandidate>;
   metrics: ConversationMetrics;
 }
@@ -716,7 +726,7 @@ function replayCandidates(
   const replay: Array<ReplayCandidate> = [];
   kept.forEach((turn, index) => {
     const stored = turn.stored;
-    if (replay.length >= REPLAY_MAX_ANSWERS || !stored) return;
+    if (replay.length >= REPLAY_MAX_CANDIDATES || !stored) return;
     if (!(stored.answer && stored.state)) return;
     if (!['answer', 'summary', 'compare'].includes(stored.state.shape)) return;
     if (stored.cited.length === 0) return;
@@ -762,7 +772,14 @@ export type ReplayDropReason =
   /** It uses a kind this turn excludes: no meeting-note scope, or an explicit restriction. */
   | 'replay_out_of_scope'
   /** Its notes would take the turn's stored refs past what persist accepts (fail closed). */
-  | 'replay_ref_budget';
+  | 'replay_ref_budget'
+  /**
+   * PR4 r1 B1: a title or replay left out by the final pre-planner check (the caller's
+   * eligibility and every exact snapshot, one statement after every other read).
+   */
+  | 'planner_gate'
+  /** PR4 r1 B3: a title or replay whose note was seen at two snapshots within the turn. */
+  | 'snapshot_conflict';
 
 /** `persist_unified_turn_answer` refuses more meeting-note refs than this (20261211000003). */
 export const PERSIST_MAX_BSB_REFS = 50;

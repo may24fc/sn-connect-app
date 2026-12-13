@@ -18,10 +18,16 @@ export interface EmbeddingConfig {
   retryBaseDelayMs?: number;
   /** Cancels the request and any retry wait. An aborted call rejects and is not retried. */
   signal?: AbortSignal;
+  /**
+   * Retries inside the OpenAI SDK itself (its own backoff). Unset keeps the SDK default; 0 with
+   * `maxRetries: 0` sends exactly one request (multi-turn PR4 r1 S1: note-derived queries).
+   */
+  sdkMaxRetries?: number;
 }
 
-type ResolvedEmbeddingConfig = Required<Omit<EmbeddingConfig, 'signal'>> & {
+type ResolvedEmbeddingConfig = Required<Omit<EmbeddingConfig, 'signal' | 'sdkMaxRetries'>> & {
   signal?: AbortSignal | undefined;
+  sdkMaxRetries?: number | undefined;
 };
 
 /**
@@ -52,7 +58,7 @@ export interface BatchEmbeddingResult {
   errors: Record<number, string>;
 }
 
-const DEFAULT_CONFIG: Required<Omit<EmbeddingConfig, 'signal'>> = {
+const DEFAULT_CONFIG: Required<Omit<EmbeddingConfig, 'signal' | 'sdkMaxRetries'>> = {
   apiKey: '',
   model: AI_MODELS.embedding,
   dimensions: 1536,
@@ -168,10 +174,11 @@ async function withRetry<T>(
  * @param baseURL - Optional endpoint; without it the SDK reads OPENAI_BASE_URL from the env
  * @returns Configured OpenAI client
  */
-function createClient(apiKey?: string, baseURL?: string): OpenAI {
+function createClient(apiKey?: string, baseURL?: string, maxRetries?: number): OpenAI {
   return createOpenAIClient({
     apiKey: apiKey || process.env['OPENAI_API_KEY'],
     ...(baseURL ? { baseURL } : {}),
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
   });
 }
 
@@ -196,7 +203,7 @@ export async function generateEmbedding(
     ...DEFAULT_CONFIG,
     ...config,
   };
-  const client = createClient(mergedConfig.apiKey);
+  const client = createClient(mergedConfig.apiKey, undefined, mergedConfig.sdkMaxRetries);
 
   const embedding = await withRetry(
     () => generateEmbeddingVector(client, text, mergedConfig),
