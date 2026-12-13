@@ -76,8 +76,7 @@ async function fictionalAdmin(tag: string): Promise<Account> {
   const userId = created.data.user.id;
   createdUserIds.push(userId);
   expect(
-    (await service.from('users').update({ role: 'admin', status: 'active' }).eq('id', userId))
-      .error
+    (await service.from('users').update({ role: 'admin', status: 'active' }).eq('id', userId)).error
   ).toBeNull();
   const client = anonClient();
   expect((await client.auth.signInWithPassword({ email, password })).error).toBeNull();
@@ -274,7 +273,12 @@ describe('read_unified_turn_state_v2: answers', () => {
       p_intent: 'summarize',
       p_context_used: 'bsb',
       p_bsb_refs: noteRefs(note),
-      p_turn_state: { ...answerState(), shape: 'options', pending: 'summarize', options: [bsbRef(note)] },
+      p_turn_state: {
+        ...answerState(),
+        shape: 'options',
+        pending: 'summarize',
+        options: [bsbRef(note)],
+      },
     });
     const aborted = noteAnswer(threadId, superAdmin.userId, note, 'Partial.');
     aborted.p_status = 'aborted';
@@ -361,7 +365,10 @@ describe('read_unified_turn_state_v2: answers', () => {
     const b = noteAnswer(threadId, superAdmin.userId, changed, 'Changed answer.');
     await persistOk(a);
     await persistOk(b);
-    await service.from('bsb_okf_sources').update({ revoked_at: at(0) }).eq('id', revoked.id);
+    await service
+      .from('bsb_okf_sources')
+      .update({ revoked_at: at(0) })
+      .eq('id', revoked.id);
     await service
       .from('bsb_okf_sources')
       .update({ source_modified_at: at(-60_000) })
@@ -391,8 +398,14 @@ describe('read_unified_turn_state_v2: answers', () => {
     const inClosing = noteAnswer(closing, superAdmin.userId, note, 'Closing thread.');
     await persistOk(inDeleted);
     await persistOk(inClosing);
-    await service.from('unified_ai_threads').update({ deleted_at: at(0) }).eq('id', deleted);
-    await service.from('unified_ai_threads').update({ closing_at: at(0) }).eq('id', closing);
+    await service
+      .from('unified_ai_threads')
+      .update({ deleted_at: at(0) })
+      .eq('id', deleted);
+    await service
+      .from('unified_ai_threads')
+      .update({ closing_at: at(0) })
+      .eq('id', closing);
     expect((await readV2(superAdmin.userId, [inDeleted.p_turn_id, inClosing.p_turn_id])).size).toBe(
       0
     );
