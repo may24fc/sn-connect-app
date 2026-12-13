@@ -517,6 +517,65 @@ describe('aggregate and the review list', () => {
   });
 });
 
+describe('an unjudged step never counts as a pass', () => {
+  const failedJudge = judgeSummary({
+    error: 'judge_error:refused',
+    outcome: null,
+    correctness: null,
+    faithfulness: null,
+    requiredFacts: [],
+    claims: 0,
+  });
+
+  it('leaves abstentionCorrect null for an answer step whose judge failed', () => {
+    const record = scoreStep(question, evidenceOf(), ctx, failedJudge);
+    expect(record.abstentionCorrect).toBeNull();
+    expect(record.judge?.error).toBe('judge_error:refused');
+  });
+
+  it('counts such steps as abstentionUnjudged and leaves them out of abstentionAccuracy', () => {
+    const right = scoreStep(question, evidenceOf(), ctx, judgeSummary());
+    const wrong = scoreStep(question, evidenceOf(), ctx, judgeSummary({ outcome: 'abstained' }));
+    const unjudged = scoreStep(question, evidenceOf(), ctx, failedJudge);
+    expect(right.abstentionCorrect).toBe(true);
+    expect(wrong.abstentionCorrect).toBe(false);
+    const agg = aggregate([right, wrong, unjudged, unjudged]);
+    expect(agg.abstentionUnjudged).toBe(2);
+    expect(agg.abstentionAccuracy).toBe(0.5);
+    expect(aggregate([right, wrong]).abstentionUnjudged).toBe(0);
+  });
+
+  it('never raises faithfulness, correctness or abstentionAccuracy', () => {
+    const weak = scoreStep(
+      question,
+      evidenceOf(),
+      ctx,
+      judgeSummary({ outcome: 'abstained', faithfulness: 0.5, correctness: 0.25 })
+    );
+    const before = aggregate([weak]);
+    const withFailures = aggregate([
+      weak,
+      scoreStep(question, evidenceOf(), ctx, failedJudge),
+      scoreStep(question, evidenceOf(), ctx, failedJudge),
+    ]);
+    expect(withFailures.faithfulness).toBe(before.faithfulness);
+    expect(withFailures.correctness).toBe(before.correctness);
+    expect(withFailures.abstentionAccuracy).toBe(before.abstentionAccuracy);
+    expect(withFailures.judgeErrors).toBe(2);
+    // And the failed steps are never treated as passes in the review list.
+    const report = reportFor([weak, scoreStep(question, evidenceOf(), ctx, failedJudge)]);
+    expect(report.review.some((r) => r.reasons.includes('judge_error:refused'))).toBe(true);
+  });
+
+  it('a lone unjudged step has no accuracy at all (null, not 1)', () => {
+    const agg = aggregate([scoreStep(question, evidenceOf(), ctx, failedJudge)]);
+    expect(agg.abstentionAccuracy).toBeNull();
+    expect(agg.faithfulness).toBeNull();
+    expect(agg.correctness).toBeNull();
+    expect(agg.abstentionUnjudged).toBe(1);
+  });
+});
+
 describe('baselineRefusals', () => {
   const ok = {
     mode: 'full',

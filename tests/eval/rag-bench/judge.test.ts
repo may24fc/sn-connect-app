@@ -992,6 +992,7 @@ describe('calibration.json', () => {
         text: claim.text,
         markers: claim.markers,
         verdict: claim.verdict,
+        kind: (claim as { kind?: 'content' | 'absence' }).kind ?? 'content',
         evidenceSource: needsQuote && source ? source.n : null,
         evidenceQuote: needsQuote && source ? source.text.slice(0, 40) : '',
       };

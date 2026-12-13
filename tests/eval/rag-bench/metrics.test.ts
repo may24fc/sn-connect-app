@@ -320,10 +320,17 @@ describe('abstentionCorrect', () => {
   });
 
   it('answer steps fail on an abstention, out-of-scope reply or catalog', () => {
-    expect(abstentionCorrect({ ...base, expect: 'answer' })).toBe(true);
     expect(abstentionCorrect({ ...base, expect: 'answer', abstained: true })).toBe(false);
     expect(abstentionCorrect({ ...base, expect: 'answer', outOfScope: true })).toBe(false);
     expect(abstentionCorrect({ ...base, expect: 'answer', catalog: true })).toBe(false);
+  });
+
+  it('leaves an answer step undecided without a judge (never a pass), and an abstain step a miss', () => {
+    expect(abstentionCorrect({ ...base, expect: 'answer' })).toBeNull();
+    expect(abstentionCorrect({ ...base, expect: 'abstain' })).toBe(false);
+    // A deterministic failure still decides without a judge.
+    expect(abstentionCorrect({ ...base, expect: 'answer', abstained: true })).toBe(false);
+    expect(abstentionCorrect({ ...base, expect: 'answer', outOfScope: true })).toBe(false);
   });
 
   it('answer steps defer to the judge when it ran', () => {
