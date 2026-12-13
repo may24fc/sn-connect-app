@@ -1098,12 +1098,13 @@ async function* summarizeTarget(
 /**
  * D8: the inventory, or the topic view for "what do you know about X". Review r5: the sink guard.
  * What renders is decided here on the caller's words (`catalogRendering`), whoever routed the turn
- * here; a catalog that may not render is answered as a lookup of the caller's own words under
- * `callerDeps` (the caller's restriction only), with `catalogCoerced`.
+ * here; a catalog that may not render is answered as a lookup of the caller's own words, with
+ * `catalogCoerced`. On the intent-model and rules paths `deps` is the caller's scope (their
+ * restriction only). The planner path makes the same decision first (`coerceCatalog`, before any
+ * plan scope applies), so a planner catalog that reaches here always renders.
  */
 async function* catalogTurn(
   deps: TurnDeps,
-  callerDeps: TurnDeps,
   input: TurnInput,
   outcome: TurnOutcome,
   topic: string | undefined
@@ -1118,7 +1119,7 @@ async function* catalogTurn(
       subqueries: [],
       source: 'rules',
     };
-    return yield* lookupTurn(callerDeps, input, callerWords, outcome);
+    return yield* lookupTurn(deps, input, callerWords, outcome);
   }
   ran(outcome, 'catalog');
   yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
@@ -2893,7 +2894,7 @@ async function* executePlan(
       ran(outcome, 'delegated');
       return { ...outcome, status: 'delegated' };
     case 'catalog':
-      return yield* catalogTurn(deps, baseDeps, input, outcome, plannedTopic(input));
+      return yield* catalogTurn(deps, input, outcome, plannedTopic(input));
     case 'clarify':
       if (pending && list) return yield* clarifyTurn(deps, input, outcome, { ...context, list });
       outcome.intent = 'lookup';
@@ -3154,7 +3155,7 @@ async function* runTurn(
         ran(outcome, 'delegated');
         return { ...outcome, status: 'delegated' };
       case 'catalog':
-        return yield* catalogTurn(turnDeps, turnDeps, input, outcome, intent.subqueries[0]);
+        return yield* catalogTurn(turnDeps, input, outcome, intent.subqueries[0]);
       case 'summarize': {
         const summarized = yield* summarizeTurn(turnDeps, input, intent, outcome);
         if (summarized) return summarized;
