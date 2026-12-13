@@ -1,5 +1,3 @@
-import JSZip from 'jszip';
-import { describe, expect, it } from 'vitest';
 import {
   type DocxPackageLimits,
   checkDocxPackage,
@@ -8,6 +6,8 @@ import {
   resolveKnowledgeFileKind,
   verifyKnowledgeFileBytes,
 } from '@/lib/ai/knowledge-file';
+import JSZip from 'jszip';
+import { describe, expect, it } from 'vitest';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const KIB = 1024;

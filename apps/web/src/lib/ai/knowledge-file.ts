@@ -138,7 +138,8 @@ function inflateWithinBudget(
         if (settled) return;
         bytes += chunk.length;
         if (bytes > entryLimit) settle({ ok: false, problem: 'entry_too_large' }, stream);
-        else if (bytes > totalRemaining) settle({ ok: false, problem: 'package_too_large' }, stream);
+        else if (bytes > totalRemaining)
+          settle({ ok: false, problem: 'package_too_large' }, stream);
       })
       .on('error', () => settle({ ok: false, problem: 'corrupt_entry' }, stream))
       .on('end', () => settle({ ok: true, bytes }, stream))
