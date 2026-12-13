@@ -1,5 +1,6 @@
 {
   "buildCommand": "pnpm build:www",
+  "ignoreCommand": "npx -y turbo-ignore@2.9.18 @sn-group/www",
   "installCommand": "pnpm install",
   "framework": "nextjs",
   "crons": [

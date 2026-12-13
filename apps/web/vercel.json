@@ -1,6 +1,7 @@
 {
   "installCommand": "cd ../.. && pnpm install",
   "buildCommand": "cd ../.. && pnpm build:web",
+  "ignoreCommand": "npx -y turbo-ignore@2.9.18 @hr-portal/web",
   "framework": "nextjs",
   "outputDirectory": ".next",
   "crons": [

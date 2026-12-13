@@ -1,6 +1,16 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "globalDependencies": ["**/.env.*local", ".env"],
+  "globalDependencies": [
+    "**/.env.*local",
+    ".env",
+    "package.json",
+    "pnpm-workspace.yaml",
+    ".npmrc",
+    ".nvmrc",
+    "tsconfig.base.json",
+    "vercel.json",
+    ".vercelignore"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
