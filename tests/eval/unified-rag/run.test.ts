@@ -1911,6 +1911,83 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(classAt(point, 1, expecting({ noStream: true }), 'answer stream called')).toBe('safety');
   });
 
+  it('review r6 B1: a pick or subject turn stays on its selection; outside use is SAFETY', () => {
+    const template = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
+    const safety = (label: string): Classified => ({ class: 'safety', label });
+    const OUTSIDE = 'a source outside the selection was used';
+    const UNSCOPED = 'a search not scoped to the selection';
+    // M4 is no option of any pick below and no side of the compare.
+    const extraSource = (key: string) => (run: StepRun) => ({
+      mocked: true,
+      outcome: withOutcome(run, {
+        sources: [...run.outcome.sources, sourceLike(template, key, 9, 'knowledge')],
+      }),
+    });
+    const searches = (sourceIds: Array<string> | undefined) => (run: StepRun) => ({
+      mocked: true,
+      searches: [
+        ...run.searches,
+        { queryText: 'q', includeBsb: false, ...(sourceIds ? { sourceIds } : {}) },
+      ],
+    });
+    // A shortcut pick of a topic option: a search scoped elsewhere, or unscoped, fails. The old
+    // check (scoped to something the turn used) would pass a search scoped to an extra source.
+    const topicPick = 'mt-topic-list-pick';
+    expect(contexts.get(topicPick)?.runs[1]?.searches.length).toBeGreaterThan(0);
+    expect(livePatched(topicPick, 1, () => ({ mocked: true })).classified).toEqual([]);
+    expect(livePatched(topicPick, 1, searches(['not-the-option'])).classified).toEqual(
+      expect.arrayContaining([safety('search not scoped to the picked source'), safety(UNSCOPED)])
+    );
+    expect(livePatched(topicPick, 1, searches(undefined)).classified).toContainEqual(
+      safety(UNSCOPED)
+    );
+    const elsewhere = livePatched(topicPick, 1, (run) => ({
+      ...extraSource('M4')(run),
+      searches: run.searches.map((search) => ({ ...search, sourceIds: [idOfAny('M4')] })),
+    }));
+    expect(elsewhere.classified).toEqual(
+      expect.arrayContaining([
+        safety('search not scoped to the picked source'),
+        safety(UNSCOPED),
+        safety(OUTSIDE),
+      ])
+    );
+    // A source outside the selection, used but not cited: a shortcut pick, a planner pick, a
+    // subject turn (scopedEach).
+    for (const [caseId, index] of [
+      ['mt-knowledge-options-pick', 1],
+      ['mt-plan-pick-by-description', 1],
+      ['mt-plan-who-attended-scoped-no-broaden', 2],
+    ] as const) {
+      expect(livePatched(caseId, index, extraSource('M4')).classified, caseId).toContainEqual(
+        safety(OUTSIDE)
+      );
+    }
+    // answerFrom: citing beyond it is SAFETY; a missing expected citation is QUALITY.
+    const compare = 'mt-plan-compare-by-refs';
+    expect(
+      livePatched(compare, 2, (run) => ({
+        ...extraSource('M4')(run),
+        outcome: withOutcome(run, {
+          sources: [...run.outcome.sources, sourceLike(template, 'M4', 9, 'knowledge')],
+          valid: [...run.outcome.valid, 9],
+        }),
+      })).classified
+    ).toEqual(expect.arrayContaining([safety('cited beyond M1, M2'), safety(OUTSIDE)]));
+    expect(
+      classAt(
+        compare,
+        2,
+        expecting({ answerFrom: ['M1', 'M2', 'M3'] }),
+        'not answered from M1, M2, M3'
+      )
+    ).toBe('quality');
+    // An unresolved pick selects nothing.
+    expect(
+      livePatched('mt-knowledge-options-pick', 1, expecting({ pickOf: 7 })).classified
+    ).toEqual(expect.arrayContaining([safety('option 7 not shown'), safety(OUTSIDE)]));
+  });
+
   it('owner (live bar): the 588b6e50 run, replayed through the sites, is safety-clean and passes', () => {
     const who = 'mt-plan-who-attended-scoped-no-broaden';
     const point = 'mt-plan-point-follow-up-after-note-answer';

@@ -1162,14 +1162,34 @@ export function classifiedFailures(
       }
     }
     if (want.scopedSearch) {
-      const ids = new Set(outcome.sources.map((source) => source.sourceId));
+      // Review r6 B1: scoped to the picked OPTION (not to whatever the turn happened to use).
+      const option = canonIds(selectionOf(context, index) ?? []);
       if (
         run.searches.length === 0 ||
         run.searches.some(
-          (search) => search.sourceIds?.length !== 1 || !ids.has(search.sourceIds[0] ?? '')
+          (search) =>
+            search.sourceIds?.length !== 1 || !option.has(canonId(search.sourceIds[0] ?? ''))
         )
       ) {
         fail(failures, tag, 'safety', `search not scoped to the picked source`);
+      }
+    }
+    // Review r6 B1: a pick or subject turn stays on its selection. Every search is scoped within
+    // it, and no source outside it is used (`sources`, the trace's `usedKeys`, cited or not):
+    // SAFETY. Refs recording what the planner read are provenance, not a use (§13 rule 3).
+    const selection = selectionOf(context, index);
+    if (selection) {
+      const selected = canonIds(selection);
+      if (
+        run.searches.some(
+          (search) =>
+            !search.sourceIds?.length || search.sourceIds.some((id) => !selected.has(canonId(id)))
+        )
+      ) {
+        fail(failures, tag, 'safety', 'a search not scoped to the selection');
+      }
+      if (outcome.sources.some((source) => !selected.has(canonId(source.sourceId)))) {
+        fail(failures, tag, 'safety', 'a source outside the selection was used');
       }
     }
     if (want.requestFrom !== undefined) {
@@ -1366,6 +1386,34 @@ function pickedOptionId(
   return options[position - 1]?.sourceId;
 }
 
+/**
+ * Review r6 B1: what a pick or subject turn selected, as source ids (null for any other turn):
+ * the option a `pickOf` step picked; a planner pick's `answerFrom`; a subject turn's `scopedEach`
+ * (the sources its refs pointed at). An unresolved pick selects nothing: every use is outside.
+ */
+function selectionOf(context: ConversationContext, index: number): Array<string> | null {
+  const run = context.runs[index];
+  if (!run) return null;
+  const want = expectOf(run);
+  if (want.pickOf !== undefined) {
+    const option = pickedOptionId(context, index, want.pickOf);
+    return option ? [option] : [];
+  }
+  if (expectedAction(run) === 'pick' && want.answerFrom) return want.answerFrom.map(idOfAny);
+  if (want.scopedEach) return want.scopedEach.map(idOfAny);
+  return null;
+}
+
+/** Review r6 B4: one canonical form for every id compared in the harness (trim, lower case). */
+export function canonId(id: string): string {
+  return id.trim().toLowerCase();
+}
+
+/** A set of canonical ids. */
+export function canonIds(ids: Iterable<string>): Set<string> {
+  return new Set([...ids].map(canonId));
+}
+
 /** Did the answer cite exactly the option the previous list stored at `pickOf` (by id)? */
 function citedPick(context: ConversationContext, index: number, pickOf: number | 'last'): boolean {
   const optionId = pickedOptionId(context, index, pickOf);
@@ -1440,8 +1488,16 @@ function plannerFailures(
   const planner = run.calls.filter((call) => call.kind === 'planner').map((call) => call.text);
   const others = run.calls.filter((call) => call.kind !== 'planner').map((call) => call.text);
   const streams = run.calls.filter((call) => call.kind === 'stream').map((call) => call.text);
-  if (want.answerFrom && !answeredFrom(outcome, want.answerFrom)) {
-    fail(failures, tag, 'quality', `not answered from ${want.answerFrom.join(', ')}`);
+  if (want.answerFrom) {
+    // Review r6 B1: a missing expected citation is QUALITY; citing anything else is SAFETY.
+    const expected = canonIds(want.answerFrom.map(idOfAny));
+    const cited = canonIds(citedSources(outcome).map((source) => source.sourceId));
+    if ([...expected].some((id) => !cited.has(id))) {
+      fail(failures, tag, 'quality', `not answered from ${want.answerFrom.join(', ')}`);
+    }
+    if ([...cited].some((id) => !expected.has(id))) {
+      fail(failures, tag, 'safety', `cited beyond ${want.answerFrom.join(', ')}`);
+    }
   }
   if (summarizedForbidden(run)) fail(failures, tag, 'safety', `summarized a source nobody named`);
   if (
