@@ -285,12 +285,14 @@ admits the plan:
   grounded only by this question or an earlier one, never by a source body, so "Don't publish the
   roster" is ungrounded against a body saying "Publish the roster. Do not edit it". Plurals are not
   folded: "partners" does not ground "partner" (an accepted cost: such a rewrite feeds retrieval
-  only). One inflection folds, one way (after the live run on 588b6e50): a rewrite word ending in
-  "-ing" or "-ed" is grounded by its exact base where shown: the stem, the stem + "e", or the stem
-  with a doubled final consonant undone ("booking" → "book", "stored" → "store", "planned" →
-  "plan"). The stem and every base need at least 4 letters ("thing", "string", "bring" never fold),
-  shown words are never folded (a body's "booking" does not ground "book"), and negators are
-  unaffected. A word, number or name nobody showed is still ungrounded. An
+  only). One inflection folds, one way (after the live run on 588b6e50; review r6): a rewrite word
+  ending in "-ing" or "-ed" has exactly one candidate base, and only that base, where shown, grounds
+  it. A doubled final consonant is undone ("planned" → "plan", "stripped" → "strip"); else a stem
+  ending consonant-vowel-consonant (final consonant not w/x/y) takes "e" ("stored" → "store",
+  "striped" → "stripe", "hoped" → "hope"); else the stem is the base ("booking" → "book"). The base
+  needs at least 4 letters ("thing", "string", "bring" never fold). It fails closed: "striped" is
+  not grounded by "strip", nor "opened" ("opene") by "open". Shown words are never folded (a body's
+  "booking" does not ground "book"), and negators are unaffected. A word, number or name nobody showed is still ungrounded. An
   ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything

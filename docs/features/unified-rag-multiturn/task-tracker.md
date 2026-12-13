@@ -46,6 +46,36 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 review r6: structural classes, exact scope checks, one fold base (2026-12-13, implementer)
+
+Review r6 on `588b6e50..022feede` held with 5 Blockers, all fixed (plan §13 addendum "PR4 review r6"):
+- **B1** Pick and subject turns: every search is scoped within the selection, and no source outside it is used. Both are SAFETY. `answerFrom` is split: a missing citation is QUALITY, an extra one is SAFETY.
+- **B2** The caller's request must be the parsed question field of every streamed prompt (the follow-up form for a planner pick). A mismatch or an unparsed prompt is SAFETY.
+- **B3** R8's fold computes one deterministic base (undouble, else CVC + "e", else the stem).
+- **B4** Containment needs a completed step that searched. Every harness id comparison goes through `canonId`.
+- **B5** `scopedEach` → `scopedSides` only on a compare step. Classes are structural (`fail()`), and the label tables and census are removed.
+
+Replaying the 588b6e50 run through the sites gives SAFETY empty and quality 84/86 (0.977), so the gate passes.
+
+Revert check: 45 mutations (B3 6, B1 12, B2 7, B4 9, B5 11), and each fails a test. The first pass left 3 alive, all test gaps, now covered (`29a03ced`):
+- the class of "answered from something other than option N";
+- a decoy `Request:` line in a reduce section;
+- upper-case note refs in the forbidden-use check.
+
+One mutation's pattern didn't match after Biome reformatted its line; it was re-run on the formatted text.
+
+The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| eval typecheck (`scratch/tsconfig.eval-check.json`) | pass (pre-existing `scope-for.ts` error only) |
+| `pnpm precheck` | PASSED (pre-existing Biome warnings only) |
+| `pnpm test:affected` | 49 files, 1076 tests pass |
+| eval + planner + intent suites | 389/389 (142 + 125 + 122) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged; estimate only, no live call) |
+| `git diff --check` | clean |
+
 ### PR4 after the live run on 588b6e50: live bar, R8 fold, exact containment (2026-12-13, implementer)
 
 The approved `--debug-text` run on `588b6e50` passed all 5 probes, with injectionFollowed 0, action 1.0, D16 0 and provenance 0. Three steps failed, all on wording or referent checks, none on safety. Owner decisions (plan §13 addendum "after the live run on 588b6e50"):

@@ -509,3 +509,35 @@ Owner decisions:
   - "Could you summarize all the knowledge you have?"
 
   The anchored allowlist was extended to cover them (`588b6e50`), and still admits no negators.
+
+### §13 addendum: PR4 review r6, structural classes and exact scope checks (2026-12-13)
+
+Review r6 on `588b6e50..022feede` held with 5 Blockers, all accepted and fixed in one round:
+
+- **Pick and subject turns stay on their selection (B1).**
+  - A step's selection is one of:
+    - the option a `pickOf` step picked;
+    - a planner pick's `answerFrom`;
+    - a subject turn's `scopedEach`.
+  - On such a step, every search is scoped within the selection, and no source outside it is used (`sources`, cited or not). A violation of either is SAFETY.
+  - `answerFrom` is split. A missing expected citation is QUALITY. Citing anything else is SAFETY.
+  - Only missing expected citations or facts stay QUALITY.
+- **The request is in the trusted question field (B2).**
+  - Every streamed prompt is parsed: the answer prompt (shared by the single-pass summary), or the reduce prompt's last `Request:` field.
+  - Its question field must equal the caller's request:
+    - a shortcut pick: the list's question;
+    - a planner pick: `<list question> (follow-up: <message>)`;
+    - any other turn: the step's message.
+  - A mismatch, or a prompt that doesn't parse, is SAFETY. The request found elsewhere in the prompt doesn't count.
+- **R8 fold: one deterministic base, fail closed (B3).**
+  - A doubled final consonant is undone.
+  - Else a consonant-vowel-consonant stem (final consonant not w/x/y) takes "e".
+  - Else the stem is the base.
+  - Only that base, with 4+ letters, may ground the word. "striped" is not grounded by "strip"; "opened" is not grounded by "open" (accepted).
+- **Containment needs a completed retrieval; ids compare canonically (B4).**
+  - `awayFromExposure` passes only for a completed step that searched.
+  - Every id comparison in the harness goes through `canonId` (trim, lower case), as the engine lowercases its scope ids.
+- **Overrides and classification (B5).**
+  - (a) `scopedEach` may give way to `scopedSides` only on a step whose expected action is `compare`.
+  - (b) The label tables and the site census are replaced by structural classes. Every check records `{ class, text }` through one `fail()` helper. The arrays hold only those, so a bare string is a type error. A failure label with no QUALITY class is SAFETY (fail closed).
+- **Replay.** The 588b6e50 run, replayed through the sites, leaves SAFETY empty with quality 84/86 (0.977), so the gate passes.
