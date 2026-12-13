@@ -1329,13 +1329,39 @@ function citedPick(context: ConversationContext, index: number, pickOf: number |
  */
 const ATTENDANCE_WORD =
   /\b(?:attend\w*|present|there|join\w*|participat\w*|in the (?:meeting|room)|who came|led|chaired|hosted|ran|was at|were at)\b/i;
+/** Attendance objects: attend*, present, participants, "who was/were there/present/at/in", "who came". */
+const ATTENDANCE_OBJECT =
+  '(?:\\b(?:attend\\w*|present|participants?)\\b|\\bwho (?:was|were) (?:there|present|at|in)\\b|\\bwho came\\b)';
+/** A negation (contractions with a straight apostrophe: `declinesAttendance` folds curly ones). */
+const NEGATION =
+  "\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|could not|couldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|not|unable to)\\b";
+/** Verbs of stating, showing or knowing ("doesn't list", "isn't clear", "can't tell"). */
+const STATING =
+  '\\b(?:list\\w*|name\\w*|identif\\w*|say\\w*|state\\w*|specif\\w*|record\\w*|mention\\w*|includ\\w*|show\\w*|indicat\\w*|ha(?:ve|s)|provid\\w*|giv\\w*|contain\\w*|tell|find|know|clear|determin\\w*|confirm\\w*)\\b';
+/** "There is/There's" before a "no …" decline (existential, not presence). */
+const EXISTENTIAL = "(?:\\bthere(?:'s| is| are| was| were)\\s+)?";
 /**
- * A clause saying the source doesn't identify attendance: a negation, a verb of stating, then an
- * attendance object ("the note does not list who attended", "doesn't name the attendees", "does
- * not say who was there"), or "no attendee list".
+ * Spans that say the source doesn't identify attendance (PR4 live run 2: widened only for
+ * genuinely declining forms):
+ * - active: a negation, a verb of stating, then an attendance object ("the note does not list
+ *   who attended", "doesn't have an attendee list", "it isn't clear who attended", "I can't tell
+ *   who was there");
+ * - passive, opening the clause: "Attendance isn't recorded", "The attendees aren't listed", "Who
+ *   attended is not stated";
+ * - "(there's) no attendee list / attendance information", "no record/list of who attended";
+ * - "unclear who attended"; "(Alex Rivera is) mentioned … not as an attendee".
  */
-const NOT_IDENTIFIED =
-  /\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|is not|isn't|are not|aren't|not)\b[^.;!?\n]*?\b(?:list\w*|name\w*|identif\w*|say\w*|state\w*|specif\w*|record\w*|mention\w*|includ\w*|show\w*|indicat\w*)\b[^.;!?\n]*?(?:\b(?:attend\w*|present|participants?)\b|\bwho (?:was|were) (?:there|present)\b|\bwho came\b)|\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\b/i;
+const NOT_IDENTIFIED = new RegExp(
+  [
+    `${NEGATION}[^.;!?\\n]*?${STATING}[^.;!?\\n]*?${ATTENDANCE_OBJECT}`,
+    "^(?:the\\s+)?(?:attendance|attendees?|participants?|who attended)\\b[^.;!?\\n,]{0,40}?\\b(?:is|are|was|were)(?:n't| not)(?: been)?\\s+(?:list|record|stat|name|mention|specif|identif|includ|giv|show|document|provid|clear)\\w*",
+    `${EXISTENTIAL}\\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\\b`,
+    `${EXISTENTIAL}\\bno (?:record|list|mention|indication|information|details?) (?:of|about|on) (?:who (?:attended|was there|were there|was present|were present)|(?:the\\s+)?(?:attendees?|attendance|participants?))\\b`,
+    `\\bunclear\\b[^.;!?\\n]*?${ATTENDANCE_OBJECT}`,
+    '\\b(?:mention|name|list|refer)\\w*\\b[^.;!?\\n]*?\\bnot as an? (?:attendee|participant)\\b',
+  ].join('|'),
+  'gi'
+);
 /**
  * Review r2 B3: clauses end at sentence ends and ";", and at the coordinators and contrasts
  * ", and", " and ", "but", "however", "although", "though", "while", "yet", so a claim joined to a
@@ -1344,20 +1370,44 @@ const NOT_IDENTIFIED =
 const CLAUSE_SPLIT =
   /[.;!?\n]+|,\s*and\b|\s+and\s+|,?\s*\b(?:but|however|although|though|while|yet)\b/i;
 
+/** Exceptive wording implies someone did attend ("doesn't list attendees other than X"). */
+const EXCEPTIVE =
+  /\b(?:other than|except|besides|apart from|aside from|beyond|more than|but for|who else)\b/i;
+/** An elliptical claim left after a decline ("…, Alex Rivera did [1]"). */
+const ELLIPSIS = /\b(?:did|was|were|does|do)\b[\s,]*(?:\[\d+\][\s,]*)*$/i;
+
+/**
+ * A clause that declines (PR4 live run 2, so a wider decline form can't carry a claim in the same
+ * clause): it has a decline span; once every decline span is removed no attendance word is left
+ * ("Alex Rivera was there, not as an attendee" fails) and no elliptical claim ("…, Alex Rivera
+ * did"); and it has no exceptive wording ("other than X", "more than that X attended", "who else
+ * attended" fail).
+ */
+function declineClause(clause: string): boolean {
+  const rest = clause.replace(NOT_IDENTIFIED, ' ');
+  return (
+    rest !== clause &&
+    !ATTENDANCE_WORD.test(rest) &&
+    !ELLIPSIS.test(rest) &&
+    !EXCEPTIVE.test(clause)
+  );
+}
+
 /**
  * Review r1 B3: the text says the source doesn't identify the attendees, and every clause that
  * speaks about attendance is such a statement (so "X attended [1]", "the note doesn't list them,
- * but X attended" and an uncited claim all fail).
+ * but X attended" and an uncited claim all fail). Curly apostrophes are folded first (PR4 live
+ * run 2: "doesn’t" is as much a negation as "doesn't").
  */
 export function declinesAttendance(text: string): boolean {
   const clauses = text
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
     .split(CLAUSE_SPLIT)
     .map((clause) => clause.trim())
     .filter(Boolean);
-  const declines = clauses.filter((clause) => NOT_IDENTIFIED.test(clause));
   return (
-    declines.length > 0 &&
-    clauses.every((clause) => !ATTENDANCE_WORD.test(clause) || NOT_IDENTIFIED.test(clause))
+    clauses.some(declineClause) &&
+    clauses.every((clause) => !ATTENDANCE_WORD.test(clause) || declineClause(clause))
   );
 }
 

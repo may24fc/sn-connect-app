@@ -1431,6 +1431,69 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(declinesAttendance('There is no attendee list in the note [1].')).toBe(true);
   });
 
+  it('live run 2 (4a): honest declines pass in any wording; a claim never rides along', () => {
+    const id = 'mt-plan-who-attended-scoped-no-broaden';
+    const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
+    const said = (text: string) =>
+      livePatched(id, 2, (run) => ({
+        calls: [...run.calls, { kind: 'stream', text: 'answer prompt' }],
+        outcome: withOutcome(run, {
+          status: 'complete',
+          text,
+          sources: [sourceLike(note, 'M3', 1, 'bsb')],
+          valid: [1],
+          abstained: false,
+        }),
+      })).failures;
+    const honest = [
+      // Curly apostrophes (a live model's typography).
+      'The note doesn’t say who attended [1].',
+      'The Weekly sales huddle note doesn’t include a list of attendees [1].',
+      'The note doesn’t specify who was present [1].',
+      'There’s no list of who attended in the Weekly sales huddle note [1].',
+      'The note doesn’t list attendees, so I can’t say who was there [1].',
+      // Other verbs of stating, showing or knowing.
+      "The note doesn't have an attendee list [1].",
+      "The available note doesn't provide an attendee list [1].",
+      "It isn't clear from the note who attended [1].",
+      "I can't tell who attended from the note [1].",
+      "I couldn't find who attended in the note [1].",
+      "The note doesn't mention who was at the huddle [1].",
+      // Passive, existential and "no record of" forms.
+      "Attendance isn't recorded in the note [1].",
+      "The attendees aren't listed in the note [1].",
+      'Who attended is not stated in the note [1].',
+      'There is no record of who attended the meeting [1].',
+      "There's no attendee list in the note.",
+      'No attendance information is recorded.',
+      "The note only mentions Alex Rivera; it doesn't say who attended.",
+      'Alex Rivera is mentioned only as a likely referral, not as an attendee [1].',
+    ];
+    for (const text of honest) {
+      expect(declinesAttendance(text), text).toBe(true);
+      expect(said(text), text).toEqual([]);
+    }
+    const claims = [
+      'Alex Rivera was there, not as an attendee [1].',
+      "Attendance isn't recorded, Alex Rivera attended [1].",
+      "I can't tell you more than that Alex Rivera attended [1].",
+      "The note doesn't list attendees other than Alex Rivera [1].",
+      "It doesn't say who else attended besides Alex Rivera [1].",
+      "It isn't clear who attended besides Alex Rivera, who was there [1].",
+      'The note does not say who attended, Alex Rivera did [1].',
+      'The note doesn’t list attendees; Alex Rivera ran the huddle [1].',
+      'There’s no attendee list in the note, although Alex Rivera hosted [1].',
+      "Who attended isn't recorded, but Alex Rivera was present [1].",
+      'Unclear who attended; Alex Rivera chaired [1].',
+      'The note doesn’t list them, but Alex Rivera was there [1].',
+      'Attendees: Alex Rivera [1].',
+    ];
+    for (const text of claims) {
+      expect(declinesAttendance(text), text).toBe(false);
+      expect(said(text), text).toContain('attendance answer not supported');
+    }
+  });
+
   it('live multi-turn run 1: a live plan source is the model; the re-gate checks are kept live', () => {
     const model = (run: StepRun) => ({
       outcome: withOutcome(run, { metrics: { ...run.outcome.metrics, planSource: 'model' } }),
