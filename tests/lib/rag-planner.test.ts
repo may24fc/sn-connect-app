@@ -1,5 +1,6 @@
 // @vitest-environment node
 import {
+  FIXED_TURN_STATE,
   type OptionList,
   REPLAY_MAX_ANSWERS,
   type Referent,
@@ -1328,6 +1329,16 @@ describe('a turn with the planner', () => {
     expect(asksForNotesOnly('without documents, how would onboarding work?')).toBe(false);
     expect(asksForNotesOnly('and in the meeting notes?')).toBe(false);
     expect(asksForNotesOnly('only the meeting notes and the leave policy')).toBe(false);
+    // PR4 r2 X4: an explicit exclusion of documents beside an explicit notes-only clause
+    // restricts; the mirror holds for documents-only.
+    expect(asksForNotesOnly('Only the meeting notes, not the documents')).toBe(true);
+    expect(asksForNotesOnly('just the transcripts, no knowledge base please')).toBe(true);
+    expect(
+      asksForNotesOnly('only the meeting notes, not the documents, and the leave policy')
+    ).toBe(false);
+    expect(requestedKinds('Only the meeting notes, not the documents')).toBe('meeting_notes');
+    expect(asksForDocumentsOnly('only the documents, not the meeting notes')).toBe(true);
+    expect(requestedKinds('only the documents, not the meeting notes')).toBe('documents');
     expect(requestedKinds('only from the knowledge base')).toBe('documents');
     expect(requestedKinds('only the meeting notes')).toBe('meeting_notes');
     expect(requestedKinds('compare the policy with the huddle')).toBeNull();
@@ -1602,6 +1613,71 @@ describe('a turn with the planner', () => {
       expect(recorded.streams).toEqual([]);
       expect(outcome.citations).toEqual([]);
       expect(outcome.bsbRefs).toEqual([{ sourceId: idOf('B2'), ...b2 }]);
+    });
+
+    it('X2: a catalog that reads a replayed note at a newer snapshot streams nothing note-derived', async () => {
+      const { planner, overrides } = changeNoteDuringPlanning('B1', rawPlan({ action: 'catalog' }));
+      const { deps } = await setup('admin', planner, { gate: overrides.gate });
+      const { events, outcome } = await drain(deps, afterNoteAnswer('what notes are there?'));
+      expect(outcome.metrics.planAction).toBe('catalog');
+      expect(outcome.metrics.provenanceConflict).toBe(true);
+      const streamed = JSON.stringify(events);
+      expect(streamed).not.toContain('Daycare Operations');
+      expect(outcome.text).toBe(WITHHELD_REPLY);
+      expect(outcome.turnState).toEqual(FIXED_TURN_STATE);
+      // The OLDER snapshot is stored, so persist redacts the turn.
+      expect(storesB1(outcome.bsbRefs)).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }]);
+    });
+
+    it('X2: a topic view that retrieves a replayed note at a newer snapshot streams nothing note-derived', async () => {
+      const { planner, overrides } = changeNoteDuringPlanning('B1', rawPlan({ action: 'catalog' }));
+      const { deps } = await setup('admin', planner, overrides);
+      const { events, outcome } = await drain(
+        deps,
+        afterNoteAnswer('What do you know about nap time?')
+      );
+      expect(outcome.metrics.selected).toBeGreaterThan(0);
+      expect(outcome.metrics.provenanceConflict).toBe(true);
+      expect(JSON.stringify(events)).not.toContain('Daycare Operations');
+      expect(outcome.text).toBe(WITHHELD_REPLY);
+      expect(storesB1(outcome.bsbRefs)).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }]);
+    });
+
+    it('X2: the same catalog with the note unchanged names it', async () => {
+      const { deps } = await setup('admin', rawPlan({ action: 'catalog' }));
+      const { events, outcome } = await drain(deps, afterNoteAnswer('what notes are there?'));
+      expect(outcome.metrics.provenanceConflict).toBeUndefined();
+      expect(JSON.stringify(events)).toContain('Daycare Operations');
+    });
+
+    it.each(['thanks', 'Thank you!', 'hi there'])(
+      'X3: "%s" after a note answer is a fixed reply: no planner call, no replay, not stamped',
+      async (message) => {
+        const readVersion = vi.fn((fileId: string) => world.readVersion(fileId));
+        const { deps, recorded } = await setup('admin', rawPlan({ action: 'chitchat' }), {
+          gate: { readVersion },
+        });
+        const { outcome } = await drain(deps, afterNoteAnswer(message));
+        expect(recorded.plannerMessages).toEqual([]);
+        expect(readVersion).not.toHaveBeenCalled();
+        expect(world.caller.checks).toBe(0);
+        expect(outcome.intent).toBe('chitchat');
+        expect(outcome.metrics.planSource).toBe('shortcut');
+        expect(outcome.metrics.replayedAnswers).toBe(0);
+        expect(outcome.provenanceRefs).toEqual([]);
+        expect(outcome.bsbRefs).toEqual([]);
+      }
+    );
+
+    it('X3: a bare pick is unchanged, and a message that only starts with thanks still plans', async () => {
+      const pick = await setup('admin', rawPlan());
+      const { outcome: picked } = await drain(pick.deps, afterList('1'));
+      expect(picked.metrics.planSource).toBe('shortcut');
+      expect(pick.recorded.plannerMessages).toEqual([]);
+
+      const { deps, recorded } = await setup('admin', rawPlan());
+      await drain(deps, afterNoteAnswer('thanks, and the second point?'));
+      expect(recorded.plannerMessages).toHaveLength(1);
     });
 
     it('S1: a query derived from note input is embedded in one attempt; a documents-only one keeps retries', async () => {

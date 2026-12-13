@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { FIXED_TURN_STATE, type TurnState } from '@/lib/ai/rag/conversation';
 import { WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { persistTurn } from '@/lib/ai/rag/persist';
+import { resolveRetrievalScope } from '@/lib/ai/rag/scope';
+import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import {
   type TurnOutcome,
   contextUsed,
   mergeProvenance,
   reconcileProvenance,
+  runRagTurn,
 } from '@/lib/ai/rag/turn';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -512,6 +515,101 @@ describe('B3: one note at two snapshots, through the real persist', () => {
     expect(outcome.citations).toEqual([]);
     expect(outcome.turnState).toEqual(FIXED_TURN_STATE);
     expect(outcome.bsbRefs).toEqual([first]);
+    const stored = await persistOutcome(owner, threadId, outcome);
+    expect(stored).toMatchObject({ ok: true, stored: false, purgeReason: 'bsb_source_changed' });
+  });
+});
+
+describe('X2: a server-rendered list after a replayed note answer, through the real turn and persist', () => {
+  it('the note moves during planning and the catalog reads the new revision: nothing note-derived is streamed, and the turn is redacted', async () => {
+    const owner = await fictionalAdmin('catalog-conflict');
+    const first = await insertNote('catalog-conflict');
+    const { data: row } = await service
+      .from('bsb_okf_sources')
+      .select('title')
+      .eq('id', first.sourceId)
+      .single();
+    const title = String((row as { title: string }).title);
+    const threadId = await threadFor(owner);
+    const notUsed = () => {
+      throw new Error('not used by a catalog turn');
+    };
+    const turn = runRagTurn(
+      {
+        callerId: owner.userId,
+        supabase: owner.client,
+        admin: service,
+        scope: await resolveRetrievalScope({
+          supabase: owner.client,
+          user: { id: owner.userId, email: 'owner@example.test', email_confirmed_at: at(-1) },
+          role: 'admin',
+        }),
+        embed: notUsed,
+        search: notUsed,
+        intentCall: null,
+        // The planner call is where the note moves: a new approved version, a new revision.
+        plannerCall: async () => {
+          await edit(first);
+          return {
+            action: 'catalog',
+            refs: [],
+            standaloneQuery: 'What meeting notes are there?',
+            subqueries: [],
+            sourceKinds: 'any',
+            confidence: 'high',
+          };
+        },
+        mapCall: notUsed,
+        stream: notUsed,
+        // Drive reports whatever version the row now holds.
+        gate: {
+          readVersion: async (fileId) => {
+            const { data } = await service
+              .from('bsb_okf_sources')
+              .select('source_modified_at')
+              .eq('drive_file_id', fileId)
+              .single();
+            return String((data as { source_modified_at: string }).source_modified_at);
+          },
+        },
+        consumeBsbLimit: async () => true,
+      },
+      {
+        question: 'what notes are there?',
+        history: ['What was decided at the 12 Example St meeting?'],
+        conversation: {
+          cited: [],
+          list: null,
+          subject: [],
+          metrics: { stateMissing: 0, stateReadFailed: false, dropped: {} },
+          replay: [
+            {
+              turn: 1,
+              text: 'Alex Rivera agreed the 12 Example St plan [1].',
+              cited: [],
+              notes: [first],
+              usesDocuments: false,
+              knowledgeAccess: 'all',
+            },
+          ],
+        },
+      }
+    );
+    const events: Array<StreamEvent> = [];
+    let next = await turn.next();
+    while (!next.done) {
+      events.push(next.value);
+      next = await turn.next();
+    }
+    const outcome = next.value;
+    // Non-vacuous: the note was replayed, the plan ran, and the catalog saw the new revision.
+    expect(outcome.metrics.replayedNoteAnswers).toBe(1);
+    expect(outcome.metrics.planAction).toBe('catalog');
+    expect(outcome.metrics.provenanceConflict).toBe(true);
+    expect(JSON.stringify(events)).not.toContain(title);
+    expect(outcome.text).toBe(WITHHELD_REPLY);
+    expect(outcome.turnState).toEqual(FIXED_TURN_STATE);
+    expect(outcome.bsbRefs.filter((ref) => ref.sourceId === first.sourceId)).toEqual([first]);
     const stored = await persistOutcome(owner, threadId, outcome);
     expect(stored).toMatchObject({ ok: true, stored: false, purgeReason: 'bsb_source_changed' });
   });
