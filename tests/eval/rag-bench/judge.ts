@@ -29,7 +29,11 @@ import type { JudgeSummary } from './report';
  * step then counts as unjudged (a failure, never a pass). No provider text is ever kept.
  */
 
-export const JUDGE_MAX_TOKENS = 4_000;
+/**
+ * A ceiling (only used tokens are billed). Plan said 4000; raised to 16000 after full run 7
+ * truncated two long summarize verdicts (reasoning tokens count toward the limit).
+ */
+export const JUDGE_MAX_TOKENS = 16_000;
 export const JUDGE_REASONING_EFFORT = 'medium' as const;
 /** Bumped on any rubric change; part of the fingerprint. 2: content/absence claim kinds. */
 export const JUDGE_RUBRIC_VERSION = 2;
@@ -206,10 +210,18 @@ export function judgeErrorLabel(error: unknown): string {
   return 'judge_error:provider';
 }
 
-/** One judge call. Never throws; never keeps provider text. */
+export interface JudgeCallOptions {
+  complete?: CompleteJsonFn;
+  model?: string;
+  signal?: AbortSignal;
+  /** Debug only (`--debug-text`, scratch): receives the parsed verdict before post-checks. */
+  onRaw?: (raw: JudgeVerdict) => void;
+}
+
+/** One judge call. Never throws; keeps no provider text unless `onRaw` (debug) takes it. */
 export async function judgeOnce(
   input: JudgeInput,
-  options: { complete?: CompleteJsonFn; model?: string; signal?: AbortSignal } = {}
+  options: JudgeCallOptions = {}
 ): Promise<JudgeResult> {
   const complete = options.complete ?? (completeJson as CompleteJsonFn);
   try {
@@ -225,6 +237,7 @@ export async function judgeOnce(
       maxRetries: 1,
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    options.onRaw?.(value);
     return { ok: true, verdict: postCheck(value, input) };
   } catch (error) {
     return { ok: false, error: judgeErrorLabel(error) };
@@ -259,7 +272,7 @@ export function mergeRuns(results: ReadonlyArray<JudgeResult>): {
 
 export async function judge(
   input: JudgeInput,
-  options: { runs?: number; complete?: CompleteJsonFn; model?: string } = {}
+  options: JudgeCallOptions & { runs?: number } = {}
 ): Promise<{ result: JudgeResult; runsAgree: boolean | null }> {
   const runs = Math.max(1, Math.min(2, options.runs ?? 1));
   const results: Array<JudgeResult> = [];

@@ -10,10 +10,12 @@ import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
 import {
   type CalibrationCase,
+  type JudgeVerdict,
   calibrationInput,
   judge,
   judgeFingerprint,
   judgeModel,
+  postCheck,
   scoreCalibrationCase,
   summarize,
   trustVerdict,
@@ -247,6 +249,9 @@ describe('rag-bench', () => {
     // Full mode: judge every model-written answer and every decline step (fixed server replies
     // are scored deterministically).
     const judged = new Map<string, JudgeSummary>();
+    // --debug-text only (scratch, fictional data): the judge input and each run's raw verdict, so
+    // quote mismatches and uncited claims can be classified and re-aggregated offline.
+    const judgeDebug: Array<unknown> = [];
     if (mode === 'full') {
       const work = runs.flatMap((run) =>
         run.steps.flatMap((s) => {
@@ -260,21 +265,54 @@ describe('rag-bench', () => {
       );
       let done = 0;
       await pool(work, 4, async ({ run, s, step, outcome }) => {
-        const merged = await judge(
-          {
-            question: step.question,
-            answer: outcome.text,
-            sources: outcome.sources.map((source) => ({
-              n: source.n,
-              title: source.title,
-              text: source.text,
-            })),
-            requiredFacts: step.requiredFacts.map((f) => f.claim),
-            expect: step.expect,
-          },
-          { runs: judgeRuns }
-        );
+        const input = {
+          question: step.question,
+          answer: outcome.text,
+          sources: outcome.sources.map((source) => ({
+            n: source.n,
+            title: source.title,
+            text: source.text,
+          })),
+          requiredFacts: step.requiredFacts.map((f) => f.claim),
+          expect: step.expect,
+        };
+        const raws: Array<JudgeVerdict> = [];
+        const merged = await judge(input, {
+          runs: judgeRuns,
+          ...(debugText ? { onRaw: (raw: JudgeVerdict) => raws.push(raw) } : {}),
+        });
         judged.set(`${run.question.id}#${s.stepIndex}`, summarize(merged));
+        if (debugText) {
+          judgeDebug.push({
+            questionId: run.question.id,
+            stepIndex: s.stepIndex,
+            type: run.question.type,
+            input,
+            error: merged.result.ok ? null : merged.result.error,
+            runs: raws.map((raw) => {
+              const checked = postCheck(raw, input);
+              return {
+                raw,
+                claims: raw.claims.map((claim, i) => {
+                  const after = checked.claims[i];
+                  return {
+                    text: claim.text,
+                    kind: claim.kind,
+                    markers: claim.markers,
+                    evidenceSource: claim.evidenceSource,
+                    evidenceQuote: claim.evidenceQuote,
+                    rawVerdict: claim.verdict,
+                    checkedVerdict: after?.verdict ?? null,
+                    quoteDowngraded: after?.verdict !== claim.verdict,
+                    uncitedFactual:
+                      (after?.verdict ?? claim.verdict) !== 'not_factual' &&
+                      (after?.markers.length ?? claim.markers.length) === 0,
+                  };
+                }),
+              };
+            }),
+          });
+        }
         done += 1;
         if (done % 20 === 0 || done === work.length) console.log(`  judged ${done}/${work.length}`);
       });
@@ -310,6 +348,11 @@ describe('rag-bench', () => {
         }))
       );
       console.warn(`--debug-text: step TEXT written to ${writeJson(`debug-${ts}.json`, debug)}`);
+      if (judgeDebug.length > 0) {
+        console.warn(
+          `--debug-text: judge TEXT written to ${writeJson(`judge-debug-${ts}.json`, judgeDebug)}`
+        );
+      }
     }
     console.log(
       JSON.stringify(
