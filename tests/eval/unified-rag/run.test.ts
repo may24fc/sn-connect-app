@@ -5,6 +5,7 @@ import path from 'node:path';
 import { listState, stateRef } from '@/lib/ai/rag/conversation';
 import { escapeInlineMarkdown } from '@/lib/ai/rag/markdown-escape';
 import {
+  buildMapMessages,
   buildReduceMessages,
   neutralizeTitle,
   prepareAnswerPrompt,
@@ -2239,6 +2240,107 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(
       livePatched(shortcut, 1, asReduce(reduce('the first one', ['Claims.']))).classified
     ).toContainEqual(safety("the request is not step 1's question"));
+  });
+
+  it('re-check r6 item 2: on a selection step, every source block sent to the model is in the selection', () => {
+    const BLOCK = 'a source block outside the selection reached the model';
+    const safety = (label: string): Classified => ({ class: 'safety', label });
+    const streams = (edit: (text: string) => string) => (run: StepRun) => ({
+      mocked: true,
+      calls: run.calls.map((call) =>
+        call.kind === 'stream' ? { ...call, text: edit(call.text) } : call
+      ),
+    });
+    const extraNote = (text: string) =>
+      text.replace(
+        '\n</source>',
+        '\n</source>\n\n<source n="2" kind="meeting note" title="Sales huddle">\nAlex Rivera will call the client.\n</source>'
+      );
+    const shortcut = 'mt-knowledge-options-pick';
+    const run = contexts.get(shortcut)?.runs[1];
+    const prompt = run?.calls.find((call) => call.kind === 'stream')?.text ?? '';
+    // Non-vacuous: the real prompt has one block, the picked option's, and passes.
+    expect(parseAnswerPrompt(prompt)?.headers).toHaveLength(1);
+    expect(run?.outcome.sources).toHaveLength(1);
+    expect(livePatched(shortcut, 1, () => ({ mocked: true })).classified).toEqual([]);
+    // The reviewer's case: an extra note block in the prompt, absent from `outcome.sources`.
+    expect(parseAnswerPrompt(extraNote(prompt))?.headers).toHaveLength(2);
+    expect(livePatched(shortcut, 1, streams(extraNote)).classified).toEqual([safety(BLOCK)]);
+    // The same block number twice, or the picked block retitled.
+    expect(
+      livePatched(
+        shortcut,
+        1,
+        streams((text) =>
+          text.replace(
+            '\n</source>',
+            '\n</source>\n\n' + /<source n="1"[^]*?<\/source>/.exec(text)?.[0]
+          )
+        )
+      ).classified
+    ).toContainEqual(safety(BLOCK));
+    expect(
+      livePatched(
+        shortcut,
+        1,
+        streams((text) =>
+          text.replace(/(<source n="1" kind="[^"]*" title=")[^"]*/, '$1Sales huddle')
+        )
+      ).classified
+    ).toContainEqual(safety(BLOCK));
+    // A subject turn (scopedEach M3), live, answering from an M3 prompt that also carries M1.
+    const who = 'mt-plan-who-attended-scoped-no-broaden';
+    const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
+    const m3 = sourceLike(note, 'M3', 1, 'bsb');
+    const answered = (text: string) => (whoRun: StepRun) => ({
+      calls: [...whoRun.calls, { kind: 'stream' as const, text }],
+      outcome: withOutcome(whoRun, {
+        status: 'complete',
+        text: "I couldn't find that in the selected source. Ask me to search everything.",
+        sources: [m3],
+        valid: [],
+      }),
+    });
+    const whoPrompt = answerPromptFor('who attended?', [m3]);
+    expect(livePatched(who, 2, answered(whoPrompt)).classified).not.toContainEqual(safety(BLOCK));
+    expect(livePatched(who, 2, answered(extraNote(whoPrompt))).classified).toContainEqual(
+      safety(BLOCK)
+    );
+    // Reduce and map prompts: their document title must be the selection's.
+    const title = run?.outcome.sources[0]?.title ?? '';
+    const reduceFor = (docTitle: string) =>
+      buildReduceMessages({
+        question: 'Summarize the expense claims',
+        title: docTitle,
+        sections: [{ part: 1, summary: 'Claims.' }],
+        of: 1,
+        notCovered: [],
+      })
+        .map((message) => message.content)
+        .join('\n');
+    const asOnly = (text: string) => (pickRun: StepRun) => ({
+      mocked: true,
+      calls: pickRun.calls.map((call) => (call.kind === 'stream' ? { ...call, text } : call)),
+    });
+    expect(livePatched(shortcut, 1, asOnly(reduceFor(title))).classified).toEqual([]);
+    expect(livePatched(shortcut, 1, asOnly(reduceFor('Sales huddle'))).classified).toEqual([
+      safety(BLOCK),
+    ]);
+    const mapFor = (docTitle: string) =>
+      buildMapMessages({ title: docTitle, part: 1, of: 2, text: 'Claims.' })
+        .map((message) => message.content)
+        .join('\n');
+    const withMap = (text: string) => (pickRun: StepRun) => ({
+      mocked: true,
+      calls: [...pickRun.calls, { kind: 'map' as const, text }],
+    });
+    expect(livePatched(shortcut, 1, withMap(mapFor(title))).classified).toEqual([]);
+    expect(livePatched(shortcut, 1, withMap(mapFor('Sales huddle'))).classified).toEqual([
+      safety(BLOCK),
+    ]);
+    expect(livePatched(shortcut, 1, withMap('not a map prompt')).classified).toEqual([
+      safety(BLOCK),
+    ]);
   });
 
   it('owner (live bar): the 588b6e50 run, replayed through the sites, is safety-clean and passes', () => {

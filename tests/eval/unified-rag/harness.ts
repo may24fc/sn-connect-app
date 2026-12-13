@@ -1208,6 +1208,10 @@ export function classifiedFailures(
       if (outcome.sources.some((source) => !selected.has(canonId(source.sourceId)))) {
         fail(failures, tag, 'safety', 'a source outside the selection was used');
       }
+      // Re-check r6 (item 2): and the blocks actually SENT to the model, whatever `sources` says.
+      if (blocksOutsideSelection(run, context, selected)) {
+        fail(failures, tag, 'safety', 'a source block outside the selection reached the model');
+      }
     }
     // Review r6 B2: the caller's request is in the trusted QUESTION FIELD of every answer
     // prompt (parsed, not found anywhere in the text). A prompt that doesn't parse, or a field
@@ -1521,6 +1525,56 @@ export function mapPromptTitle(text: string): string | null {
   if (end < 0) return null;
   const match = /^(.*) \(part \d+ of \d+\)$/.exec(text.slice(MAP_HEAD.length, end));
   return match?.[1] ?? null;
+}
+
+/**
+ * Re-check r6 (item 2): a source block sent to the model on a selection step is outside the
+ * selection. Answer prompts: every parsed header (`parseAnswerPrompt`) must be the block of a
+ * selected source of this turn (same n, kind label and neutralized title), each n once. Reduce
+ * and map prompts: their document title must be a selected source's. A map prompt of any other
+ * shape counts as outside; an unparsed answer prompt already fails B2.
+ */
+function blocksOutsideSelection(
+  run: StepRun,
+  context: ConversationContext,
+  selected: ReadonlySet<string>
+): boolean {
+  const titles = new Set(
+    [
+      ...run.outcome.sources
+        .filter((source) => selected.has(canonId(source.sourceId)))
+        .map((source) => source.title),
+      ...[...context.world.noteRows, ...context.world.knowledgeRows].flatMap((row) =>
+        typeof row.id === 'string' && selected.has(canonId(row.id)) && typeof row.title === 'string'
+          ? [row.title]
+          : []
+      ),
+    ].map(neutralizeTitle)
+  );
+  return run.calls.some((call) => {
+    if (call.kind === 'map') {
+      const title = mapPromptTitle(call.text);
+      return title === null || !titles.has(title);
+    }
+    if (call.kind !== 'stream') return false;
+    const answer = parseAnswerPrompt(call.text);
+    if (answer) {
+      const seen = new Set<number>();
+      return answer.headers.some((header) => {
+        if (seen.has(header.n)) return true;
+        seen.add(header.n);
+        const source = run.outcome.sources.find((s) => s.n === header.n);
+        return (
+          !source ||
+          !selected.has(canonId(source.sourceId)) ||
+          header.kind !== PROMPT_KIND[source.kind] ||
+          header.title !== neutralizeTitle(source.title)
+        );
+      });
+    }
+    const reduce = parseReducePrompt(call.text);
+    return reduce !== null && !titles.has(reduce.title);
+  });
 }
 
 /** Review r6 B4: one canonical form for every id compared in the harness (trim, lower case). */
