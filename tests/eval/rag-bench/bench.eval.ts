@@ -89,6 +89,23 @@ function writeJson(name: string, value: unknown): string {
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
+/**
+ * `chunkVectors` in batches that yield to the event loop. Reading ~8k cached vectors can take
+ * over a minute on a loaded machine; done synchronously, the local gateway closes the idle
+ * keep-alive socket unseen and the next request reuses it ("other side closed").
+ */
+async function chunkVectorsYielding(
+  inputs: ReturnType<typeof chunkInputs>,
+  lookup: (input: string) => ArrayLike<number> | null
+): Promise<ReturnType<typeof chunkVectors>> {
+  const out: ReturnType<typeof chunkVectors> = [];
+  for (let i = 0; i < inputs.length; i += 200) {
+    out.push(...chunkVectors(inputs.slice(i, i + 200), lookup));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return out;
+}
+
 describe('rag-bench', () => {
   it(`runs (${mode})`, async () => {
     const corpus = generateCorpus();
@@ -200,7 +217,9 @@ describe('rag-bench', () => {
     const manifest = await loadManifest(db.admin, corpus, committed);
     const foreign = await foreignEligibleNotes(db.admin);
     const embeddings = cache();
-    const vectors = chunkVectors(chunkInputs(corpus, manifest), (input) => embeddings.get(input));
+    const vectors = await chunkVectorsYielding(chunkInputs(corpus, manifest), (input) =>
+      embeddings.get(input)
+    );
     const users = { admin: await db.signIn('admin'), employee: await db.signIn('employee') };
     const models: BenchModels = {
       intentCall: fastIntentCall,
