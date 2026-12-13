@@ -72,6 +72,9 @@ describe('classifyByRules', () => {
     'How do I list a property on the portal?',
     'Which staff should I list on the roster?',
     'Show the mileage rate for field staff',
+    'Should I show the documents to the auditor?',
+    'Why did the portal list the notes twice?',
+    "Don't give me a summary of everything you know, just the mileage rate.",
   ])('a refused or non-request list is not a catalog: "%s"', (question) => {
     const match = classifyByRules({ question, history: [] });
     expect(match.intent).not.toBe('catalog');
