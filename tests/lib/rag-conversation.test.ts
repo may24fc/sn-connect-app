@@ -138,6 +138,8 @@ interface TurnFixture {
     state?: unknown;
     /** Default: every note the state names, at `SNAPSHOT_1` (C3). */
     bsbRefs?: Array<{ sourceId: string; version: string; revision: number }>;
+    /** The answer text the read returns (the SQL returns it only for knowledge-only turns). */
+    answer?: string | null;
   };
 }
 
@@ -188,7 +190,7 @@ function clients(turns: Array<TurnFixture>, options: ClientOptions = {}) {
         bsb_refs: turn.stored?.bsbRefs ?? refsOf(turn.stored?.state),
         knowledge_access: turn.stored?.knowledgeAccess ?? 'all',
         turn_state: turn.stored?.redacted ? null : (turn.stored?.state ?? null),
-        answer: null,
+        answer: turn.stored?.redacted ? null : (turn.stored?.answer ?? null),
       }));
     return { data, error: null };
   });
@@ -249,6 +251,7 @@ describe('loadConversationState', () => {
     expect(state.list).toEqual({
       turnId: turnId(2),
       turnsAgo: 0,
+      distanceVerified: true,
       shape: 'options',
       pending: 'summarize',
       // Notes carry the snapshot the list recorded (item 2).
@@ -633,12 +636,160 @@ describe('loadConversationState', () => {
   });
 });
 
+describe("PR3 prerequisite: a list's distance counts every turn of the thread", () => {
+  const DOC_LIST = listState('options', 'summarize', [
+    { kind: 'knowledge', sourceId: DOC_A },
+    { kind: 'knowledge', sourceId: DOC_B },
+  ]);
+
+  it('a turn RLS hides between the list and the latest turn is counted', async () => {
+    const employee = await scopeFor('employee');
+    const { state } = await load(
+      [
+        { n: 1, question: ASK, stored: { state: DOC_LIST } },
+        { n: 2, question: 'What did the huddle decide?', usesBsb: true, hidden: true },
+        { n: 3, question: 'Anything else?', stored: { state: subjectState('answer', []) } },
+      ],
+      employee
+    );
+    // The visible rows alone would say 1; the id read says 2.
+    expect(state.list).toMatchObject({ turnId: turnId(1), turnsAgo: 2, distanceVerified: true });
+    expect(labelReferents(state).map((item) => item.label)).toEqual(['O1', 'O2']);
+  });
+
+  it('a list whose distance could not be verified is never offered to the planner', async () => {
+    const admin = await scopeFor('admin');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { state } = await load(
+      [
+        { n: 1, question: ASK, stored: { state: DOC_LIST } },
+        { n: 2, question: 'Anything else?', stored: { state: subjectState('answer', []) } },
+      ],
+      admin,
+      { failLatest: true }
+    );
+    errors.mockRestore();
+    expect(state.list).toMatchObject({ turnsAgo: 2, distanceVerified: false });
+    expect(labelReferents(state).filter((item) => item.role === 'option')).toEqual([]);
+  });
+
+  it('a list four or more turns back is verified as out of the window', async () => {
+    const admin = await scopeFor('admin');
+    const turns: Array<TurnFixture> = [{ n: 1, question: ASK, stored: { state: DOC_LIST } }];
+    for (let n = 2; n <= 5; n += 1) turns.push({ n, question: `Q${n}?`, hidden: n === 3 });
+    const { state } = await load(turns, admin);
+    expect(state.list).toBeNull();
+  });
+});
+
+describe('replay candidates (C5: knowledge-only answers, for the planner)', () => {
+  const cites = (id: string, kind: 'knowledge' | 'bsb' = 'knowledge') => [
+    { n: 1, kind, sourceId: id, chunkIndex: 0 },
+  ];
+  const answerState = subjectState('answer', []);
+
+  it('keeps at most two knowledge-only answers, newest first, with their position and level', async () => {
+    const admin = await scopeFor('admin');
+    const { state } = await load(
+      [
+        {
+          n: 1,
+          question: 'Q1?',
+          stored: { state: answerState, citations: cites(DOC_A), answer: 'A1 [1]' },
+        },
+        {
+          n: 2,
+          question: 'Q2?',
+          stored: {
+            state: answerState,
+            citations: cites(DOC_B),
+            answer: 'A2 [1]',
+            knowledgeAccess: 'admin',
+          },
+        },
+        { n: 3, question: 'thanks', stored: { state: FIXED_TURN_STATE } },
+        {
+          n: 4,
+          question: 'Q4?',
+          stored: { state: answerState, citations: cites(DOC_A), answer: 'A4 [1]' },
+        },
+      ],
+      admin
+    );
+    expect(state.history).toEqual(['Q1?', 'Q2?', 'thanks', 'Q4?']);
+    expect(state.replay).toEqual([
+      { turn: 1, text: 'A4 [1]', cited: [DOC_A], knowledgeAccess: 'all' },
+      { turn: 3, text: 'A2 [1]', cited: [DOC_B], knowledgeAccess: 'admin' },
+    ]);
+  });
+
+  it('never replays a meeting-note turn, a turn citing a note, a redacted turn or an uncited one', async () => {
+    const admin = await scopeFor('admin');
+    const { state } = await load(
+      [
+        // Defence in depth: the SQL never returns these answers; the loader skips them anyway.
+        {
+          n: 1,
+          question: 'Q1?',
+          usesBsb: true,
+          stored: { state: answerState, citations: cites(DOC_A), answer: 'note answer' },
+        },
+        {
+          n: 2,
+          question: 'Q2?',
+          stored: {
+            state: answerState,
+            citations: cites(NOTE_A, 'bsb'),
+            answer: 'cites a note',
+            bsbRefs: [],
+          },
+        },
+        {
+          n: 3,
+          question: 'Q3?',
+          stored: {
+            state: answerState,
+            citations: cites(DOC_A),
+            answer: 'redacted',
+            redacted: true,
+          },
+        },
+        { n: 4, question: 'Q4?', stored: { state: answerState, citations: [], answer: 'uncited' } },
+      ],
+      admin
+    );
+    expect(state.replay).toEqual([]);
+  });
+
+  it('skips an answer stamped admin for a reader without admin-level access', async () => {
+    const employee = await scopeFor('employee');
+    const { state } = await load(
+      [
+        {
+          n: 1,
+          question: 'Q1?',
+          stored: {
+            state: answerState,
+            citations: cites(DOC_A),
+            answer: 'A1',
+            knowledgeAccess: 'admin',
+          },
+        },
+      ],
+      employee
+    );
+    expect(state.replay).toEqual([]);
+    expect(state.history).toEqual([]);
+  });
+});
+
 describe('labelReferents (M5)', () => {
   it('labels options by displayed number, then up to 2 subjects and 4 cited', () => {
     const conversation = emptyConversation({
       list: {
         turnId: turnId(1),
         turnsAgo: 0,
+        distanceVerified: true,
         shape: 'options',
         pending: 'summarize',
         options: [null, { kind: 'bsb', sourceId: NOTE_B }],
@@ -719,5 +870,20 @@ describe('regateReferents (M4)', () => {
     ]);
     expect(employee.referents).toEqual([]);
     expect(employee.dropped).toEqual({ knowledge_unavailable: 1, bsb_out_of_scope: 1 });
+  });
+
+  it('checks the documents replayed answers cited in the same query (criterion 10)', async () => {
+    const role = 'employee' as const;
+    const result = await regateReferents(
+      {
+        supabase: world.rlsFor(role).client,
+        scope: await scopeFor(role),
+        gate: { admin: world.admin.client, readVersion: (fileId) => world.readVersion(fileId) },
+      },
+      [],
+      [idOf('K1'), idOf('K4')] // K4 is admin-only: an employee can't read it
+    );
+    expect([...result.readable.keys()]).toEqual([idOf('K1')]);
+    expect(result.readable.get(idOf('K1'))).toEqual({ accessLevel: 'all' });
   });
 });

@@ -8,7 +8,9 @@ Plan written 2026-12-12 (planner, Opus) and reviewed by a consultant (plan §12 
 
 PR1 (schema) is merged (#100) and its migration `20261212000006` is applied in production and locally.
 
-PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-rag-multiturn-pr2-state`, committed locally, not pushed. Review rounds 1 and 2 fixed. Next: a narrow third pass on the round-2 Blocker fix delta only (`f8a17509`; review-rounds rule), then the real-stack smoke (options turn → "1" → summary, persisted and reloaded), then the PR.
+PR2 (state + pick shortcut; fixes "Number 1") is merged (#101).
+
+PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review rounds 1 and 2 (code-reviewer and security-reviewer-2) are fixed. Next: the one approved live eval run on the final code, then the PR.
 
 ## Tasks
 
@@ -18,12 +20,14 @@ PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-ra
 
 - [x] PR1 Schema - merged #100; `20261212000006` applied in production and locally
 
+- [x] PR2 State + shortcut (fixes "Number 1" after an options list) - merged #101
+
 ### In Progress
-- [ ] PR2 State + shortcut (fixes "Number 1" after an options list) - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr2-state`; validation below. Next: reviews, real-stack smoke, PR.
+- [ ] PR3 Planner, knowledge-answer replay, multi-turn eval - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr3-planner`; validation below. Next: the one live eval run (`pnpm eval:rag:live`; estimate 894 requests), PR.
+  - [x] Prerequisite (review r2, item 3): lists older than the previous turn are offered only when their true distance is verified (`latestTurnIds`, an id-only read of the last `LIST_WINDOW` turns).
 
 ### Planned
-- [ ] PR3 Planner, knowledge-answer replay, multi-turn eval, one live run
-  - Prerequisite (review r2, item 3): within the four-turn list window, `turnsAgo` is only a lower bound when RLS hides turns (only the latest turn's id is read). Before PR3 uses lists older than the previous turn, establish the true distance (e.g. a service-role id-only read of the last `LIST_WINDOW` turns) or suppress lists whose distance can't be verified. PR2 is unaffected: the shortcut uses only `turnsAgo === 0`, which is verified against the actual latest turn.
+- [ ] Real-stack coverage of a planner-enabled follow-up (review r1 S8): local Supabase, real route and RLS, a follow-up that runs the planner, and the denied-role case (an employee follow-up after a list must not offer or reach a meeting note). Not added in round 1: it needs a Playwright real-stack lane and live model calls; add it to `e2e/integration/unified-ai-chat.spec.ts` before or with the release.
 - [ ] PR4 (deferred) clickable options
 
 ### Deferred
@@ -31,6 +35,47 @@ PR2 (state + pick shortcut; fixes "Number 1") is implemented on `feat/unified-ra
 - [ ] Re-check the caller's meeting-note eligibility mid-request (pre-existing, review r1 item 5) - the scope (role, active, confirmed email, kill switch) is resolved once per request (`route.ts:491`); the snapshot checks take no caller (`bsb-live.ts:148`, `:320`; `20261211000004:16`, `20261211000005:23`), and the only SQL caller gate is inline in `persist_unified_turn_v2` (`20261212000006:333`). Today's resolved-summary path (`turn.ts:675`–`687`, `finalGate` `turn.ts:375`) has the same window as the pick paths. Needs a migration adding a caller-eligibility function, called before the `sources` frame and each model handoff on every path; resume as its own small PR.
 
 ## Validation
+
+### PR3 review round 2 (2026-12-13, implementer)
+
+Fixes for both reviewers on `7a1d28dd` (ADR rows "PR3 review r2 · …"). Every new test was checked by reverting its guarded line: 8 mutations (one per item, two for R8), each failed at least one test. The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `npx vitest run tests/lib/rag-planner.test.ts` | 52/52 (new: R1, R2, R3 ×2, R7 ×2, R8 grounded, R8 grounding rule; S2 and S4 tests updated for R7 and R8) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 96/96 (new: R4 same-title pick, R5 mock-only expectation; the "second point" case asserts the framed rewrite, the replay probe the ungrounded flag) |
+| `pnpm eval:rag:live -- --estimate` | 894 requests (unchanged); not run live |
+
+### PR3 review round 1 (2026-12-13, implementer)
+
+Fixes for code-reviewer and security-reviewer-2 (Codex) on `5b8f0390` (ADR rows "PR3 review r1 · …"). Every new test was checked by reverting its guarded line: 16 mutations, each failed at least one test (listed in the round report). The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `npx vitest run tests/lib/rag-planner.test.ts` | 44/44 (13 new: B1 stamp ×2, B2 re-list ×2, B3 ×2, S1 ×2, S2 ×2, S3, S4, S5; schema tests updated) |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 43/43 (1 new: a delegated turn stores the planner's level) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 94/94: 34 multi-turn cases (a fourth probe), probe exposure, citation-based referent scoring |
+| `pnpm eval:rag:live -- --estimate` | 894 requests; not run live |
+
+
+Unit, route and mocked eval, plus the two turn-state rls files against the local stack. No Playwright. The live eval runs the real models over the same in-memory world as CI (fake Supabase, fake gate), not the real stack; the planner-enabled follow-up has no local-stack coverage yet (see Planned). The live eval was not run; only its estimate.
+
+| Command | Result |
+|---|---|
+| `pnpm test:affected` | 14 files, 476/476 pass |
+| `npx vitest run tests/lib/rag-planner.test.ts` | 31/31 (new: output schema and per-turn enum, prompt framing, `runPlanner` timeout/abort/invalid, turn integration per action) |
+| `npx vitest run tests/lib/rag-conversation.test.ts` | 52/52 (verified distance, replay candidates, regate `readable`) |
+| `npx vitest run tests/lib/rag-turn.test.ts` | 84/84 |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 42/42 (planner wiring, timings, audit `plan_action` and `replayed_answers`) |
+| `npx vitest run tests/lib/rag-generate-catalog.test.ts` | 21/21 (span attributes for a planned turn) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 91/91: the 36 golden cases unchanged; 33 multi-turn cases (20 shortcut, 13 planner: 10 behaviour cases and 3 probes) |
+| `npx vitest run --config vitest.rls.config.ts tests/rls/unified-rag-route-v2.rls.test.ts tests/rls/unified-rag-turn-state.rls.test.ts` | 93/93 |
+| `pnpm eval:rag:live -- --estimate` | 884 requests (318 index + 297 query embeddings, 61 intent, 45 planner, 36 map, 127 answer); not run live |
+| Mutation check: 12 guarded lines reverted one at a time (C1 text use, M7 scoping, unreadable replay, `sourceKinds`, topic rendering, rewrite as the question, low confidence, level raise, regate, unverified list, replay bound, BSB turn replayed) | each failed 1–4 tests; source restored |
+| `pnpm typecheck` | Pass |
+| `pnpm precheck` | Pass |
+
+Planner cases (`tests/eval/unified-rag/multiturn.ts`, fictional, `mockPlan` per turn): pick by description, a point follow-up after a knowledge answer, who-attended scoped with no broadening, compare by refs, topic switch, kind switch to documents only, an item revoked between turns, replay bounded to 2 answers, replay skipped when a cited document became unreadable, low-confidence clarify then pick; probes: a meeting-note title and a document title that instruct the planner (`*_MARKER` canaries), and an injection in a replayed answer.
 
 ### PR2 real-stack smoke (2026-12-12, verifier)
 
@@ -137,3 +182,13 @@ The new RLS file covers:
 - 2026-12-12: PR2 review round 2 fixed (implementer, Opus). Blocker: a picked document's text is re-read through caller RLS (joined to an active source at an allowed level) before it reaches the model (`f8a17509`). Snapshot tests vary version and revision separately; source-filter tests are non-vacuous; the PR3 list-distance prerequisite is recorded under Planned; ADR wording fixed. Narrow third pass on the Blocker delta next.
 
   Open: the real-stack smoke; PR3 (planner).
+- 2026-12-12: PR2 merged (#101).
+- 2026-12-12: PR3 implemented (implementer, Opus) per plan §4.4–4.5, §6 and §12 (C1 option b, C5). `planner.ts` (schema with a per-turn label enum, prompt, `runPlanner` with a 3 s timeout and abort), `fastPlannerCall`, `conversation.ts` (verified list distance, replay candidates, regate returns readable levels), `turn.ts` (`decideIntent`, `planFollowUp`, `executePlan`: pick, summarize, scoped answer without broadening, compare, `sourceKinds`, server re-list for clarify, low-confidence handling; rules fallback with no second model call), prompt `<rewritten_request>` block, route wiring (timings, audit, span attributes). Design choices are ADR rows "PR3 · …". Differences from the brief:
+  - the canary probe forbids title canaries in every prompt except the planner's (which must show titles to label them) and in stored answers of turns without meeting notes; a document-title canary may reach the answer prompt only inside `<rewritten_request>`, as C1 allows;
+  - with history and no planner configured, `rag.plan_source = rules`;
+  - when note titles were offered and a scoped search of cited refs is weak, the reply asks which source to use (criterion 3) rather than the M7 abstention;
+  - extra metadata: `rag.plan_fallback`, `rag.referents_offered` and the `replay_unreadable` drop reason;
+  - the PR2 eval step after a meeting-note answer now expects `plan_source = fallback` (no planner in that case), and the PR2 D16 test now allows the document marker in the planner prompt only (C5).
+- 2026-12-13: PR3 review round 1 fixed (implementer, Opus). Blockers: B1 the turn is stamped at the highest level the planner read whatever text is used, the delegated reflection turn included; B2 a re-list re-checks every option right before it is shown (caller RLS, live gate at the shown snapshot) and shows and stores only survivors, else the no-list reply; B3 the plan is admitted before execution (`admitPlan`), and the schema has no `request` or `topic` (catalog mode and topic come from the caller's words). Should-fix: S1 compare sides counted after admission and ref resolution, fewer than two asks; S2 documents-only applies to the whole turn's scope, and explicit words keep note titles from the planner; S3 a named summary resolves only the caller's words; S4 after a replay the rewrite feeds retrieval only; S5 a planner pick carries the new message; S6 referent accuracy scores valid citations, with denominators, and "the second point" checks what was searched; S7 probes must be exposed, plus a fourth probe; S8 the API doc's schema, and the missing real-stack coverage recorded under Planned.
+- 2026-12-13: PR3 review round 2 fixed (implementer, Opus). R1 the re-list's note gate runs after the document re-reads, as the last check before rendering; R2 explicit documents-only binds the turn's scope before the planner or the rules fallback; R3 with a note title offered the output is reduced to its structure before validation; R4 live pick scoring compares ids; R5 mock-only query expectations are not scored live; R6 the API doc separates explicit (rules) and planner-chosen documents-only; R7 the override needs exclusive words and no note-kind word; R8 after a replay the rewrite reaches the answer prompt only when grounded in the caller's questions and that prompt's sources (supersedes r1 S4), else `rag.rewrite_ungrounded`.
+- 2026-12-13: PR3 security final pass (security-reviewer-2): R1 fixed; R8 Blocker fixed. Grounding read raw titles, bodies and the rewrite while the prompt renders them neutralized and capped; `prepareAnswerPrompt` now builds the rendered strings once, grounding reads them, and `renderAnswerPrompt` only concatenates them. Guard tests: a replay word grounded only by a title suffix past the 200-character cut, or by text that neutralization changes, is dropped from generation with the flag set; both fail when grounding reads raw strings.

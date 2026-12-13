@@ -12,6 +12,7 @@ import { buildCitationRecords, validateCitations } from './citations';
 import { INTENT_JSON_SCHEMA, type IntentModelCall, intentModelSchema } from './intent';
 import { escapeInlineMarkdown } from './markdown-escape';
 import { type ModelGate, guardedModelCall } from './model-gate';
+import { PLANNER_MAX_TOKENS, type PlannerModelCall } from './planner';
 import type { ChatMessages } from './prompt';
 import { type StreamEvent, streamErrorEvent } from './stream-events';
 import type { TextCall } from './summarize';
@@ -65,6 +66,25 @@ export const fastIntentCall: IntentModelCall = async (messages, { signal }) => {
     parse: (raw) => intentModelSchema.parse(raw),
     model: AI_MODELS.fast,
     maxTokens: INTENT_MAX_TOKENS,
+    signal,
+    maxRetries: RAG_MAX_RETRIES,
+  });
+  return value;
+};
+
+/**
+ * The follow-up planner on the fast tier (plan §4.4). The schema is built per turn (its `refs`
+ * enum is the labels offered this turn); `runPlanner` validates the reply with the Zod mirror, so
+ * the parse here only passes it through.
+ */
+export const fastPlannerCall: PlannerModelCall = async (messages, { signal, schema }) => {
+  const { value } = await completeJson<unknown>({
+    ...toCompletionInput(messages),
+    schemaName: schema.name,
+    jsonSchema: schema.schema,
+    parse: (raw) => raw,
+    model: AI_MODELS.fast,
+    maxTokens: PLANNER_MAX_TOKENS,
     signal,
     maxRetries: RAG_MAX_RETRIES,
   });

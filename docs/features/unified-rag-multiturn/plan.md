@@ -317,3 +317,5 @@ Verdict: proceed with changes. This section overrides the earlier sections where
 - PR2 adds the scope `access_level` filter to `loadKnowledgeText`.
 
 **C5 (PR3) — replay scope.** Knowledge-only earlier answers are replayed to the **planner only** in the first version (to resolve "the second point" into a retrieval query). The answer prompt gets the raw question, earlier questions, this turn's sources and the data-framed rewrite. Answer-prompt replay is added later only if the live run shows a referent gap. Reason: citation validation checks number membership only (`citations.ts:126-138`), and mocked CI can't catch a fact carried over from an earlier answer.
+
+*Note (PR3 review r2, R8):* after a replay, the data-framed rewrite reaches the answer prompt only if it is grounded: every content word (case-folded, function words ignored) appears in the caller's current or earlier questions, or in the text or titles of the sources in that answer prompt. Otherwise it feeds retrieval only and the trace sets `rag.rewrite_ungrounded`. The rewrite can then select (resolve "the second point") but never add a fact or a replay-only token.
