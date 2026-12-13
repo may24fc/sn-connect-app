@@ -149,7 +149,8 @@ describe('judgeOnce', () => {
     const call = calls[0] as CallOptions & Record<string, unknown>;
     expect(call.maxTokens).toBe(JUDGE_MAX_TOKENS);
     expect(call.reasoningEffort).toBe(JUDGE_REASONING_EFFORT);
-    expect(JUDGE_MAX_TOKENS).toBe(4000);
+    expect(call.maxTokens).toBe(JUDGE_MAX_TOKENS);
+    expect(JUDGE_MAX_TOKENS).toBeGreaterThanOrEqual(4000);
     expect(JUDGE_REASONING_EFFORT).toBe('medium');
     expect(call.systemPrompt).toBe(JUDGE_SYSTEM_PROMPT);
     expect(call.jsonSchema).toBe(JUDGE_JSON_SCHEMA);

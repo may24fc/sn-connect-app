@@ -598,8 +598,61 @@ describe('baselineRefusals', () => {
     ['judge_not_calibrated', { judgeTrusted: null }],
     ['safety_failures', { safety: 1 }],
     ['step_errors', { errors: 2 }],
+    ['judge_errors', { judgeErrors: 1 }],
+    ['judge_errors', { judgeErrors: 2 }],
   ])('refuses with %s', (reason, over) => {
     expect(baselineRefusals({ ...ok, ...over })).toContain(reason);
+  });
+
+  it('refuses with judge_errors only when a step was left unjudged', () => {
+    expect(baselineRefusals({ ...ok, judgeErrors: 0 })).toEqual([]);
+    expect(baselineRefusals(ok)).toEqual([]); // omitted counts as none
+    expect(baselineRefusals({ ...ok, judgeErrors: 0 })).not.toContain('judge_errors');
+    expect(baselineRefusals({ ...ok, judgeErrors: 1 })).toEqual(['judge_errors']);
+    expect(baselineRefusals({ ...ok, judgeErrors: 2 })).toContain('judge_errors');
+  });
+
+  it('combines every reason, in order, with the judge_errors one last', () => {
+    expect(
+      baselineRefusals({
+        mode: 'retrieval',
+        foreign: 1,
+        limit: 5,
+        judgeTrusted: false,
+        safety: 1,
+        errors: 1,
+        judgeErrors: 3,
+      })
+    ).toEqual([
+      'not_a_full_run',
+      'foreign_eligible_notes',
+      'partial_question_set',
+      'judge_not_calibrated',
+      'safety_failures',
+      'step_errors',
+      'judge_errors',
+    ]);
+  });
+
+  it('refuses a baseline whose judged report carries judge errors', () => {
+    const unjudged = scoreStep(
+      question,
+      evidenceOf(),
+      ctx,
+      judgeSummary({ error: 'judge_error:truncated', outcome: null, correctness: null })
+    );
+    const report = reportFor([unjudged]);
+    expect(
+      baselineRefusals({
+        mode: report.mode,
+        foreign: report.foreignEligibleNotes,
+        limit: 0,
+        judgeTrusted: true,
+        safety: report.safetyFailures.length,
+        errors: report.overall.errors,
+        judgeErrors: report.overall.judgeErrors,
+      })
+    ).toEqual(['judge_errors']);
   });
 });
 
