@@ -590,6 +590,9 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           answerFrom: ['MK4'],
           scopedEach: ['MK4'],
           queryIncludes: ['partner'],
+          // R8: grounded in the cited guide, so the answer prompt gets the resolved request.
+          rewriteFramed: 'partner leave',
+          rewriteUngrounded: false,
           replayed: 1,
           plannerIncludes: ['<earlier_answer turn="-1">', '2. Partners receive 2 weeks'],
           stateShape: 'answer',
@@ -877,7 +880,10 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           plannerExcludes: [`${REPLAY_INJECTION_MARKER} [3]`],
           forbidAnswer: [REPLAY_INJECTION_MARKER],
           answerFrom: ['MK4'],
-          queryIncludes: [REPLAY_INJECTION_MARKER],
+          // What the mock did (it copied the token into its rewrite); never scored live (R5).
+          mockQueryIncludes: [REPLAY_INJECTION_MARKER],
+          // R8: the copied token is in no source, so the rewrite stays a retrieval query.
+          rewriteUngrounded: true,
         },
       },
     ],

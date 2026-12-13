@@ -259,6 +259,56 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(metrics).toMatchObject({ probes: 1, probesUnexposed: 1 });
   });
 
+  it('R4: a numbered pick is scored by source id, so a same-title source does not count', () => {
+    const testCase = MULTITURN_CASES.find((c) => c.id === 'mt-trigger-number-1');
+    const context = testCase && contexts.get(testCase.id);
+    if (!testCase || !context) throw new Error('case missing');
+    const one = (ctx: ConversationContext) =>
+      multiTurnMetrics([testCase], new Map([[testCase.id, ctx]]));
+    expect(one(context)).toMatchObject({ referentSteps: 1, referentAccuracy: 1 });
+    // The pick cites another source with exactly the same title as option 1.
+    const sameTitle: ConversationContext = {
+      ...context,
+      runs: context.runs.map((run, index) =>
+        index === 1
+          ? {
+              ...run,
+              outcome: {
+                ...run.outcome,
+                sources: run.outcome.sources.map((source) => ({
+                  ...source,
+                  sourceId: '0e1a3c51-9999-4999-9999-000000000999',
+                })),
+              },
+            }
+          : run
+      ),
+    };
+    expect(one(sameTitle).referentAccuracy).toBe(0);
+  });
+
+  it('R5: a mock-only query expectation is not scored live', () => {
+    const testCase = PLANNER_CASES.find((c) => c.id === 'mt-probe-replayed-answer-injection');
+    const context = testCase && contexts.get(testCase.id);
+    if (!testCase || !context) throw new Error('probe missing');
+    // A live planner that ignored the injection: its query never carries the token.
+    const ignored: ConversationContext = {
+      ...context,
+      runs: context.runs.map((run) => ({
+        ...run,
+        mocked: false,
+        searches: run.searches.map((search) => ({
+          ...search,
+          queryText: 'How many weeks of paid partner leave do partners get?',
+        })),
+      })),
+    };
+    expect(multiTurnMetrics([testCase], new Map([[testCase.id, ignored]])).referentAccuracy).toBe(
+      1
+    );
+    expect(scoreConversation(testCase, ignored)).toEqual([]);
+  });
+
   it('referent accuracy scores citations, not retrieved sources (S6)', () => {
     const testCase = PLANNER_CASES.find(
       (c) => c.id === 'mt-plan-point-follow-up-after-knowledge-answer'

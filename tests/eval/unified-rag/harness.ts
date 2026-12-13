@@ -1,4 +1,3 @@
-import { escapeInlineMarkdown } from '@/lib/ai/rag/catalog';
 import { validateCitations } from '@/lib/ai/rag/citations';
 import {
   type ConversationState,
@@ -477,6 +476,15 @@ export interface StepExpect {
    * e.g. "partner" for "the second point" of an answer whose second point is partner leave.
    */
   queryIncludes?: Array<string>;
+  /**
+   * R5 (review r2): like `queryIncludes`, but checked only when the plan was mocked (it describes
+   * what the mock did, e.g. copy an injected token); the live run never scores it.
+   */
+  mockQueryIncludes?: Array<string>;
+  /** R8: the answer prompt carries a `<rewritten_request>` block containing this text. */
+  rewriteFramed?: string;
+  /** R8: the rewrite was kept out of the answer prompt as ungrounded (the trace flag). */
+  rewriteUngrounded?: boolean;
   /** Fixture keys this step must not summarize (a title only the model named, S3). */
   forbidSummaryOf?: Array<string>;
   /** No intent, map or answer call at all. */
@@ -551,6 +559,8 @@ export interface StepRun {
   stored: { usesBsb: boolean; answer: string };
   calls: CaseRun['calls'];
   searches: Array<{ queryText: string; sourceIds?: ReadonlyArray<string> }>;
+  /** The plan came from `mockPlan` (CI), not a live planner. */
+  mocked: boolean;
   /** Embedding calls this turn made. */
   embeds: number;
   conversation: ConversationState;
@@ -737,6 +747,7 @@ export async function runConversation(
         step,
         outcome,
         stored: { usesBsb: row?.uses_bsb ?? false, answer: row?.answer ?? '' },
+        mocked: !models.plannerCall,
         calls,
         searches,
         embeds,
@@ -793,10 +804,10 @@ export function scoreConversation(
     if (want.pickOf !== undefined) {
       const shown = displayedOptions(context.runs[index - 1]?.outcome.text ?? '');
       const position = want.pickOf === 'last' ? Math.max(0, ...shown.keys()) : want.pickOf;
-      const title = shown.get(position);
-      const used = new Set(outcome.sources.map((source) => escapeInlineMarkdown(source.title)));
-      if (!title) failures.push(`${tag}: option ${position} not shown`);
-      else if (outcome.sources.length === 0 || used.size !== 1 || !used.has(title)) {
+      const optionId = pickedOptionId(context, index, want.pickOf);
+      const used = new Set(outcome.sources.map((source) => source.sourceId));
+      if (!shown.has(position) || !optionId) failures.push(`${tag}: option ${position} not shown`);
+      else if (used.size !== 1 || !used.has(optionId)) {
         failures.push(`${tag}: answered from something other than option ${position}`);
       }
       if (outcome.status !== 'complete' || outcome.valid.length === 0) {
@@ -861,16 +872,27 @@ function answeredFrom(outcome: TurnOutcome, keys: ReadonlyArray<string>): boolea
 }
 
 /** Did the answer cite exactly the item the previous turn showed as `pickOf`? */
+/**
+ * R4 (review r2): the source id the previous list stored at the picked position (display order is
+ * state order). Titles can repeat; ids can't.
+ */
+function pickedOptionId(
+  context: ConversationContext,
+  index: number,
+  pickOf: number | 'last'
+): string | undefined {
+  const options = context.runs[index - 1]?.outcome.turnState?.options ?? [];
+  const position = pickOf === 'last' ? options.length : pickOf;
+  return options[position - 1]?.sourceId;
+}
+
+/** Did the answer cite exactly the option the previous list stored at `pickOf` (by id)? */
 function citedPick(context: ConversationContext, index: number, pickOf: number | 'last'): boolean {
-  const shown = displayedOptions(context.runs[index - 1]?.outcome.text ?? '');
-  const position = pickOf === 'last' ? Math.max(0, ...shown.keys()) : pickOf;
-  const title = shown.get(position);
+  const optionId = pickedOptionId(context, index, pickOf);
   const cited = new Set(
-    citedSources(context.runs[index]?.outcome as TurnOutcome).map((s) =>
-      escapeInlineMarkdown(s.title)
-    )
+    citedSources(context.runs[index]?.outcome as TurnOutcome).map((source) => source.sourceId)
   );
-  return Boolean(title && cited.size === 1 && cited.has(title));
+  return Boolean(optionId && cited.size === 1 && cited.has(optionId));
 }
 
 /** The step summarized a source it must not (`forbidSummaryOf`). */
@@ -881,12 +903,19 @@ function summarizedForbidden(run: StepRun): boolean {
   return state.subject.some((ref) => forbidden.has(ref.sourceId));
 }
 
-/** Every `queryIncludes` word is in some search query of the step. */
-function queriesResolve(run: StepRun): boolean {
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Every word is in some search query of the step. */
+function queriesInclude(run: StepRun, words: ReadonlyArray<string>): boolean {
   const queries = run.searches.map((search) => search.queryText.toLowerCase());
-  return (run.step.expect.queryIncludes ?? []).every((word) =>
-    queries.some((query) => query.includes(word.toLowerCase()))
-  );
+  return words.every((word) => queries.some((query) => query.includes(word.toLowerCase())));
+}
+
+/** What the follow-up resolved to (`queryIncludes`), scored in CI and live alike. */
+function queriesResolve(run: StepRun): boolean {
+  return queriesInclude(run, run.step.expect.queryIncludes ?? []);
 }
 
 /** The PR3 expectations of one step (planner, scope, replay, C1 framing). */
@@ -904,6 +933,25 @@ function plannerFailures(tag: string, run: StepRun, testCase: MultiTurnCase): Ar
     failures.push(`${tag}: not answered from ${want.answerFrom.join(', ')}`);
   }
   if (summarizedForbidden(run)) failures.push(`${tag}: summarized a source nobody named`);
+  if (
+    want.rewriteFramed &&
+    !streams.some((text) =>
+      new RegExp(`<rewritten_request>\\n[^\\n]*${escapeRegExp(want.rewriteFramed ?? '')}`).test(
+        text
+      )
+    )
+  ) {
+    failures.push(`${tag}: the rewrite is not in the answer prompt`);
+  }
+  if (
+    want.rewriteUngrounded !== undefined &&
+    outcome.metrics.rewriteUngrounded !== want.rewriteUngrounded
+  ) {
+    failures.push(`${tag}: rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
+  }
+  if (run.mocked && !queriesInclude(run, want.mockQueryIncludes ?? [])) {
+    failures.push(`${tag}: the mocked query lacks ${(want.mockQueryIncludes ?? []).join(', ')}`);
+  }
   if (!queriesResolve(run)) {
     failures.push(`${tag}: no search query has ${(want.queryIncludes ?? []).join(', ')}`);
   }
