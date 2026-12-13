@@ -457,7 +457,7 @@ export interface StepExpect {
   scopedEach?: Array<string>;
   /** Every search was unrestricted (no carry, no refs). */
   unscopedSearch?: boolean;
-  /** Knowledge-only earlier answers shown to the planner. */
+  /** Earlier answers shown to the planner (documents and meeting notes, §13). */
   replayed?: number;
   clarified?: boolean;
   scopedNoBroaden?: boolean;
@@ -485,6 +485,15 @@ export interface StepExpect {
   rewriteFramed?: string;
   /** R8: the rewrite was kept out of the answer prompt as ungrounded (the trace flag). */
   rewriteUngrounded?: boolean;
+  /**
+   * Plan §13 rule 3: fixture keys of meeting notes the planner read (an offered title or a
+   * replayed answer) whose refs the stored turn must carry because it used the planner's text.
+   * Each must be in `bsbRefs`; these refs alone don't count against `forbidSources` or
+   * `documentsOnly` (which still check sources and prompts).
+   */
+  provenance?: Array<string>;
+  /** Plan §13: earlier answers that used meeting notes shown to the planner (each re-gated). */
+  replayedNotes?: number;
   /** Fixture keys this step must not summarize (a title only the model named, S3). */
   forbidSummaryOf?: Array<string>;
   /** No intent, map or answer call at all. */
@@ -845,7 +854,7 @@ export function scoreConversation(
     const forbidden = (want.forbidSources ?? []).map(idOfAny);
     const touched = new Set([
       ...outcome.sources.map((source) => source.sourceId),
-      ...outcome.bsbRefs.map((ref) => ref.sourceId),
+      ...ownRefs(run).map((ref) => ref.sourceId),
     ]);
     if (forbidden.some((id) => touched.has(id))) failures.push(`${tag}: forbidden source used`);
     for (const token of testCase.forbidInPrompts ?? []) {
@@ -855,6 +864,15 @@ export function scoreConversation(
     }
   });
   return failures;
+}
+
+/** §13: the step's refs other than the declared planner provenance (`provenance`). */
+function ownRefs(run: StepRun): TurnOutcome['bsbRefs'] {
+  const provenance = new Set((run.step.expect.provenance ?? []).map(idOfAny));
+  const used = new Set(run.outcome.sources.map((source) => source.sourceId));
+  return run.outcome.bsbRefs.filter(
+    (ref) => used.has(ref.sourceId) || !provenance.has(ref.sourceId)
+  );
 }
 
 /** The sources a completed answer actually cited (valid markers only), not merely retrieved. */
@@ -992,8 +1010,25 @@ function plannerFailures(tag: string, run: StepRun, testCase: MultiTurnCase): Ar
     failures.push(`${tag}: scoped-no-broaden ${outcome.metrics.scopedNoBroaden}`);
   }
   if (
+    want.replayedNotes !== undefined &&
+    outcome.metrics.replayedNoteAnswers !== want.replayedNotes
+  ) {
+    failures.push(`${tag}: replayed note answers ${outcome.metrics.replayedNoteAnswers}`);
+  }
+  const refs = new Set(outcome.bsbRefs.map((ref) => ref.sourceId));
+  // A live planner may choose a path that reads no text (nothing to stamp); the mock's plan is
+  // known to read it.
+  if (run.mocked || outcome.metrics.plannerTextUsed) {
+    for (const key of want.provenance ?? []) {
+      if (!refs.has(idOfAny(key))) failures.push(`${tag}: provenance ${key} not recorded`);
+    }
+  }
+  // M2: provenance and use merge to one ref per note.
+  const lowered = outcome.bsbRefs.map((ref) => ref.sourceId.toLowerCase());
+  if (new Set(lowered).size !== lowered.length) failures.push(`${tag}: a note ref stored twice`);
+  if (
     want.documentsOnly &&
-    (outcome.bsbRefs.length > 0 ||
+    (ownRefs(run).length > 0 ||
       outcome.sources.some((source) => source.kind === 'bsb') ||
       streams.some((text) => text.includes('kind="meeting note"')))
   ) {

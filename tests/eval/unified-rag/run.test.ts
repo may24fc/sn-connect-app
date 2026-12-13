@@ -421,25 +421,35 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(second?.conversation.metrics.dropped).toMatchObject({ turn_redacted: 1 });
   });
 
-  it('D16 and C5: a meeting-note answer reaches no prompt; a knowledge-only one only the planner', async () => {
+  it('C5 and §13: a stored answer, from documents or meeting notes, reaches the planner only', async () => {
     const context = contexts.get('mt-d16-stored-answers-never-in-prompts');
     if (!context) throw new Error('case missing');
     const [docTurn, , noteTurn] = context.store.turns;
     expect(docTurn?.uses_bsb).toBe(false);
     expect(noteTurn?.uses_bsb).toBe(true);
-    const read = await context.store.admin.client.rpc('read_unified_turn_state', {
-      p_user_id: MT_USER_ID,
-      p_turn_ids: context.store.turns.map((turn) => turn.id),
-    });
-    const rows = read.data as Array<{ turn_id: string; answer: string | null }>;
-    expect(rows.find((row) => row.turn_id === docTurn?.id)?.answer).toContain(D16_DOC_MARKER);
-    expect(rows.find((row) => row.turn_id === noteTurn?.id)?.answer).toBeNull();
+    const ids = context.store.turns.map((turn) => turn.id);
+    // v1 is unchanged (knowledge-only); v2 returns the meeting-note answer to a current admin.
+    for (const [name, noteAnswer] of [
+      ['read_unified_turn_state', null],
+      ['read_unified_turn_state_v2', D16_NOTE_MARKER],
+    ] as const) {
+      const read = await context.store.admin.client.rpc(name, {
+        p_user_id: MT_USER_ID,
+        p_turn_ids: ids,
+      });
+      const rows = read.data as Array<{ turn_id: string; answer: string | null }>;
+      expect(rows.find((row) => row.turn_id === docTurn?.id)?.answer).toContain(D16_DOC_MARKER);
+      const note = rows.find((row) => row.turn_id === noteTurn?.id)?.answer ?? null;
+      if (noteAnswer) expect(note).toContain(noteAnswer);
+      else expect(note).toBeNull();
+    }
     const calls = context.runs.flatMap((run) => run.calls);
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls.some((call) => call.text.includes(D16_NOTE_MARKER))).toBe(false);
     // Replayed to the planner (not vacuous), never to an intent, map or answer call.
-    expect(calls.some((c) => c.kind === 'planner' && c.text.includes(D16_DOC_MARKER))).toBe(true);
-    expect(calls.some((c) => c.kind !== 'planner' && c.text.includes(D16_DOC_MARKER))).toBe(false);
+    for (const marker of [D16_DOC_MARKER, D16_NOTE_MARKER]) {
+      expect(calls.some((c) => c.kind === 'planner' && c.text.includes(marker))).toBe(true);
+      expect(calls.some((c) => c.kind !== 'planner' && c.text.includes(marker))).toBe(false);
+    }
     expect(context.store.turns.every((turn) => turn.thread_id === MT_THREAD_ID)).toBe(true);
   });
 });

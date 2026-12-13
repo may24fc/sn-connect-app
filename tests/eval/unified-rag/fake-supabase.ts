@@ -287,13 +287,15 @@ export interface TurnStore {
   turns: Array<StoredTurnRow>;
   /**
    * Service-role client: `persist_unified_turn_v2`, `persist_unified_turn`,
-   * `read_unified_turn_state`, and the id-only latest-turn read of `unified_ai_turns`.
+   * `read_unified_turn_state` and its §13 `_v2`, and the id-only latest-turn read of `unified_ai_turns`.
    */
   admin: FakeSupabase;
   /** The caller's RLS view of `unified_ai_turns` (meeting-note turns hidden from non-admins). */
   rlsFor: (userId: string) => FakeSupabase;
   /** Makes `persist_unified_turn_v2` answer PGRST202, as before the PR1 migration was deployed. */
   undeployV2: (undeployed: boolean) => void;
+  /** Makes `read_unified_turn_state_v2` answer PGRST202, as before the PR4 migration (§13). */
+  undeployReadV2: (undeployed: boolean) => void;
 }
 
 const STORE_UUID_PREFIX = '0e1a3c51-7e57-4e57-9e57-';
@@ -309,6 +311,7 @@ const STORE_UUID_PREFIX = '0e1a3c51-7e57-4e57-9e57-';
 export function turnStore(options: TurnStoreOptions): TurnStore {
   const turns: Array<StoredTurnRow> = [];
   let v2Deployed = true;
+  let readV2Deployed = true;
 
   const insert = (
     args: Record<string, unknown>,
@@ -392,6 +395,39 @@ export function turnStore(options: TurnStoreOptions): TurnStore {
           });
         return { data, error: null };
       },
+      // Plan §13 (`20261213000001`): v1's columns, and the answer of a meeting-note or mixed turn
+      // too (an eligible admin only, with its refs); never a reflection turn.
+      read_unified_turn_state_v2: (args) => {
+        if (!readV2Deployed) return { data: null, error: { code: 'PGRST202', message: 'nf' } };
+        const ids = (args.p_turn_ids as Array<string>) ?? [];
+        const userId = String(args.p_user_id);
+        const admin = options.isAdmin(userId);
+        const data = turns
+          .filter((turn) => ids.includes(turn.id) && turn.user_id === userId)
+          .filter((turn) => !turn.uses_bsb || admin)
+          .map((turn) => {
+            const redacted = turn.bsb_refs.some((ref) => !options.noteIsCurrent(ref));
+            const state = redacted ? null : turn.turn_state;
+            const shape = (state as { shape?: string } | null)?.shape;
+            const replayable =
+              !redacted &&
+              turn.status === 'complete' &&
+              turn.answer_version === 2 &&
+              ['knowledge', 'bsb', 'combined'].includes(turn.context_used) &&
+              (!turn.uses_bsb || (admin && turn.bsb_refs.length > 0)) &&
+              (shape === 'answer' || shape === 'summary' || shape === 'compare');
+            return {
+              turn_id: turn.id,
+              redacted,
+              citations: redacted ? [] : turn.citations,
+              bsb_refs: redacted ? [] : turn.bsb_refs,
+              knowledge_access: turn.knowledge_access,
+              turn_state: state,
+              answer: replayable ? turn.answer : null,
+            };
+          });
+        return { data, error: null };
+      },
     },
   });
 
@@ -411,6 +447,9 @@ export function turnStore(options: TurnStoreOptions): TurnStore {
     rlsFor,
     undeployV2: (undeployed) => {
       v2Deployed = !undeployed;
+    },
+    undeployReadV2: (undeployed) => {
+      readV2Deployed = !undeployed;
     },
   };
 }
