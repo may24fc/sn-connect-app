@@ -1685,11 +1685,11 @@ const EXCLUSIVE_NOTES = new RegExp(
  */
 export function asksForNotesOnly(question: string): boolean {
   const negated = question.match(NEGATED_DOCUMENTS) !== null;
-  let rest = question.replace(NEGATED_DOCUMENTS, ' ');
-  // PR4 r2 X4: beside an explicit notes-only clause, a bare exclusion of documents ("only the
-  // meeting notes, not the documents") is part of the restriction, not a document-kind word. On
-  // its own it still restricts nothing ("not the documents, what did we agree?").
-  if (EXCLUSIVE_NOTES.test(rest)) rest = rest.replace(EXCLUDED_DOCUMENTS, ' ');
+  // PR4 r2 X4: a bare exclusion of documents ("only the meeting notes, not the documents") is
+  // part of a restriction, not a document-kind word, so it never vetoes one. It restricts nothing
+  // on its own: the result still needs an exclusive notes clause or a negation aimed at documents
+  // ("not the documents, what did we agree?" stays unrestricted).
+  const rest = question.replace(NEGATED_DOCUMENTS, ' ').replace(EXCLUDED_DOCUMENTS, ' ');
   if (DOCUMENT_KIND.test(rest)) return false;
   return negated || EXCLUSIVE_NOTES.test(rest);
 }
