@@ -704,6 +704,12 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     const inMap = { kind: 'map' as const, text: `Section notes\n${copy}\nbody` };
     fails({ calls: [{ kind: 'stream', text: prompt }, inMap] });
     // A header bound to another source number or kind is not MK3's.
+    const otherKind = prompt.replace(
+      '<source n="2" kind="document"',
+      '<source n="2" kind="meeting note"'
+    );
+    expect(otherKind).not.toBe(prompt);
+    fails({ calls: [{ kind: 'stream', text: otherKind }] });
     const moved = prompt.replace('<source n="2" kind="document"', '<source n="3" kind="document"');
     expect(moved).not.toBe(prompt);
     fails({ calls: [{ kind: 'stream', text: moved }] });
@@ -831,7 +837,12 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       .replace(`Question: ${combined}`, `Question: ${step.step.message}`);
     expect(smuggled).toContain(combined);
     expect(parseAnswerPrompt(smuggled)?.question).toBe(step.step.message);
-    fails(withStep({ calls: [{ kind: 'stream', text: smuggled }] }));
+    // Every other call kept (the planner's included), so only the field differs.
+    fails(
+      withStep({
+        calls: step.calls.map((call) => (call === stream ? { ...call, text: smuggled } : call)),
+      })
+    );
     // No origin, another subject, or a lookup list.
     const state = step.outcome.turnState;
     if (!state) throw new Error('state missing');
