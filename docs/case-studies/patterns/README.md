@@ -37,6 +37,7 @@ So read a catalog page to learn the pattern, and follow its **Seen in** links to
 | [Preview before commit, re-checked at commit](preview-then-commit.md) | Read-only preview for review, then a commit that re-validates and reports per item. |
 | [Compare-and-set update](compare-and-set-update.md) | Update only if the field still holds the value you read. |
 | [Lock, then re-check under the lock](lock-then-recheck.md) | Lock rows in a fixed order, re-test the condition, then act. |
+| [Use-time gate as the last await before use](use-time-gate-last-await.md) | Final check after every await, over exactly what will be used, then use it at once; one SQL statement. |
 | [Bounded, resumable, idempotent cleanup job](bounded-resumable-cleanup-job.md) | Delete only what is certainly yours, capped per run, resuming from a trusted cursor. |
 | [Soft validation versus hard validation](soft-vs-hard-validation.md) | Block on certain problems; flag possible false positives and let the user approve them. |
 
