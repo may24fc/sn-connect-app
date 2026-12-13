@@ -319,3 +319,37 @@ Verdict: proceed with changes. This section overrides the earlier sections where
 **C5 (PR3) — replay scope.** Knowledge-only earlier answers are replayed to the **planner only** in the first version (to resolve "the second point" into a retrieval query). The answer prompt gets the raw question, earlier questions, this turn's sources and the data-framed rewrite. Answer-prompt replay is added later only if the live run shows a referent gap. Reason: citation validation checks number membership only (`citations.ts:126-138`), and mocked CI can't catch a fact carried over from an earlier answer.
 
 *Note (PR3 review r2, R8):* after a replay, the data-framed rewrite reaches the answer prompt only if it is grounded: every content word (case-folded, function words ignored) appears in the caller's current or earlier questions, or in the text or titles of the sources in that answer prompt. Otherwise it feeds retrieval only and the trace sets `rag.rewrite_ungrounded`. The rewrite can then select (resolve "the second point") but never add a fact or a replay-only token.
+
+## 13. Revision 2026-12-13: equal treatment of documents and meeting notes
+
+**Decision (owner, 2026-12-13):** "Treat both documents and meeting notes with the same level of accessibility except when the query is actually restrictive." A follow-up after a meeting-note answer gets the same help as one after a document answer: the earlier answer is replayed to the planner and the planner's rewrite may drive retrieval. Safety moves from "never show note-derived text to the planner" (C1 option b, C5, D16) to **re-gating plus provenance**: the planner sees note-derived input only if it is still allowed now, and any turn that uses the planner's text afterwards carries those notes' snapshots, so it is admin-only, flagged as a meeting-note turn, and redacted with the note.
+
+This section overrides §12 where they differ (PR4).
+
+**Rule 1: read (SQL).** New `read_unified_turn_state_v2(p_user_id, p_turn_ids)` (migration `20261213000001_unified_rag_turn_state_v2.sql`, append-only; v1 unchanged). Same columns and row filter as v1. `answer` is returned for complete v2 `answer`/`summary`/`compare` turns whose `context_used` is `knowledge`, `bsb` or `combined`, never a performance turn (positive list: no reflection pointer, no stored performance answer). A turn that used notes returns its answer only when the caller passes the full note gate (admin role, active, not deleted, confirmed email) and the turn still has snapshots (not redacted or purged). Service role only. The loader falls back to v1 on PGRST202 (v2 not deployed yet); any other error degrades to questions only.
+
+**Rule 2: replay eligibility (TS).** Right before the planner input is assembled (`planFollowUp`):
+- a note-backed candidate needs the caller's meeting-note scope (`includeBsb`), at least one snapshot, and every cited note among its snapshots (`replayCandidates`, `replayInScope`);
+- every cited document must be readable through the caller's RLS, and every recorded note must pass the live gate (its own `gateBsbNotes` call) at exactly its stored snapshot: same revision, same instant (`admitReplay`). One failure drops the whole candidate. A note past the gate's cap is `over_limit`, so that replay is dropped too;
+- the replay's notes must fit persist's 50-ref cap with one gate's worth reserved (`withinRefBudget`); a replay that wouldn't fit is dropped, never the persist;
+- caps and framing are the same as for document replays: at most 2 answers, 1,500 characters each, data-framed and neutralized.
+
+**Rule 3: provenance.** The planner's free text (`standaloneQuery`, `subqueries`) sits behind an accessor (`PlannerText.read`). Its only readers are the paths where the text drives retrieval: `plannedLookup` and `plannedCompare`. Reading it records every note the planner saw (offered note titles and every snapshot of every replayed note answer) in `provenanceRefs` and sets `plannerTextUsed`. The refs are recorded even when R8 then keeps an ungrounded rewrite out of generation. `runRagTurn` merges them once into `bsbRefs` before `stateForRefs`: one ref per note (lowercased id), and when snapshots differ the lower revision wins, so a moved note redacts the turn. Paths that don't read the text are structure-only by construction, including the compare re-list, pick, catalog and clarify. The delegated performance path cannot carry note refs, so it stays structure-only. The turn is stamped at the highest knowledge level the planner read (B1, unchanged). R8 grounding runs whenever a replay or any note-derived input was offered (`replayOffered`).
+
+**Rule 4: explicit restriction.**
+- Explicit documents-only (R7, the caller's own exclusive words) excludes note titles, note-backed replays and note retrieval.
+- New mirror `asksForNotesOnly`: the same shape as R7, with exclusive words and no document-kind word except a negated one. It excludes document titles and replays that used documents, binds `sourceKinds` to `meeting_notes`, and sets the scope's document access levels to none (planner and rules path).
+- Only the caller's words are restrictive. A planner-inferred documents-only plan is stamped like any other.
+
+**Rule 5: use-time gates unchanged.** Every source in this turn is gated at use exactly as before. A note revoked between the replay gate and streaming is the same accepted window as for existing note answers (pre-existing follow-up); not widened.
+
+**Rule 6: observability.** Metadata only. Span attributes: `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`. Audit fields: `replayed_note_answers`, `replay_gate_failures`, `provenance_notes`. Drop counters: `replay_out_of_scope`, `replay_unreadable`, `replay_note_gate`, `replay_ref_budget`. Never note text, titles or names.
+
+**What it supersedes.**
+- §12 C1 option b (structure only after a note title) → full output validated; text usable and stamped (rule 3). C1's topic rule and data framing stand.
+- §12 C5 (knowledge-only replay) → documents and notes replayed alike under rule 2. Still planner-only plus the grounded, data-framed rewrite (R8).
+- Criterion 9 / D16 ("an earlier `uses_bsb` answer never appears in any prompt") → it may reach the **planner** prompt after re-gating. It never reaches an answer, map or reduce prompt or a stored answer, except as a grounded rewrite of words already in this turn's sources or the caller's questions. Any turn whose search used planner text after note input carries the note refs. CI asserts this with planted tokens (positive planner exposure required).
+
+**Accepted consequences (product decisions, 2026-12-13).**
+- A follow-up stamped with provenance becomes admin-only, carries the meeting-note flag, and is redacted with the note.
+- Explicit restrictive words are the only restriction.

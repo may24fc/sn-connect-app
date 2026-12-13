@@ -162,10 +162,15 @@ insight tables and the unified turn keeps a pointer, `performance_message_id`).
 
 Before a turn runs, the route loads what earlier turns left (`loadConversationState` in
 `lib/ai/rag/conversation.ts`): the last 6 questions through the caller's RLS client, and one
-`read_unified_turn_state(p_user_id, p_turn_ids)` call for their stored state. The state is
+`read_unified_turn_state_v2(p_user_id, p_turn_ids)` call for their stored state (until v2 is
+deployed everywhere, a `PGRST202` falls back to `read_unified_turn_state`, which never returns a
+meeting-note answer; any other error is not retried). The state is
 text-free (source ids and fixed values): the options a turn listed in display order, the subject
 it summarized or compared, and what picking an option does. Earlier answers never reach the answer
-prompt; only the follow-up planner may see up to two knowledge-only answers (below). A turn that used meeting notes is left out entirely when the caller is out of meeting-note
+prompt; only the follow-up planner may see up to two earlier answers, from documents, meeting
+notes or both (below). v2 returns a meeting-note answer only to a caller who passes the full note
+gate (admin role, active, email confirmed) and only while the turn still has its note snapshots
+(not redacted or purged); it never returns a performance answer. A turn that used meeting notes is left out entirely when the caller is out of meeting-note
 scope (kill switch, demotion), and so is a turn built from admin-only documents for a reader
 without that access level. A redacted, unfinished or pre-state turn contributes its question only.
 If the state read fails, the turn runs with earlier questions only.
@@ -197,9 +202,13 @@ earlier questions, the current message and the items it can point at. Each item 
 per-turn label: `O1..O8` for the latest list's options (offered only when the list's distance from
 the current turn is verified), `S1..S2` for the subject of the latest answer, and `R1..R4` for
 sources an earlier answer cited. Every item is re-gated before its title is shown (live gate for a
-meeting note, caller RLS for a document). It may also see up to two earlier answers built only from
-knowledge documents the caller can still read: at most 1,500 characters each, neutralized, with
-`[n]` written as `(n)`, and framed as data. An answer that used meeting notes is never replayed.
+meeting note, caller RLS for a document). It may also see up to two earlier answers, from
+documents and meeting notes alike (plan §13): at most 1,500 characters each, neutralized, with
+`[n]` written as `(n)`, and framed as data. Right before the planner input is built, an answer is
+replayed only if every document it cited is readable through the caller's RLS and every meeting
+note it recorded passes the live gate for this caller (its own gate call) at exactly the stored
+snapshot (same revision and version). It also needs the caller's meeting-note scope and must fit
+the stored-ref cap (50). Any failure drops that answer whole.
 
 The plan is strict JSON (schema `rag_plan`, built per turn):
 
@@ -214,17 +223,21 @@ The plan is strict JSON (schema `rag_plan`, built per turn):
 
 There is no title or topic field; a `request` or `topic` the model sends anyway is discarded. A
 `pick` must name exactly one `O` label and a `summarize` at most one label, or the turn takes the
-rules path. When a meeting-note title was offered, the output is first reduced to `action`, `refs`,
-`sourceKinds` and `confidence` and only those are validated, so text the server would discard (a
-malformed or oversized `standaloneQuery`, bad `subqueries`) can't send the turn to the rules path.
-Before any step runs, the server admits the plan:
-- If any meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence`
-  are kept; the search query is the previous question plus the message, and there are no
-  subqueries.
-- Otherwise `standaloneQuery` is the search query and `subqueries` count as compare sides. The
+rules path. The whole output is validated, whatever was offered. Before any step runs, the server
+admits the plan:
+- `standaloneQuery` is the search query and `subqueries` count as compare sides, whether the
+  planner saw document titles, meeting-note titles or replayed answers (plan §13).
+- Provenance: the free text is read only where it drives retrieval (a planned answer search and a
+  compare's sides). That read records every meeting note the planner saw: offered titles, and
+  every snapshot of every replayed note answer. The stored turn then carries those notes' refs
+  (one per note; the lower revision if two differ), so it is admin-only, flagged as a meeting-note
+  turn, and redacted with the note. This applies even if the rewrite is then kept out of the
+  answer prompt as ungrounded. Paths that don't read the text (pick, catalog, clarify, a compare
+  that asks which two) store no provenance. The delegated reflection turn gets none of the text.
+- The
   rewrite (at most 500 characters) also reaches the answer prompt, inside a data-framed
   `<rewritten_request>` block, never as the question. After an earlier answer was replayed to the
-  planner, it does so only if it is grounded: every content word (case-folded, function words
+  planner, or any meeting-note title was offered, it does so only if it is grounded: every content word (case-folded, function words
   ignored) must appear in the caller's current or earlier questions, or in the text or titles of
   the sources in this answer prompt. A rewrite can then pick out what the caller meant ("the second
   point" → partner leave) but adds no fact or token of its own. The check reads the prompt's
@@ -240,6 +253,11 @@ Before any step runs, the server admits the plan:
   the planner input is built and before either execution path (planner plan or rules fallback), so
   no note title is offered and no note reaches any gate, quota or prompt. Anything less explicit
   ("and in the knowledge base?", or a comparison that names a transcript) is left to the planner.
+  No note-backed answer is replayed either.
+- The mirror, explicit meeting-notes-only ("only the meeting notes", "transcripts only", "not
+  the documents"), must name no document kind except a negated one. It offers no document title
+  and replays no answer that used documents, sets `sourceKinds` to `meeting_notes`, and reads no
+  document on either path.
 - A planner-chosen `sourceKinds: "documents"` applies from execution onward: note titles offered
   to the planner were already re-gated and shown to it, but nothing note-backed runs after.
 - Whatever runs, the turn's knowledge access level is raised to the highest level among the
@@ -293,9 +311,9 @@ counts it (`rag.rate_limit_failed_open`). Each turn writes one
 one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
 `none|shortcut|model|rules|fallback` (`rules`: history but no planner configured), `rag.plan_action`,
 `rag.plan_confidence`, `rag.plan_refs`, `rag.plan_fallback`, `rag.referents_offered`,
-`rag.replayed_answers`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
-answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden` and `replay_unreadable`). The
-audit row adds `plan_action` and `replayed_answers`. With `LATENCY_TIMING_ENABLED=true`
+`rag.replayed_answers`, `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
+answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden`, `replay_unreadable`, `replay_note_gate`, `replay_out_of_scope` and `replay_ref_budget`). The
+audit row adds `plan_action`, `replayed_answers`, `replayed_note_answers`, `replay_gate_failures` and `provenance_notes`. With `LATENCY_TIMING_ENABLED=true`
 the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),
 `referents` (re-gating the planner's items), `plan` (the planner call), `ttft` and `total`, and sends a
 `Server-Timing: unified_gates` header.

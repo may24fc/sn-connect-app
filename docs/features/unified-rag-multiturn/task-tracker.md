@@ -12,6 +12,8 @@ PR2 (state + pick shortcut; fixes "Number 1") is merged (#101).
 
 PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review rounds 1 and 2 (code-reviewer and security-reviewer-2) are fixed. Next: the one approved live eval run on the final code, then the PR.
 
+PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2026-12-13) is implemented on `feat/unified-rag-multiturn-pr4-note-replay`, rebased on PR3's `8b737479`, committed locally, not pushed. Migration `20261213000001_unified_rag_turn_state_v2` is applied locally only. Next: review, then the approved live eval run (run 3) on the final PR4+PR5 code.
+
 ## Tasks
 
 ### Done
@@ -26,15 +28,39 @@ PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/
 - [ ] PR3 Planner, knowledge-answer replay, multi-turn eval - implemented 2026-12-12 on `feat/unified-rag-multiturn-pr3-planner`; validation below. Next: the one live eval run (`pnpm eval:rag:live`; estimate 894 requests), PR.
   - [x] Prerequisite (review r2, item 3): lists older than the previous turn are offered only when their true distance is verified (`latestTurnIds`, an id-only read of the last `LIST_WINDOW` turns).
 
+- [ ] PR4 Note-answer replay with re-gating and provenance (plan §13) - implemented 2026-12-13 on `feat/unified-rag-multiturn-pr4-note-replay`; validation below. Next: review, live eval run 3, PR.
+  - [x] Rule 1: `read_unified_turn_state_v2` (append-only; v1 unchanged), RLS tests
+  - [x] Rule 2: replay eligibility (scope, readable documents, live gate at the stored snapshot, ref budget)
+  - [x] Rule 3: provenance at the text readers, merged once before `stateForRefs`
+  - [x] Rule 4: explicit documents-only excludes note replays; `asksForNotesOnly` mirror
+  - [x] Rules 5–6: use-time gates unchanged; metadata-only observability
+  - [x] Eval: note-replay cases and a note-answer injection probe
+
 ### Planned
 - [ ] Real-stack coverage of a planner-enabled follow-up (review r1 S8): local Supabase, real route and RLS, a follow-up that runs the planner, and the denied-role case (an employee follow-up after a list must not offer or reach a meeting note). Not added in round 1: it needs a Playwright real-stack lane and live model calls; add it to `e2e/integration/unified-ai-chat.spec.ts` before or with the release.
-- [ ] PR4 (deferred) clickable options
+- [ ] Clickable options (deferred; formerly "PR4", Q1)
 
 ### Deferred
 - [ ] Drop the old 15-argument `persist_unified_turn` - C4; resume when PR2 has been stable in production.
 - [ ] Re-check the caller's meeting-note eligibility mid-request (pre-existing, review r1 item 5) - the scope (role, active, confirmed email, kill switch) is resolved once per request (`route.ts:491`); the snapshot checks take no caller (`bsb-live.ts:148`, `:320`; `20261211000004:16`, `20261211000005:23`), and the only SQL caller gate is inline in `persist_unified_turn_v2` (`20261212000006:333`). Today's resolved-summary path (`turn.ts:675`–`687`, `finalGate` `turn.ts:375`) has the same window as the pick paths. Needs a migration adding a caller-eligibility function, called before the `sources` frame and each model handoff on every path; resume as its own small PR.
 
 ## Validation
+
+### PR4 note-answer replay (2026-12-13, implementer)
+
+On `983779de`+ (rebased on `8b737479`). Every guard was revert-checked: 24 TS mutations plus 7 SQL guard reverts. Each TS mutation failed at least one test, except `admitPlan` binding `sourceKinds`, which `restrictedDeps` makes unobservable (defence in depth). The 7 SQL reverts each failed one RLS test. The first pass also found two unguarded lines (R8 grounding after a note title alone, and the notes-only offer filter); both are guarded now. The live eval was not run (estimate only).
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass (apps and packages; `tests/` is not type-checked by the repo) |
+| `npx vitest run tests/lib/rag-planner.test.ts` | 78/78 (C1/B3/S1/R3 tests replaced by §13 ones; (a)–(f), the M3 every-action invariant, S5, M1, M2, notes-only) |
+| `npx vitest run tests/lib/rag-conversation.test.ts` | 56/56 (v2 read; §13 candidates; `replayInScope`, `admitReplay`, `withinRefBudget`) |
+| `npx vitest run tests/api/unified-ai-chat-route.test.ts` | 45/45 (v1 fallback on PGRST202 only; audit metadata) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 101/101 (4 note-replay cases and 1 probe added; kind-switch provenance) |
+| `pnpm test:affected` | 612/612 (20 files) |
+| `pnpm test:rls` (local) | 426/426 (28 files; v1 turn-state 68/68 unchanged, v2 8/8) |
+| `pnpm eval:rag:live -- --estimate` | 944 requests (36 cases, 13 probes, 39 multi-turn cases) |
+| `git diff --check` | clean |
 
 ### PR3 review round 2 (2026-12-13, implementer)
 
@@ -192,3 +218,8 @@ The new RLS file covers:
 - 2026-12-13: PR3 review round 1 fixed (implementer, Opus). Blockers: B1 the turn is stamped at the highest level the planner read whatever text is used, the delegated reflection turn included; B2 a re-list re-checks every option right before it is shown (caller RLS, live gate at the shown snapshot) and shows and stores only survivors, else the no-list reply; B3 the plan is admitted before execution (`admitPlan`), and the schema has no `request` or `topic` (catalog mode and topic come from the caller's words). Should-fix: S1 compare sides counted after admission and ref resolution, fewer than two asks; S2 documents-only applies to the whole turn's scope, and explicit words keep note titles from the planner; S3 a named summary resolves only the caller's words; S4 after a replay the rewrite feeds retrieval only; S5 a planner pick carries the new message; S6 referent accuracy scores valid citations, with denominators, and "the second point" checks what was searched; S7 probes must be exposed, plus a fourth probe; S8 the API doc's schema, and the missing real-stack coverage recorded under Planned.
 - 2026-12-13: PR3 review round 2 fixed (implementer, Opus). R1 the re-list's note gate runs after the document re-reads, as the last check before rendering; R2 explicit documents-only binds the turn's scope before the planner or the rules fallback; R3 with a note title offered the output is reduced to its structure before validation; R4 live pick scoring compares ids; R5 mock-only query expectations are not scored live; R6 the API doc separates explicit (rules) and planner-chosen documents-only; R7 the override needs exclusive words and no note-kind word; R8 after a replay the rewrite reaches the answer prompt only when grounded in the caller's questions and that prompt's sources (supersedes r1 S4), else `rag.rewrite_ungrounded`.
 - 2026-12-13: PR3 security final pass (security-reviewer-2): R1 fixed; R8 Blocker fixed. Grounding read raw titles, bodies and the rewrite while the prompt renders them neutralized and capped; `prepareAnswerPrompt` now builds the rendered strings once, grounding reads them, and `renderAnswerPrompt` only concatenates them. Guard tests: a replay word grounded only by a title suffix past the 200-character cut, or by text that neutralization changes, is dropped from generation with the flag set; both fail when grounding reads raw strings.
+- 2026-12-13: PR4 implemented (implementer, Opus) per plan §13 and the consultant's binding amendments (M1–M3, S4, S5, C1). Commits: `0bf28294` (migration and RLS tests), `391902ea` (loader, replay admission, provenance, route audit, unit tests), `b3c23483` (eval), `983779de` and the span-attribute test. Differences from the brief:
+  - the notes-only mirror also reads no document on the rules path: the scope's access levels are emptied, like documents-only removes notes;
+  - a note revoked or re-revised since the answer is already redacted by the v2 read, so the TS gate's own catch is shown with a Drive-side edit (eval) and with revision/version mismatches (unit);
+  - persist's ref budget can't be reached behind the gate's 6-note cap, so it is unit-tested only;
+  - `provenance` eval expectations are scored live only when the planner text was read; every run now checks one ref per note.
