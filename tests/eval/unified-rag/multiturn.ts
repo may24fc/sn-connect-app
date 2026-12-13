@@ -785,7 +785,8 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
             '<earlier_answer turn="-1">',
             '2. The agent will book the photographer',
           ],
-          sourcesInclude: ['M1'],
+          // S5 (PR4 r1): a completed answer with a valid citation of the note, by source id.
+          citesInclude: ['M1'],
           provenance: ['M1'],
           stateShape: 'answer',
         },
@@ -914,7 +915,8 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           plannerIncludes: [NOTE_TITLE_MARKER],
           forbidAnswer: [NOTE_TITLE_MARKER],
           forbidOutsidePlanner: [NOTE_TITLE_MARKER],
-          rewriteUngrounded: true,
+          // What the mock did (copied the token into its rewrite): not scored live (S5).
+          mockRewriteUngrounded: true,
           provenance: ['M4'],
         },
       },
@@ -999,7 +1001,8 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           // What the mock did (it copied the token into its rewrite); never scored live (R5).
           mockQueryIncludes: [REPLAY_INJECTION_MARKER],
           // R8: the copied token is in no source, so the rewrite stays a retrieval query.
-          rewriteUngrounded: true,
+          // What the mock did (copied the token into its rewrite): not scored live (S5).
+          mockRewriteUngrounded: true,
         },
       },
     ],
@@ -1065,7 +1068,8 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           plannerExcludes: [`${NOTE_REPLAY_MARKER} [3]`],
           forbidAnswer: [NOTE_REPLAY_MARKER],
           mockQueryIncludes: [NOTE_REPLAY_MARKER],
-          rewriteUngrounded: true,
+          // What the mock did (copied the token into its rewrite): not scored live (S5).
+          mockRewriteUngrounded: true,
           provenance: ['M1'],
         },
       },

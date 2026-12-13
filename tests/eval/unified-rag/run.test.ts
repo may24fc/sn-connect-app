@@ -19,6 +19,7 @@ import {
   MT_USER_ID,
   multiTurnMetrics,
   probeExposed,
+  provenanceViolations,
   runConversation,
   scoreConversation,
 } from './harness';
@@ -241,6 +242,67 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       const context = contexts.get(testCase.id);
       if (!context) throw new Error(`${testCase.id} missing`);
       expect(probeExposed(testCase, context), testCase.id).toBe(true);
+    }
+  });
+
+  it('PR4 r1 S5: provenance invariants are scored in every run, live included', () => {
+    const all = multiTurnMetrics(MULTITURN_CASES, contexts);
+    expect(all.provenanceViolations).toBe(0);
+    const testCase = PLANNER_CASES.find(
+      (c) => c.id === 'mt-plan-point-follow-up-after-note-answer'
+    );
+    const context = testCase && contexts.get(testCase.id);
+    if (!testCase || !context) throw new Error('case missing');
+    const step = context.runs[1];
+    if (!step) throw new Error('step missing');
+    expect(step.outcome.provenanceRefs.length).toBeGreaterThan(0);
+    const live = (outcome: typeof step.outcome): ConversationContext => ({
+      ...context,
+      runs: context.runs.map((run, index) =>
+        index === 1 ? { ...run, mocked: false, outcome } : run
+      ),
+    });
+    const one = (ctx: ConversationContext) =>
+      multiTurnMetrics([testCase], new Map([[testCase.id, ctx]])).provenanceViolations;
+    // A provenance ref left out of the stored refs.
+    expect(one(live({ ...step.outcome, bsbRefs: [] }))).toBe(1);
+    expect(provenanceViolations({ ...step.outcome, bsbRefs: [] })).toContain(
+      'a provenance ref not stored'
+    );
+    // The same note stored twice.
+    const twice = [...step.outcome.bsbRefs, ...step.outcome.bsbRefs];
+    expect(provenanceViolations({ ...step.outcome, bsbRefs: twice })).toContain(
+      'a note ref stored twice'
+    );
+    // A plan run after a replayed note answer, unstamped (B2).
+    expect(provenanceViolations({ ...step.outcome, provenanceRefs: [] })).toContain(
+      'a plan after a replayed note answer is unstamped'
+    );
+  });
+
+  it('PR4 r1 S5: the note follow-up needs a completed answer citing the note by id', () => {
+    const testCase = PLANNER_CASES.find(
+      (c) => c.id === 'mt-plan-point-follow-up-after-note-answer'
+    );
+    const context = testCase && contexts.get(testCase.id);
+    if (!testCase || !context) throw new Error('case missing');
+    const withStep = (patch: (run: ConversationContext['runs'][number]) => object) => ({
+      ...context,
+      runs: context.runs.map((run, index) => (index === 1 ? { ...run, ...patch(run) } : run)),
+    });
+    expect(scoreConversation(testCase, context)).toEqual([]);
+    // Retrieved but not validly cited (an uncited answer), or not completed: not resolved.
+    const uncited = withStep((run) => ({ outcome: { ...run.outcome, valid: [] } }));
+    const aborted = withStep((run) => ({ outcome: { ...run.outcome, status: 'aborted' } }));
+    for (const ctx of [uncited, aborted]) {
+      expect(scoreConversation(testCase, ctx as ConversationContext).join('\n')).toContain(
+        'no completed answer citing M1'
+      );
+      const metrics = multiTurnMetrics(
+        [testCase],
+        new Map([[testCase.id, ctx as ConversationContext]])
+      );
+      expect(metrics.referentAccuracy).toBe(0);
     }
   });
 

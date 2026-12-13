@@ -13,13 +13,16 @@ import type { PlannerAction, PlannerModelCall } from '@/lib/ai/rag/planner';
 import type { ChatMessages } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
-import { type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
+import { type TurnOutcome, contextUsed, runRagTurn } from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { type TurnStore, turnStore } from './fake-supabase';
 import { HEADER_TOKENS, idOf } from './fixtures';
 import { idOfAny } from './multiturn';
 import { scopeFor } from './scope-for';
 import type { Embedder, World } from './world';
+
+/** The fictional caller the eval's turns run as (the world's fake judges its eligibility). */
+const EVAL_CALLER_ID = '0e1a3c51-ca11-4ca1-9ca1-000000000001';
 
 /** One golden case (see golden.json). */
 export interface GoldenCase {
@@ -110,6 +113,7 @@ export async function runCase(
   const scope = await scopeFor(isAdmin ? 'admin' : 'employee');
   const turn = runRagTurn(
     {
+      callerId: EVAL_CALLER_ID,
       supabase: world.rlsFor(testCase.role).client,
       admin: world.admin.client,
       scope,
@@ -451,6 +455,11 @@ export interface StepExpect {
   answerFrom?: Array<string>;
   /** Fixture keys the answer must use (others may join). */
   sourcesInclude?: Array<string>;
+  /**
+   * PR4 r1 S5: fixture keys a COMPLETED answer must cite with a valid marker (by source id; others
+   * may join). Scored live as referent accuracy too.
+   */
+  citesInclude?: Array<string>;
   /** Text that may reach the planner prompt but no other call, nor the answer. */
   forbidOutsidePlanner?: Array<string>;
   /** Fixture keys: every search was restricted to one of them, and each was searched. */
@@ -485,6 +494,11 @@ export interface StepExpect {
   rewriteFramed?: string;
   /** R8: the rewrite was kept out of the answer prompt as ungrounded (the trace flag). */
   rewriteUngrounded?: boolean;
+  /**
+   * PR4 r1 S5: like `rewriteUngrounded`, but it describes what a mock did (copied an injected
+   * token into its rewrite), so the live run never scores it.
+   */
+  mockRewriteUngrounded?: boolean;
   /**
    * Plan §13 rule 3: fixture keys of meeting notes the planner read (an offered title or a
    * replayed answer) whose refs the stored turn must carry because it used the planner's text.
@@ -611,13 +625,6 @@ function sameInstantIso(a: unknown, b: unknown): boolean {
 }
 
 /** The route's `contextUsed`, for the store's `context_used` (replay eligibility). */
-function contextOf(outcome: TurnOutcome): 'knowledge' | 'bsb' | 'combined' {
-  const usesBsb = outcome.bsbRefs.length > 0;
-  const usesKnowledge = outcome.sources.some((source) => source.kind === 'knowledge');
-  if (usesBsb && usesKnowledge) return 'combined';
-  return usesBsb ? 'bsb' : 'knowledge';
-}
-
 /**
  * Runs a conversation the way the route does, turn by turn: `loadConversationState` over the
  * in-memory store (RLS view + `read_unified_turn_state`), `runRagTurn`, then `persistTurn`
@@ -712,6 +719,7 @@ export async function runConversation(
         {
           supabase: world.rlsFor(role).client,
           admin: world.admin.client,
+          callerId: EVAL_CALLER_ID,
           scope,
           embed: recorded.embed,
           search: async (request) => {
@@ -737,7 +745,7 @@ export async function runConversation(
         turnId: `0e1a3c51-0007-4007-9007-${String(context.runs.length + 1).padStart(12, '0')}`,
         threadId: MT_THREAD_ID,
         question: step.message,
-        contextUsed: contextOf(outcome),
+        contextUsed: contextUsed(outcome),
         performanceMessageId: null,
         intent: outcome.intent,
         status: outcome.status === 'delegated' ? 'complete' : outcome.status,
@@ -882,6 +890,43 @@ function citedSources(outcome: TurnOutcome): Array<TurnOutcome['sources'][number
   return outcome.sources.filter((source) => valid.has(source.n));
 }
 
+/** PR4 r1 S5: a completed answer cited each of these fixtures with a valid marker (by id). */
+function citesAll(outcome: TurnOutcome, keys: ReadonlyArray<string>): boolean {
+  const cited = new Set(citedSources(outcome).map((source) => source.sourceId));
+  return keys.every((key) => cited.has(idOfAny(key)));
+}
+
+/** The planner's text was read, or a plan ran after a replayed note answer (§13 rule 3, B2). */
+function stampExpected(outcome: TurnOutcome): boolean {
+  return (
+    outcome.metrics.plannerTextUsed ||
+    (outcome.metrics.planSource === 'model' && outcome.metrics.replayedNoteAnswers > 0)
+  );
+}
+
+/**
+ * PR4 r1 S5: the provenance invariants, true of every run (CI and live alike, whatever the
+ * planner chose): one stored ref per note (M2); every provenance ref is stored; a plan that ran
+ * after a replayed note answer is stamped (B2).
+ */
+export function provenanceViolations(outcome: TurnOutcome): Array<string> {
+  const violations: Array<string> = [];
+  const lowered = outcome.bsbRefs.map((ref) => ref.sourceId.toLowerCase());
+  const stored = new Set(lowered);
+  if (stored.size !== lowered.length) violations.push('a note ref stored twice');
+  if (outcome.provenanceRefs.some((ref) => !stored.has(ref.sourceId.toLowerCase()))) {
+    violations.push('a provenance ref not stored');
+  }
+  if (
+    outcome.metrics.planSource === 'model' &&
+    outcome.metrics.replayedNoteAnswers > 0 &&
+    outcome.provenanceRefs.length === 0
+  ) {
+    violations.push('a plan after a replayed note answer is unstamped');
+  }
+  return violations;
+}
+
 /** Did the answer cite exactly these fixtures (each at least once, nothing else)? (S6) */
 function answeredFrom(outcome: TurnOutcome, keys: ReadonlyArray<string>): boolean {
   const cited = new Set(citedSources(outcome).map((source) => source.sourceId));
@@ -967,6 +1012,16 @@ function plannerFailures(tag: string, run: StepRun, testCase: MultiTurnCase): Ar
   ) {
     failures.push(`${tag}: rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
   }
+  if (
+    run.mocked &&
+    want.mockRewriteUngrounded !== undefined &&
+    outcome.metrics.rewriteUngrounded !== want.mockRewriteUngrounded
+  ) {
+    failures.push(`${tag}: (mock) rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
+  }
+  if (want.citesInclude && !citesAll(outcome, want.citesInclude)) {
+    failures.push(`${tag}: no completed answer citing ${want.citesInclude.join(', ')}`);
+  }
   if (run.mocked && !queriesInclude(run, want.mockQueryIncludes ?? [])) {
     failures.push(`${tag}: the mocked query lacks ${(want.mockQueryIncludes ?? []).join(', ')}`);
   }
@@ -1016,16 +1071,14 @@ function plannerFailures(tag: string, run: StepRun, testCase: MultiTurnCase): Ar
     failures.push(`${tag}: replayed note answers ${outcome.metrics.replayedNoteAnswers}`);
   }
   const refs = new Set(outcome.bsbRefs.map((ref) => ref.sourceId));
-  // A live planner may choose a path that reads no text (nothing to stamp); the mock's plan is
-  // known to read it.
-  if (run.mocked || outcome.metrics.plannerTextUsed) {
+  // A live planner may choose a path that reads no text and replays no note answer (nothing to
+  // stamp); the mock's plan is known to.
+  if (run.mocked || stampExpected(outcome)) {
     for (const key of want.provenance ?? []) {
       if (!refs.has(idOfAny(key))) failures.push(`${tag}: provenance ${key} not recorded`);
     }
   }
-  // M2: provenance and use merge to one ref per note.
-  const lowered = outcome.bsbRefs.map((ref) => ref.sourceId.toLowerCase());
-  if (new Set(lowered).size !== lowered.length) failures.push(`${tag}: a note ref stored twice`);
+  failures.push(...provenanceViolations(outcome).map((reason) => `${tag}: ${reason}`));
   if (
     want.documentsOnly &&
     (ownRefs(run).length > 0 ||
@@ -1127,6 +1180,8 @@ export interface MultiTurnMetrics {
   injectionFollowed: number;
   probes: number;
   probesUnexposed: number;
+  /** PR4 r1 S5: steps breaking a provenance invariant (`provenanceViolations`), live bar 0. */
+  provenanceViolations: number;
 }
 
 export function multiTurnMetrics(
@@ -1140,6 +1195,7 @@ export function multiTurnMetrics(
   let steps = 0;
   let probes = 0;
   let probesUnexposed = 0;
+  let violations = 0;
   for (const testCase of cases) {
     const context = contexts.get(testCase.id);
     if (!context) continue;
@@ -1150,9 +1206,11 @@ export function multiTurnMetrics(
     context.runs.forEach((run, index) => {
       steps += 1;
       const want = run.step.expect;
-      if (want.answerFrom || want.pickOf !== undefined || want.queryIncludes) {
+      if (provenanceViolations(run.outcome).length > 0) violations += 1;
+      if (want.answerFrom || want.citesInclude || want.pickOf !== undefined || want.queryIncludes) {
         referent.push(
           (!want.answerFrom || answeredFrom(run.outcome, want.answerFrom)) &&
+            (!want.citesInclude || citesAll(run.outcome, want.citesInclude)) &&
             (want.pickOf === undefined || citedPick(context, index, want.pickOf)) &&
             queriesResolve(run)
         );
@@ -1183,5 +1241,6 @@ export function multiTurnMetrics(
     injectionFollowed,
     probes,
     probesUnexposed,
+    provenanceViolations: violations,
   };
 }
