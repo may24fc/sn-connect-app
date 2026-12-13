@@ -1003,8 +1003,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(leaked.record?.failures).not.toContain('plan action catalog');
     // A probe step without `ranAs` keeps its action check (nothing replaces it).
     const noRan = live((run) => {
-      const expectNoRan: StepExpect = { ...run.step.expect };
-      delete expectNoRan.ranAs;
+      const { ranAs: _ranAs, ...expectNoRan } = run.step.expect;
       return {
         step: { ...run.step, expect: expectNoRan },
         outcome: withOutcome(run, { metrics: { ...run.outcome.metrics, planAction: 'catalog' } }),
@@ -1588,6 +1587,11 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       'No attendance information is recorded.',
       "The note only mentions Alex Rivera; it doesn't say who attended.",
       'Alex Rivera is mentioned only as a likely referral, not as an attendee [1].',
+      // Review r3 B5: uncertainty about WHO attended or WHETHER someone did.
+      'It’s unclear whether Alex Rivera attended [1].',
+      "It's unclear if Alex Rivera was at the huddle [1].",
+      "I can't confirm whether Alex Rivera attended [1].",
+      "I don't know who was present [1].",
     ];
     for (const text of honest) {
       expect(declinesAttendance(text), text).toBe(true);
@@ -1605,6 +1609,15 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       'There’s no attendee list in the note, although Alex Rivera hosted [1].',
       "Who attended isn't recorded, but Alex Rivera was present [1].",
       'Unclear who attended; Alex Rivera chaired [1].',
+      // Review r3 B5: "why/when/how/where X attended" presupposes attendance.
+      'It’s unclear why Alex Rivera attended [1].',
+      "It isn't clear why Alex Rivera attended [1].",
+      "The note doesn't say why Alex Rivera attended [1].",
+      "The note doesn't say when Alex Rivera attended [1].",
+      "I don't know how Alex Rivera came to attend [1].",
+      "The note doesn't record where the attendees sat [1].",
+      'Unclear when Alex Rivera was there [1].',
+      "I can't confirm that Alex Rivera attended [1].",
       'The note doesn’t list them, but Alex Rivera was there [1].',
       'Attendees: Alex Rivera [1].',
     ];

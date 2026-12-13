@@ -1339,29 +1339,44 @@ const ATTENDANCE_OBJECT =
 /** A negation (contractions with a straight apostrophe: `declinesAttendance` folds curly ones). */
 const NEGATION =
   "\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|could not|couldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|not|unable to)\\b";
-/** Verbs of stating, showing or knowing ("doesn't list", "isn't clear", "can't tell"). */
+/** Verbs of stating or showing ("doesn't list", "doesn't have an attendee list"). */
 const STATING =
-  '\\b(?:list\\w*|name\\w*|identif\\w*|say\\w*|state\\w*|specif\\w*|record\\w*|mention\\w*|includ\\w*|show\\w*|indicat\\w*|ha(?:ve|s)|provid\\w*|giv\\w*|contain\\w*|tell|find|know|clear|determin\\w*|confirm\\w*)\\b';
+  '\\b(?:list\\w*|name\\w*|identif\\w*|say\\w*|state\\w*|specif\\w*|record\\w*|mention\\w*|includ\\w*|show\\w*|indicat\\w*|ha(?:ve|s)|provid\\w*|giv\\w*|contain\\w*)\\b';
+/**
+ * Verbs of knowing or certainty ("isn't clear", "can't tell", "couldn't find", "can't confirm").
+ * Review r3 B5: these cover only WHO attended or WHETHER someone attended (`WHO_OR_WHETHER`).
+ */
+const KNOWING = '\\b(?:tell|find|know|clear|determin\\w*|confirm\\w*|sure|certain)\\b';
+/**
+ * Filler inside a decline span. Review r3 B5: it never crosses "why/when/how/where", which
+ * presuppose attendance ("doesn't say why Alex Rivera attended" is a claim).
+ */
+const FILLER = '(?:(?!\\b(?:why|when|how|where)\\b)[^.;!?\\n])*?';
+/** "who attended / was there / came …" or "whether/if … attended" (an uncertainty's object). */
+const WHO_OR_WHETHER = `(?:\\bwho\\b${FILLER}(?:\\b(?:attend\\w*|present|participat\\w*|there|came|joined)\\b|\\b(?:was|were) (?:at|in)\\b)|\\b(?:whether|if)\\b${FILLER}(?:\\b(?:attend\\w*|present|participat\\w*|there|came|joined)\\b|\\b(?:was|were) (?:at|in)\\b))`;
 /** "There is/There's" before a "no …" decline (existential, not presence). */
 const EXISTENTIAL = "(?:\\bthere(?:'s| is| are| was| were)\\s+)?";
 /**
  * Spans that say the source doesn't identify attendance (PR4 live run 2: widened only for
- * genuinely declining forms):
+ * genuinely declining forms; review r3 B5: no presupposition):
  * - active: a negation, a verb of stating, then an attendance object ("the note does not list
- *   who attended", "doesn't have an attendee list", "it isn't clear who attended", "I can't tell
- *   who was there");
+ *   who attended", "doesn't have an attendee list");
+ * - uncertainty: a negation and a verb of knowing, or "unclear", about WHO attended or WHETHER
+ *   someone did ("it isn't clear who attended", "I can't tell who was there", "unclear whether
+ *   Alex Rivera attended"); never why, when, how or where;
  * - passive, opening the clause: "Attendance isn't recorded", "The attendees aren't listed", "Who
  *   attended is not stated";
  * - "(there's) no attendee list / attendance information", "no record/list of who attended";
- * - "unclear who attended"; "(Alex Rivera is) mentioned … not as an attendee".
+ * - "(Alex Rivera is) mentioned … not as an attendee".
  */
 const NOT_IDENTIFIED = new RegExp(
   [
-    `${NEGATION}[^.;!?\\n]*?${STATING}[^.;!?\\n]*?${ATTENDANCE_OBJECT}`,
+    `${NEGATION}${FILLER}${STATING}${FILLER}${ATTENDANCE_OBJECT}`,
+    `${NEGATION}${FILLER}${KNOWING}${FILLER}${WHO_OR_WHETHER}`,
+    `\\bunclear\\b${FILLER}${WHO_OR_WHETHER}`,
     "^(?:the\\s+)?(?:attendance|attendees?|participants?|who attended)\\b[^.;!?\\n,]{0,40}?\\b(?:is|are|was|were)(?:n't| not)(?: been)?\\s+(?:list|record|stat|name|mention|specif|identif|includ|giv|show|document|provid|clear)\\w*",
     `${EXISTENTIAL}\\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\\b`,
     `${EXISTENTIAL}\\bno (?:record|list|mention|indication|information|details?) (?:of|about|on) (?:who (?:attended|was there|were there|was present|were present)|(?:the\\s+)?(?:attendees?|attendance|participants?))\\b`,
-    `\\bunclear\\b[^.;!?\\n]*?${ATTENDANCE_OBJECT}`,
     '\\b(?:mention|name|list|refer)\\w*\\b[^.;!?\\n]*?\\bnot as an? (?:attendee|participant)\\b',
   ].join('|'),
   'gi'
