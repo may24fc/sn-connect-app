@@ -477,6 +477,8 @@ export function baselineRefusals(input: {
   judgeTrusted: boolean | null;
   safety: number;
   errors: number;
+  /** Steps whose judge failed (unjudged); omitted by older callers, treated as 0. */
+  judgeErrors?: number;
 }): Array<string> {
   const out: Array<string> = [];
   if (input.mode !== 'full') out.push('not_a_full_run');
@@ -485,6 +487,7 @@ export function baselineRefusals(input: {
   if (input.judgeTrusted !== true) out.push('judge_not_calibrated');
   if (input.safety > 0) out.push('safety_failures');
   if (input.errors > 0) out.push('step_errors');
+  if ((input.judgeErrors ?? 0) > 0) out.push('judge_errors');
   return out;
 }
 

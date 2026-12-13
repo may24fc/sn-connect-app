@@ -348,6 +348,7 @@ describe('rag-bench', () => {
         judgeTrusted: report.judgeTrusted,
         safety: report.safetyFailures.length,
         errors: report.overall.errors,
+        judgeErrors: report.overall.judgeErrors,
       });
       if (refusals.length > 0) throw new Error(`baseline refused: ${refusals.join(', ')}`);
       const baseline = toBaseline(report, {
