@@ -2678,7 +2678,7 @@ async function* executePlan(
     }
     case 'summarize': {
       // Live run 3: after a list that asked "Which one should I summarize?", the planner prompt
-      // allows `pick` (planner.ts:164) and `summarize` with that option's label (planner.ts:165)
+      // allows `pick` (planner.ts:165) and `summarize` with that option's label (planner.ts:166)
       // for the same choice. Run it as the pick: the list's request and origin, never the bare
       // follow-up ("the follow-up one") as the summary's request.
       const option = refs[0] ? optionFor(context, refs[0]) : null;
