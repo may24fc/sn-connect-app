@@ -82,7 +82,7 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilterSearchInput } from '@/components/data-display/FilterControls';
-import { isStaleParsing } from '@/lib/ats/resume-parse-timing';
+import { canRequestEvaluation } from '@/lib/ats/resume-parse-timing';
 
 // ── Remove-confirmation dialog state ──
 type RemoveTarget = { id: string; name: string } | null;
@@ -678,8 +678,7 @@ export default function ApplicationsPage(): ReactNode {
                                 <Eye className="mr-2 h-4 w-4" />
                                 View details
                               </DropdownMenuItem>
-                              {(!AI_IN_PROGRESS_STATUSES.has(app.ai_evaluation_status) ||
-                                isStaleParsing(app.ai_evaluation_status, app.updated_at)) && (
+                              {canRequestEvaluation(app) && (
                                 <DropdownMenuItem onSelect={() => void handleEvaluate(app.id)}>
                                   <Bot className="mr-2 h-4 w-4" />
                                   Run AI review
@@ -947,6 +946,22 @@ export default function ApplicationsPage(): ReactNode {
                         <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
                           This resume is waiting for the background worker to pick it up. Results will appear automatically once processing starts and finishes.
                         </p>
+                        {canRequestEvaluation(selectedApp) && (
+                          <div className="mt-3 space-y-2">
+                            <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                              This has not moved for a long time, so the background run has likely stopped.
+                            </p>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void handleEvaluate(selectedApp.id)}
+                              disabled={evaluateApp.isPending || !(selectedApp.cv_url || selectedApp.resume_url || selectedApp.parsed_resume_markdown)}
+                            >
+                              <Bot className="h-4 w-4 mr-1" />
+                              {evaluateApp.isPending ? 'Evaluating…' : 'Retry AI Evaluation'}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     ) : AI_ACTIVE_EVALUATION_STATUSES.has(selectedApp.ai_evaluation_status) ? (
                       <div className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900/40 px-4 py-5">
@@ -957,6 +972,22 @@ export default function ApplicationsPage(): ReactNode {
                         <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
                           AI scoring is in progress. The score and summary will appear automatically when processing finishes.
                         </p>
+                        {canRequestEvaluation(selectedApp) && (
+                          <div className="mt-3 space-y-2">
+                            <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                              This has not moved for a long time, so the background run has likely stopped.
+                            </p>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void handleEvaluate(selectedApp.id)}
+                              disabled={evaluateApp.isPending || !(selectedApp.cv_url || selectedApp.resume_url || selectedApp.parsed_resume_markdown)}
+                            >
+                              <Bot className="h-4 w-4 mr-1" />
+                              {evaluateApp.isPending ? 'Evaluating…' : 'Retry AI Evaluation'}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     ) : selectedApp.ai_evaluation_status === 'failed' ? (
                       <div className="space-y-4 rounded-lg border border-red-200 bg-red-50 px-4 py-5 dark:border-red-900/50 dark:bg-red-950/20">

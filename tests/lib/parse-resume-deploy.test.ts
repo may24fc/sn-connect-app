@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
+import { Document, Packer, Paragraph } from 'docx';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -16,18 +17,34 @@ const env = vi.hoisted(() => {
 });
 
 const mocks = vi.hoisted(() => ({
-  requeue: vi.fn(),
-  updateStatus: vi.fn(),
+  updates: [] as Array<Record<string, unknown>>,
   claim: vi.fn(),
+  release: vi.fn(),
+  legacyClaim: vi.fn(),
+  legacyStatus: vi.fn(),
 }));
 
 vi.mock('@/lib/ats/evaluation', () => ({
-  claimApplicationEvaluationStatus: mocks.claim,
+  claimResumeParse: mocks.claim,
+  releaseResumeParse: mocks.release,
+  claimApplicationEvaluationStatus: mocks.legacyClaim,
   getApplicationEvaluationStatus: vi.fn(),
-  requeueParsingApplication: mocks.requeue,
-  updateApplicationEvaluationStatus: mocks.updateStatus,
+  updateApplicationEvaluationStatus: mocks.legacyStatus,
 }));
-vi.mock('@/lib/supabase/server', () => ({ createSupabaseAdminClient: vi.fn() }));
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseAdminClient: () => ({
+    from: () => ({
+      update: (values: Record<string, unknown>) => {
+        mocks.updates.push(values);
+        const chain = { eq: () => chain, is: async () => ({ error: null }) };
+        return chain;
+      },
+      select: () => ({
+        eq: () => ({ single: async () => ({ data: { email: 'a@example.com', full_name: 'A' } }) }),
+      }),
+    }),
+  }),
+}));
 vi.mock('@/lib/observability/logger', () => ({ logEvent: vi.fn() }));
 const span = vi.hoisted(() => ({
   setType: vi.fn(),
@@ -44,16 +61,16 @@ vi.mock('langwatch/observability', () => ({
 
 import { inngest } from '@/lib/inngest/client';
 import { parseResume } from '@/lib/inngest/functions/parse-resume';
-import { handOffEventId, parseResumeLegacyDrain } from '@/lib/inngest/functions/parse-resume-drain';
+import { parseResumeLegacy } from '@/lib/inngest/functions/parse-resume-legacy';
 import { serve } from 'inngest/edge';
 
 const send = vi.spyOn(inngest, 'send');
-const handler = serve({ client: inngest, functions: [parseResume, parseResumeLegacyDrain] });
+const handler = serve({ client: inngest, functions: [parseResume, parseResumeLegacy] });
 
 const OLD_FN = 'ats-parse-resume';
 const NEW_FN = 'ats-parse-resume-v2';
 const RUN_ID = '01JRUNFICTIONAL0000000000';
-const TEXT_MARKER = 'RESUME_TEXT_MARKER Jordan Vale barista shift lead';
+const RESUME_LINE = 'Jordan Vale, barista and shift lead at the harbour branch';
 const event = {
   name: 'ats/resume.upload',
   data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx' },
@@ -104,21 +121,28 @@ async function call(fnId: string, stepId: string, memo: Record<string, Memo>) {
   return { status: response.status, headers: response.headers, body: await response.text() };
 }
 
-/** What the old graph had stored by the time it reached each step. */
-const OLD_CLAIM = { 'claim-parse-work': { data: { claimed: true, status: 'parsing' } } };
-const OLD_DOWNLOAD = {
-  ...OLD_CLAIM,
-  'download-file': {
-    data: { buffer: Buffer.from('fake').toString('base64'), ext: 'docx', contentType: null },
-  },
-};
-const OLD_EXTRACT = { ...OLD_DOWNLOAD, 'extract-text': { data: TEXT_MARKER } };
+const config = (fn: typeof parseResume | typeof parseResumeLegacy) =>
+  fn.getConfig({ baseUrl: new URL('http://localhost/api/inngest'), appPrefix: inngest.id })[0];
 
-beforeEach(() => {
+let downloadMemo: Record<string, Memo>;
+
+beforeEach(async () => {
   vi.clearAllMocks();
-  send.mockResolvedValue({ ids: ['evt-handoff'] });
-  mocks.requeue.mockResolvedValue(true);
-  mocks.updateStatus.mockResolvedValue(undefined);
+  mocks.updates.length = 0;
+  send.mockResolvedValue({ ids: ['evt'] });
+  mocks.release.mockResolvedValue(true);
+  mocks.legacyStatus.mockResolvedValue(undefined);
+  const doc = new Document({ sections: [{ children: [new Paragraph(RESUME_LINE)] }] });
+  downloadMemo = {
+    'claim-parse-work': { data: { claimed: true, status: 'parsing' } },
+    'download-file': {
+      data: {
+        buffer: (await Packer.toBuffer(doc)).toString('base64'),
+        ext: 'docx',
+        contentType: null,
+      },
+    },
+  };
 });
 
 afterAll(() => {
@@ -126,129 +150,82 @@ afterAll(() => {
   else process.env.INNGEST_DEV = env.previous;
 });
 
-function expectHandOff() {
-  expect(send).toHaveBeenCalledWith({
-    id: handOffEventId(RUN_ID),
-    name: 'ats/resume.upload',
-    data: event.data,
-  });
-}
-
-describe('old-graph runs in flight at deploy', () => {
-  for (const [stepId, memo] of [
-    ['download-file', OLD_CLAIM],
-    ['extract-text', OLD_DOWNLOAD],
-    ['save-parsed-text', OLD_EXTRACT],
-    ['extract-contact-info', { ...OLD_EXTRACT, 'save-parsed-text': { data: null } }],
-  ] as const) {
-    it(`a retry of old step "${stepId}" is found and hands the résumé to the new function`, async () => {
-      const response = await call(OLD_FN, stepId, memo);
-
-      expect(response.status).toBe(206);
-      const [op] = JSON.parse(response.body) as Array<{ id: string; data: unknown }>;
-      expect(op).toMatchObject({ id: hash(stepId), data: { handedOff: true } });
-      // The claim is released so the new function can take the row, then the upload is passed on.
-      expect(mocks.requeue).toHaveBeenCalledWith('app-1', expect.any(Date));
-      expect(mocks.requeue.mock.invocationCallOrder[0]).toBeLessThan(
-        send.mock.invocationCallOrder[0] ?? 0
-      );
-      expectHandOff();
-      // The step output stored by Inngest carries no file bytes or text.
-      expect(response.body).not.toContain('RESUME_TEXT_MARKER');
-    });
-  }
-
-  it('a retried hand-off sends the same event id, so Inngest runs the new function once', async () => {
-    await call(OLD_FN, 'extract-text', OLD_DOWNLOAD);
-    await call(OLD_FN, 'extract-text', OLD_DOWNLOAD);
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0]?.[0]).toEqual(send.mock.calls[1]?.[0]);
-  });
-
-  it('a run that had not started hands off without touching the row', async () => {
-    // Discovery plans the claim step; the executor then asks for it by id.
-    const planned = await call(OLD_FN, 'step', {});
-    expect(JSON.parse(planned.body)).toMatchObject([{ id: hash('claim-parse-work') }]);
-    expect(send).not.toHaveBeenCalled();
-    const response = await call(OLD_FN, 'claim-parse-work', {});
+describe('runs of the old function in flight at deploy', () => {
+  it('a retry of old step "extract-text" is served by the legacy function, unchanged', async () => {
+    const response = await call(OLD_FN, 'extract-text', downloadMemo);
 
     expect(response.status).toBe(206);
     expect(JSON.parse(response.body)).toMatchObject([
-      { id: hash('claim-parse-work'), data: { handedOff: true } },
+      { id: hash('extract-text'), data: RESUME_LINE },
     ]);
-    expect(mocks.requeue).not.toHaveBeenCalled();
-    expectHandOff();
   });
 
-  it('an old run whose text was too short records the failure under the old step id', async () => {
-    const response = await call(OLD_FN, 'mark-parse-too-short', {
-      ...OLD_DOWNLOAD,
-      'extract-text': { data: 'short' },
+  it('later old steps are found too: saving, contact details, the evaluation trigger', async () => {
+    const extracted = { ...downloadMemo, 'extract-text': { data: RESUME_LINE } };
+
+    const save = await call(OLD_FN, 'save-parsed-text', extracted);
+    expect(save.status).toBe(206);
+    expect(mocks.updates).toContainEqual(
+      expect.objectContaining({
+        parsed_resume_markdown: RESUME_LINE,
+        ai_evaluation_status: 'queued',
+      })
+    );
+
+    const contact = await call(OLD_FN, 'extract-contact-info', {
+      ...extracted,
+      'save-parsed-text': { data: null },
     });
+    expect(contact.status).toBe(206);
 
-    expect(response.status).toBe(206);
-    expect(mocks.updateStatus).toHaveBeenCalledWith('app-1', 'failed');
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it('an old run whose step used up its retries reaches mark-parse-failed', async () => {
-    const response = await call(OLD_FN, 'mark-parse-failed', {
-      ...OLD_DOWNLOAD,
-      'extract-text': { error: { name: 'Error', message: 'resume_parse_failed' } },
-    });
-
-    expect(response.status).toBe(206);
-    expect(JSON.parse(response.body)).toMatchObject([{ id: hash('mark-parse-failed') }]);
-    expect(mocks.updateStatus).toHaveBeenCalledWith('app-1', 'failed');
-  });
-
-  it('an old run that had saved everything only sends the evaluation trigger', async () => {
-    const response = await call(OLD_FN, 'step', {
-      ...OLD_EXTRACT,
+    const trigger = await call(OLD_FN, 'step', {
+      ...extracted,
       'save-parsed-text': { data: null },
       'extract-contact-info': { data: null },
     });
-
-    expect(response.status).toBe(206);
-    expect(JSON.parse(response.body)).toMatchObject([
+    expect(JSON.parse(trigger.body)).toMatchObject([
       { id: hash('trigger-evaluation'), opts: { type: 'step.sendEvent' } },
     ]);
   });
 
-  it('the old id no longer listens for uploads, so a new upload starts only the new function', async () => {
-    const response = await handler(request('http://localhost/api/inngest', 'GET'));
-    expect(response.status).toBe(200);
-    const config = parseResumeLegacyDrain.getConfig({
-      baseUrl: new URL('http://localhost/api/inngest'),
-      appPrefix: inngest.id,
+  it('an old run whose step used up its retries still reaches mark-parse-failed', async () => {
+    const response = await call(OLD_FN, 'mark-parse-failed', {
+      ...downloadMemo,
+      'extract-text': { error: { name: 'Error', message: 'parse failed' } },
     });
-    expect(config[0]?.triggers).toEqual([{ event: 'ats/resume.upload.legacy-drain' }]);
-    const v2 = parseResume.getConfig({
-      baseUrl: new URL('http://localhost/api/inngest'),
-      appPrefix: inngest.id,
-    });
-    expect(v2[0]?.triggers).toEqual([{ event: 'ats/resume.upload' }]);
-    expect(v2[0]?.id).toBe(`${inngest.id}-${NEW_FN}`);
-    expect(v2[0]?.timeouts).toEqual({ finish: '10m' });
+
+    expect(response.status).toBe(206);
+    expect(JSON.parse(response.body)).toMatchObject([{ id: hash('mark-parse-failed') }]);
+    expect(mocks.legacyStatus).toHaveBeenCalledWith('app-1', 'failed');
+  });
+
+  it('a new upload starts only the new function; the old id listens for an event nothing sends', () => {
+    expect(config(parseResume)?.id).toBe(`${inngest.id}-${NEW_FN}`);
+    expect(config(parseResume)?.triggers).toEqual([{ event: 'ats/resume.upload' }]);
+    expect(config(parseResume)?.timeouts).toEqual({ finish: '10m' });
+    expect(config(parseResumeLegacy)?.id).toBe(`${inngest.id}-${OLD_FN}`);
+    expect(config(parseResumeLegacy)?.triggers).toEqual([{ event: 'ats/resume.upload.legacy' }]);
   });
 });
 
 describe('new graph failure handling', () => {
-  it('records an unreadable résumé in its own step', async () => {
+  const claimed = { 'claim-parse-work': { data: { claimed: true, status: 'parsing' } } };
+
+  it('records an unreadable résumé in its own step, fenced to this run', async () => {
     const response = await call(NEW_FN, 'mark-parse-rejected', {
-      'claim-parse-work': { data: { claimed: true, status: 'parsing' } },
+      ...claimed,
       'parse-resume-file': { data: { status: 'failed', reason: 'unreadable' } },
     });
 
     expect(response.status).toBe(206);
     expect(JSON.parse(response.body)).toMatchObject([{ id: hash('mark-parse-rejected') }]);
-    expect(mocks.updateStatus).toHaveBeenCalledWith('app-1', 'failed');
+    expect(mocks.release).toHaveBeenCalledWith('app-1', RUN_ID, { ai_evaluation_status: 'failed' });
   });
 
   it('a failed status write is retried as its own step, without reading the file again', async () => {
-    mocks.updateStatus.mockRejectedValueOnce(new Error('raw-db-detail'));
+    mocks.release.mockRejectedValueOnce(new Error('raw-db-detail'));
     const response = await call(NEW_FN, 'mark-parse-rejected', {
-      'claim-parse-work': { data: { claimed: true, status: 'parsing' } },
+      ...claimed,
       'parse-resume-file': { data: { status: 'failed', reason: 'too_short' } },
     });
 
@@ -260,7 +237,7 @@ describe('new graph failure handling', () => {
 
   it('a step that used up its retries ends the run instead of retrying the whole function', async () => {
     const response = await call(NEW_FN, 'step', {
-      'claim-parse-work': { data: { claimed: true, status: 'parsing' } },
+      ...claimed,
       'parse-resume-file': {
         error: { name: 'ResumeParseError', message: 'resume_download_failed' },
       },
@@ -270,5 +247,15 @@ describe('new graph failure handling', () => {
     // Inngest only treats the run as finished when the StepError it threw comes back unchanged.
     expect(response.status).toBe(400);
     expect(response.headers.get('x-inngest-no-retry')).toBe('true');
+  });
+
+  it('a run whose claim was taken over sends no evaluation event', async () => {
+    const response = await call(NEW_FN, 'step', {
+      ...claimed,
+      'parse-resume-file': { data: { status: 'superseded' } },
+    });
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({ status: 'ignored' });
   });
 });

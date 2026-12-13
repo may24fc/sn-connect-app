@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   claim: vi.fn(),
 }));
 
-type Handler = (ctx: { event: unknown; step: unknown }) => Promise<unknown>;
+type Handler = (ctx: { event: unknown; step: unknown; runId: string }) => Promise<unknown>;
 
 vi.mock('@/lib/inngest/client', () => ({
   inngest: { createFunction: (_config: unknown, _trigger: unknown, handler: Handler) => handler },
@@ -32,19 +32,14 @@ vi.mock('langwatch/observability', () => ({
   }),
 }));
 vi.mock('@/lib/ats/evaluation', () => ({
-  claimApplicationEvaluationStatus: mocks.claim,
+  claimResumeParse: mocks.claim,
   getApplicationEvaluationStatus: vi.fn(),
-  updateApplicationEvaluationStatus: mocks.updateStatus,
+  releaseResumeParse: mocks.update,
 }));
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseAdminClient: () => ({
     storage: { from: () => ({ download: mocks.download }) },
     from: () => ({
-      update: (values: unknown) => {
-        mocks.update(values);
-        const chain = { eq: () => chain, is: async () => ({ error: null }) };
-        return chain;
-      },
       select: () => ({
         eq: () => ({ single: async () => ({ data: { email: 'a@example.com', full_name: 'A' } }) }),
       }),
@@ -85,6 +80,7 @@ async function run(bytes: Uint8Array) {
   const result = await (parseResume as unknown as Handler)({
     event: { data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx' } },
     step: s,
+    runId: 'run-1',
   });
   return { result, step: s };
 }
@@ -92,6 +88,7 @@ async function run(bytes: Uint8Array) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.claim.mockResolvedValue(true);
+  mocks.update.mockResolvedValue(true);
 });
 
 describe('parse-resume with a .docx', () => {
@@ -113,9 +110,11 @@ describe('parse-resume with a .docx', () => {
       originalCharacters: RESUME_LINE.length,
       truncated: false,
     });
-    expect(mocks.update).toHaveBeenCalledWith(
-      expect.objectContaining({ parsed_resume_markdown: RESUME_LINE })
-    );
+    // Saved in one write fenced to this run (its run id), which also releases the claim.
+    expect(mocks.update).toHaveBeenCalledWith('app-1', 'run-1', {
+      ai_evaluation_status: 'queued',
+      parsed_resume_markdown: RESUME_LINE,
+    });
     expect(s.sendEvent).toHaveBeenCalled();
   });
 
@@ -123,7 +122,7 @@ describe('parse-resume with a .docx', () => {
     const { result, step: s } = await run(new Uint8Array(Buffer.from('not a word package')));
 
     expect(result).toEqual({ status: 'failed', reason: 'Resume file could not be read' });
-    expect(mocks.updateStatus).toHaveBeenCalledWith('app-1', 'failed');
+    expect(mocks.update).toHaveBeenCalledWith('app-1', 'run-1', { ai_evaluation_status: 'failed' });
     expect(s.outputs.get('parse-resume-file')).toEqual({ status: 'failed', reason: 'unreadable' });
     // The status write is its own step, after the read, so retrying it never reads the file again.
     expect([...s.outputs.keys()]).toEqual([
@@ -134,6 +133,16 @@ describe('parse-resume with a .docx', () => {
     expect(s.sendEvent).not.toHaveBeenCalled();
   });
 
+  it('saves nothing and sends no event when another run has taken the claim', async () => {
+    mocks.update.mockResolvedValue(false); // the row is no longer parsing under this run id
+    const doc = new Document({ sections: [{ children: [new Paragraph(RESUME_LINE)] }] });
+    const { result, step: s } = await run(new Uint8Array(await Packer.toBuffer(doc)));
+
+    expect(result).toMatchObject({ status: 'ignored' });
+    expect(s.outputs.get('parse-resume-file')).toEqual({ status: 'superseded' });
+    expect(s.sendEvent).not.toHaveBeenCalled();
+  });
+
   it('fails the step with a fixed code when Word files cannot be read right now, so Inngest retries', async () => {
     vi.mocked(extractDocxText).mockResolvedValueOnce({ ok: false, kind: 'unavailable' });
     const doc = new Document({ sections: [{ children: [new Paragraph(RESUME_LINE)] }] });
@@ -141,7 +150,12 @@ describe('parse-resume with a .docx', () => {
     await expect(run(new Uint8Array(await Packer.toBuffer(doc)))).rejects.toThrow(
       /^resume_extraction_unavailable$/
     );
-    expect(mocks.update).not.toHaveBeenCalled();
+    // Nothing saved; only the catch's fenced failure write.
+    expect(mocks.update).not.toHaveBeenCalledWith(
+      'app-1',
+      'run-1',
+      expect.objectContaining({ ai_evaluation_status: 'queued' })
+    );
   });
 
   it('never lets a raw storage error reach Inngest or tracing', async () => {
@@ -150,6 +164,7 @@ describe('parse-resume with a .docx', () => {
     const handler = (parseResume as unknown as Handler)({
       event: { data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx' } },
       step: s,
+      runId: 'run-1',
     });
 
     await expect(handler).rejects.toThrow(/^resume_download_failed$/);

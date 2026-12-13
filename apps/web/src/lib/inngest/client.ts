@@ -39,10 +39,10 @@ type Events = {
     };
   };
   /**
-   * Never sent. Trigger of the old `ats-parse-resume` function, kept only so runs of it that were
-   * in flight at deploy can finish (see parse-resume-drain.ts).
+   * Never sent. Trigger of the legacy `ats-parse-resume` function, which is kept only so runs of it
+   * that were scheduled or in flight at deploy can finish (see parse-resume-legacy.ts).
    */
-  'ats/resume.upload.legacy-drain': {
+  'ats/resume.upload.legacy': {
     data: {
       applicationId: string;
       filePath: string;

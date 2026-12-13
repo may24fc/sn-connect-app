@@ -5,7 +5,7 @@ import { processBsbIntake } from '@/lib/inngest/functions/process-bsb-intake';
 import { indexBsbSourceFunction } from '@/lib/inngest/functions/index-bsb-source';
 import { bsbErasureSweep } from '@/lib/inngest/functions/bsb-erasure-sweep';
 import { parseResume } from '@/lib/inngest/functions/parse-resume';
-import { parseResumeLegacyDrain } from '@/lib/inngest/functions/parse-resume-drain';
+import { parseResumeLegacy } from '@/lib/inngest/functions/parse-resume-legacy';
 import { evaluateResume } from '@/lib/inngest/functions/evaluate-resume';
 import { processProjectIntake } from '@/lib/inngest/functions/process-project-intake';
 import { processExpenseReceipt } from '@/lib/inngest/functions/process-expense-receipt';
@@ -23,7 +23,7 @@ export const { GET, POST, PUT } = serve({
     indexBsbSourceFunction,
     bsbErasureSweep,
     parseResume,
-    parseResumeLegacyDrain,
+    parseResumeLegacy,
     evaluateResume,
     processProjectIntake,
     processExpenseReceipt,

@@ -4484,6 +4484,7 @@ export type Database = {
         Row: {
           ai_evaluated_at: string | null
           ai_evaluation_model: string | null
+          ai_evaluation_run_id: string | null
           ai_evaluation_status: string
           ai_executive_summary: string | null
           ai_match_score: number | null
@@ -4509,6 +4510,7 @@ export type Database = {
         Insert: {
           ai_evaluated_at?: string | null
           ai_evaluation_model?: string | null
+          ai_evaluation_run_id?: string | null
           ai_evaluation_status?: string
           ai_executive_summary?: string | null
           ai_match_score?: number | null
@@ -4534,6 +4536,7 @@ export type Database = {
         Update: {
           ai_evaluated_at?: string | null
           ai_evaluation_model?: string | null
+          ai_evaluation_run_id?: string | null
           ai_evaluation_status?: string
           ai_executive_summary?: string | null
           ai_match_score?: number | null

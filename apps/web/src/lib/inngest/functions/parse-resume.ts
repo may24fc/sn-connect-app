@@ -1,7 +1,7 @@
 import {
-  claimApplicationEvaluationStatus,
+  claimResumeParse,
   getApplicationEvaluationStatus,
-  updateApplicationEvaluationStatus,
+  releaseResumeParse,
 } from '@/lib/ats/evaluation';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
 import { RESUME_PARSE_FINISH_TIMEOUT } from '@/lib/ats/resume-parse-timing';
@@ -62,7 +62,9 @@ export type ParseResumeFileResult =
       originalCharacters: number;
       truncated: boolean;
     }
-  | { status: 'failed'; reason: 'unreadable' | 'too_short' };
+  | { status: 'failed'; reason: 'unreadable' | 'too_short' }
+  /** The run no longer holds the claim (cancelled, then retried by someone else): nothing saved. */
+  | { status: 'superseded' };
 
 function normalize(text: string): string {
   return text
@@ -102,7 +104,8 @@ async function readResumeText(bytes: Uint8Array, ext: string): Promise<string | 
 
 async function parseResumeFile(
   applicationId: string,
-  filePath: string
+  filePath: string,
+  runId: string
 ): Promise<ParseResumeFileResult> {
   const supabase = createSupabaseAdminClient();
 
@@ -132,34 +135,29 @@ async function parseResumeFile(
     ? `${markdown.slice(0, MAX_RESUME_LENGTH)}\n\n[Resume truncated — ${markdown.length} characters total]`
     : markdown;
 
-  const { error: saveError } = await supabase
-    .from('job_applications')
-    .update({
-      parsed_resume_markdown: stored,
-      ai_evaluation_status: 'queued',
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', applicationId)
-    .is('deleted_at', null);
-  if (saveError) throw new ResumeParseError('resume_save_failed');
-
   // Bulk-imported rows have placeholder emails: take the real name and email from the résumé.
   const { data: app } = await supabase
     .from('job_applications')
-    .select('email, full_name')
+    .select('email')
     .eq('id', applicationId)
     .single();
-  if (app?.email?.endsWith('@placeholder.local')) {
-    const updates = extractApplicantContactInfoFromResumeText(stored) as Record<string, string>;
-    if (Object.keys(updates).length > 0) {
-      updates.updated_at = new Date().toISOString();
-      await supabase
-        .from('job_applications')
-        .update(updates)
-        .eq('id', applicationId)
-        .is('deleted_at', null);
-    }
+  const contact = app?.email?.endsWith('@placeholder.local')
+    ? extractApplicantContactInfoFromResumeText(stored)
+    : {};
+
+  // Text, contact details and the status in one write, applied only while this run still holds
+  // the claim, so a run that lost it cannot overwrite a newer run's result.
+  let saved: boolean;
+  try {
+    saved = await releaseResumeParse(applicationId, runId, {
+      ai_evaluation_status: 'queued',
+      parsed_resume_markdown: stored,
+      ...contact,
+    });
+  } catch {
+    throw new ResumeParseError('resume_save_failed');
   }
+  if (!saved) return { status: 'superseded' };
 
   return {
     status: 'parsed',
@@ -177,8 +175,11 @@ async function parseResumeFile(
  * stores the markdown on the application row, and fires
  * `ats/resume.parsed` for AI evaluation.
  *
- * The id is new (`-v2`) because the step graph changed: runs of the old graph that are still in
- * flight at deploy keep the old id, which `parseResumeLegacyDrain` now serves.
+ * The id is new (`-v2`) because the step graph changed. Runs of the old graph that were scheduled
+ * or in flight at deploy keep the old id and its unchanged code (parse-resume-legacy.ts).
+ *
+ * The claim stamps the row with this run's id, and every later status write is conditional on that
+ * id (`releaseResumeParse`), so once a stale row is retried this run can no longer change it.
  */
 export const parseResume = inngest.createFunction(
   {
@@ -189,7 +190,7 @@ export const parseResume = inngest.createFunction(
     timeouts: { finish: RESUME_PARSE_FINISH_TIMEOUT },
   },
   { event: 'ats/resume.upload' },
-  async ({ event, step }) => {
+  async ({ event, step, runId }) => {
     const { applicationId, filePath } = event.data;
     const fileExtension = filePath.split('.').pop()?.toLowerCase() ?? 'unknown';
     const atsTracer = getLangWatchTracer('sn-connect-ai-ats');
@@ -210,11 +211,7 @@ export const parseResume = inngest.createFunction(
       try {
         const parseClaim = await step.run('claim-parse-work', async () => {
           try {
-            const claimed = await claimApplicationEvaluationStatus(applicationId, 'parsing', [
-              'idle',
-              'queued',
-              'failed',
-            ]);
+            const claimed = await claimResumeParse(applicationId, runId);
             if (claimed) return { claimed: true, status: 'parsing' };
             const currentStatus = await getApplicationEvaluationStatus(applicationId);
             return { claimed: false, status: currentStatus };
@@ -249,7 +246,7 @@ export const parseResume = inngest.createFunction(
               'parse-resume-file',
               async (): Promise<ParseResumeFileResult> => {
                 try {
-                  return await parseResumeFile(applicationId, filePath);
+                  return await parseResumeFile(applicationId, filePath, runId);
                 } catch (error) {
                   throw coded(error, 'resume_parse_failed');
                 }
@@ -260,10 +257,17 @@ export const parseResume = inngest.createFunction(
           }
         );
 
+        if (parsed.status === 'superseded') {
+          const result = { status: 'ignored', reason: 'Parse claim was taken over', applicationId };
+          workflowSpan.setOutput('json', result);
+          return result;
+        }
+
         if (parsed.status === 'failed') {
+          // A no-op when the claim is no longer this run's.
           await step.run('mark-parse-rejected', async () => {
             try {
-              await updateApplicationEvaluationStatus(applicationId, 'failed');
+              await releaseResumeParse(applicationId, runId, { ai_evaluation_status: 'failed' });
             } catch {
               throw new ResumeParseError('resume_status_write_failed');
             }
@@ -298,7 +302,7 @@ export const parseResume = inngest.createFunction(
       } catch (error) {
         await step.run('mark-parse-failed', async () => {
           try {
-            await updateApplicationEvaluationStatus(applicationId, 'failed');
+            await releaseResumeParse(applicationId, runId, { ai_evaluation_status: 'failed' });
           } catch {
             logEvent('error', 'ats_parse_status_write_failed', { reason: 'mark_failed' });
           }
