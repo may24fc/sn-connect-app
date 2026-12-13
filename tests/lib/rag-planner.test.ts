@@ -1486,6 +1486,22 @@ describe('a turn with the planner', () => {
       expect(contextUsed(outcome)).toBe('combined');
     });
 
+    it('B2/X5: structure shaped by a replay stamps EVERY note snapshot it recorded', async () => {
+      const b2 = { sourceId: idOf('B2'), version: '2026-05-02T09:00:00+00:00', revision: 1 };
+      const { deps } = await setup('admin', rawPlan({ action: 'pick', refs: ['O1'] }));
+      const { outcome } = await drain(
+        deps,
+        afterListAndNoteAnswer('the leave one please', [
+          noteReplay(NOTE_ANSWER, { notes: [{ sourceId: idOf('B1'), ...B1_SNAPSHOT }, b2] }),
+        ])
+      );
+      expect(outcome.metrics.plannerTextUsed).toBe(false);
+      expect(outcome.replayedNotes).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }, b2]);
+      expect(outcome.bsbRefs).toEqual(
+        expect.arrayContaining([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }, b2])
+      );
+    });
+
     it('B2: a note TITLE used for structure only keeps PR3’s rule: unstamped', async () => {
       const { deps } = await setup('admin', rawPlan({ action: 'pick', refs: ['O1'] }));
       const { outcome } = await drain(deps, afterList('the leave one please'));
@@ -1640,6 +1656,8 @@ describe('a turn with the planner', () => {
       expect(outcome.metrics.provenanceConflict).toBe(true);
       expect(JSON.stringify(events)).not.toContain('Daycare Operations');
       expect(outcome.text).toBe(WITHHELD_REPLY);
+      // The topic list's state (numbered note groups) is not stored either.
+      expect(outcome.turnState).toEqual(FIXED_TURN_STATE);
       expect(storesB1(outcome.bsbRefs)).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }]);
     });
 
