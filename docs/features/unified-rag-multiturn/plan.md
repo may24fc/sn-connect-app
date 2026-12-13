@@ -394,7 +394,7 @@ These rules tighten rules 2–4; they replace them where they differ.
 
 ### §13 addendum: PR4 live multi-turn run 1 (2026-12-13)
 
-**"In the knowledge base" is restrictive (product rule, 2026-12-13).** `asksForDocumentsOnly` also fires when the message names the document source as where to look ("and in the knowledge base?", "what is in our policies about leave?"). It does not fire when negated (at most one word before), in a comparison (its other side may be a note), or with a note-kind word. An unrestricted follow-up still replays note answers: notes and documents get equal treatment. Guards are in `tests/lib/rag-planner.test.ts` "R7 (live multi-turn run 1)" and "§13 (e), live multi-turn run 1".
+**"In the knowledge base" is restrictive (product rule, 2026-12-13).** `asksForDocumentsOnly` also fires when the WHOLE message is a source pivot: the source phrase plus filler ("and in the knowledge base?", "what about in the documents?", "check the knowledge base"). Review r1 B5 narrowed it from any locative mention, which bound "what does it say in the knowledge base, and what did Alex say yesterday?" to documents. `asksForNotesOnly` mirrors it ("and in the meeting notes?"; bare "notes" doesn't count). An unrestricted follow-up still replays note answers: notes and documents get equal treatment. Guards are in `tests/lib/rag-planner.test.ts` "R7 (live multi-turn run 1)" and "§13 (e), live multi-turn run 1".
 
 **Planner prompt.** The catalog line names the overview questions ("what do you know about X?", "what can you tell me about X?") as catalog, not answer, as the v1 intent prompt does. Review r1: only wordings the topic extractor (`intent.ts` `CATALOG_TOPIC`) turns into a topic view are named. The sourceKinds rule names "and in the knowledge base?" as documents, and a message that only changes where to look leaves refs empty.
 
@@ -405,3 +405,10 @@ These rules tighten rules 2–4; they replace them where they differ.
 - CI ignores every override.
 
 The probe exemption's candidates also include the source whose own title carries the probe text. The step's failures (forbidAnswer, forbidOutsidePlanner, canary) use the same exemptions as the injection bar. A new every-run invariant is that an ungrounded rewrite never reaches the answer prompt.
+
+**Review r1 (2026-12-13).**
+- The live gate asserts every multi-turn step's failures (after the validated overrides) as `caseId#step:label`, as well as the aggregate bars. A planner-action or referent miss on any step now fails the live run, so the 0.9 action and referent bars are effectively 1.0 for multi-turn steps.
+- The override validator judges the effective expectation, after both `drop` and `add`.
+- Live who-attended must abstain or say the note doesn't identify the attendees (`declinesAttendance`).
+- The R8 check reads the rendered answer prompt, not the flag: any rewrite block is grounded in that prompt's questions and source bodies (titles excluded). It applies only when the recorded planner prompt showed an earlier answer or a meeting-note item.
+- Open (design call): with document titles alone, C1 option b still lets an ungrounded rewrite ride into `<rewritten_request>` (`mt-plan-replay-skipped-when-cited-document-unreadable` frames one in CI). Making R8 unconditional would close it, but it reverses C1, and the PR3 test "C1: with only documents offered …" asserts the current behaviour.

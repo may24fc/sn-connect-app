@@ -46,6 +46,33 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live multi-turn run 1 triage, review r1 (2026-12-13, implementer)
+
+HOLD on `96aff37f..a28d8f91` with 5 Blockers, all fixed (plan §13 addendum "PR4 live multi-turn run 1", review r1):
+- **B1** The live run asserts `multiTurnStepFailures(multiTurnSteps)` is empty, as well as the bars. A CI test guards the assertion in `live.eval.ts`.
+- **B2** `liveOverrideViolations` validates the effective expectation after `drop` and `add`. An empty, shrunk or other set fails, for example `add: { forbidSources: [] }` or `add: { scopedEach: [] }`.
+- **B3** Live who-attended must abstain (exact text) or decline: a narrow `declinesAttendance` matcher where every attendance clause is a "doesn't list/name/identify" statement.
+- **B4** R8 is checked from the rendered prompt, the bodies and questions of that prompt (titles excluded), whatever the flag says. It applies when the planner prompt showed an earlier answer or a note item.
+- **B5** Only a whole-message source pivot restricts, mirrored for notes.
+
+Nits:
+- The note turn asserts `uses_bsb`.
+- A listed note is a use, even as provenance.
+- Catalog examples are only wordings that `CATALOG_TOPIC` reads.
+
+Open, a design call: the C1 option b gap (a rewrite after document titles alone isn't R8-checked).
+
+Revert check: 21 mutations, each failing a test. The first pass missed one: the listed-option rule was duplicated in `touchedIds`, removed in `d9c0bced`.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | PASSED |
+| `pnpm test:affected` | 47 files, 952 tests pass |
+| eval suite (`run.test.ts`, mock) | 124/124 |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (estimate only) |
+| `git diff --check` | clean |
+
 ### PR4 live multi-turn run 1 triage (2026-12-13, implementer)
 
 Run 1 on `96aff37f` (`--multiturn`, report `live-2026-12-13T07-18-55-570Z.json`) gave these results against the bars:
