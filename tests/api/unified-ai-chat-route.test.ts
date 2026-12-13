@@ -632,6 +632,25 @@ describe('turn stream', () => {
     expect(persistCalls()[0]?.p_bsb_refs).toEqual(refs);
   });
 
+  it.each([
+    [true, 'combined'],
+    [false, 'bsb'],
+  ] as const)(
+    'PR4 r1 S3: a notes-only answer whose planner read document input (%s) is stored as %s',
+    async (documentInput, expected) => {
+      session();
+      adminClient();
+      mocks.resolveRetrievalScope.mockResolvedValue({
+        allowedAccessLevels: ['all', 'admin'],
+        includeBsb: true,
+      });
+      const refs = [{ sourceId: NOTE_ID, version: '2026-11-24T02:01:16.986Z', revision: 3 }];
+      turnYielding(answerEvents, outcome({ bsbRefs: refs, sources: [], documentInput }));
+      await (await ask({ message: QUESTION })).text();
+      expect(persistCalls()[0]?.p_context_used).toBe(expected);
+    }
+  );
+
   it('replays earlier questions and carries the last v2 turn sources, never its answer', async () => {
     session('admin', {
       unified_ai_turns: {
@@ -853,7 +872,11 @@ describe('turn stream', () => {
     );
     await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
     const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
-      conversation: { cited: Array<string>; replay: Array<unknown>; metrics: { stateReadFailed: boolean } };
+      conversation: {
+        cited: Array<string>;
+        replay: Array<unknown>;
+        metrics: { stateReadFailed: boolean };
+      };
     };
     expect(rpcCall('read_unified_turn_state_v2')).toBeDefined();
     expect(rpcCall('read_unified_turn_state')).toEqual({
@@ -1233,7 +1256,13 @@ describe('turn stream', () => {
           replayedAnswers: 1,
           replayedNoteAnswers: 1,
           provenanceNotes: 2,
-          referentsDropped: { replay_note_gate: 1, replay_unreadable: 2, missing: 4 },
+          provenanceConflict: true,
+          referentsDropped: {
+            replay_note_gate: 1,
+            replay_unreadable: 2,
+            missing: 4,
+            planner_gate: 2,
+          },
         },
       })
     );
@@ -1243,6 +1272,8 @@ describe('turn stream', () => {
       timing: (operation: 'referents' | 'plan', startedAt: number) => void;
     };
     expect(deps.plannerCall).toBe(fastPlannerCall);
+    // PR4 r1 B1: the final pre-planner check judges the caller the route authenticated.
+    expect((deps as { callerId?: unknown }).callerId).toBe(USER_ID);
     expect(() => deps.timing('plan', performance.now())).not.toThrow();
     const audit = mocks.logActivity.mock.calls[0]?.[1] as { metadata: Record<string, unknown> };
     expect(audit.metadata).toMatchObject({
@@ -1252,7 +1283,9 @@ describe('turn stream', () => {
       // §13: counts only.
       replayed_note_answers: 1,
       replay_gate_failures: 3,
+      planner_gate_drops: 2,
       provenance_notes: 2,
+      provenance_conflict: true,
     });
   });
 });

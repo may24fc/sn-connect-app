@@ -762,7 +762,10 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           replay_gate_failures:
             (outcome.metrics.referentsDropped.replay_note_gate ?? 0) +
             (outcome.metrics.referentsDropped.replay_unreadable ?? 0),
+          // PR4 r1 B1/B3: titles and replays dropped by the final pre-planner check.
+          planner_gate_drops: outcome.metrics.referentsDropped.planner_gate ?? 0,
           provenance_notes: outcome.metrics.provenanceNotes,
+          provenance_conflict: outcome.metrics.provenanceConflict ?? false,
           referents_dropped: Object.values(outcome.metrics.referentsDropped).reduce<number>(
             (sum, value) => sum + (value ?? 0),
             0
