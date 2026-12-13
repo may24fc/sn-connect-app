@@ -227,7 +227,11 @@ Before any step runs, the server admits the plan:
   planner, it does so only if it is grounded: every content word (case-folded, function words
   ignored) must appear in the caller's current or earlier questions, or in the text or titles of
   the sources in this answer prompt. A rewrite can then pick out what the caller meant ("the second
-  point" → partner leave) but adds no fact or token of its own. An ungrounded rewrite feeds
+  point" → partner leave) but adds no fact or token of its own. The check reads the prompt's
+  rendered strings (the capped, neutralized rewrite; titles neutralized and cut to 200 characters;
+  neutralized source text; the questions as shown), prepared once and then only concatenated, so
+  a word past a title's cut or one that exists only before neutralization grounds nothing. An
+  ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
   else runs: it must be exclusive ("only from the knowledge base", "just the documents",

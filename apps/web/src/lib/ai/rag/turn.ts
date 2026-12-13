@@ -69,7 +69,13 @@ import {
   type SourceKindFilter,
   runPlanner,
 } from './planner';
-import { type ChatMessages, REWRITE_MAX_CHARS, buildAnswerMessages } from './prompt';
+import {
+  type ChatMessages,
+  type PreparedAnswerPrompt,
+  buildAnswerMessages,
+  prepareAnswerPrompt,
+  renderAnswerPrompt,
+} from './prompt';
 import {
   type SearchFn,
   bsbExpectations,
@@ -1600,7 +1606,8 @@ async function* planFollowUp(
       list,
       options,
       textUsable: !notesOffered,
-      rewrite: notesOffered ? null : plan.standaloneQuery.slice(0, REWRITE_MAX_CHARS),
+      // Capped and neutralized once, where the answer prompt is prepared (R8).
+      rewrite: notesOffered ? null : plan.standaloneQuery,
       replayOffered: replay.length > 0,
       levels: levelsRead(regated, replay),
     },
@@ -1814,21 +1821,23 @@ function contentWords(text: string): Set<string> {
 }
 
 /**
- * R8 (review r2): after a replayed answer, the planner's rewrite may resolve a reference ("the
- * second point") but must add no fact or token of its own. Every content word (case-folded,
- * function words ignored) must be in the caller's current or earlier questions, or in the text
- * or titles of the sources going into this answer prompt.
+ * R8 (review r2, final pass): after a replayed answer, the planner's rewrite may resolve a
+ * reference ("the second point") but must add no fact or token of its own. It reads the prompt in
+ * its rendered form (`prepareAnswerPrompt`: the capped, neutralized rewrite; neutralized,
+ * truncated titles; neutralized bodies; the questions as shown), the same strings
+ * `renderAnswerPrompt` concatenates. Every content word of the rewrite (case-folded, function
+ * words ignored) must be in the shown questions, or in a shown source title or text. Nothing is
+ * transformed after this check.
  */
-export function rewriteGrounded(
-  rewrite: string,
-  input: Pick<TurnInput, 'question' | 'history'>,
-  sources: ReadonlyArray<Pick<ContextSource, 'title' | 'text'>>
-): boolean {
-  const asked = contentWords([input.question, ...input.history].join('\n'));
+export function rewriteGrounded(prepared: PreparedAnswerPrompt): boolean {
+  if (!prepared.rewrite) return true;
+  const asked = contentWords([prepared.question, ...prepared.history].join('\n'));
   const available = contentWords(
-    sources.map((source) => `${source.title}\n${source.text}`).join('\n')
+    prepared.sources.map((source) => `${source.title}\n${source.text}`).join('\n')
   );
-  return [...contentWords(rewrite)].every((word) => asked.has(word) || available.has(word));
+  return [...contentWords(prepared.rewrite)].every(
+    (word) => asked.has(word) || available.has(word)
+  );
 }
 
 /**
@@ -1843,18 +1852,18 @@ function answerMessages(
   sources: Array<ContextSource>,
   instruction?: string
 ): ChatMessages {
-  let rewrite = context.rewrite;
-  if (rewrite && context.replayOffered && !rewriteGrounded(rewrite, input, sources)) {
-    outcome.metrics.rewriteUngrounded = true;
-    rewrite = null;
-  }
-  return buildAnswerMessages({
+  const prepared = prepareAnswerPrompt({
     question: input.question,
     sources,
     history: input.history,
-    ...(rewrite ? { rewrite } : {}),
+    ...(context.rewrite ? { rewrite: context.rewrite } : {}),
     ...(instruction ? { instruction } : {}),
   });
+  if (prepared.rewrite && context.replayOffered && !rewriteGrounded(prepared)) {
+    outcome.metrics.rewriteUngrounded = true;
+    return renderAnswerPrompt({ ...prepared, rewrite: null });
+  }
+  return renderAnswerPrompt(prepared);
 }
 
 /**

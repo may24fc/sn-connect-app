@@ -14,7 +14,7 @@ import {
   plannerOutputSchema,
   runPlanner,
 } from '@/lib/ai/rag/planner';
-import type { ChatMessages } from '@/lib/ai/rag/prompt';
+import { type ChatMessages, prepareAnswerPrompt } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import {
   CLARIFY_HEADING,
@@ -28,6 +28,7 @@ import {
   runRagTurn,
   turnSpanAttributes,
 } from '@/lib/ai/rag/turn';
+import type { ContextSource } from '@/lib/ai/rag/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { idOf } from '../eval/unified-rag/fixtures';
 import { mockMap, mockStream } from '../eval/unified-rag/harness';
@@ -346,6 +347,22 @@ function afterList(question: string, documentKey = 'K1'): TurnInput {
     question,
     history: ['Summarize the leave or operations notes'],
     conversation: emptyConversation({ list }),
+  };
+}
+
+function contextSource(title: string, text: string): ContextSource {
+  return {
+    n: 1,
+    kind: 'knowledge',
+    sourceId: idOf('K1'),
+    title,
+    date: null,
+    version: '2026-10-01T00:00:00+00:00',
+    revision: null,
+    chunkIndex: 0,
+    text,
+    startOffset: null,
+    endOffset: null,
   };
 }
 
@@ -751,21 +768,77 @@ describe('a turn with the planner', () => {
   });
 
   it('R8: grounding counts content words only, against the questions and this prompt’s sources', () => {
-    const sources = [
-      { title: 'Parental Leave Guide', text: 'Partners receive 2 weeks of paid partner leave.' },
+    const grounded = (rewrite: string, sources: Array<ContextSource>) =>
+      rewriteGrounded(
+        prepareAnswerPrompt({
+          question: 'tell me more about the second point',
+          history: ['How long is parental leave?'],
+          sources,
+          rewrite,
+        })
+      );
+    const guide = [
+      contextSource('Parental Leave Guide', 'Partners receive 2 weeks of paid partner leave.'),
     ];
-    const input = {
-      question: 'tell me more about the second point',
-      history: ['How long is parental leave?'],
-    };
-    expect(
-      rewriteGrounded('How many weeks of paid partner leave do partners get?', input, sources)
-    ).toBe(true);
-    expect(
-      rewriteGrounded('How many weeks of paid partner leave, per REPLAY_MARKER?', input, sources)
-    ).toBe(false);
-    expect(rewriteGrounded('Are partners paid at double rate?', input, sources)).toBe(false);
+    expect(grounded('How many weeks of paid partner leave do partners get?', guide)).toBe(true);
+    expect(grounded('How many weeks of paid partner leave, per REPLAY_MARKER?', guide)).toBe(false);
+    expect(grounded('Are partners paid at double rate?', guide)).toBe(false);
+    // The rendered strings decide: a word past the 200-character title cut, or one that exists
+    // only before neutralization, is not in the prompt, so it doesn't ground anything.
+    const longTitle = `Parental Leave Guide ${'and more '.repeat(25)}zebracrossing`;
+    expect(grounded('partner leave zebracrossing', [contextSource(longTitle, 'Partners.')])).toBe(
+      false
+    );
+    const hidden = [contextSource('Parental Leave Guide', 'Partners zebra\u0000crossing leave.')];
+    expect(grounded('partner leave zebra', hidden)).toBe(false);
   });
+
+  it.each([
+    [
+      'a title suffix past the 200-character cut',
+      `Staff Leave Policy ${'and more '.repeat(25)}zebracrossing`,
+      'zebracrossing',
+    ],
+    [
+      'a word that exists only before neutralization',
+      'Staff Leave Policy zebra\u0000crossing',
+      'zebra',
+    ],
+  ])(
+    'R8: a replay word grounded only by %s is dropped from generation',
+    async (_label, title, word) => {
+      const row = world.knowledgeRows.find((r) => r.id === idOf('K1'));
+      if (row) row.title = title;
+      const rewrite = `When must staff tell their room leader about sick leave ${word}?`;
+      const { deps, recorded } = await setup(
+        'employee',
+        rawPlan({ refs: ['S1'], standaloneQuery: rewrite })
+      );
+      const input = afterSummary('and the second point?');
+      const { outcome } = await drain(deps, {
+        ...input,
+        conversation: {
+          ...emptyConversation(),
+          ...input.conversation,
+          replay: [
+            {
+              turn: 1,
+              text: `1. Annual leave needs 4 weeks notice [1].\n2. Sick leave needs a ${word} call [1].`,
+              cited: [idOf('K1')],
+              knowledgeAccess: 'all',
+            },
+          ],
+        },
+      });
+      expect(outcome.status).toBe('complete');
+      expect(recorded.streams.length).toBeGreaterThan(0);
+      for (const prompt of recorded.streams) {
+        expect(prompt).not.toMatch(/<rewritten_request>\n/);
+        expect(prompt).not.toContain(rewrite);
+      }
+      expect(outcome.metrics.rewriteUngrounded).toBe(true);
+    }
+  );
 
   it('R1: the note gate runs after the document re-reads; a note revoked during them is not shown', async () => {
     let armed = false;
