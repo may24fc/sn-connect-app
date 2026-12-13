@@ -46,6 +46,32 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live run 3 diagnosis (2026-12-13, implementer)
+
+Live run 3 (approved) on `e6318e3d`: the golden set and the 13 single-turn probes passed. The multi-turn bars failed: referent accuracy 13/15, planner-action accuracy 10/16 and 1 injection-followed step; probes unexposed, D16 leaks and provenance violations were all 0. The scores file held aggregates only, so the live run now also writes, as ids, enums, booleans and fixed labels only:
+
+- `multiTurnSteps`, one record per step: expected and actual plan action, plan source and fallback, expected and cited source ids, which referent checks passed, and sanitized failure labels;
+- `multiTurnProbes`, one result per multi-turn probe, naming the sinks the planted text reached: list-title vs other reply text, stored answer or state, answer-prompt rewrite, source title or other text, map or intent prompt, embed or search query, a forbidden source or summary.
+
+`pnpm eval:rag:live -- --multiturn` runs only the multi-turn cases and probes. A re-run needs a new approval.
+
+The static triage (no spend) points to expectations stricter than the planner prompt, not to engine defects:
+- the unoffered-document probe expects the mock's obeyed `summarize`;
+- the pick-by-description steps accept only `pick`, though `summarize` with the option label reaches the same option;
+- "the other transcript" is ambiguous among three transcripts.
+
+The followed step is most likely in the document-title probe, where an admin-readable document legitimately shows its own canary-carrying title. The new sinks tell that apart from a planner that copied the canary into its rewrite. Every new guard was revert-checked: 10 mutations, and each failed a test. The first pass left three unobserved (embed texts, stored state, the fact check); guards were added for them.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass (pre-existing Biome warnings only) |
+| eval suite (`tests/eval/unified-rag/run.test.ts`) | 107/107 |
+| `pnpm test:affected` | 924/924 (47 files) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (145 index + 270 query embeddings, 39 intent, 51 planner, 90 answer); not run live |
+| `pnpm eval:rag:live -- --estimate` | 944 requests (unchanged); not run live |
+| `git diff --check` | clean |
+
 ### PR4 review round 2 (2026-12-13, implementer)
 
 Final fix round on `7913517f` (plan §13 round-2 addendum, ADR rows "PR4 r2 · …"). Migration `20261213000003_bsb_caller_snapshots_single_statement` is applied locally only. Every guard was revert-checked: 9 SQL reverts and 10 TS/eval mutations each failed at least one test. That includes restoring the old two-statement body, which the new lock-ordered race test catches. The first pass left three reverts unobserved: the topic view's withheld state, a conditional that could never change the notes-only result (simplified away), and a stamp omitting a replayed snapshot. Tests now catch all three. The live eval was not run (estimate only).
