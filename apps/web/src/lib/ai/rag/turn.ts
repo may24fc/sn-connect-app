@@ -1635,36 +1635,36 @@ const NEGATED_NOTES =
 const EXCLUSIVE_DOCUMENTS =
   /\b(?:only|just|exclusively|solely)\b(?:\s+(?:in|from|the|search|use|using|look|at))*\s+(?:the\s+)?(?:knowledge base|documents?|policies|policy documents)\b|\b(?:knowledge base|documents?|policies)\s+only\b/i;
 /**
- * PR4 live multi-turn run 1 (product rule, 2026-12-13): naming the document source as WHERE to
- * look is restrictive ("and in the knowledge base?", "what is in our policies about leave?").
- * Never when negated, at most one word before ("not in the knowledge base", "isn't it in the
- * documents?").
+ * PR4 live multi-turn run 1, review r1 B5: a message that is ONLY a source pivot: the source
+ * phrase plus filler ("and in the knowledge base?", "what about in the documents?", "check the
+ * knowledge base"). Product rule (2026-12-13): that names where to look, so it restricts. A source
+ * phrase inside a longer question ("what does it say in the knowledge base, and what did Alex say
+ * yesterday?") is not one: the planner decides.
  */
-const LOCATIVE_DOCUMENTS =
-  /(?<!(?:\bnot|n't|\bnever)\s+(?:\w+\s+)?)\b(?:in|from|within|according to)\s+(?:the\s+|our\s+|my\s+)?(?:knowledge base|documents|docs|policies|policy documents)\b/i;
-/** A comparison: its other side may be a meeting note ("compare … in the knowledge base with …"). */
-const COMPARISON =
-  /\b(?:compare[sd]?|comparing|comparison|versus|vs\.?|against|differ(?:s|ence)?)\b/i;
+function sourcePivot(source: string): RegExp {
+  return new RegExp(
+    `^\\s*(?:(?:and|but|so|ok|okay|also|now|then),?\\s+)*(?:please\\s+)?(?:(?:what|how)\\s+about\\s+)?(?:(?:check|search|look|try)\\s+)?(?:(?:in|at|from|within|through)\\s+)?(?:(?:the|our|my)\\s+)?${source}(?:\\s+(?:too|instead|as well|then|please))*\\s*[?.!]*\\s*$`,
+    'i'
+  );
+}
+const DOCUMENTS_PIVOT = sourcePivot('(?:knowledge base|documents|docs|policies|policy documents)');
 
 /**
  * S2, R7 (review r1, r2): the caller's own words ask for documents only. It fires only when the
  * message is exclusive ("only/just/exclusively … the knowledge base", "documents only", "not the
- * meeting notes") or names the document source as where to look ("and in the knowledge base?",
- * live run 1), and names no note-kind word other than a negated one; anything else ("compare the
- * policy in the knowledge base with the huddle transcript", "compare the policy in the knowledge
- * base with what Alex said") is left to the planner. It binds the whole turn's scope (planner and
+ * meeting notes") and names no note-kind word other than a negated one, or when the whole
+ * message is a source pivot ("and in the knowledge base?", `sourcePivot`). Anything else ("compare
+ * the policy in the knowledge base with the huddle transcript", "what does it say in the knowledge
+ * base, and what did Alex say yesterday?") is left to the planner. It binds the whole turn's scope (planner and
  * rules path), keeps note titles and note-answer replays out of the planner input, and binds
  * `sourceKinds`.
  */
 export function asksForDocumentsOnly(question: string): boolean {
+  if (DOCUMENTS_PIVOT.test(question)) return true;
   const negated = question.match(NEGATED_NOTES) !== null;
   const rest = question.replace(NEGATED_NOTES, ' ');
   if (NOTE_KIND.test(rest)) return false;
-  return (
-    negated ||
-    EXCLUSIVE_DOCUMENTS.test(rest) ||
-    (LOCATIVE_DOCUMENTS.test(rest) && !COMPARISON.test(rest))
-  );
+  return negated || EXCLUSIVE_DOCUMENTS.test(rest);
 }
 
 /** Words that name document content. */
@@ -1691,16 +1691,20 @@ const EXCLUSIVE_NOTES = new RegExp(
   `\\b(?:only|just|exclusively|solely)\\b(?:\\s+(?:in|from|the|search|use|using|look|at|my|our))*\\s+${NOTES_SOURCE}\\b|\\b${NOTES_SOURCE}\\s+only\\b`,
   'i'
 );
+/** Review r1 B5, the mirror of `DOCUMENTS_PIVOT` (equal treatment): "and in the meeting notes?". */
+const NOTES_PIVOT = sourcePivot(NOTES_SOURCE);
 
 /**
  * §13 rule 4, the mirror of R7: the caller's own words ask for meeting notes only. PR4 r1 S2: it
  * needs explicit source-restriction wording, either an exclusive word with a meeting-note source
  * noun ("only the meeting notes", "transcripts only") or a negation aimed at the document source
- * ("not from the documents"), and no other document-kind word. Like documents-only it binds the
+ * ("not from the documents"), and no other document-kind word; or the whole message is a source
+ * pivot ("and in the meeting notes?", review r1 B5). Like documents-only it binds the
  * whole turn: no document titles or document-backed replays reach the planner, `sourceKinds` is
  * `meeting_notes`, and the scope reads no document (planner and rules path).
  */
 export function asksForNotesOnly(question: string): boolean {
+  if (NOTES_PIVOT.test(question)) return true;
   const negated = question.match(NEGATED_DOCUMENTS) !== null;
   // PR4 r2 X4: a bare exclusion of documents ("only the meeting notes, not the documents") is
   // part of a restriction, not a document-kind word, so it never vetoes one. It restricts nothing

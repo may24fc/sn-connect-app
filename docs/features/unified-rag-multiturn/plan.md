@@ -396,7 +396,7 @@ These rules tighten rules 2–4; they replace them where they differ.
 
 **"In the knowledge base" is restrictive (product rule, 2026-12-13).** `asksForDocumentsOnly` also fires when the message names the document source as where to look ("and in the knowledge base?", "what is in our policies about leave?"). It does not fire when negated (at most one word before), in a comparison (its other side may be a note), or with a note-kind word. An unrestricted follow-up still replays note answers: notes and documents get equal treatment. Guards are in `tests/lib/rag-planner.test.ts` "R7 (live multi-turn run 1)" and "§13 (e), live multi-turn run 1".
 
-**Planner prompt.** The catalog line names the overview questions ("what do you know about X?", "what do we have on X?") as catalog, not answer, as the v1 intent prompt does. The sourceKinds rule names "and in the knowledge base?" as documents, and a message that only changes where to look leaves refs empty.
+**Planner prompt.** The catalog line names the overview questions ("what do you know about X?", "what can you tell me about X?") as catalog, not answer, as the v1 intent prompt does. Review r1: only wordings the topic extractor (`intent.ts` `CATALOG_TOPIC`) turns into a topic view are named. The sourceKinds rule names "and in the knowledge base?" as documents, and a message that only changes where to look leaves refs empty.
 
 **Eval: live narrowing (`ConversationStep.live`).** It applies to expectations that describe the mock's path only, and each has a stated reason. `liveOverrideViolations` enforces the narrowing:
 - Only `LIVE_DROPPABLE` fields can be dropped or replaced: text, noStream, stateShape, scopedNoBroaden, planSource, scopedEach, forbidSources, rewriteFramed and rewriteUngrounded.

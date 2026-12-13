@@ -166,7 +166,7 @@ export const PLANNER_SYSTEM_PROMPT = [
   '- summarize: summarize one item (refs: its label), or a document the user names in the message (no refs).',
   '- answer: answer a question from the sources. Put labels in refs only when the message is about those items (for example "who attended?" about the current subject, or "the second point" about the sources cited last). Leave refs empty when the topic changes.',
   '- compare: compare two or more things (refs and subqueries together name at least two sides).',
-  '- catalog: what documents or notes exist, or an overview of what is known about a topic ("what do you know about X?", "what do we have on X?"). Use catalog, not answer, for these overview questions.',
+  '- catalog: what documents or notes exist, or an overview of what is known about a topic ("what do you know about X?", "what can you tell me about X?"). Use catalog, not answer, for these overview questions.',
   '- performance: staff reflections, team morale or performance insights.',
   '- chitchat: greetings and thanks.',
   "- out_of_scope: anything unrelated to the organisation's documents, notes or staff insights.",

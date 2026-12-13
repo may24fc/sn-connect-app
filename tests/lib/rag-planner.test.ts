@@ -9,7 +9,7 @@ import {
 } from '@/lib/ai/rag/conversation';
 import { NO_LIST_REPLY } from '@/lib/ai/rag/followup';
 import { WITHHELD_REPLY } from '@/lib/ai/rag/generate';
-import type { IntentModelCall } from '@/lib/ai/rag/intent';
+import { type IntentModelCall, classifyByRules } from '@/lib/ai/rag/intent';
 import {
   PLANNER_ACTIONS,
   PLANNER_DATA_RULE,
@@ -191,6 +191,19 @@ describe('planner prompt (action and source rules, live multi-turn run 1)', () =
     // only said "what is known about a topic".
     expect(line('- catalog:')).toContain('"what do you know about X?"');
     expect(line('- catalog:')).toContain('Use catalog, not answer');
+  });
+
+  it('names only catalog wordings the topic extractor turns into a topic view (review r1)', () => {
+    // A planned catalog takes its topic from the caller's words (`rules.subqueries[0]`), so an
+    // advertised wording the extractor can't read would render the inventory instead.
+    const examples = [...line('- catalog:').matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? '');
+    expect(examples.length).toBeGreaterThan(0);
+    for (const example of examples) {
+      const asked = example.replace('X', 'mileage');
+      const rules = classifyByRules({ question: asked, history: [] });
+      expect(rules.intent, example).toBe('catalog');
+      expect(rules.subqueries?.[0], example).toBe('mileage');
+    }
   });
 
   it('names "and in the knowledge base?" as documents, with refs left empty', () => {
@@ -807,23 +820,48 @@ describe('a turn with the planner', () => {
     expect(asksForDocumentsOnly('only the documents and the meeting minutes')).toBe(false);
   });
 
-  it('R7 (live multi-turn run 1): naming the document source as where to look restricts', () => {
-    // Product rule (2026-12-13): "in the knowledge base" is restrictive.
-    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(true);
-    expect(asksForDocumentsOnly('what is in our policies about leave?')).toBe(true);
-    expect(asksForDocumentsOnly('anything from the documents on mileage?')).toBe(true);
-    expect(requestedKinds('and in the knowledge base?')).toBe('documents');
-    // Not where to look, negated, a note kind named, or a comparison (its other side may be a
-    // note): unrestricted, so note answers stay reachable.
+  it('R7 (live multi-turn run 1, review r1 B5): only a bare source pivot restricts', () => {
+    // Product rule (2026-12-13): a message that only names the source as where to look restricts.
+    for (const message of [
+      'and in the knowledge base?',
+      'what about in the documents?',
+      'check the knowledge base',
+      'ok, and in the knowledge base please?',
+      'And the documents too?',
+    ]) {
+      expect(asksForDocumentsOnly(message), message).toBe(true);
+      expect(requestedKinds(message), message).toBe('documents');
+    }
+    // A source phrase inside a longer question is not a pivot: the planner decides, so note
+    // answers stay reachable.
+    expect(
+      asksForDocumentsOnly(
+        'What does it say in the knowledge base, and what did Alex say yesterday?'
+      )
+    ).toBe(false);
+    expect(asksForDocumentsOnly('what is in our policies about leave?')).toBe(false);
+    expect(asksForDocumentsOnly('anything from the documents on mileage?')).toBe(false);
     expect(asksForDocumentsOnly('is the knowledge base up to date?')).toBe(false);
     expect(asksForDocumentsOnly('what is not in the knowledge base yet?')).toBe(false);
     expect(asksForDocumentsOnly("why isn't it in the documents?")).toBe(false);
-    expect(asksForDocumentsOnly('and in the meeting notes?')).toBe(false);
     expect(asksForDocumentsOnly('what did the huddle say is in the knowledge base?')).toBe(false);
     expect(
       asksForDocumentsOnly('compare the policy in the knowledge base with what Alex Rivera said')
     ).toBe(false);
     expect(asksForDocumentsOnly('what did we agree about leave?')).toBe(false);
+    // The exclusive branch is unchanged (as before this rule: "just … the knowledge base").
+    expect(asksForDocumentsOnly('not just in the knowledge base')).toBe(true);
+    expect(asksForDocumentsOnly('only from the knowledge base please')).toBe(true);
+  });
+
+  it('§13 rule 4 mirror (review r1 B5): a bare meeting-note pivot restricts to notes', () => {
+    for (const message of ['and in the meeting notes?', 'what about the transcripts?']) {
+      expect(asksForNotesOnly(message), message).toBe(true);
+      expect(asksForDocumentsOnly(message), message).toBe(false);
+      expect(requestedKinds(message), message).toBe('meeting_notes');
+    }
+    expect(asksForNotesOnly('and in the meeting notes, what did the policy say?')).toBe(false);
+    expect(asksForNotesOnly('and in the notes?')).toBe(false);
   });
 
   it('R7: a comparison that names a note kind still offers note titles to the planner', async () => {
@@ -1489,7 +1527,8 @@ describe('a turn with the planner', () => {
     expect(asksForNotesOnly('only the notes I took')).toBe(false);
     expect(asksForNotesOnly('not the documents, what did we agree?')).toBe(false);
     expect(asksForNotesOnly('without documents, how would onboarding work?')).toBe(false);
-    expect(asksForNotesOnly('and in the meeting notes?')).toBe(false);
+    // Review r1 B5: a bare pivot now restricts (the mirror of documents-only); see below.
+    expect(asksForNotesOnly('and in the meeting notes?')).toBe(true);
     expect(asksForNotesOnly('only the meeting notes and the leave policy')).toBe(false);
     // PR4 r2 X4: an explicit exclusion of documents beside an explicit notes-only clause
     // restricts; the mirror holds for documents-only.

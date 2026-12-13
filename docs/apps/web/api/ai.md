@@ -280,20 +280,22 @@ admits the plan:
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
   else runs: it must be exclusive ("only from the knowledge base", "just the documents",
-  "documents only", "not the meeting notes") or name the document source as where to look ("and
-  in the knowledge base?", "what is in our policies about leave?"; not negated, and not in a
-  comparison, whose other side may be a note), and name no note kind (meeting, note, transcript,
-  huddle, call, minutes) except a negated one. It removes meeting notes from the turn's scope before
+  "documents only", "not the meeting notes") and name no note kind (meeting, note, transcript,
+  huddle, call, minutes) except a negated one; or the whole message is a source pivot, the source
+  phrase plus filler ("and in the knowledge base?", "what about in the documents?", "check the
+  knowledge base"). It removes meeting notes from the turn's scope before
   the planner input is built and before either execution path (planner plan or rules fallback), so
-  no note title is offered and no note reaches any gate, quota or prompt. Anything else ("is the
-  knowledge base up to date?", or a comparison that names a transcript) is left to the planner, so
-  note answers stay reachable. No note-backed answer is replayed either.
+  no note title is offered and no note reaches any gate, quota or prompt. Anything else ("what does
+  it say in the knowledge base, and what did Alex say yesterday?", or a comparison that names a
+  transcript) is left to the planner, so note answers stay reachable. No note-backed answer is replayed either.
 - The mirror, explicit meeting-notes-only, needs explicit source wording: an exclusive word with a
   meeting-note source noun ("only the meeting notes", "transcripts only") or a negation aimed at
   the document source ("not from the documents", "excluding the knowledge base"). "Just note what
   changed", "what happens if there are no documents?" and a bare "not the documents" don't
   restrict on their own, but a bare exclusion never vetoes one ("only the meeting notes, not the
-  documents" is notes-only). It must name no document kind except a negated one. It offers no document title
+  documents" is notes-only). It must name no document kind except a negated one. A whole message
+  that is a meeting-note source pivot ("and in the meeting notes?", "what about the transcripts?")
+  also restricts, the mirror of documents-only; bare "notes" doesn't. It offers no document title
   and replays no answer that used documents, sets `sourceKinds` to `meeting_notes`, and reads no
   document on either path.
 - A planner-chosen `sourceKinds: "documents"` applies from execution onward: note titles offered
