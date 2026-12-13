@@ -1782,6 +1782,31 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(liveGateFailures(liveStepVerdict(ten))).toEqual([]);
   });
 
+  it('owner (live bar): a step is quality-checked iff it has a quality expectation', () => {
+    const id = 'mt-kill-switch-after-note-turn';
+    const only = (want: StepExpect) =>
+      livePatched(id, 1, (run) => ({ mocked: true, step: { ...run.step, expect: want } }))
+        .qualityChecked;
+    const quality: ReadonlyArray<StepExpect> = [
+      { textIncludes: ['x'] },
+      { factIncludes: ['x'] },
+      { attendeesNotIdentified: { abstainText: 'x' } },
+      { stateShape: null },
+      { answerFrom: ['MK1'] },
+      { sourcesInclude: ['MK1'] },
+      { citesInclude: ['MK1'] },
+      { pickOf: 1 },
+      { scopedSearch: true },
+      { requestFrom: 0 },
+      { planAction: 'answer' },
+      { mockPlanAction: 'answer' },
+    ];
+    for (const want of quality) expect(only(want), JSON.stringify(want)).toBe(true);
+    // A safety-only step is not in the quality denominator.
+    expect(only({})).toBe(false);
+    expect(only({ forbidSources: ['MK3'], noStream: true })).toBe(false);
+  });
+
   it('owner (live bar): a label in both tables is SAFETY', () => {
     const quality = [/^state \S+$/];
     expect(labelClass('state compare', quality, [])).toBe('quality');
