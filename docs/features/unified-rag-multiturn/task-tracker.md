@@ -46,6 +46,27 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live multi-turn run 2, review r4 (2026-12-13, implementer)
+
+The narrow re-check of `7b5c92ce..26ec7697` resolved B3 and B4. It found B1, B2, B5 and B6 still open, plus a new catalog blocker. Owner decision: fail-closed simple rules over matcher widening (plan §13 addendum "PR4 review r4"):
+- **B1** Every planner `catalog` that isn't catalog-shaped is coerced, whatever its confidence.
+- **B2 + new** A refusal word within four words of a list or summary word means answer, and the rest is not parsed. "all/every/each X" is a topic view of X. Only a bare collection request is the inventory. Only a bare collection summary overrides a planner `answer`.
+- **B5** A who-attended decline may name no fixture person (a `people` field on the fixture rows).
+- **B6** A negation is grounded only by the user's questions; no plural folding.
+
+Revert check: 25 mutations, and each fails a test. The first pass missed "rather" and "without" (test gaps, fixed in `41752582`). One guard (the refusal check inside `isCollectionSummary`) could never change a result and was removed; its comment says why.
+
+The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | PASSED (pre-existing Biome warnings only) |
+| `pnpm test:affected` | 49 files, 1025 tests pass |
+| eval + planner + intent suites | 338/338 (133 + 121 + 84) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged; estimate only, no live call) |
+| `git diff --check` | clean |
+
 ### PR4 live multi-turn run 2, review r3 (2026-12-13, implementer)
 
 HOLD on `46290801..7b5c92ce` with 6 Blockers, all fixed (plan §13 addendum "PR4 review r3"):

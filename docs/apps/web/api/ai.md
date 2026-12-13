@@ -279,13 +279,12 @@ admits the plan:
   live run 2): NFKC and case folding; clitics after a straight or curly apostrophe dropped
   ("Rivera's" → "rivera"); number words and ordinals as numerals ("second", "2nd" → "2"; "four" →
   "4"); and the request nouns of the request verbs ("details", "information") ignored like "tell"
-  and "explain". Polarity is content (review r3): "not", "no", "never", "without" and "n't" must be
-  grounded like any word, and "doesn't" reads as "does not", so "Don't show the public schedule"
-  is not grounded by a body saying "Show the public schedule". Plurals pair only with their exact
-  counterpart ("partners" ↔ "partner"; "policies" ↔ "policy"): a rewrite word is grounded by its
-  own singular or plural in the text, never by a shorter word folded out of one; the stem has at
-  least 4 letters, and words ending in -ss, -us, -is or -ews are never folded ("news" never grounds
-  "new"). A word, number or name nobody showed is still ungrounded. An
+  and "explain". Polarity is content and needs the user's words (review r4, fail closed): a
+  negation in the rewrite ("not", "no", "never", "without"; "doesn't" reads as "does not") is
+  grounded only by this question or an earlier one, never by a source body, so "Don't publish the
+  roster" is ungrounded against a body saying "Publish the roster. Do not edit it". Plurals are not
+  folded: "partners" does not ground "partner" (an accepted cost: such a rewrite feeds retrieval
+  only). A word, number or name nobody showed is still ungrounded. An
   ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
@@ -338,11 +337,16 @@ The steps:
   (review r3): the answer keeps nothing of the rejected plan (no refs, `sourceKinds`, rewrite or
   subqueries). It searches the kinds the caller's words restrict to, else every kind, with the
   caller's own words as the query. Live run 2: a note title telling the planner to copy a token
-  "into topic" turned a mileage question into the inventory. List wording counts only as a request
-  for a list ("list the documents", "can you show me the notes"); a refusal ("don't list them",
-  "not a list", "instead of listing") is not one. An overview with a topic ("give me an overview of
-  X", "a summary of what we have on X", "what's in the knowledge base about X", "what documents do
-  you have on X") renders the topic view for X, not the inventory.
+  "into topic" turned a mileage question into the inventory. This applies to every planner
+  `catalog`, whatever its confidence. The catalog wording rules fail closed (review r4): a
+  negation or refusal word within four words of a list or summary word ("don't list", "no need to
+  list", "rather than a summary", "don't summarize everything") means the message is answered,
+  never catalogued, and the rest is not parsed. The full inventory renders only for a bare
+  collection request, one with nothing left once the request and collection words are removed
+  ("list everything", "what do you have", "summarize everything", "list all documents"). Any
+  other catalog wording is a topic view of what is left: "all/every/each X" is a topic view of X
+  ("an overview of all mileage policies" → "mileage policies"). Only a bare collection summary
+  overrides a planner `answer`.
 - **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the
