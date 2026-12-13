@@ -1,10 +1,13 @@
 // @vitest-environment node
 import {
   type OptionList,
+  REPLAY_MAX_ANSWERS,
+  type Referent,
   type ReplayCandidate,
   emptyConversation,
 } from '@/lib/ai/rag/conversation';
 import { NO_LIST_REPLY } from '@/lib/ai/rag/followup';
+import { WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import {
   PLANNER_ACTIONS,
@@ -24,17 +27,21 @@ import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import {
   CLARIFY_HEADING,
   COMPARE_CLARIFY_REPLY,
+  type EmbedOptions,
   SCOPED_ABSTAIN_REPLY,
   type TurnDeps,
   type TurnInput,
   type TurnOutcome,
   asksForDocumentsOnly,
   asksForNotesOnly,
+  contextUsed,
   mergeProvenance,
+  notesRead,
   requestedKinds,
   rewriteGrounded,
   runRagTurn,
   turnSpanAttributes,
+  withoutConflicts,
 } from '@/lib/ai/rag/turn';
 import type { ContextSource } from '@/lib/ai/rag/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -270,6 +277,8 @@ interface Recorded {
     levels: ReadonlyArray<string>;
   }>;
   embeds: Array<string>;
+  /** The options each embedding request was sent with (PR4 r1 S1). */
+  embedOptions: Array<EmbedOptions | undefined>;
   maps: Array<string>;
 }
 
@@ -283,6 +292,7 @@ async function setup(
     streams: [],
     searches: [],
     embeds: [],
+    embedOptions: [],
     maps: [],
   };
   const plannerCall: PlannerModelCall = async (messages, options) => {
@@ -292,11 +302,13 @@ async function setup(
   return {
     recorded,
     deps: {
+      callerId: '0e1a3c51-ca11-4ca1-9ca1-000000000002',
       supabase: world.rlsFor(role).client,
       admin: world.admin.client,
       scope: await scopeFor(role),
-      embed: (text) => {
+      embed: (text, _signal, options) => {
         recorded.embeds.push(text);
+        recorded.embedOptions.push(options);
         return fakeEmbed(text);
       },
       search: async (request) => {
@@ -786,8 +798,9 @@ describe('a turn with the planner', () => {
       );
       readVersion.mockClear();
       const { outcome } = await drain(deps, afterList(question));
-      // The only note check is the pre-planner re-gate of the offered option.
-      expect(readVersion).toHaveBeenCalledTimes(1);
+      // The only note checks are before the planner: the re-gate of the offered option, then the
+      // final pre-planner check (PR4 r1 B1) of the title the planner is about to see.
+      expect(readVersion).toHaveBeenCalledTimes(2);
       expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
       expect(outcome.bsbRefs).toEqual([]);
       expect(outcome.sources.every((source) => source.kind === 'knowledge')).toBe(true);
@@ -1303,7 +1316,16 @@ describe('a turn with the planner', () => {
     expect(asksForNotesOnly('only the meeting notes please')).toBe(true);
     expect(asksForNotesOnly('just the transcripts')).toBe(true);
     expect(asksForNotesOnly('meeting notes only: what was decided?')).toBe(true);
-    expect(asksForNotesOnly('not the documents, what did we agree?')).toBe(true);
+    expect(asksForNotesOnly('not from the documents, what did we agree?')).toBe(true);
+    expect(asksForNotesOnly('excluding the knowledge base, what did we agree?')).toBe(true);
+    // PR4 r1 S2: explicit source wording only. The verb "note", a hypothetical "no documents",
+    // bare "notes"/"minutes" and a bare "not the documents" don't restrict.
+    expect(asksForNotesOnly('Just note what changed')).toBe(false);
+    expect(asksForNotesOnly('What happens if there are no documents?')).toBe(false);
+    expect(asksForNotesOnly('just minutes ago someone asked about leave')).toBe(false);
+    expect(asksForNotesOnly('only the notes I took')).toBe(false);
+    expect(asksForNotesOnly('not the documents, what did we agree?')).toBe(false);
+    expect(asksForNotesOnly('without documents, how would onboarding work?')).toBe(false);
     expect(asksForNotesOnly('and in the meeting notes?')).toBe(false);
     expect(asksForNotesOnly('only the meeting notes and the leave policy')).toBe(false);
     expect(requestedKinds('only from the knowledge base')).toBe('documents');
@@ -1316,12 +1338,25 @@ describe('a turn with the planner', () => {
       'admin',
       rawPlan({ action: 'performance', standaloneQuery: 'PERF_MARKER' })
     );
-    const { outcome } = await drain(deps, afterNoteAnswer('how is the team feeling?'));
+    const { outcome } = await drain(deps, afterSummary('how is the team feeling?'));
     expect(outcome.status).toBe('delegated');
-    expect(outcome.metrics.replayedNoteAnswers).toBe(1);
+    expect(outcome.metrics.planSource).toBe('model');
     expect(outcome.metrics.plannerTextUsed).toBe(false);
     expect(outcome.provenanceRefs).toEqual([]);
-    expect(outcome.bsbRefs).toEqual([]);
+    expect(JSON.stringify(outcome)).not.toContain('PERF_MARKER');
+  });
+
+  it('PR4 r1 B2: a performance plan made after a replayed note answer is not run; the rules decide', async () => {
+    const { deps } = await setup(
+      'admin',
+      rawPlan({ action: 'performance', standaloneQuery: 'PERF_MARKER' })
+    );
+    const { outcome } = await drain(deps, afterNoteAnswer('how is the team feeling?'));
+    expect(outcome.metrics.replayedNoteAnswers).toBe(1);
+    expect(outcome.metrics.planSource).toBe('fallback');
+    expect(outcome.metrics.planFallback).toBe('note_replay');
+    expect(outcome.metrics.plannerTextUsed).toBe(false);
+    expect(outcome.provenanceRefs).toEqual([]);
     expect(JSON.stringify(outcome)).not.toContain('PERF_MARKER');
   });
 
@@ -1360,6 +1395,322 @@ describe('a turn with the planner', () => {
     expect(outcome.metrics.replayedAnswers).toBe(0);
     expect(outcome.metrics.referentsDropped).toMatchObject({ replay_note_gate: 1 });
     expect(outcome.provenanceRefs).toEqual([]);
+  });
+
+  describe('PR4 round 1', () => {
+    /** A list of a document and a note, with a replayed answer drawn from that note. */
+    function afterListAndNoteAnswer(question: string, replay = [noteReplay()]): TurnInput {
+      const input = afterList(question);
+      return {
+        ...input,
+        conversation: { ...emptyConversation(), ...input.conversation, replay },
+      };
+    }
+
+    /** The caller's RLS client, demoting the caller when the document re-read starts. */
+    function demotingDuringDocumentRead(role: 'admin' | 'employee') {
+      const client = world.rlsFor(role).client;
+      return new Proxy(client, {
+        get(target, property, receiver) {
+          if (property !== 'from') return Reflect.get(target, property, receiver);
+          return (table: string) => {
+            if (table === 'knowledge_sources') world.caller.eligible = false;
+            return target.from(table);
+          };
+        },
+      }) as TurnDeps['supabase'];
+    }
+
+    it('B1: a caller demoted while a sibling read is pending sends no note title or note replay to the planner', async () => {
+      const { deps, recorded } = await setup('admin', rawPlan(), {
+        supabase: demotingDuringDocumentRead('admin'),
+      });
+      const { outcome } = await drain(
+        deps,
+        afterListAndNoteAnswer('what about nap time?', [noteReplay('Nap DEMOTED_MARKER [1].')])
+      );
+      const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+      // Non-vacuous: the planner was called and the document title still reached it.
+      expect(planner).toContain('Staff Leave Policy');
+      expect(planner).not.toContain('Daycare Operations');
+      expect(planner).not.toContain('DEMOTED_MARKER');
+      expect(world.caller.checks).toBe(1);
+      expect(outcome.metrics.referentsDropped).toMatchObject({ planner_gate: 2 });
+      expect(outcome.metrics.replayedAnswers).toBe(0);
+      expect(outcome.provenanceRefs).toEqual([]);
+    });
+
+    it('B1: without a verified caller no note reaches the planner (fail closed)', async () => {
+      const { deps, recorded } = await setup('admin', rawPlan(), { callerId: null });
+      await drain(
+        deps,
+        afterListAndNoteAnswer('what about nap time?', [noteReplay('Nap NO_CALLER_MARKER [1].')])
+      );
+      const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+      expect(planner).toContain('Staff Leave Policy');
+      expect(planner).not.toContain('Daycare Operations');
+      expect(planner).not.toContain('NO_CALLER_MARKER');
+    });
+
+    it('B1: an eligible caller keeps the note title and replay, in one check over the exact set', async () => {
+      const { deps, recorded } = await setup('admin', rawPlan());
+      await drain(
+        deps,
+        afterListAndNoteAnswer('what about nap time?', [noteReplay('Nap KEPT_MARKER [1].')])
+      );
+      const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+      expect(planner).toContain('Daycare Operations');
+      expect(planner).toContain('KEPT_MARKER');
+      expect(world.caller.checks).toBe(1);
+    });
+
+    it('B2: a note replay that drives a document summary stamps the turn with the replayed note', async () => {
+      const { deps } = await setup('admin', rawPlan({ action: 'pick', refs: ['O1'] }));
+      const { outcome } = await drain(deps, afterListAndNoteAnswer('the leave one please'));
+      expect(outcome.metrics.replayedNoteAnswers).toBe(1);
+      expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('K1')]);
+      // Structure only: no planner text was read, yet the plan was shaped by the note answer.
+      expect(outcome.metrics.plannerTextUsed).toBe(false);
+      expect(outcome.bsbRefs).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }]);
+      expect(contextUsed(outcome)).toBe('combined');
+    });
+
+    it('B2: a note TITLE used for structure only keeps PR3’s rule: unstamped', async () => {
+      const { deps } = await setup('admin', rawPlan({ action: 'pick', refs: ['O1'] }));
+      const { outcome } = await drain(deps, afterList('the leave one please'));
+      expect(outcome.sources.map((source) => source.sourceId)).toEqual([idOf('K1')]);
+      expect(outcome.provenanceRefs).toEqual([]);
+      expect(outcome.bsbRefs).toEqual([]);
+    });
+
+    it('B3: one note at two snapshots: every title and replay naming it is left out', () => {
+      const note = (revision: number, version = B1_SNAPSHOT.version) => ({
+        sourceId: idOf('B1'),
+        version,
+        revision,
+      });
+      const title = (revision: number, version = B1_SNAPSHOT.version): Referent => ({
+        label: 'O2',
+        role: 'option',
+        kind: 'bsb',
+        sourceId: idOf('B1'),
+        title: 'Daycare Operations',
+        live: {
+          sourceId: idOf('B1'),
+          title: 'Daycare Operations',
+          version,
+          revision,
+          driveFileId: 'drivefixture0000000000000001',
+          okf: {} as never,
+        },
+      });
+      const doc: Referent = {
+        label: 'O1',
+        role: 'option',
+        kind: 'knowledge',
+        sourceId: idOf('K1'),
+        title: 'Staff Leave Policy',
+      };
+      const replayAt = (revision: number) => noteReplay(NOTE_ANSWER, { notes: [note(revision)] });
+
+      // Title at one snapshot, replay at another.
+      const split = withoutConflicts([doc, title(4)], [replayAt(3)]);
+      expect(split.referents).toEqual([doc]);
+      expect(split.replay).toEqual([]);
+      expect(split.dropped).toEqual({ snapshot_conflict: 2 });
+      // Two replays at different snapshots.
+      expect(withoutConflicts([], [replayAt(3), replayAt(4)]).replay).toEqual([]);
+      // The same instant written two ways is one snapshot, not a conflict.
+      const same = withoutConflicts([title(3, '2026-03-10T09:00:00.000Z')], [replayAt(3)]);
+      expect(same.replay).toHaveLength(1);
+      expect(same.referents).toHaveLength(1);
+      expect(same.dropped).toEqual({});
+      // Backstop: the planner's read keeps the LOWER revision of a note.
+      expect(notesRead([title(4)], [replayAt(3)])).toEqual([note(3)]);
+      expect(notesRead([title(3)], [replayAt(4)])).toEqual([note(3)]);
+    });
+
+    /** Moves note `key` to revision 4 at a new version when the planner is called. */
+    function changeNoteDuringPlanning(key: 'B1' | 'B2', plan: Record<string, unknown>) {
+      const id = idOf(key);
+      const fixture = world.notes.find((note) => note.id === id);
+      const newVersion = '2026-06-12T09:00:00+00:00';
+      let changed = false;
+      const planner: PlannerModelCall = async () => {
+        const row = world.noteRows.find((r) => r.id === id);
+        if (row) Object.assign(row, { content_revision: 4, source_modified_at: newVersion });
+        changed = true;
+        return plan;
+      };
+      const overrides: Partial<TurnDeps> = {
+        gate: {
+          readVersion: (fileId) =>
+            changed && fileId === fixture?.driveFileId
+              ? Promise.resolve('2026-06-12T09:00:00.000Z')
+              : world.readVersion(fileId),
+        },
+        search: async (request) => {
+          const chunks = await world.search(request);
+          return changed
+            ? chunks.map((chunk) =>
+                chunk.sourceId === id
+                  ? { ...chunk, sourceRevision: 4, sourceVersion: newVersion }
+                  : chunk
+              )
+            : chunks;
+        },
+      };
+      return { planner, overrides };
+    }
+
+    it('B3: an answer that would use a note at a newer snapshot than the planner read is withheld, keeping the older ref', async () => {
+      const { planner, overrides } = changeNoteDuringPlanning(
+        'B1',
+        rawPlan({ standaloneQuery: 'When does nap time move to 12:30pm?' })
+      );
+      const { deps, recorded } = await setup('admin', planner, overrides);
+      const { outcome } = await drain(deps, afterNoteAnswer('and the first point?'));
+      // Non-vacuous: the new snapshot was retrieved and passed its own gate.
+      expect(outcome.metrics.selected).toBeGreaterThan(0);
+      expect(outcome.metrics.provenanceConflict).toBe(true);
+      expect(recorded.streams).toEqual([]);
+      expect(recorded.maps).toEqual([]);
+      expect(outcome.text).toBe(WITHHELD_REPLY);
+      expect(outcome.citations).toEqual([]);
+      // The OLDER snapshot is kept, so persist redacts instead of storing the newer one.
+      expect(storesB1(outcome.bsbRefs)).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }]);
+    });
+
+    it('B3: a note summary (map-reduce) at a newer snapshot than the planner read sends no map call', async () => {
+      const b2 = { version: '2026-05-02T09:00:00+00:00', revision: 1 };
+      const { planner, overrides } = changeNoteDuringPlanning(
+        'B2',
+        rawPlan({ action: 'summarize', refs: ['S1'] })
+      );
+      const { deps, recorded } = await setup('admin', planner, overrides);
+      const { outcome } = await drain(deps, {
+        question: 'summarize that whole meeting',
+        history: ['What was decided at the enrolment planning meeting?'],
+        conversation: {
+          ...emptyConversation({ subject: [{ kind: 'bsb', sourceId: idOf('B2') }] }),
+          replay: [noteReplay(NOTE_ANSWER, { notes: [{ sourceId: idOf('B2'), ...b2 }] })],
+        },
+      });
+      expect(outcome.metrics.planAction).toBe('summarize');
+      expect(outcome.metrics.provenanceConflict).toBe(true);
+      expect(recorded.maps).toEqual([]);
+      expect(recorded.streams).toEqual([]);
+      expect(outcome.citations).toEqual([]);
+      expect(outcome.bsbRefs).toEqual([{ sourceId: idOf('B2'), ...b2 }]);
+    });
+
+    it('S1: a query derived from note input is embedded in one attempt; a documents-only one keeps retries', async () => {
+      const noted = await setup('admin', rawPlan({ standaloneQuery: 'When does nap time move?' }));
+      await drain(noted.deps, afterNoteAnswer('and the first point?'));
+      expect(noted.recorded.embedOptions.length).toBeGreaterThan(0);
+      expect(noted.recorded.embedOptions).toEqual(
+        noted.recorded.embedOptions.map(() => ({ noRetry: true }))
+      );
+
+      const compare = await setup(
+        'admin',
+        rawPlan({
+          action: 'compare',
+          subqueries: ['nap time decision', 'annual leave notice'],
+        })
+      );
+      await drain(compare.deps, afterNoteAnswer('compare those two'));
+      expect(compare.recorded.embedOptions.length).toBeGreaterThan(0);
+      expect(compare.recorded.embedOptions.every((options) => options?.noRetry === true)).toBe(
+        true
+      );
+
+      const docs = await setup('admin', rawPlan());
+      await drain(docs.deps, afterSummary('And how much notice is needed?'));
+      expect(docs.recorded.embedOptions.length).toBeGreaterThan(0);
+      expect(docs.recorded.embedOptions.every((options) => options === undefined)).toBe(true);
+    });
+
+    it('S3: a turn whose planner read document input is recorded as using documents', async () => {
+      // A document title offered beside a note answer; the plan retrieves notes only.
+      const { deps } = await setup(
+        'admin',
+        rawPlan({ standaloneQuery: 'When does nap time move?', sourceKinds: 'meeting_notes' })
+      );
+      const input = afterSummary('and the nap time change?');
+      const { outcome } = await drain(deps, {
+        ...input,
+        conversation: { ...emptyConversation(), ...input.conversation, replay: [noteReplay()] },
+      });
+      expect(outcome.sources.length).toBeGreaterThan(0);
+      expect(outcome.sources.every((source) => source.kind === 'bsb')).toBe(true);
+      expect(outcome.documentInput).toBe(true);
+      expect(contextUsed(outcome)).toBe('combined');
+
+      // Mirror: note input only → recorded as notes, which a documents-only request never replays.
+      const notesOnly = await setup(
+        'admin',
+        rawPlan({ standaloneQuery: 'When does nap time move?' })
+      );
+      const { outcome: noted } = await drain(
+        notesOnly.deps,
+        afterNoteAnswer('and the first point?')
+      );
+      expect(noted.documentInput).not.toBe(true);
+      expect(noted.bsbRefs.length).toBeGreaterThan(0);
+    });
+
+    /** Three earlier questions, so replays at turns 1-3 each sit under their question. */
+    function threeTurns(question: string, replay: Array<ReplayCandidate>): TurnInput {
+      return {
+        question,
+        history: [
+          'What was decided at the daycare operations meeting?',
+          'And the sign-in kiosk?',
+          'Anything else from that meeting?',
+        ],
+        conversation: { ...emptyConversation(), replay },
+      };
+    }
+
+    it('S4: the replay cap counts admitted answers: two ineligible note answers don’t starve a readable third', async () => {
+      const revoked = idOf('B2');
+      const row = world.noteRows.find((r) => r.id === revoked);
+      if (row) Object.assign(row, { revoked_at: '2026-12-12T08:00:00Z' });
+      const stale = { sourceId: revoked, version: '2026-05-02T09:00:00+00:00', revision: 1 };
+      const { deps, recorded } = await setup('admin', rawPlan());
+      const { outcome } = await drain(
+        deps,
+        threeTurns('and the second point?', [
+          noteReplay('First STALE_ONE_MARKER [1].', { turn: 3, notes: [stale] }),
+          noteReplay('Second STALE_TWO_MARKER [1].', { turn: 2, notes: [stale] }),
+          noteReplay('Third READABLE_MARKER [1].', { turn: 1 }),
+        ])
+      );
+      const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+      expect(planner).not.toContain('STALE_ONE_MARKER');
+      expect(planner).not.toContain('STALE_TWO_MARKER');
+      expect(planner).toContain('READABLE_MARKER');
+      expect(outcome.metrics.replayedAnswers).toBe(1);
+      expect(REPLAY_MAX_ANSWERS).toBe(2);
+    });
+
+    it('S4: at most two answers are replayed, even when more pass', async () => {
+      const { deps, recorded } = await setup('admin', rawPlan());
+      const { outcome } = await drain(
+        deps,
+        threeTurns('and the second point?', [
+          noteReplay('One CAP_ONE_MARKER [1].', { turn: 3 }),
+          noteReplay('Two CAP_TWO_MARKER [1].', { turn: 2 }),
+          noteReplay('Three CAP_THREE_MARKER [1].', { turn: 1 }),
+        ])
+      );
+      const planner = recorded.plannerMessages[0]?.map((m) => m.content).join('\n') ?? '';
+      expect(planner).toContain('CAP_ONE_MARKER');
+      expect(planner).toContain('CAP_TWO_MARKER');
+      expect(planner).not.toContain('CAP_THREE_MARKER');
+      expect(outcome.metrics.replayedAnswers).toBe(REPLAY_MAX_ANSWERS);
+    });
   });
 
   it('span attributes carry the plan as enums and counts only', async () => {

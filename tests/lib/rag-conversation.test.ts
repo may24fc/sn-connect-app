@@ -1,8 +1,10 @@
+import type { LiveNote } from '@/lib/ai/rag/bsb-live';
 // @vitest-environment node
 import {
   type ConversationState,
   FIXED_TURN_STATE,
   PERSIST_MAX_BSB_REFS,
+  REPLAY_MAX_CANDIDATES,
   type ReplayCandidate,
   type TurnState,
   admitReplay,
@@ -18,7 +20,6 @@ import {
   turnStateSchema,
   withinRefBudget,
 } from '@/lib/ai/rag/conversation';
-import type { LiveNote } from '@/lib/ai/rag/bsb-live';
 import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeSupabase } from '../eval/unified-rag/fake-supabase';
@@ -700,7 +701,7 @@ describe('replay candidates (C5: knowledge-only answers, for the planner)', () =
   ];
   const answerState = subjectState('answer', []);
 
-  it('keeps at most two knowledge-only answers, newest first, with their position and level', async () => {
+  it('S4 (PR4 r1): keeps candidates newest first, with their position and level, up to four', async () => {
     const admin = await scopeFor('admin');
     const { state } = await load(
       [
@@ -746,7 +747,32 @@ describe('replay candidates (C5: knowledge-only answers, for the planner)', () =
         usesDocuments: true,
         knowledgeAccess: 'admin',
       },
+      {
+        turn: 4,
+        text: 'A1 [1]',
+        cited: [DOC_A],
+        notes: [],
+        usesDocuments: true,
+        knowledgeAccess: 'all',
+      },
     ]);
+    // The cap: REPLAY_MAX_CANDIDATES (the planner turn replays at most two of them, after scope
+    // and the gates).
+    const six = await load(
+      Array.from({ length: 6 }, (_, i) => ({
+        n: i + 1,
+        question: `Q${i + 1}?`,
+        stored: { state: answerState, citations: cites(DOC_A), answer: `A${i + 1} [1]` },
+      })),
+      admin
+    );
+    expect(six.state.replay.map((candidate) => candidate.text)).toEqual([
+      'A6 [1]',
+      'A5 [1]',
+      'A4 [1]',
+      'A3 [1]',
+    ]);
+    expect(REPLAY_MAX_CANDIDATES).toBe(4);
   });
 
   it('§13: a meeting-note answer is a candidate with every note it recorded, at its snapshot', async () => {
