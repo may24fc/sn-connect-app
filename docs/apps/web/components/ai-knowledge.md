@@ -152,7 +152,7 @@ interface SourceFiltersProps {
 
 ## UploadZone
 
-Drag-and-drop file upload area. Accepts PDF, DOC, DOCX, TXT, MD (10MB max).
+Drag-and-drop file upload area. Accepts PDF, DOCX, TXT, XLSX by default (10MB max); the server indexes PDF, DOCX, TXT and MD and rejects legacy `.doc`.
 
 ```typescript
 interface UploadZoneProps {

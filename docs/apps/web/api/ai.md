@@ -376,7 +376,7 @@ Soft-delete the source and clean up associated `knowledge_embeddings` records (h
 
 ## POST /api/ai/sources/upload (Admin)
 
-Upload a file to use as a knowledge source.
+Upload a file to use as a knowledge source. Rate limited per user (`knowledge upload`, 50/hour).
 
 ### Request
 
@@ -385,37 +385,50 @@ Upload a file to use as a knowledge source.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `file` | `File` | Yes | Document file |
+| `title` | `string` | Yes | Source title |
+| `description` | `string` | No | Free-text description |
+| `tags` | `string` | No | Comma-separated tags |
+| `access_level` | `'all' \| 'admin'` | No | Defaults to `all` |
 
 ### Constraints
 
 | Constraint | Value |
 |------------|-------|
 | Max size | **10 MB** |
-| Allowed MIME | `application/pdf`, `application/msword`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` |
+| Accepted types | PDF (`.pdf`), Word (`.docx`), plain text (`.txt`), Markdown (`.md`) |
+| Not accepted | Legacy binary Word (`.doc`, or MIME `application/msword` without a `.docx` name): `400` with the message "Old Word (.doc) files are not supported. Open the file in Word, save it as .docx, and upload that." Nothing is stored. |
 
 ### Storage
 
-Files are stored in the `ai-knowledge` bucket as: `{userId}_{timestamp}_{filename}`
+The original file is kept in the private `ai-knowledge` bucket at `knowledge-sources/{pdf|docx|txt}/{timestamp}_{sanitized file name}`; the path is saved in `knowledge_sources.file_path`.
 
-### Embedding Pipeline
+### Indexing
 
-After upload, the `generate-embeddings` Supabase Edge Function is triggered via a fire-and-forget fetch:
+The route indexes the file inline, before it responds:
 
-1. Extracts text content from the uploaded file
-2. Chunks text into segments
-3. Generates embeddings via OpenAI `text-embedding-3-small`
-4. Stores chunks + embeddings in `knowledge_embeddings` table (pgvector)
+1. Extracts the text: PDF with `unpdf`, `.docx` with `mammoth` (raw text), `.txt`/`.md` as UTF-8.
+2. Chunks the text and embeds every chunk (OpenAI `text-embedding-3-small`).
+3. Inserts all chunks into `knowledge_embeddings` (pgvector) in one statement.
+
+`processing_status` ends as `ready` only when every chunk was embedded and stored. Every other outcome sets it to `error` and stores no chunks for that source: text that cannot be read, extracted text shorter than 20 characters, no chunks, any chunk that failed to embed (no partial coverage), or a failed insert. The failure is logged as `ai_knowledge_index_failed` with the source id and one fixed reason (`extraction_failed`, `text_too_short`, `no_chunks`, `embedding_failed`, `insert_failed`, `processing_failed`); document text and error messages are never logged. The upload itself still returns `201`, with `status` set to `error`.
 
 ### Response
+
+`201`:
 
 ```json
 {
   "data": {
     "id": "source-uuid",
-    "title": "uploaded-file.pdf",
-    "source_type": "policy",
-    "file_path": "ai-knowledge/user_123_file.pdf",
-    "is_active": true
+    "fileName": "leave-policy.docx",
+    "fileType": "docx",
+    "status": "ready",
+    "accessLevel": "all",
+    "title": "Leave policy",
+    "sourceType": "docx",
+    "filePath": "knowledge-sources/docx/1765600000000_leave-policy.docx",
+    "tags": [],
+    "isActive": true
   }
 }
 ```

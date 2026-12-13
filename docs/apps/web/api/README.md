@@ -373,7 +373,7 @@ All API routes live under `apps/web/src/app/api/`. Every endpoint requires authe
 | `GET` | `/api/ai/sources/[id]` | admin, super_admin | Get source with embedding count |
 | `PATCH` | `/api/ai/sources/[id]` | admin, super_admin | Update source, clear stale embeddings |
 | `DELETE` | `/api/ai/sources/[id]` | admin, super_admin | Soft-delete source + cleanup embeddings |
-| `POST` | `/api/ai/sources/upload` | admin, super_admin | Upload knowledge file (PDF/DOC/TXT/MD, 10MB) |
+| `POST` | `/api/ai/sources/upload` | admin, super_admin | Upload knowledge file (PDF/DOCX/TXT/MD, 10MB; legacy `.doc` is rejected) |
 | `GET` | `/api/ai/sources/[id]/versions` | admin, super_admin | List source version history |
 | `POST` | `/api/ai/sources/[id]/versions` | admin, super_admin | Restore a specific source version |
 | `POST` | `/api/ai/unified-chat` | AI chat roles | Unified assistant (streamed events; replaced `/api/ai/chat` and `/api/bsb/chat` in PR6) |

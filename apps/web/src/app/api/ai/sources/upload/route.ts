@@ -1,5 +1,7 @@
 import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
+import { internalErrorResponse } from '@/lib/api/responses';
+import { logEvent } from '@/lib/observability/logger';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, generateBatchEmbeddings } from '@hr-portal/ai';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -12,15 +14,39 @@ export const runtime = 'nodejs';
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const ALLOWED_MIME_TYPES = [
   'application/pdf',
-  'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'text/plain',
   'text/markdown',
 ];
 
-const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.md'];
+const ALLOWED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md'];
+
+const LEGACY_WORD_MIME_TYPE = 'application/msword';
+const LEGACY_WORD_MESSAGE =
+  'Old Word (.doc) files are not supported. Open the file in Word, save it as .docx, and upload that.';
+
+/** Shortest extracted text that is worth indexing. */
+const MIN_EXTRACTED_TEXT_LENGTH = 20;
+
+/**
+ * Why a source ended in `error`. Fixed codes only: they are logged, so they must never carry
+ * document text, titles, or error messages.
+ */
+type IndexFailureReason =
+  | 'extraction_failed'
+  | 'text_too_short'
+  | 'no_chunks'
+  | 'embedding_failed'
+  | 'insert_failed'
+  | 'processing_failed';
 
 const AI_KNOWLEDGE_BUCKET = 'ai-knowledge';
+
+/** Legacy binary Word (.doc) cannot be read by mammoth, so it is refused up front. */
+function isLegacyWordFile(filename: string, mimeType: string): boolean {
+  const extension = getFileExtension(filename);
+  return extension === '.doc' || (mimeType === LEGACY_WORD_MIME_TYPE && extension !== '.docx');
+}
 
 function getFileExtension(filename: string): string {
   const lastDot = filename.lastIndexOf('.');
@@ -33,7 +59,6 @@ function getKnowledgeSourceType(filename: string): 'pdf' | 'docx' | 'txt' {
   switch (ext) {
     case '.pdf':
       return 'pdf';
-    case '.doc':
     case '.docx':
       return 'docx';
     case '.txt':
@@ -42,6 +67,91 @@ function getKnowledgeSourceType(filename: string): 'pdf' | 'docx' | 'txt' {
     default:
       return 'pdf';
   }
+}
+
+/** Text of the file, or `null` when the file cannot be read as its declared type. */
+async function extractSourceText(
+  sourceType: 'pdf' | 'docx' | 'txt',
+  fileBuffer: ArrayBuffer
+): Promise<string | null> {
+  try {
+    if (sourceType === 'pdf') {
+      const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));
+      try {
+        const { text } = await extractText(pdf, { mergePages: true });
+        return text;
+      } finally {
+        await pdf.destroy();
+      }
+    }
+
+    if (sourceType === 'docx') {
+      // A .docx is a ZIP of compressed XML; only mammoth can read its text.
+      const mammoth = await import('mammoth');
+      const result = await mammoth.extractRawText({ buffer: Buffer.from(fileBuffer) });
+      return result.value
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+    }
+
+    return Buffer.from(fileBuffer).toString('utf-8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts, chunks, embeds and stores one source. Returns `null` only when every chunk was
+ * embedded and inserted; otherwise a fixed reason and nothing is left in `knowledge_embeddings`
+ * for the source (the insert is a single statement, and nothing is inserted unless all chunks
+ * embedded).
+ */
+async function indexKnowledgeSource(params: {
+  adminClient: ReturnType<typeof getAdminClient>;
+  sourceId: string;
+  title: string;
+  sourceType: 'pdf' | 'docx' | 'txt';
+  fileBuffer: ArrayBuffer;
+}): Promise<IndexFailureReason | null> {
+  const { adminClient, sourceId, title, sourceType, fileBuffer } = params;
+
+  const rawText = await extractSourceText(sourceType, fileBuffer);
+  if (rawText === null) return 'extraction_failed';
+  if (rawText.trim().length < MIN_EXTRACTED_TEXT_LENGTH) return 'text_too_short';
+
+  const { chunks } = chunkDocument({
+    id: sourceId,
+    content: rawText,
+    sourceType: sourceType === 'txt' ? 'manual' : sourceType,
+    title,
+  });
+  if (chunks.length === 0) return 'no_chunks';
+
+  const batchResult = await generateBatchEmbeddings(chunks.map((c) => c.content));
+
+  const rows: Array<{
+    source_id: string;
+    chunk_index: number;
+    chunk_text: string;
+    embedding: string;
+    metadata: Record<string, unknown>;
+  }> = [];
+  for (const [i, chunk] of chunks.entries()) {
+    const result = batchResult.results[i];
+    if (!result || result.embedding.length === 0) return 'embedding_failed';
+    rows.push({
+      source_id: sourceId,
+      chunk_index: chunk.metadata.chunkIndex,
+      chunk_text: chunk.content,
+      embedding: JSON.stringify(result.embedding),
+      metadata: { ...chunk.metadata },
+    });
+  }
+
+  const { error: insertError } = await adminClient.from('knowledge_embeddings').insert(rows);
+  return insertError ? 'insert_failed' : null;
 }
 
 export async function POST(request: NextRequest) {
@@ -76,12 +186,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'File size exceeds 10MB limit' }, { status: 400 });
     }
 
+    if (isLegacyWordFile(file.name, file.type)) {
+      return NextResponse.json({ error: LEGACY_WORD_MESSAGE }, { status: 400 });
+    }
+
     // Validate file type by MIME and extension
     const extension = getFileExtension(file.name);
     if (!ALLOWED_MIME_TYPES.includes(file.type) && !ALLOWED_EXTENSIONS.includes(extension)) {
       return NextResponse.json(
         {
-          error: 'File type not allowed. Accepted types: PDF, DOC, DOCX, TXT, MD',
+          error: 'File type not allowed. Accepted types: PDF, DOCX, TXT, MD',
         },
         { status: 400 }
       );
@@ -129,8 +243,11 @@ export async function POST(request: NextRequest) {
       });
 
     if (uploadError) {
-      console.error('Error uploading knowledge file to storage:', uploadError);
-      return NextResponse.json({ error: 'Failed to upload file' }, { status: 500 });
+      return internalErrorResponse(
+        'POST /api/ai/sources/upload: storage upload',
+        uploadError,
+        'Failed to upload file'
+      );
     }
 
     // Create knowledge_sources record
@@ -156,91 +273,46 @@ export async function POST(request: NextRequest) {
     if (sourceError || !sourceData) {
       // Rollback: delete uploaded file
       await adminClient.storage.from(AI_KNOWLEDGE_BUCKET).remove([filePath]);
-      console.error('Error creating knowledge source record:', sourceError);
-      return NextResponse.json(
-        { error: 'Failed to create knowledge source record' },
-        { status: 500 }
+      return internalErrorResponse(
+        'POST /api/ai/sources/upload: create source record',
+        sourceError,
+        'Failed to create knowledge source record'
       );
     }
 
     // ── Extract text & generate embeddings inline ──
-    // Fire-and-forget: runs after response is sent on serverful, inline on serverless
+    // A source leaves `pending` exactly once: `ready` only when every chunk is stored,
+    // `error` for every other outcome. Logs carry the source id and a fixed reason only.
     const embedTask = (async () => {
+      let failure: IndexFailureReason | null;
       try {
-        const buf = Buffer.from(fileBuffer);
-        let rawText = '';
-
-        if (sourceType === 'pdf') {
-          const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));
-          const { text } = await extractText(pdf, { mergePages: true });
-          rawText = text;
-          await pdf.destroy();
-        } else if (sourceType === 'docx') {
-          // Strip XML tags for basic DOCX support
-          rawText = buf.toString('utf-8')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-            .replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ')
-            .replace(/\s+/g, ' ').trim();
-        } else {
-          // txt / md
-          rawText = buf.toString('utf-8');
-        }
-
-        if (!rawText || rawText.trim().length < 20) {
-          console.warn('Extracted text too short or empty for source:', sourceData.id);
-          return;
-        }
-
-        const { chunks } = chunkDocument({
-          id: sourceData.id,
-          content: rawText,
-          sourceType: sourceType === 'txt' ? 'manual' : sourceType as 'pdf' | 'docx',
+        failure = await indexKnowledgeSource({
+          adminClient,
+          sourceId: sourceData.id,
           title: title.trim(),
+          sourceType,
+          fileBuffer,
         });
+      } catch {
+        failure = 'processing_failed';
+      }
 
-        if (chunks.length === 0) return;
-
-        const batchResult = await generateBatchEmbeddings(chunks.map((c) => c.content));
-
-        const rowsWithNullable = chunks.map((chunk, i) => {
-          const result = batchResult.results[i];
-          if (!result || result.embedding.length === 0) return null;
-          return {
-            source_id: sourceData.id,
-            chunk_index: chunk.metadata.chunkIndex,
-            chunk_text: chunk.content,
-            embedding: JSON.stringify(result.embedding),
-            metadata: { ...chunk.metadata },
-          };
+      if (failure) {
+        logEvent('error', 'ai_knowledge_index_failed', {
+          source_id: sourceData.id,
+          reason: failure,
         });
+      }
 
-        const rows = rowsWithNullable.filter(
-          (r): r is NonNullable<typeof r> => r !== null
-        );
-
-        if (rows.length > 0) {
-          const { error: embedInsertError } = await adminClient
-            .from('knowledge_embeddings')
-            .insert(rows);
-
-          if (embedInsertError) {
-            console.error('Failed to insert embeddings:', embedInsertError);
-            return;
-          }
-        }
-
-        // Update status to ready
-        await adminClient
-          .from('knowledge_sources')
-          .update({ processing_status: 'ready' })
-          .eq('id', sourceData.id);
-      } catch (embedError) {
-        console.error('Embedding generation failed for source', sourceData.id, embedError);
-        await adminClient
-          .from('knowledge_sources')
-          .update({ processing_status: 'error' })
-          .eq('id', sourceData.id);
+      const { error: statusError } = await adminClient
+        .from('knowledge_sources')
+        .update({ processing_status: failure ? 'error' : 'ready' })
+        .eq('id', sourceData.id);
+      if (statusError) {
+        logEvent('error', 'ai_knowledge_status_update_failed', {
+          source_id: sourceData.id,
+          code: typeof statusError.code === 'string' ? statusError.code : null,
+        });
       }
     })();
 
@@ -291,7 +363,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ data: response }, { status: 201 });
   } catch (error) {
-    console.error('Unexpected error in POST /api/ai/sources/upload:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return internalErrorResponse('POST /api/ai/sources/upload', error, 'Internal server error');
   }
 }
