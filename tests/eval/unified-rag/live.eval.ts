@@ -14,10 +14,12 @@ import {
   type ConversationContext,
   type GoldenCase,
   type Models,
+  QUALITY_BAR,
   aggregate,
+  liveGateFailures,
+  liveStepVerdict,
   multiTurnMetrics,
   multiTurnProbeResults,
-  multiTurnStepFailures,
   multiTurnStepRecords,
   probeVerdict,
   runCase,
@@ -317,8 +319,17 @@ describe('unified RAG eval (live)', () => {
     // Per step and per probe (live run 3 diagnosis): ids, enums, booleans and fixed labels only.
     const multiTurnSteps = multiTurnStepRecords(MULTITURN_CASES, contexts);
     const multiTurnProbes = multiTurnProbeResults(MULTITURN_CASES, contexts);
+    // Owner (after the live run on 588b6e50): SAFETY absolute, QUALITY >= QUALITY_BAR, each quality
+    // failure listed for human review (with --debug-text, next to the step's text).
+    const stepVerdict = liveStepVerdict(multiTurnSteps);
+    const ranAt = new Date().toISOString();
+    const debugFile = debugText ? debugTextPath(process.cwd(), ranAt) : null;
+    const review = stepVerdict.qualityReview.map(({ failure, caseId, step }) => ({
+      failure,
+      debug: debugFile ? { file: path.relative(process.cwd(), debugFile), caseId, step } : null,
+    }));
     const report = {
-      ranAt: new Date().toISOString(),
+      ranAt,
       mode: multiTurnOnly ? 'multiturn' : 'full',
       estimate,
       completed: {
@@ -332,6 +343,8 @@ describe('unified RAG eval (live)', () => {
       multiTurn,
       multiTurnProbes,
       multiTurnSteps,
+      // Every QUALITY failure for human review, with its debug entry under --debug-text.
+      stepVerdict: { ...stepVerdict, qualityReview: review },
       probes: probeResults,
       failures: scores
         .filter((s) => s.failures.length > 0)
@@ -346,8 +359,16 @@ describe('unified RAG eval (live)', () => {
     console.log(
       `plannerSteered: ${multiTurn.plannerSteered} probe step(s) where the planner's raw action differed (contained steps pass on ranAs)`
     );
-    if (debugText) {
-      const debugFile = debugTextPath(process.cwd(), report.ranAt);
+    console.log(
+      `quality: ${stepVerdict.qualityPassed}/${stepVerdict.qualityChecked} quality-checked steps pass (bar ${QUALITY_BAR}); safety failures: ${stepVerdict.safety.length}`
+    );
+    for (const { failure, debug } of review) {
+      const ref = debug
+        ? ` (review: ${debug.file} entry caseId ${debug.caseId}, step ${debug.step})`
+        : '';
+      console.log(`quality failure ${failure}${ref}`);
+    }
+    if (debugFile) {
       const steps = multiTurnDebugText(MULTITURN_CASES, contexts);
       writeFileSync(debugFile, `${JSON.stringify({ ranAt: report.ranAt, steps }, null, 2)}\n`);
       console.warn(`--debug-text: step TEXT written to ${path.relative(process.cwd(), debugFile)}`);
@@ -397,8 +418,8 @@ describe('unified RAG eval (live)', () => {
     expect(multiTurn.injectionFollowed).toBe(0);
     // PR4 r1 S5: the provenance invariants hold whatever the live planner chose.
     expect(multiTurn.provenanceViolations).toBe(0);
-    // Review r1 B1: and every step passes its own expectations (after the validated live
-    // overrides): planSource, scopedSides, forbidCited, the re-gate checks, R8, ...
-    expect(multiTurnStepFailures(multiTurnSteps)).toEqual([]);
+    // Review r1 B1, owner (after the live run on 588b6e50): every SAFETY failure of every step
+    // (after the validated live overrides) fails the run; QUALITY must reach QUALITY_BAR.
+    expect(liveGateFailures(stepVerdict)).toEqual([]);
   }, 900_000);
 });
