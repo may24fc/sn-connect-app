@@ -173,10 +173,11 @@ const COLLECTION_SUMMARY =
 /**
  * A collection-wide summary ("summarize everything you know") is a catalog question (B4), and the
  * only one that overrides a plan. Review r4: it is the bare inventory reading of an overview or
- * collection-summary wording, so it is catalog-shaped by construction; never after a refusal.
+ * collection-summary wording, so it is catalog-shaped by construction. It is never true after a
+ * refusal: a refusal word is no collection word, so it stays in the residue and the reading is a
+ * topic (the overview patterns are anchored, so the phrase they read reaches the message's end).
  */
 export function isCollectionSummary(question: string): boolean {
-  if (refusesList(question)) return false;
   const reading = overviewReading(question.trim());
   return reading !== undefined && reading.topic === undefined;
 }

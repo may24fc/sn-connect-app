@@ -1372,6 +1372,10 @@ describe('a turn with the planner', () => {
     );
     expect(grounded("Staff can't claim mileage", 'Staff cannot claim mileage.')).toBe(false);
     expect(grounded('Staff never claim mileage', 'Staff never claim mileage.')).toBe(false);
+    expect(
+      grounded('Staff claim mileage without receipts', 'Staff claim mileage without receipts.')
+    ).toBe(false);
+    expect(grounded('No mileage for staff', 'No mileage for staff.')).toBe(false);
     // The user's words ground it: this question or an earlier one.
     expect(
       grounded("Why doesn't staff claim mileage?", 'Staff claim mileage.', "why can't they?")

@@ -80,6 +80,10 @@ describe('classifyByRules', () => {
     "Don't summarize everything you know, just tell me the mileage rate",
     "Don't list everything, just give me an overview of mileage",
     'Rather than a summary, what is the mileage rate?',
+    // Each refusal word decides on its own: without it, these are collection summaries.
+    'Rather than a summary of everything you know, what is the mileage rate?',
+    'Instead of an overview of everything you know, tell me the mileage rate',
+    'Never mind a summary of everything you know: the mileage rate?',
     'No overview needed, what is the mileage rate?',
     'Summarize everything except, no, never mind: the mileage rate?',
   ])('a refused or non-request list is not a catalog: "%s"', (question) => {
