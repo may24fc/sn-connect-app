@@ -616,6 +616,11 @@ describe('a turn with the planner', () => {
     expect(storesB1(outcome.bsbRefs)).toEqual([{ sourceId: idOf('B1'), ...B1_SNAPSHOT }]);
     expect(outcome.metrics.plannerTextUsed).toBe(true);
     expect(outcome.metrics.provenanceNotes).toBe(1);
+    // C1, R8: a note title alone (no replay) is note-derived input, so the rewrite is grounded
+    // before generation; this one adds a token, so it feeds retrieval only.
+    expect(recorded.streams.length).toBeGreaterThan(0);
+    for (const prompt of recorded.streams) expect(prompt).not.toContain('TEXT_MARKER');
+    expect(outcome.metrics.rewriteUngrounded).toBe(true);
   });
 
   it('B1: the stamp is the highest level the planner read, even when a note title was offered', async () => {
@@ -1286,6 +1291,8 @@ describe('a turn with the planner', () => {
     expect(planner).not.toContain('Staff Leave Policy');
     expect(planner).not.toContain('DOC_REPLAY_MARKER');
     expect(planner).toContain('Daycare Operations');
+    // The document option is never offered (not merely dropped by the re-gate).
+    expect(outcome.metrics.referentsDropped).not.toHaveProperty('knowledge_unavailable');
     expect(outcome.metrics.referentsDropped).toMatchObject({ replay_out_of_scope: 1 });
     expect(recorded.searches.length).toBeGreaterThan(0);
     expect(recorded.searches.every((search) => search.levels.length === 0)).toBe(true);
