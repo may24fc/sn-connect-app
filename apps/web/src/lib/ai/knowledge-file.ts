@@ -115,8 +115,8 @@ type InflateOutcome = { ok: true; bytes: number } | { ok: false; problem: DocxPa
 
 /**
  * Inflates one entry, counting the bytes produced, and stops as soon as a budget is exceeded.
- * JSZip's stream hands out output in small chunks, so overshoot is bounded by one chunk of
- * inflated data, not by the entry's size.
+ * The output is discarded as it is counted. Overshoot is bounded by the output of one input
+ * block (about 16.5 MiB at deflate's maximum ratio), not by the entry's size.
  */
 function inflateWithinBudget(
   entry: StreamableEntry,
@@ -149,7 +149,8 @@ function inflateWithinBudget(
 /**
  * Checks a .docx before mammoth sees it: a ZIP with `[Content_Types].xml` and `word/document.xml`,
  * at most `maxEntries` entries, and no entry or total that inflates past its budget. Returns the
- * first problem, or `null` when the package is safe to hand to mammoth.
+ * first problem, or `null` when none of those budgets is exceeded. This bounds the inflated
+ * bytes only; it does not bound the cost of parsing the package afterwards.
  */
 export async function checkDocxPackage(
   bytes: Uint8Array | ArrayBuffer,

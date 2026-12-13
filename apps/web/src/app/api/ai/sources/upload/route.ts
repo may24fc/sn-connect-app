@@ -31,6 +31,11 @@ const LEGACY_WORD_MESSAGE =
 
 /** Shortest extracted text that is worth indexing. */
 const MIN_EXTRACTED_TEXT_LENGTH = 20;
+/**
+ * Inputs per embeddings request. `embedTexts` defaults to 96, which long unsplit chunks could push
+ * past OpenAI's 300,000-token request limit.
+ */
+const EMBED_BATCH_INPUTS = 36;
 /** Longest extracted text and largest chunk set that are embedded; more ends in `error`. */
 const MAX_EXTRACTED_TEXT_LENGTH = 2_000_000;
 const MAX_CHUNKS = 2_000;
@@ -55,6 +60,7 @@ type UploadFailureReason =
   | 'storage_upload_failed'
   | 'source_insert_failed'
   | 'status_write_failed'
+  | 'cleanup_failed'
   | 'unexpected_error';
 
 const AI_KNOWLEDGE_BUCKET = 'ai-knowledge';
@@ -151,7 +157,7 @@ async function indexKnowledgeSource(params: {
     // All or nothing: any batch that still fails rejects, so a partial set is never stored.
     ({ embeddings } = await embedTexts(
       chunks.map((chunk) => chunk.content),
-      { signal }
+      { signal, batchSize: EMBED_BATCH_INPUTS }
     ));
   } catch {
     return signal.aborted ? 'time_budget_exceeded' : 'embedding_failed';
@@ -364,14 +370,16 @@ export async function POST(request: NextRequest) {
     if (!src) {
       // Retrieval does not look at `processing_status`, so chunks left behind would stay
       // searchable under a source that never became ready: remove them, then try `error`.
-      await adminClient
+      const cleanedUp = await adminClient
         .from('knowledge_embeddings')
         .delete()
         .eq('source_id', sourceData.id)
         .then(
-          () => undefined,
-          () => undefined
+          ({ error }) => !error,
+          () => false
         );
+      // Not cleaned up: the chunks may still be searchable. Say so in the log, keep the 500.
+      if (!cleanedUp) logEvent('error', 'ai_knowledge_upload_failed', { reason: 'cleanup_failed' });
       if (!failure) await writeStatus('error');
       return failureResponse('status_write_failed', 'Failed to finalize knowledge source');
     }

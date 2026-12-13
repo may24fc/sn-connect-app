@@ -90,6 +90,8 @@ interface AdminOptions {
   /** Which `processing_status` writes fail: only `ready`, or all of them. */
   statusWriteFails?: 'ready' | 'all';
   statusWriteThrows?: boolean;
+  /** The delete of a source's chunks fails (error result), or throws. */
+  chunkDeleteFails?: 'error' | 'throws';
   getBucketThrows?: Error;
 }
 
@@ -151,7 +153,8 @@ function setupAdmin(options: AdminOptions = {}) {
           delete: () => ({
             eq: async (_column: string, sourceId: string) => {
               stub.embeddingDeletes.push(sourceId);
-              return { error: null };
+              if (options.chunkDeleteFails === 'throws') throw new Error(RAW_ERROR_TEXT);
+              return { error: options.chunkDeleteFails ? { message: RAW_ERROR_TEXT } : null };
             },
           }),
         };
@@ -534,6 +537,15 @@ describe('POST /api/ai/sources/upload', () => {
       expect(admin.statusUpdates).toEqual(['error']);
     });
 
+    it('embeds in batches of at most 36 inputs', async () => {
+      setupAdmin();
+      const docx = await buildDocx(longPolicyParagraphs());
+
+      await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
+
+      expect(mocks.embedTexts.mock.calls[0]?.[1]).toMatchObject({ batchSize: 36 });
+    });
+
     it('marks the source error when the embedding insert fails', async () => {
       const admin = setupAdmin({ embeddingInsertError: { code: '23505', message: 'boom' } });
       const docx = await buildDocx(longPolicyParagraphs());
@@ -645,6 +657,30 @@ describe('POST /api/ai/sources/upload', () => {
       expect(admin.embeddingDeletes).toEqual([SOURCE_ID]);
       expect(admin.statusAttempts).toEqual(['error']);
       expect(loggedReasons(errorSpy)).toEqual(['text_too_short', 'status_write_failed']);
+    });
+
+    it.each(['error', 'throws'] as const)(
+      'logs cleanup_failed and still returns 500 when deleting the chunks %s',
+      async (chunkDeleteFails) => {
+        const admin = setupAdmin({ statusWriteFails: 'ready', chunkDeleteFails });
+        const docx = await buildDocx(longPolicyParagraphs());
+
+        const response = await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
+
+        expect(response.status).toBe(500);
+        expect(admin.embeddingDeletes).toEqual([SOURCE_ID]);
+        expect(loggedReasons(errorSpy)).toEqual(['cleanup_failed', 'status_write_failed']);
+        expect(loggedText(errorSpy)).not.toContain('raw-driver-detail');
+      }
+    );
+
+    it('does not log cleanup_failed when the chunks were deleted', async () => {
+      setupAdmin({ statusWriteFails: 'ready' });
+      const docx = await buildDocx(longPolicyParagraphs());
+
+      await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
+
+      expect(loggedReasons(errorSpy)).toEqual(['status_write_failed']);
     });
 
     it('returns 500 when the status write throws', async () => {
