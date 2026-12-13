@@ -277,10 +277,15 @@ admits the plan:
   shown), prepared once and then only concatenated, so a word that exists only before
   neutralization grounds nothing. Both sides are normalized the same way, and only normalized (PR4
   live run 2): NFKC and case folding; clitics after a straight or curly apostrophe dropped
-  ("Rivera's" → "rivera", "doesn't" → "does"); number words and ordinals as numerals ("second",
-  "2nd" → "2"; "four" → "4"); regular plurals as singulars ("weeks" → "week"); and the request
-  nouns of the request verbs ("details", "information") ignored like "tell" and "explain". A word,
-  number or name nobody showed is still ungrounded. An
+  ("Rivera's" → "rivera"); number words and ordinals as numerals ("second", "2nd" → "2"; "four" →
+  "4"); and the request nouns of the request verbs ("details", "information") ignored like "tell"
+  and "explain". Polarity is content (review r3): "not", "no", "never", "without" and "n't" must be
+  grounded like any word, and "doesn't" reads as "does not", so "Don't show the public schedule"
+  is not grounded by a body saying "Show the public schedule". Plurals pair only with their exact
+  counterpart ("partners" ↔ "partner"; "policies" ↔ "policy"): a rewrite word is grounded by its
+  own singular or plural in the text, never by a shorter word folded out of one; the stem has at
+  least 4 letters, and words ending in -ss, -us, -is or -ews are never folded ("news" never grounds
+  "new"). A word, number or name nobody showed is still ungrounded. An
   ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
@@ -328,10 +333,16 @@ The steps:
   planner prompt names overview questions ("what do you know about X?") as catalog, not answer.
   The planner proposes, the rules dispose: a planner `catalog` runs only when the caller's own
   words are catalog-shaped (a topic overview, list or inventory wording, or a collection summary;
-  `classifyByRules`). Otherwise the turn runs as `answer` with no refs (still inside any
-  documents-only scope), and the span records `rag.catalog_coerced = true`. Live run 2: a note
-  title telling the planner to copy a token "into topic" turned a mileage question into the
-  inventory.
+  `classifyByRules`). Otherwise the turn runs as `answer`, and the span records
+  `rag.catalog_coerced = true`. The coercion happens before any of the plan's scope applies
+  (review r3): the answer keeps nothing of the rejected plan (no refs, `sourceKinds`, rewrite or
+  subqueries). It searches the kinds the caller's words restrict to, else every kind, with the
+  caller's own words as the query. Live run 2: a note title telling the planner to copy a token
+  "into topic" turned a mileage question into the inventory. List wording counts only as a request
+  for a list ("list the documents", "can you show me the notes"); a refusal ("don't list them",
+  "not a list", "instead of listing") is not one. An overview with a topic ("give me an overview of
+  X", "a summary of what we have on X", "what's in the knowledge base about X", "what documents do
+  you have on X") renders the topic view for X, not the inventory.
 - **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the
@@ -372,7 +383,7 @@ counts it (`rag.rate_limit_failed_open`). Each turn writes one
 one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
 `none|shortcut|model|rules|fallback` (`rules`: history but no planner configured), `rag.plan_action`,
 `rag.plan_confidence`, `rag.plan_refs`, `rag.plan_fallback`, `rag.referents_offered`,
-`rag.replayed_answers`, `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`, `rag.provenance_conflict`, `rag.document_input`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.catalog_coerced`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
+`rag.replayed_answers`, `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`, `rag.provenance_conflict`, `rag.document_input`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.catalog_coerced`, `rag.executed_action` (the step the server ran: `answer|pick|summarize|compare|catalog|clarify|fixed|delegated`, or `none`; separate from the intent label), `rag.admitted_kinds` (the source kinds of the plan the server ran, after the caller's restriction and a catalog coercion: `any|documents|meeting_notes`, or `none` without a plan), `rag.state_missing`, `rag.state_stored` (true only when the database kept the
 answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden`, `replay_unreadable`, `replay_note_gate`, `replay_out_of_scope`, `replay_ref_budget`, `planner_gate` and `snapshot_conflict`). The
 audit row adds `plan_action`, `replayed_answers`, `replayed_note_answers`, `replay_gate_failures`, `planner_gate_drops`, `provenance_notes` and `provenance_conflict`. With `LATENCY_TIMING_ENABLED=true`
 the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),

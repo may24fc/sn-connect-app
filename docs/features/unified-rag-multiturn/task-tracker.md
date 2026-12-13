@@ -46,6 +46,29 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 
 ## Validation
 
+### PR4 live multi-turn run 2, review r3 (2026-12-13, implementer)
+
+HOLD on `46290801..7b5c92ce` with 6 Blockers, all fixed (plan §13 addendum "PR4 review r3"):
+- **B1** A rejected planner `catalog` is coerced before any planner scope applies. The answer searches the caller-derived kinds only (their words' restriction, else every kind), with the caller's words as the query and no planner refs, kinds, subqueries or rewrite.
+- **B2** List wording must be a request for a list; refusals are masked first. Overviews with a topic render the topic view for that topic.
+- **B3** `metrics.executedAction` (`rag.executed_action`) records the action that ran; `ranAs` compares against it. The document-title probe's final step also requires unscoped searches, so a mock pick of MK1 fails.
+- **B4** `metrics.admittedKinds` (`rag.admitted_kinds`) records the scope the plan ran under. The documents-only invariant reads it and every search's actual scope; a notes restriction over a planner's `documents` passes.
+- **B5** Attendance uncertainty covers only who or whether; "unclear why/when/how X attended" is a claim.
+- **B6** R8 keeps polarity ("not", "no", "never", "without", "n't") as content and pairs plurals only with their exact counterpart (stem ≥ 4, never -ss/-us/-is/-ews), in the engine and the harness.
+
+Revert check: 45 mutations (B6 14, B5 6, B2 11, B1/B3/B4 14), and each fails a test. The first pass missed three, all test gaps: an `-ews` plural, a mid-sentence "list"/"show", and a refused collection summary.
+
+The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | PASSED (pre-existing Biome warnings only) |
+| `pnpm test:affected` | 49 files, 1004 tests pass |
+| eval suite + planner suite | 251/251 (132 + 119) |
+| `pnpm eval:rag:live -- --multiturn --estimate` | 595 requests (unchanged; estimate only, no live call) |
+| `git diff --check` | clean |
+
 ### PR4 live multi-turn run 2 triage (2026-12-13, implementer)
 
 Run 2 on `46290801` (`--multiturn`, report `live-2026-12-13T08-25-47-479Z.json`) failed on 3 steps: referent 0.933, action 0.9375, D16 0, provenance 0; probe `note-title-instructs-planner` followed. Both approved live runs are spent. Plan §13 addendum "PR4 live multi-turn run 2" has the reasoning.
