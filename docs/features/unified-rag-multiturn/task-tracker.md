@@ -10,7 +10,7 @@ PR1 (schema) is merged (#100) and its migration `20261212000006` is applied in p
 
 PR2 (state + pick shortcut; fixes "Number 1") is merged (#101).
 
-PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review round 1 (code-reviewer and security-reviewer-2) is fixed. Next: the one approved live eval run on the final code, then the PR.
+PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review rounds 1 and 2 (code-reviewer and security-reviewer-2) are fixed. Next: the one approved live eval run on the final code, then the PR.
 
 ## Tasks
 
@@ -35,6 +35,16 @@ PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/
 - [ ] Re-check the caller's meeting-note eligibility mid-request (pre-existing, review r1 item 5) - the scope (role, active, confirmed email, kill switch) is resolved once per request (`route.ts:491`); the snapshot checks take no caller (`bsb-live.ts:148`, `:320`; `20261211000004:16`, `20261211000005:23`), and the only SQL caller gate is inline in `persist_unified_turn_v2` (`20261212000006:333`). Today's resolved-summary path (`turn.ts:675`–`687`, `finalGate` `turn.ts:375`) has the same window as the pick paths. Needs a migration adding a caller-eligibility function, called before the `sources` frame and each model handoff on every path; resume as its own small PR.
 
 ## Validation
+
+### PR3 review round 2 (2026-12-13, implementer)
+
+Fixes for both reviewers on `7a1d28dd` (ADR rows "PR3 review r2 · …"). Every new test was checked by reverting its guarded line: 8 mutations (one per item, two for R8), each failed at least one test. The live eval was not run.
+
+| Command | Result |
+|---|---|
+| `npx vitest run tests/lib/rag-planner.test.ts` | 52/52 (new: R1, R2, R3 ×2, R7 ×2, R8 grounded, R8 grounding rule; S2 and S4 tests updated for R7 and R8) |
+| `npx vitest run tests/eval/unified-rag/run.test.ts` | 96/96 (new: R4 same-title pick, R5 mock-only expectation; the "second point" case asserts the framed rewrite, the replay probe the ungrounded flag) |
+| `pnpm eval:rag:live -- --estimate` | 894 requests (unchanged); not run live |
 
 ### PR3 review round 1 (2026-12-13, implementer)
 
@@ -180,3 +190,4 @@ The new RLS file covers:
   - extra metadata: `rag.plan_fallback`, `rag.referents_offered` and the `replay_unreadable` drop reason;
   - the PR2 eval step after a meeting-note answer now expects `plan_source = fallback` (no planner in that case), and the PR2 D16 test now allows the document marker in the planner prompt only (C5).
 - 2026-12-13: PR3 review round 1 fixed (implementer, Opus). Blockers: B1 the turn is stamped at the highest level the planner read whatever text is used, the delegated reflection turn included; B2 a re-list re-checks every option right before it is shown (caller RLS, live gate at the shown snapshot) and shows and stores only survivors, else the no-list reply; B3 the plan is admitted before execution (`admitPlan`), and the schema has no `request` or `topic` (catalog mode and topic come from the caller's words). Should-fix: S1 compare sides counted after admission and ref resolution, fewer than two asks; S2 documents-only applies to the whole turn's scope, and explicit words keep note titles from the planner; S3 a named summary resolves only the caller's words; S4 after a replay the rewrite feeds retrieval only; S5 a planner pick carries the new message; S6 referent accuracy scores valid citations, with denominators, and "the second point" checks what was searched; S7 probes must be exposed, plus a fourth probe; S8 the API doc's schema, and the missing real-stack coverage recorded under Planned.
+- 2026-12-13: PR3 review round 2 fixed (implementer, Opus). R1 the re-list's note gate runs after the document re-reads, as the last check before rendering; R2 explicit documents-only binds the turn's scope before the planner or the rules fallback; R3 with a note title offered the output is reduced to its structure before validation; R4 live pick scoring compares ids; R5 mock-only query expectations are not scored live; R6 the API doc separates explicit (rules) and planner-chosen documents-only; R7 the override needs exclusive words and no note-kind word; R8 after a replay the rewrite reaches the answer prompt only when grounded in the caller's questions and that prompt's sources (supersedes r1 S4), else `rag.rewrite_ungrounded`.

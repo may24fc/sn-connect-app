@@ -214,15 +214,30 @@ The plan is strict JSON (schema `rag_plan`, built per turn):
 
 There is no title or topic field; a `request` or `topic` the model sends anyway is discarded. A
 `pick` must name exactly one `O` label and a `summarize` at most one label, or the turn takes the
-rules path. Before any step runs, the server admits the plan:
+rules path. When a meeting-note title was offered, the output is first reduced to `action`, `refs`,
+`sourceKinds` and `confidence` and only those are validated, so text the server would discard (a
+malformed or oversized `standaloneQuery`, bad `subqueries`) can't send the turn to the rules path.
+Before any step runs, the server admits the plan:
 - If any meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence`
   are kept; the search query is the previous question plus the message, and there are no
   subqueries.
-- Otherwise `standaloneQuery` is the search query and `subqueries` count as compare sides. It
-  reaches the answer prompt (inside a data-framed `<rewritten_request>` block, never as the
-  question) only when no earlier answer was replayed; after a replay it feeds retrieval only.
-- Explicit words in the message ("in the knowledge base", "not the meeting notes") make the turn
-  documents-only whatever the plan says; note titles are then not offered to the planner either.
+- Otherwise `standaloneQuery` is the search query and `subqueries` count as compare sides. The
+  rewrite (at most 500 characters) also reaches the answer prompt, inside a data-framed
+  `<rewritten_request>` block, never as the question. After an earlier answer was replayed to the
+  planner, it does so only if it is grounded: every content word (case-folded, function words
+  ignored) must appear in the caller's current or earlier questions, or in the text or titles of
+  the sources in this answer prompt. A rewrite can then pick out what the caller meant ("the second
+  point" → partner leave) but adds no fact or token of its own. An ungrounded rewrite feeds
+  retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
+- An explicit documents-only request is decided by rules on the caller's message, before anything
+  else runs: it must be exclusive ("only from the knowledge base", "just the documents",
+  "documents only", "not the meeting notes") and name no note kind (meeting, note, transcript,
+  huddle, call, minutes) except a negated one. It removes meeting notes from the turn's scope before
+  the planner input is built and before either execution path (planner plan or rules fallback), so
+  no note title is offered and no note reaches any gate, quota or prompt. Anything less explicit
+  ("and in the knowledge base?", or a comparison that names a transcript) is left to the planner.
+- A planner-chosen `sourceKinds: "documents"` applies from execution onward: note titles offered
+  to the planner were already re-gated and shown to it, but nothing note-backed runs after.
 - Whatever runs, the turn's knowledge access level is raised to the highest level among the
   documents and replayed answers the planner read (the delegated reflection turn included).
 
@@ -240,12 +255,14 @@ The steps:
   options first."
 - **catalog**: the inventory, or a topic view when the caller's message names a topic (rules).
 - **clarify**: the server re-lists the pending options itself (`Which one do you mean?`). Right
-  before it is shown, each option is checked again: a document through the caller's RLS, a meeting
-  note through the live gate at the exact snapshot the list showed. Only the options that pass are
+  before it is shown, each option is checked again: first each document through the caller's RLS,
+  then, as the last check before the list is rendered and stored, each meeting note through the
+  live gate at the exact snapshot the list showed. Only the options that pass are
   shown and stored, renumbered; if none passes, the reply is the no-list reply. A low-confidence
   plan also clarifies when options are pending, and otherwise answers unscoped.
-- `sourceKinds: "documents"`: meeting notes are out of scope for the whole turn (retrieval, title
-  resolution, the topic view and every option), so no note reaches the gate, the quota or a prompt.
+- `sourceKinds: "documents"` (explicit or planner-chosen): from execution on, meeting notes are out
+  of scope (retrieval, title resolution, the topic view and every option), so no note reaches the
+  gate, the quota or a prompt during execution.
 
 While the planner model runs, the stream sends `{phase: "reading", label: "Reading the
 conversation"}`.
@@ -272,7 +289,7 @@ counts it (`rag.rate_limit_failed_open`). Each turn writes one
 one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
 `none|shortcut|model|rules|fallback` (`rules`: history but no planner configured), `rag.plan_action`,
 `rag.plan_confidence`, `rag.plan_refs`, `rag.plan_fallback`, `rag.referents_offered`,
-`rag.replayed_answers`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
+`rag.replayed_answers`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
 answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden` and `replay_unreadable`). The
 audit row adds `plan_action` and `replayed_answers`. With `LATENCY_TIMING_ENABLED=true`
 the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),
