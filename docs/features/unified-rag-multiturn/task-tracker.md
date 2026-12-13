@@ -12,7 +12,7 @@ PR2 (state + pick shortcut; fixes "Number 1") is merged (#101).
 
 PR3 (planner, knowledge-answer replay, multi-turn eval) is implemented on `feat/unified-rag-multiturn-pr3-planner`, committed locally, not pushed. Review rounds 1 and 2 (code-reviewer and security-reviewer-2) are fixed. Next: the one approved live eval run on the final code, then the PR.
 
-PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2026-12-13) is implemented on `feat/unified-rag-multiturn-pr4-note-replay`, rebased on PR3's `8b737479`, committed locally, not pushed. Migration `20261213000001_unified_rag_turn_state_v2` is applied locally only. Next: review, then the approved live eval run (run 3) on the final PR4+PR5 code.
+PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2026-12-13) is implemented on `feat/unified-rag-multiturn-pr4-note-replay`, rebased on PR3's `8b737479`, committed locally, not pushed. Migration `20261213000001_unified_rag_turn_state_v2` is applied locally only. Review round 1 fixed (see below). Next: re-review, then the approved live eval run (run 3) on the final PR4+PR5 code.
 
 ## Tasks
 
@@ -45,6 +45,20 @@ PR4 (equal treatment of documents and meeting notes, plan §13; owner decision 2
 - [ ] Re-check the caller's meeting-note eligibility mid-request (pre-existing, review r1 item 5) - the scope (role, active, confirmed email, kill switch) is resolved once per request (`route.ts:491`); the snapshot checks take no caller (`bsb-live.ts:148`, `:320`; `20261211000004:16`, `20261211000005:23`), and the only SQL caller gate is inline in `persist_unified_turn_v2` (`20261212000006:333`). Today's resolved-summary path (`turn.ts:675`–`687`, `finalGate` `turn.ts:375`) has the same window as the pick paths. Needs a migration adding a caller-eligibility function, called before the `sources` frame and each model handoff on every path; resume as its own small PR.
 
 ## Validation
+
+### PR4 review round 1 (2026-12-13, implementer)
+
+Fixes for code-reviewer and security-reviewer-2 (Codex) on `2a0a9275` (plan §13 addendum, ADR rows "PR4 r1 · …"). Migration `20261213000002_bsb_caller_snapshots_eligible` is applied locally only. Every guard was revert-checked: 26 TS mutations, 7 SQL guard reverts and 4 route mutations, and each failed at least one test. The first pass left three guards unobserved: live provenance scoring, the version-only snapshot match and the note-eligibility call (a revoke also bumps the revision). Tests were added for all three (a live step missing its note, field-wise snapshot matches, a note expiring at its current snapshot), and those reverts now fail too. The live eval was not run (estimate only).
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` | pass |
+| `pnpm precheck` | pass (pre-existing Biome warnings only) |
+| focused suites (planner, conversation, eval, route, embeddings) | 305/305 (planner 92, conversation 56, eval 103, route 47, embeddings 5 + 2) |
+| `pnpm test:affected` | 912/912 (47 files) |
+| `pnpm test:rls` (local) | 434/434 (29 files; new provenance file 8/8) |
+| `pnpm eval:rag:live -- --estimate` | 944 requests (36 cases, 13 probes, 39 multi-turn cases; unchanged) |
+| `git diff --check` | clean |
 
 ### PR4 note-answer replay (2026-12-13, implementer)
 
@@ -223,3 +237,4 @@ The new RLS file covers:
   - a note revoked or re-revised since the answer is already redacted by the v2 read, so the TS gate's own catch is shown with a Drive-side edit (eval) and with revision/version mismatches (unit);
   - persist's ref budget can't be reached behind the gate's 6-note cap, so it is unit-tested only;
   - `provenance` eval expectations are scored live only when the planner text was read; every run now checks one ref per note.
+- 2026-12-13: PR4 review round 1 fixed (implementer, Opus). B1 one final caller + snapshot check (`bsb_caller_snapshots_eligible`) over the exact planner input after every read and the status yield, no await before the planner; B2 an executed plan after an admitted note replay stores every replayed note, and a performance plan after one goes to the rules path; B3 a note at two snapshots is left out before planning, and an answer that would use a note at another snapshot than the planner read is withheld before any provider call, keeping the older ref (persist redacts); S1 note-derived embeddings are sent once; S2 notes-only needs a source noun or a negation that names documents; S3 document input is recorded (`documentInput` → `context_used`); S4 the two-answer cap applies after every check, over ≤4 candidates; S5 live provenance scoring, the cited-note requirement, mock-only probe rewrite expectation; S6 CHANGELOG; the ai.md clarify nit.

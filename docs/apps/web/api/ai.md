@@ -208,7 +208,9 @@ documents and meeting notes alike (plan §13): at most 1,500 characters each, ne
 replayed only if every document it cited is readable through the caller's RLS and every meeting
 note it recorded passes the live gate for this caller (its own gate call) at exactly the stored
 snapshot (same revision and version). It also needs the caller's meeting-note scope and must fit
-the stored-ref cap (50). Any failure drops that answer whole.
+the stored-ref cap (50). Any failure drops that answer whole. The loader reads at most four
+candidate answers; the two-answer cap counts only answers that passed every check, so earlier
+answers that fail can't crowd out one that passes.
 
 The plan is strict JSON (schema `rag_plan`, built per turn):
 
@@ -232,8 +234,33 @@ admits the plan:
   every snapshot of every replayed note answer. The stored turn then carries those notes' refs
   (one per note; the lower revision if two differ), so it is admin-only, flagged as a meeting-note
   turn, and redacted with the note. This applies even if the rewrite is then kept out of the
-  answer prompt as ungrounded. Paths that don't read the text (pick, catalog, clarify, a compare
-  that asks which two) store no provenance. The delegated reflection turn gets none of the text.
+  answer prompt as ungrounded. Paths that don't read the text (pick, catalog, a clarify that
+  re-lists pending options, a compare that asks which two) store no provenance from titles. A
+  `clarify` with no list pending falls through to the planned answer search, which reads the text
+  and records provenance. The delegated reflection turn gets none of the text.
+- Note-shaped structure: when a replayed meeting-note answer was in the planner input and the
+  server runs that plan (any action; the rules fallback is not the plan), the turn stores every
+  replayed note's snapshot even if the text is never read. A note title alone stays
+  structure-only. A `performance` plan made after a replayed note answer is not delegated (the
+  reflection path can't carry note refs); the rules path decides (`rag.plan_fallback =
+  note_replay`).
+- Final check before the planner: after every read that builds the input and after the "Reading
+  the conversation" status, one check covers the exact note snapshots about to be sent (titles at
+  their gated snapshot, replays at their recorded ones): Drive first, then one statement
+  (`bsb_caller_snapshots_eligible`, service role only) that judges the authenticated caller
+  (admin role, active, email confirmed) with each snapshot. Items that fail are dropped
+  (`planner_gate`), the input is rebuilt from the rest and the planner is called with no wait in
+  between. Without a verified caller no note is sent.
+- One snapshot per note: a note seen at two snapshots in one turn (a title and a replay, or two
+  replays) is left out of the planner input entirely (`snapshot_conflict`). If the answer would
+  then use a note at a different snapshot than the planner read, it is withheld before any model
+  call, with no citation; the stored refs keep the older snapshot, so the turn is redacted
+  (`rag.provenance_conflict`).
+- Embedding requests for a query derived from meeting-note input are sent once (no app or SDK
+  retry).
+- A turn that read the planner's text after document input, or ran a plan made after an answer
+  that drew on documents, is stored as using documents (`context_used`), so a later notes-only
+  request never replays it as a notes-only answer (`rag.document_input`).
 - The
   rewrite (at most 500 characters) also reaches the answer prompt, inside a data-framed
   `<rewritten_request>` block, never as the question. After an earlier answer was replayed to the
@@ -254,8 +281,11 @@ admits the plan:
   no note title is offered and no note reaches any gate, quota or prompt. Anything less explicit
   ("and in the knowledge base?", or a comparison that names a transcript) is left to the planner.
   No note-backed answer is replayed either.
-- The mirror, explicit meeting-notes-only ("only the meeting notes", "transcripts only", "not
-  the documents"), must name no document kind except a negated one. It offers no document title
+- The mirror, explicit meeting-notes-only, needs explicit source wording: an exclusive word with a
+  meeting-note source noun ("only the meeting notes", "transcripts only") or a negation aimed at
+  the document source ("not from the documents", "excluding the knowledge base"). "Just note what
+  changed", "what happens if there are no documents?" and a bare "not the documents" don't
+  restrict. It must name no document kind except a negated one. It offers no document title
   and replays no answer that used documents, sets `sourceKinds` to `meeting_notes`, and reads no
   document on either path.
 - A planner-chosen `sourceKinds: "documents"` applies from execution onward: note titles offered
@@ -276,12 +306,14 @@ The steps:
   pending list again, or "Which two things should I compare? Name both, or ask me to list the
   options first."
 - **catalog**: the inventory, or a topic view when the caller's message names a topic (rules).
-- **clarify**: the server re-lists the pending options itself (`Which one do you mean?`). Right
+- **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the
   live gate at the exact snapshot the list showed. Only the options that pass are
   shown and stored, renumbered; if none passes, the reply is the no-list reply. A low-confidence
-  plan also clarifies when options are pending, and otherwise answers unscoped.
+  plan also clarifies when options are pending. With nothing pending, `clarify` and a
+  low-confidence plan run the planned answer search unscoped (which reads the planner's text, so
+  provenance applies).
 - `sourceKinds: "documents"` (explicit or planner-chosen): from execution on, meeting notes are out
   of scope (retrieval, title resolution, the topic view and every option), so no note reaches the
   gate, the quota or a prompt during execution.
@@ -311,9 +343,9 @@ counts it (`rag.rate_limit_failed_open`). Each turn writes one
 one `unified-rag-turn` span with the same kind of attributes (including `rag.plan_source`
 `none|shortcut|model|rules|fallback` (`rules`: history but no planner configured), `rag.plan_action`,
 `rag.plan_confidence`, `rag.plan_refs`, `rag.plan_fallback`, `rag.referents_offered`,
-`rag.replayed_answers`, `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
-answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden`, `replay_unreadable`, `replay_note_gate`, `replay_out_of_scope` and `replay_ref_budget`). The
-audit row adds `plan_action`, `replayed_answers`, `replayed_note_answers`, `replay_gate_failures` and `provenance_notes`. With `LATENCY_TIMING_ENABLED=true`
+`rag.replayed_answers`, `rag.replayed_note_answers`, `rag.planner_text_used`, `rag.provenance_notes`, `rag.provenance_conflict`, `rag.document_input`, `rag.clarified`, `rag.scoped_no_broaden`, `rag.rewrite_ungrounded`, `rag.state_missing`, `rag.state_stored` (true only when the database kept the
+answer with its state) and `rag.referents_dropped.<reason>`, including `latest_hidden`, `replay_unreadable`, `replay_note_gate`, `replay_out_of_scope`, `replay_ref_budget`, `planner_gate` and `snapshot_conflict`). The
+audit row adds `plan_action`, `replayed_answers`, `replayed_note_answers`, `replay_gate_failures`, `planner_gate_drops`, `provenance_notes` and `provenance_conflict`. With `LATENCY_TIMING_ENABLED=true`
 the route logs `[unified_rag-timing]` events for `gates`, `context` (the earlier-turn load),
 `referents` (re-gating the planner's items), `plan` (the planner call), `ttft` and `total`, and sends a
 `Server-Timing: unified_gates` header.
