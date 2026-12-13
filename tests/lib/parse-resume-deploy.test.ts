@@ -249,7 +249,7 @@ describe('new graph failure handling', () => {
 
     expect(response.status).toBe(206);
     expect(JSON.parse(response.body)).toMatchObject([{ id: hash('mark-parse-rejected') }]);
-    expect(mocks.release).toHaveBeenCalledWith('app-1', G1);
+    expect(mocks.release).toHaveBeenCalledWith('app-1', G1, RUN_ID);
   });
 
   it('a failed status write is retried as its own step, without reading the file again', async () => {

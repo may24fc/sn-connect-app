@@ -3,23 +3,36 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * The evaluation retry rule (one definition, used by the route's conditional update and by the
- * applications page) and the generation-fenced writes of the parser, the evaluator and the legacy
- * parser.
+ * applications page) and the generation- and run-fenced writes of the parser, the evaluator and
+ * the legacy parser.
  */
 
-const calls = vi.hoisted(() => [] as Array<[string, ...Array<unknown>]>);
-const result = vi.hoisted(() => ({ data: { id: 'app-1' } as Record<string, unknown> | null }));
+/** Each update is recorded as its own list of calls. */
+const updates = vi.hoisted(() => [] as Array<Array<[string, ...Array<unknown>]>>);
+/** Result of each `maybeSingle()` in order; `fallback` once the list is used up. */
+const results = vi.hoisted(() => ({
+  queue: [] as Array<Record<string, unknown> | null>,
+  fallback: { id: 'app-1' } as Record<string, unknown> | null,
+}));
 
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseAdminClient: () => {
+    let current: Array<[string, ...Array<unknown>]> = [];
     const chain: Record<string, (...args: Array<unknown>) => unknown> = {};
     for (const name of ['from', 'update', 'eq', 'is', 'in', 'lt', 'not', 'or', 'select']) {
       chain[name] = (...args: Array<unknown>) => {
-        calls.push([name, ...args]);
+        if (name === 'update') {
+          current = [];
+          updates.push(current);
+        }
+        current.push([name, ...args]);
         return chain;
       };
     }
-    chain.maybeSingle = async () => ({ data: result.data, error: null });
+    chain.maybeSingle = async () => ({
+      data: results.queue.length > 0 ? results.queue.shift() : results.fallback,
+      error: null,
+    });
     return chain;
   },
 }));
@@ -39,6 +52,7 @@ import {
 import { evaluationEventId } from '@/lib/ats/evaluation-generation';
 import {
   EVALUATION_STALE_AFTER_MS,
+  LEGACY_STALE_AFTER_MS,
   PARSE_STALE_AFTER_MS,
   QUEUED_STALE_AFTER_MS,
   canRequestEvaluation,
@@ -47,14 +61,18 @@ import {
 
 const NOW = Date.parse('2026-12-13T12:00:00.000Z');
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
-const updateOf = () => calls.find(([name]) => name === 'update')?.[1] as Record<string, unknown>;
+const MINUTE_MS = 60_000;
 const G1 = '11111111-1111-4111-8111-111111111111';
-const DAY_MS = 24 * 60 * 60_000;
+const R1 = '01JRUNFICTIONALAAAAAAAAAAAA';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+const valuesOf = (update: Array<[string, ...Array<unknown>]>) =>
+  update.find(([name]) => name === 'update')?.[1] as Record<string, unknown>;
+
 beforeEach(() => {
-  calls.length = 0;
-  result.data = { id: 'app-1' };
+  updates.length = 0;
+  results.queue.length = 0;
+  results.fallback = { id: 'app-1' };
 });
 
 describe('canRequestEvaluation', () => {
@@ -83,16 +101,17 @@ describe('canRequestEvaluation', () => {
   });
 
   it.each(['queued', 'parsing', 'evaluating'])(
-    'a %s row with no generation (legacy) is never retryable, at any age',
+    'a %s row with no generation (legacy) is refused at 5 h 59 m and accepted at 6 h 01 m',
     (status) => {
-      for (const age of [0, PARSE_STALE_AFTER_MS + 1, 6 * 60 * 60_000 + 1, 30 * DAY_MS]) {
-        expect(
-          canRequestEvaluation(
-            { ai_evaluation_status: status, updated_at: ago(age), ai_evaluation_generation: null },
-            NOW
-          )
-        ).toBe(false);
-      }
+      const legacy = (age: number) =>
+        canRequestEvaluation(
+          { ai_evaluation_status: status, updated_at: ago(age), ai_evaluation_generation: null },
+          NOW
+        );
+      expect(LEGACY_STALE_AFTER_MS).toBe(6 * 60 * MINUTE_MS);
+      expect(legacy(0)).toBe(false);
+      expect(legacy(5 * 60 * MINUTE_MS + 59 * MINUTE_MS)).toBe(false);
+      expect(legacy(6 * 60 * MINUTE_MS + 1 * MINUTE_MS)).toBe(true);
     }
   );
 
@@ -106,108 +125,159 @@ describe('canRequestEvaluation', () => {
         generation: 'set',
         writtenBefore: ago(EVALUATION_STALE_AFTER_MS),
       },
+      {
+        statuses: ['queued', 'parsing', 'evaluating'],
+        generation: 'unset',
+        writtenBefore: ago(LEGACY_STALE_AFTER_MS),
+      },
     ]);
   });
 });
 
 describe('queueApplicationForEvaluation', () => {
-  it('tries one plain conditional update per condition, in-progress ones only with a generation', async () => {
-    result.data = null;
+  it('tries one plain conditional update per condition', async () => {
+    results.fallback = null;
     expect(await queueApplicationForEvaluation('app-1', NOW)).toBeNull();
-    expect(calls.filter(([name]) => name === 'update')).toHaveLength(4);
-    expect(calls.filter(([name]) => name === 'not')).toEqual([
-      ['not', 'ai_evaluation_generation', 'is', null],
-      ['not', 'ai_evaluation_generation', 'is', null],
-      ['not', 'ai_evaluation_generation', 'is', null],
+    expect(updates).toHaveLength(5);
+    const legacy = updates[4] ?? [];
+    expect(legacy).toContainEqual([
+      'in',
+      'ai_evaluation_status',
+      ['queued', 'parsing', 'evaluating'],
     ]);
-    expect(calls).toContainEqual(['in', 'ai_evaluation_status', ['evaluating']]);
-    expect(calls).toContainEqual(['lt', 'updated_at', ago(EVALUATION_STALE_AFTER_MS)]);
-    expect(calls.some(([name]) => name === 'or')).toBe(false);
+    expect(legacy).toContainEqual(['is', 'ai_evaluation_generation', null]);
+    expect(legacy).toContainEqual(['lt', 'updated_at', ago(LEGACY_STALE_AFTER_MS)]);
+    for (const update of updates.slice(1, 4)) {
+      expect(update).toContainEqual(['not', 'ai_evaluation_generation', 'is', null]);
+    }
+    expect(updates.flat().some(([name]) => name === 'or')).toBe(false);
   });
 
-  it('mints a new generation in the same write that sets queued, and returns it', async () => {
+  it('mints a new generation and clears the run in the same write that sets queued', async () => {
     const generation = await queueApplicationForEvaluation('app-1', NOW);
     expect(generation).toMatch(UUID);
-    expect(calls.filter(([name]) => name === 'update')).toHaveLength(1);
-    expect(updateOf()).toMatchObject({
+    expect(updates).toHaveLength(1);
+    expect(valuesOf(updates[0] ?? [])).toMatchObject({
       ai_evaluation_status: 'queued',
       ai_evaluation_generation: generation,
+      ai_evaluation_run_id: null,
       ai_match_score: null,
     });
-
-    calls.length = 0;
-    const next = await queueApplicationForEvaluation('app-1', NOW);
-    expect(next).not.toBe(generation);
+    expect(await queueApplicationForEvaluation('app-1', NOW)).not.toBe(generation);
   });
 });
 
 describe('revertEvaluationEnqueue', () => {
   it('only undoes the enqueue of that generation', async () => {
     expect(await revertEvaluationEnqueue('app-1', G1)).toBe(true);
-    expect(calls).toContainEqual(['eq', 'ai_evaluation_status', 'queued']);
-    expect(calls).toContainEqual(['eq', 'ai_evaluation_generation', G1]);
-    expect(updateOf()).toEqual({ ai_evaluation_status: 'failed', updated_at: expect.any(String) });
+    expect(updates[0]).toContainEqual(['eq', 'ai_evaluation_status', 'queued']);
+    expect(updates[0]).toContainEqual(['eq', 'ai_evaluation_generation', G1]);
   });
 });
 
-describe('generation-fenced writes', () => {
+describe('claims bind the generation and the run', () => {
+  it('parse claim: from queued only while no run holds the row, and records this run', async () => {
+    expect(await claimResumeParse('app-1', G1, R1)).toBe(true);
+    expect(updates).toHaveLength(1);
+    const claim = updates[0] ?? [];
+    expect(claim).toContainEqual(['in', 'ai_evaluation_status', ['queued']]);
+    expect(claim).toContainEqual(['eq', 'ai_evaluation_generation', G1]);
+    expect(claim).toContainEqual(['is', 'ai_evaluation_run_id', null]);
+    expect(valuesOf(claim)).toMatchObject({
+      ai_evaluation_status: 'parsing',
+      ai_evaluation_run_id: R1,
+    });
+  });
+
+  it('parse claim retried by the same run: accepted only for parsing under this generation and run', async () => {
+    results.queue.push(null); // the first claim already committed: the row is no longer queued
+    expect(await claimResumeParse('app-1', G1, R1)).toBe(true);
+    const retry = updates[1] ?? [];
+    expect(retry).toContainEqual(['in', 'ai_evaluation_status', ['parsing']]);
+    expect(retry).toContainEqual(['eq', 'ai_evaluation_generation', G1]);
+    expect(retry).toContainEqual(['eq', 'ai_evaluation_run_id', R1]);
+    expect(valuesOf(retry)).not.toHaveProperty('ai_evaluation_run_id');
+  });
+
+  it('a distinct run of the same event claims nothing', async () => {
+    results.fallback = null;
+    expect(await claimResumeParse('app-1', G1, 'run-other')).toBe(false);
+    expect(await claimResumeEvaluation('app-1', G1, 'run-other')).toBe(false);
+  });
+
+  it('evaluation claim: from queued, records this run; a retry needs evaluating under this run', async () => {
+    expect(await claimResumeEvaluation('app-1', G1, R1)).toBe(true);
+    expect(updates[0]).toContainEqual(['in', 'ai_evaluation_status', ['queued']]);
+    expect(valuesOf(updates[0] ?? [])).toMatchObject({
+      ai_evaluation_status: 'evaluating',
+      ai_evaluation_run_id: R1,
+    });
+
+    updates.length = 0;
+    results.queue.push(null);
+    expect(await claimResumeEvaluation('app-1', G1, R1)).toBe(true);
+    expect(updates[1]).toContainEqual(['in', 'ai_evaluation_status', ['evaluating']]);
+    expect(updates[1]).toContainEqual(['eq', 'ai_evaluation_run_id', R1]);
+  });
+});
+
+describe('saves and failure writes require the generation and the run', () => {
   it.each([
-    ['parse claim', () => claimResumeParse('app-1', G1), ['queued', 'parsing'], 'parsing'],
     [
       'parse save',
-      () => saveResumeParse('app-1', G1, { parsed_resume_markdown: 'x' }),
+      () => saveResumeParse('app-1', G1, R1, { parsed_resume_markdown: 'x' }),
       ['parsing', 'queued'],
       'queued',
     ],
-    ['parse failure', () => releaseResumeParse('app-1', G1), ['parsing'], 'failed'],
-    [
-      'evaluation claim',
-      () => claimResumeEvaluation('app-1', G1),
-      ['queued', 'evaluating'],
-      'evaluating',
-    ],
+    ['parse failure', () => releaseResumeParse('app-1', G1, R1), ['parsing'], 'failed'],
     [
       'evaluation save',
-      () => saveResumeEvaluation('app-1', G1, { ai_match_score: 1 }),
+      () => saveResumeEvaluation('app-1', G1, R1, { ai_match_score: 1 }),
       ['evaluating', 'completed'],
       'completed',
     ],
-    [
-      'evaluation failure',
-      () => failResumeEvaluation('app-1', G1),
-      ['queued', 'evaluating'],
-      'failed',
-    ],
-  ] as const)('%s applies only under the event generation', async (_name, write, from, next) => {
+    ['evaluation failure', () => failResumeEvaluation('app-1', G1, R1), ['evaluating'], 'failed'],
+  ] as const)('%s', async (_name, write, from, next) => {
     expect(await write()).toBe(true);
-    expect(calls).toContainEqual(['eq', 'ai_evaluation_generation', G1]);
-    expect(calls).toContainEqual(['in', 'ai_evaluation_status', from]);
-    expect(updateOf()).toMatchObject({ ai_evaluation_status: next });
-    // A write never changes the generation: only an enqueue mints one.
-    expect(updateOf()).not.toHaveProperty('ai_evaluation_generation');
+    const update = updates[0] ?? [];
+    expect(update).toContainEqual(['eq', 'ai_evaluation_generation', G1]);
+    expect(update).toContainEqual(['eq', 'ai_evaluation_run_id', R1]);
+    expect(update).toContainEqual(['in', 'ai_evaluation_status', from]);
+    expect(valuesOf(update)).toMatchObject({ ai_evaluation_status: next });
+    // Writes never change the generation (only an enqueue mints one) or the run (only a claim).
+    expect(valuesOf(update)).not.toHaveProperty('ai_evaluation_generation');
+    expect(valuesOf(update)).not.toHaveProperty('ai_evaluation_run_id');
   });
 
-  it('a write for an older generation matches nothing and reports it', async () => {
-    result.data = null;
-    expect(await claimResumeParse('app-1', G1)).toBe(false);
-    expect(await saveResumeEvaluation('app-1', G1, {})).toBe(false);
+  it('a distinct run cannot overwrite a completed result', async () => {
+    results.fallback = null;
+    expect(await saveResumeEvaluation('app-1', G1, 'run-other', { ai_match_score: 1 })).toBe(false);
+    expect(updates).toHaveLength(1); // with a generation there is no second, run-less attempt
   });
 
-  it('an event without a generation writes only rows that have none, under the previous claim rule', async () => {
-    await claimResumeParse('app-1', null);
-    expect(calls).toContainEqual(['is', 'ai_evaluation_generation', null]);
-    expect(calls).toContainEqual(['in', 'ai_evaluation_status', ['idle', 'queued', 'failed']]);
-    calls.length = 0;
-    await claimResumeEvaluation('app-1', null);
-    expect(calls).toContainEqual(['in', 'ai_evaluation_status', ['queued', 'failed']]);
+  it('an evaluation in flight at deploy (no generation, claimed before run ids) still saves', async () => {
+    results.queue.push(null); // not under this run id: claimed by the previous code
+    expect(await saveResumeEvaluation('app-1', null, R1, { ai_match_score: 1 })).toBe(true);
+    expect(updates[1]).toContainEqual(['is', 'ai_evaluation_generation', null]);
+    expect(updates[1]).toContainEqual(['is', 'ai_evaluation_run_id', null]);
   });
+});
 
-  it('the legacy parser helpers write only rows with no generation', async () => {
+describe('writes for events without a generation, and the legacy parser', () => {
+  it('write only rows that have no generation', async () => {
+    results.fallback = null;
+    await claimResumeParse('app-1', null, R1);
+    await claimResumeEvaluation('app-1', null, R1);
+    await saveResumeParse('app-1', null, R1, {});
+    await releaseResumeParse('app-1', null, R1);
+    await saveResumeEvaluation('app-1', null, R1, {});
+    await failResumeEvaluation('app-1', null, R1);
     await updateApplicationEvaluationStatus('app-1', 'failed');
-    expect(calls).toContainEqual(['is', 'ai_evaluation_generation', null]);
-    calls.length = 0;
     await claimApplicationEvaluationStatus('app-1', 'parsing', ['idle', 'queued', 'failed']);
-    expect(calls).toContainEqual(['is', 'ai_evaluation_generation', null]);
+    expect(updates.length).toBeGreaterThan(8);
+    for (const update of updates) {
+      expect(update).toContainEqual(['is', 'ai_evaluation_generation', null]);
+    }
   });
 });
 

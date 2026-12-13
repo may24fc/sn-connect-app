@@ -111,10 +111,12 @@ interface EvaluationContext {
  * Fetches the parsed markdown and job posting, sends to the strong model
  * with structured output, and saves the evaluation result.
  *
- * Every status write is conditional on the event's enqueue generation (lib/ats/evaluation.ts), so
- * a run of an older enqueue, or a run left behind after the row was retried, changes nothing. An
- * event without a generation (sent by the legacy parser) writes only rows that have none. Step ids
- * are unchanged, so runs in flight at deploy continue.
+ * Every status write is conditional on the event's enqueue generation and on this run's id
+ * (lib/ats/evaluation.ts): the claim records the run, and the save and failure write require it. A
+ * run of an older enqueue, a run left behind after the row was retried, or a second run of the same
+ * event (rerun, or a resend after deduplication) changes nothing. An event without a generation
+ * (sent by the legacy parser) writes only rows that have none. Step ids are unchanged, so runs in
+ * flight at deploy continue.
  */
 export const evaluateResume = inngest.createFunction(
   {
@@ -126,7 +128,7 @@ export const evaluateResume = inngest.createFunction(
     timeouts: { finish: RESUME_EVALUATION_FINISH_TIMEOUT },
   },
   { event: 'ats/resume.parsed' },
-  async ({ event, step }) => {
+  async ({ event, step, runId }) => {
     const { applicationId } = event.data;
     const generation = event.data.generation ?? null;
     const atsTracer = getLangWatchTracer('sn-connect-ai-ats');
@@ -142,13 +144,13 @@ export const evaluateResume = inngest.createFunction(
 
       try {
         const evaluationClaim = await step.run('claim-evaluation-work', async () => {
-          const claimed = await claimResumeEvaluation(applicationId, generation);
+          const claimed = await claimResumeEvaluation(applicationId, generation, runId);
 
           if (claimed) {
             return { claimed: true, status: 'evaluating' };
           }
 
-          logEvent('warn', 'ats_generation_mismatch', { stage: 'evaluation_claim' });
+          logEvent('warn', 'ats_fence_mismatch', { stage: 'evaluation_claim' });
 
           const currentStatus = await getApplicationEvaluationStatus(applicationId);
           return { claimed: false, status: currentStatus };
@@ -314,7 +316,7 @@ export const evaluateResume = inngest.createFunction(
         // Returns `{ saved: false }` when the row was enqueued again meanwhile. Runs in flight at
         // deploy stored no output for this step (undefined), which counts as saved.
         const saveOutcome = await step.run('save-result', async () => {
-          const saved = await saveResumeEvaluation(applicationId, generation, {
+          const saved = await saveResumeEvaluation(applicationId, generation, runId, {
             ai_match_score: evaluation.matchScore,
             ai_top_strengths: evaluation.topStrengths,
             ai_missing_requirements: evaluation.missingRequirements,
@@ -322,7 +324,7 @@ export const evaluateResume = inngest.createFunction(
             ai_evaluated_at: new Date().toISOString(),
             ai_evaluation_model: EVALUATION_MODEL,
           });
-          if (!saved) logEvent('warn', 'ats_generation_mismatch', { stage: 'evaluation_save' });
+          if (!saved) logEvent('warn', 'ats_fence_mismatch', { stage: 'evaluation_save' });
           return { saved };
         });
 
@@ -376,8 +378,8 @@ export const evaluateResume = inngest.createFunction(
       } catch (error) {
         await step.run('mark-evaluation-failed', async () => {
           try {
-            const failed = await failResumeEvaluation(applicationId, generation);
-            if (!failed) logEvent('warn', 'ats_generation_mismatch', { stage: 'evaluation_failed' });
+            const failed = await failResumeEvaluation(applicationId, generation, runId);
+            if (!failed) logEvent('warn', 'ats_fence_mismatch', { stage: 'evaluation_failed' });
           } catch {
             logEvent('error', 'ats_evaluation_status_write_failed', { reason: 'mark_failed' });
           }

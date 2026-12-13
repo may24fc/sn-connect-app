@@ -28,6 +28,7 @@ export interface ApplicationRecord {
   ai_evaluation_status: 'idle' | 'queued' | 'parsing' | 'evaluating' | 'completed' | 'failed';
   /** Run id of the résumé parse run holding the `parsing` claim; null otherwise. */
   ai_evaluation_generation?: string | null;
+  ai_evaluation_run_id?: string | null;
   ai_match_score: number | null;
   ai_top_strengths: string[] | null;
   ai_missing_requirements: string[] | null;

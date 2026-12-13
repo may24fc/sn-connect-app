@@ -108,8 +108,9 @@ export async function claimApplicationEvaluationStatus(
  * Queues an application for a new evaluation, only if it is still in a state an evaluation may be
  * requested from (`evaluationRetryConditions`). Each condition is one conditional update; a row
  * matches at most one, and once queued it matches none, so of two racing requests only one
- * enqueues. The same write mints a new generation, so every run of an earlier enqueue (a delayed
- * event, a stranded run) can no longer write the row. Clears the previous result. Returns the new
+ * enqueues. The same write mints a new generation and clears the run id, so every run of an earlier
+ * enqueue (a delayed event, a stranded run, or a legacy run, whose writes need no generation) can
+ * no longer write the row. Clears the previous result. Returns the new
  * generation, or null when the row is busy or another request took it.
  */
 export async function queueApplicationForEvaluation(
@@ -125,6 +126,7 @@ export async function queueApplicationForEvaluation(
       .update({
         ai_evaluation_status: 'queued',
         ai_evaluation_generation: generation,
+        ai_evaluation_run_id: null,
         ai_match_score: null,
         ai_top_strengths: null,
         ai_missing_requirements: null,
@@ -137,6 +139,7 @@ export async function queueApplicationForEvaluation(
       .is('deleted_at', null)
       .in('ai_evaluation_status', [...condition.statuses]);
     if (condition.generation === 'set') query = query.not(GENERATION_COLUMN, 'is', null);
+    if (condition.generation === 'unset') query = query.is(GENERATION_COLUMN, null);
     if (condition.writtenBefore) query = query.lt('updated_at', condition.writtenBefore);
 
     const { data, error } = await query.select('id').maybeSingle();
@@ -177,139 +180,209 @@ export async function revertEvaluationEnqueue(
   return Boolean(data);
 }
 
+/** The Inngest run that holds a row's current claim (parse, then evaluation); see `fencedStatusWrite`. */
+const RUN_COLUMN = 'ai_evaluation_run_id';
+
+interface FencedWrite {
+  applicationId: string;
+  generation: EvaluationGeneration;
+  from: ReadonlyArray<AtsEvaluationStatus>;
+  /** Run precondition: this run id, `null` for no run, or omitted for any. */
+  run?: string | null;
+  next: AtsEvaluationStatus;
+  values?: Record<string, unknown>;
+  failure: string;
+}
+
 /**
- * One fenced status write: `next` (plus `values`) only while the row is in one of `from` and carries
- * `generation`. Returns false when it matched no row (another generation owns it, or it moved on).
+ * One fenced status write: `next` (plus `values`) only while the row is in one of `from`, carries
+ * `generation` and meets the run precondition. Returns false when it matched no row (another
+ * enqueue or another run owns it, or it moved on).
+ *
+ * The generation separates enqueues; the run id separates Inngest runs of the same enqueue (a
+ * dashboard rerun, or a resend after the deduplication window, starts a new run of the same event).
+ * A claim records the run's id, and every later write by that run requires it, so a second run of
+ * the same event finds nothing it may claim and cannot overwrite the first run's result.
  */
-async function fencedStatusWrite(
-  applicationId: string,
-  generation: EvaluationGeneration,
-  from: ReadonlyArray<AtsEvaluationStatus>,
-  next: AtsEvaluationStatus,
-  values: Record<string, unknown>,
-  failure: string
-): Promise<boolean> {
+async function fencedStatusWrite(write: FencedWrite): Promise<boolean> {
   const supabase = createSupabaseAdminClient();
 
-  const query = supabase
+  let query = supabase
     .from('job_applications')
-    .update({ ...values, ai_evaluation_status: next, updated_at: new Date().toISOString() })
-    .eq('id', applicationId)
+    .update({
+      ...write.values,
+      ai_evaluation_status: write.next,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', write.applicationId)
     .is('deleted_at', null)
-    .in('ai_evaluation_status', [...from]);
+    .in('ai_evaluation_status', [...write.from]);
+  query = fenced(query, write.generation);
+  if (write.run === null) query = query.is(RUN_COLUMN, null);
+  else if (write.run !== undefined) query = query.eq(RUN_COLUMN, write.run);
 
-  const { data, error } = await fenced(query, generation).select('id').maybeSingle();
+  const { data, error } = await query.select('id').maybeSingle();
 
   if (error) {
-    throw new Error(`${failure}: ${error.code}`);
+    throw new Error(`${write.failure}: ${error.code}`);
   }
 
   return Boolean(data);
 }
 
 /**
- * The résumé parser claims the row (`parsing`). With a generation it also accepts `parsing` under
- * that same generation, so a retry of the claim step after its result was lost re-applies instead
- * of reporting the row as taken. Without one (an event from a sender that predates generations) it
- * keeps the previous rule: only from a state with nothing running.
+ * The résumé parser (run `runId`) claims the row: `parsing`, stamped with its run id. From `queued`
+ * only while no run holds the row (an enqueue clears the run id; a saved parse keeps it), so a
+ * second run of the same event cannot claim it. Also accepts `parsing` under the same generation
+ * and the same run: a retry of the claim step after its result was lost. Without a generation (an
+ * event from a sender that predates generations) the previous rule applies to the first claim.
  */
-export function claimResumeParse(
+export async function claimResumeParse(
   applicationId: string,
-  generation: EvaluationGeneration
+  generation: EvaluationGeneration,
+  runId: string
 ): Promise<boolean> {
-  return fencedStatusWrite(
+  const failure = 'Failed to claim résumé parse';
+  const claimed = await fencedStatusWrite({
     applicationId,
     generation,
-    generation === null ? ['idle', 'queued', 'failed'] : ['queued', 'parsing'],
-    'parsing',
-    {},
-    'Failed to claim résumé parse'
-  );
+    from: generation === null ? ['idle', 'queued', 'failed'] : ['queued'],
+    run: null,
+    next: 'parsing',
+    values: { [RUN_COLUMN]: runId },
+    failure,
+  });
+  if (claimed) return true;
+  return fencedStatusWrite({
+    applicationId,
+    generation,
+    from: ['parsing'],
+    run: runId,
+    next: 'parsing',
+    failure,
+  });
 }
 
 /**
- * Saves the parsed text and contact details (`parsing` → `queued`, waiting for evaluation). Also
- * accepts `queued` under the same generation, so a retry of the save step after the save committed
- * writes the same values again and succeeds, and the run goes on to send the evaluation event.
+ * Saves the parsed text and contact details (`parsing` → `queued`, waiting for evaluation), only
+ * under this generation and this run. The run id stays on the row, so no other parse run can claim
+ * it. Also accepts `queued` under the same generation and run: a retry of the save step after the
+ * save committed re-applies, and the run goes on to send the evaluation event.
  */
 export function saveResumeParse(
   applicationId: string,
   generation: EvaluationGeneration,
+  runId: string,
   values: Record<string, string | null>
 ): Promise<boolean> {
-  return fencedStatusWrite(
+  return fencedStatusWrite({
     applicationId,
     generation,
-    ['parsing', 'queued'],
-    'queued',
+    from: ['parsing', 'queued'],
+    run: runId,
+    next: 'queued',
     values,
-    'Failed to save résumé parse'
-  );
+    failure: 'Failed to save résumé parse',
+  });
 }
 
-/** A parse that was rejected or failed: `parsing` → `failed`, under the same generation only. */
+/** A parse that was rejected or failed: `parsing` → `failed`, under this generation and run only. */
 export function releaseResumeParse(
   applicationId: string,
-  generation: EvaluationGeneration
+  generation: EvaluationGeneration,
+  runId: string
 ): Promise<boolean> {
-  return fencedStatusWrite(
+  return fencedStatusWrite({
     applicationId,
     generation,
-    ['parsing'],
-    'failed',
-    {},
-    'Failed to release résumé parse'
-  );
+    from: ['parsing'],
+    run: runId,
+    next: 'failed',
+    failure: 'Failed to release résumé parse',
+  });
 }
 
 /**
- * The evaluator claims the row (`evaluating`). With a generation it also accepts `evaluating`
- * under that same generation (a retried claim step). Without one, the previous rule.
+ * The evaluator (run `runId`) claims the row: `queued` → `evaluating`, stamped with its run id.
+ * Also accepts `evaluating` under the same generation and run (a retried claim step). Once claimed
+ * the row is no longer `queued`, so a second run of the same event cannot claim it. Without a
+ * generation, the previous rule for the first claim.
  */
-export function claimResumeEvaluation(
+export async function claimResumeEvaluation(
   applicationId: string,
-  generation: EvaluationGeneration
+  generation: EvaluationGeneration,
+  runId: string
 ): Promise<boolean> {
-  return fencedStatusWrite(
+  const failure = 'Failed to claim evaluation';
+  const claimed = await fencedStatusWrite({
     applicationId,
     generation,
-    generation === null ? ['queued', 'failed'] : ['queued', 'evaluating'],
-    'evaluating',
-    {},
-    'Failed to claim evaluation'
-  );
+    from: generation === null ? ['queued', 'failed'] : ['queued'],
+    next: 'evaluating',
+    values: { [RUN_COLUMN]: runId },
+    failure,
+  });
+  if (claimed) return true;
+  return fencedStatusWrite({
+    applicationId,
+    generation,
+    from: ['evaluating'],
+    run: runId,
+    next: 'evaluating',
+    failure,
+  });
 }
 
 /**
- * Saves the evaluation result (`evaluating` → `completed`). Also accepts `completed` under the same
- * generation, so a retried save step re-applies the same values.
+ * Runs whose event has no generation may have been claimed before run ids existed (an evaluation in
+ * flight at deploy): their row has no run id. Such a run's writes also accept a row with no run id,
+ * still only where the generation is NULL, so they cannot touch a row enqueued since.
+ */
+async function evaluationRunWrite(
+  write: Omit<FencedWrite, 'run'> & { runId: string }
+): Promise<boolean> {
+  const { runId, ...rest } = write;
+  if (await fencedStatusWrite({ ...rest, run: runId })) return true;
+  return write.generation === null ? fencedStatusWrite({ ...rest, run: null }) : false;
+}
+
+/**
+ * Saves the evaluation result (`evaluating` → `completed`), only under this generation and run.
+ * Also accepts `completed` under the same generation and run, so a retried save step re-applies;
+ * another run's result is never overwritten.
  */
 export function saveResumeEvaluation(
   applicationId: string,
   generation: EvaluationGeneration,
+  runId: string,
   values: Record<string, unknown>
 ): Promise<boolean> {
-  return fencedStatusWrite(
+  return evaluationRunWrite({
     applicationId,
     generation,
-    ['evaluating', 'completed'],
-    'completed',
+    runId,
+    from: ['evaluating', 'completed'],
+    next: 'completed',
     values,
-    'Failed to save evaluation'
-  );
+    failure: 'Failed to save evaluation',
+  });
 }
 
-/** An evaluation that failed: `queued` or `evaluating` → `failed`, under the same generation only. */
+/**
+ * An evaluation that failed: `evaluating` → `failed`, under this generation and run only. If the
+ * claim itself failed, the row stays `queued` and becomes retryable once stale.
+ */
 export function failResumeEvaluation(
   applicationId: string,
-  generation: EvaluationGeneration
+  generation: EvaluationGeneration,
+  runId: string
 ): Promise<boolean> {
-  return fencedStatusWrite(
+  return evaluationRunWrite({
     applicationId,
     generation,
-    ['queued', 'evaluating'],
-    'failed',
-    {},
-    'Failed to mark evaluation failed'
-  );
+    runId,
+    from: ['evaluating'],
+    next: 'failed',
+    failure: 'Failed to mark evaluation failed',
+  });
 }

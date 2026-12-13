@@ -117,8 +117,10 @@ describe('parse-resume with a .docx', () => {
       truncated: false,
     });
     // Claimed and saved in writes fenced to the event's generation.
-    expect(mocks.claim).toHaveBeenCalledWith('app-1', G1);
-    expect(mocks.save).toHaveBeenCalledWith('app-1', G1, { parsed_resume_markdown: RESUME_LINE });
+    expect(mocks.claim).toHaveBeenCalledWith('app-1', G1, 'run-1');
+    expect(mocks.save).toHaveBeenCalledWith('app-1', G1, 'run-1', {
+      parsed_resume_markdown: RESUME_LINE,
+    });
     expect(s.sendEvent).toHaveBeenCalledWith('trigger-evaluation', {
       id: `ats-resume-parsed-${G1}`,
       name: 'ats/resume.parsed',
@@ -130,7 +132,7 @@ describe('parse-resume with a .docx', () => {
     const { result, step: s } = await run(new Uint8Array(Buffer.from('not a word package')));
 
     expect(result).toEqual({ status: 'failed', reason: 'Resume file could not be read' });
-    expect(mocks.release).toHaveBeenCalledWith('app-1', G1);
+    expect(mocks.release).toHaveBeenCalledWith('app-1', G1, 'run-1');
     expect(s.outputs.get('parse-resume-file')).toEqual({ status: 'failed', reason: 'unreadable' });
     // The status write is its own step, after the read, so retrying it never reads the file again.
     expect([...s.outputs.keys()]).toEqual([
@@ -160,7 +162,7 @@ describe('parse-resume with a .docx', () => {
     );
     // Nothing saved; only the catch's fenced failure write.
     expect(mocks.save).not.toHaveBeenCalled();
-    expect(mocks.release).toHaveBeenCalledWith('app-1', G1);
+    expect(mocks.release).toHaveBeenCalledWith('app-1', G1, 'run-1');
   });
 
   it('never lets a raw storage error reach Inngest or tracing', async () => {
@@ -180,16 +182,18 @@ describe('parse-resume with a .docx', () => {
 
   it('a save that committed before its step was checkpointed is re-applied, and evaluation is sent once', async () => {
     // The row as the database holds it, with the fenced write rules of saveResumeParse.
-    const row = { status: 'parsing', generation: G1 };
-    mocks.save.mockImplementation(async (_id: string, generation: string) => {
-      if (row.generation !== generation || !['parsing', 'queued'].includes(row.status))
-        return false;
+    const row = { status: 'parsing', generation: G1, run: 'run-1' };
+    mocks.save.mockImplementation(async (_id: string, generation: string, runId: string) => {
+      if (row.generation !== generation || row.run !== runId) return false;
+      if (!['parsing', 'queued'].includes(row.status)) return false;
       row.status = 'queued';
       return true;
     });
     // The failure handler's write, with releaseResumeParse's rule: only `parsing` under G1.
-    mocks.release.mockImplementation(async (_id: string, generation: string) => {
-      if (row.generation !== generation || row.status !== 'parsing') return false;
+    mocks.release.mockImplementation(async (_id: string, generation: string, runId: string) => {
+      if (row.generation !== generation || row.run !== runId || row.status !== 'parsing') {
+        return false;
+      }
       row.status = 'failed';
       return true;
     });
@@ -234,5 +238,21 @@ describe('parse-resume with a .docx', () => {
     // The first attempt's failure handler ran, but its fenced write could not undo the save.
     expect(mocks.release).toHaveBeenCalledTimes(1);
     expect(row.status).toBe('queued');
+  });
+
+  it('a distinct run of the same event (rerun, or a resend after deduplication) does nothing', async () => {
+    mocks.claim.mockResolvedValue(false); // the row is held by, or was finished by, another run
+    const s = step();
+    const result = await (parseResume as unknown as Handler)({
+      event: EVENT,
+      step: s,
+      runId: 'run-2',
+    });
+
+    expect(result).toMatchObject({ status: 'ignored' });
+    expect(mocks.claim).toHaveBeenCalledWith('app-1', G1, 'run-2');
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(s.sendEvent).not.toHaveBeenCalled();
   });
 });

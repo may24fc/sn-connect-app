@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 type Handler = (ctx: {
   event: { data: { applicationId: string; generation?: string } };
   step: { run: <T>(id: string, fn: () => Promise<T>) => Promise<T> };
+  runId: string;
 }) => Promise<unknown>;
 
 vi.mock('../../apps/web/src/lib/inngest/client', () => ({
@@ -97,7 +98,12 @@ const APPLICATION_ID = '44444444-4444-4444-8444-444444444444';
 
 const GENERATION = '55555555-5555-4555-8555-555555555555';
 
-async function runHandler(generation: string | null = GENERATION): Promise<unknown> {
+const RUN_ID = '01JRUNFICTIONALEVALAAAAAAAA';
+
+async function runHandler(
+  generation: string | null = GENERATION,
+  runId: string = RUN_ID
+): Promise<unknown> {
   const { evaluateResume } = await import('@/lib/inngest/functions/evaluate-resume');
   const handler = evaluateResume as unknown as Handler;
   return handler({
@@ -107,6 +113,7 @@ async function runHandler(generation: string | null = GENERATION): Promise<unkno
         : { applicationId: APPLICATION_ID },
     },
     step: { run: (_id, fn) => fn() },
+    runId,
   });
 }
 
@@ -183,18 +190,18 @@ describe('evaluateResume audit-log step', () => {
 
   it("claims, saves and fails only under the event's generation", async () => {
     await runHandler();
-    expect(mocks.claim).toHaveBeenCalledWith(APPLICATION_ID, GENERATION);
-    expect(mocks.save).toHaveBeenCalledWith(APPLICATION_ID, GENERATION, expect.any(Object));
+    expect(mocks.claim).toHaveBeenCalledWith(APPLICATION_ID, GENERATION, RUN_ID);
+    expect(mocks.save).toHaveBeenCalledWith(APPLICATION_ID, GENERATION, RUN_ID, expect.any(Object));
 
     mocks.openaiCreate.mockRejectedValueOnce(new Error('model down'));
     await expect(runHandler()).rejects.toThrow();
-    expect(mocks.fail).toHaveBeenCalledWith(APPLICATION_ID, GENERATION);
+    expect(mocks.fail).toHaveBeenCalledWith(APPLICATION_ID, GENERATION, RUN_ID);
   });
 
   it('an event without a generation (legacy parser) writes only rows with none', async () => {
     await runHandler(null);
-    expect(mocks.claim).toHaveBeenCalledWith(APPLICATION_ID, null);
-    expect(mocks.save).toHaveBeenCalledWith(APPLICATION_ID, null, expect.any(Object));
+    expect(mocks.claim).toHaveBeenCalledWith(APPLICATION_ID, null, RUN_ID);
+    expect(mocks.save).toHaveBeenCalledWith(APPLICATION_ID, null, RUN_ID, expect.any(Object));
   });
 
   it('a late run of a retried row saves nothing and writes no audit row', async () => {
@@ -204,7 +211,7 @@ describe('evaluateResume audit-log step', () => {
     expect(mocks.fail).not.toHaveBeenCalled();
   });
 
-  it('an older enqueue whose claim does not match does nothing', async () => {
+  it('an older enqueue, or a distinct run of the same event, whose claim does not match does nothing', async () => {
     mocks.claim.mockResolvedValue(false);
     await expect(runHandler()).resolves.toMatchObject({ status: 'ignored' });
     expect(mocks.openaiCreate).not.toHaveBeenCalled();

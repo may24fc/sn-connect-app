@@ -108,7 +108,8 @@ async function readResumeText(bytes: Uint8Array, ext: string): Promise<string | 
 async function parseResumeFile(
   applicationId: string,
   filePath: string,
-  generation: EvaluationGeneration
+  generation: EvaluationGeneration,
+  runId: string
 ): Promise<ParseResumeFileResult> {
   const supabase = createSupabaseAdminClient();
 
@@ -153,7 +154,7 @@ async function parseResumeFile(
   // this step after the save committed writes the same values again and succeeds.
   let saved: boolean;
   try {
-    saved = await saveResumeParse(applicationId, generation, {
+    saved = await saveResumeParse(applicationId, generation, runId, {
       parsed_resume_markdown: stored,
       ...contact,
     });
@@ -161,7 +162,7 @@ async function parseResumeFile(
     throw new ResumeParseError('resume_save_failed');
   }
   if (!saved) {
-    logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_save' });
+    logEvent('warn', 'ats_fence_mismatch', { stage: 'parse_save' });
     return { status: 'superseded' };
   }
 
@@ -204,9 +205,10 @@ function evaluationEvent(applicationId: string, generation: EvaluationGeneration
  * or in flight at deploy keep the old id and its unchanged code (parse-resume-legacy.ts).
  *
  * Every claim and status write is conditional on the event's enqueue generation
- * (lib/ats/evaluation-generation.ts), so once the row is enqueued again this run can no longer
- * change it. A retry of this run's own steps matches its own generation, so the claim and the save
- * re-apply, and the evaluation event keeps one id per generation.
+ * (lib/ats/evaluation-generation.ts) and on this run's id, so once the row is enqueued again, or
+ * when another run of the same event holds it, this run can no longer change it. A retry of this
+ * run's own steps matches both, so the claim and the save re-apply, and the evaluation event keeps
+ * one id per generation.
  */
 export const parseResume = inngest.createFunction(
   {
@@ -239,9 +241,9 @@ export const parseResume = inngest.createFunction(
       try {
         const parseClaim = await step.run('claim-parse-work', async () => {
           try {
-            const claimed = await claimResumeParse(applicationId, generation);
+            const claimed = await claimResumeParse(applicationId, generation, runId);
             if (claimed) return { claimed: true, status: 'parsing' };
-            logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_claim' });
+            logEvent('warn', 'ats_fence_mismatch', { stage: 'parse_claim' });
             const currentStatus = await getApplicationEvaluationStatus(applicationId);
             return { claimed: false, status: currentStatus };
           } catch {
@@ -275,7 +277,7 @@ export const parseResume = inngest.createFunction(
               'parse-resume-file',
               async (): Promise<ParseResumeFileResult> => {
                 try {
-                  return await parseResumeFile(applicationId, filePath, generation);
+                  return await parseResumeFile(applicationId, filePath, generation, runId);
                 } catch (error) {
                   throw coded(error, 'resume_parse_failed');
                 }
@@ -300,9 +302,9 @@ export const parseResume = inngest.createFunction(
           // A no-op when the row has been enqueued again since.
           await step.run('mark-parse-rejected', async () => {
             try {
-              const released = await releaseResumeParse(applicationId, generation);
+              const released = await releaseResumeParse(applicationId, generation, runId);
               if (!released) {
-                logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_rejected' });
+                logEvent('warn', 'ats_fence_mismatch', { stage: 'parse_rejected' });
               }
             } catch {
               throw new ResumeParseError('resume_status_write_failed');
@@ -338,8 +340,8 @@ export const parseResume = inngest.createFunction(
       } catch (error) {
         await step.run('mark-parse-failed', async () => {
           try {
-            const released = await releaseResumeParse(applicationId, generation);
-            if (!released) logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_failed' });
+            const released = await releaseResumeParse(applicationId, generation, runId);
+            if (!released) logEvent('warn', 'ats_fence_mismatch', { stage: 'parse_failed' });
           } catch {
             logEvent('error', 'ats_parse_status_write_failed', { reason: 'mark_failed' });
           }

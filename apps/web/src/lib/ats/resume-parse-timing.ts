@@ -11,9 +11,11 @@
  *
  * Rows with no generation in `queued`, `parsing` or `evaluating` belong to work started before
  * generations existed, possibly by the legacy parser (parse-resume-legacy.ts), which has no enforced
- * finish timeout. No age proves such a run is gone, so these rows are never retryable while the
- * legacy function is registered. Deleting it (the follow-up in
- * docs/features/docx-parse-isolation/task-tracker.md) is what makes them recoverable.
+ * finish timeout. Taking such a row over is safe: the retry mints a generation in the same write,
+ * and every legacy write (and every write for an event without a generation) applies only where
+ * the generation is NULL, so a legacy run still going changes nothing afterwards. They wait a
+ * conservative `LEGACY_STALE_AFTER_MS` so a retry does not cut short legacy work that is still
+ * progressing.
  */
 
 const MINUTE_MS = 60_000;
@@ -39,6 +41,13 @@ const RESUME_EVALUATION_FINISH_TIMEOUT_MS = 15 * MINUTE_MS;
 export const EVALUATION_STALE_AFTER_MS = RESUME_EVALUATION_FINISH_TIMEOUT_MS + 5 * MINUTE_MS;
 
 /**
+ * A `queued`, `parsing` or `evaluating` row with no generation. The legacy parser's worst case is
+ * about 5.8 h (6 steps, each up to 4 attempts of at most 800 s plus under 5 min of Inngest backoff);
+ * 6 h covers it. Safety does not depend on this: the takeover fences legacy writes out either way.
+ */
+export const LEGACY_STALE_AFTER_MS = 6 * 60 * MINUTE_MS;
+
+/**
  * A `queued` row is waiting for a parse or an evaluation run (each throttled or concurrency-limited;
  * a 50-file import drains in about 5 minutes). If it is retried while its event is still pending,
  * that event's run no longer matches the row's generation and does nothing.
@@ -56,8 +65,8 @@ const SETTLED_STATUSES = ['idle', 'completed', 'failed'] as const;
  */
 export interface EvaluationRetryCondition {
   statuses: ReadonlyArray<string>;
-  /** Only rows that carry an enqueue generation. */
-  generation?: 'set';
+  /** `set`: only rows that carry an enqueue generation; `unset`: only rows that have none. */
+  generation?: 'set' | 'unset';
   /** Only if `updated_at` is before this instant. */
   writtenBefore?: string;
 }
@@ -66,7 +75,6 @@ export function evaluationRetryConditions(
   now: number = Date.now()
 ): ReadonlyArray<EvaluationRetryCondition> {
   const before = (ms: number) => new Date(now - ms).toISOString();
-  // In-progress rows only with a generation; rows without one are deliberately absent (see above).
   return [
     { statuses: SETTLED_STATUSES },
     { statuses: ['queued'], generation: 'set', writtenBefore: before(QUEUED_STALE_AFTER_MS) },
@@ -75,6 +83,11 @@ export function evaluationRetryConditions(
       statuses: ['evaluating'],
       generation: 'set',
       writtenBefore: before(EVALUATION_STALE_AFTER_MS),
+    },
+    {
+      statuses: ['queued', 'parsing', 'evaluating'],
+      generation: 'unset',
+      writtenBefore: before(LEGACY_STALE_AFTER_MS),
     },
   ];
 }
@@ -88,6 +101,7 @@ export interface EvaluationRetryRow {
 function matches(row: EvaluationRetryRow, condition: EvaluationRetryCondition): boolean {
   if (!condition.statuses.includes(row.ai_evaluation_status ?? 'idle')) return false;
   if (condition.generation === 'set' && !row.ai_evaluation_generation) return false;
+  if (condition.generation === 'unset' && row.ai_evaluation_generation) return false;
   if (condition.writtenBefore) {
     const writtenAt = row.updated_at ? Date.parse(row.updated_at) : Number.NaN;
     if (!(writtenAt < Date.parse(condition.writtenBefore))) return false;

@@ -31,16 +31,17 @@ const ALLOWED_RESUME_MIME_TYPES = new Set([
  *
  * Once a row is enqueued again it carries a generation, so none of this function's writes (claim,
  * saved text, contact details, failure handlers) can touch it. This function has no enforced finish
- * timeout, so a row with no generation left `queued`, `parsing` or `evaluating` is not
- * retryable while it is registered (resume-parse-timing.ts).
+ * timeout; a row with no generation left `queued`, `parsing` or `evaluating` may be retried after
+ * a conservative 6 hours, and since the retry mints a generation, nothing this function does
+ * afterwards can touch it (resume-parse-timing.ts).
  *
  * Accepted residual: those runs finish with the old in-process parse (mammoth on the function's
  * own thread, no Worker).
  *
  * FOLLOW-UP (docs/features/docx-parse-isolation/task-tracker.md): delete this file, its
  * registration in /api/inngest and the `ats/resume.upload.legacy` event once Inngest shows no runs
- * for `ats-parse-resume` (no earlier than 6 hours after the deploy), and then make rows with no
- * generation recoverable in the retry rule.
+ * for `ats-parse-resume` (no earlier than 6 hours after the deploy). Cleanup only: recovery does
+ * not depend on it.
  */
 const GENERATION = 'ai_evaluation_generation';
 export const parseResumeLegacy = inngest.createFunction(
