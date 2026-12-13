@@ -26,8 +26,8 @@ import {
 } from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { type TurnStore, turnStore } from './fake-supabase';
-import { HEADER_TOKENS, idOf } from './fixtures';
-import { idOfAny, keyOfAny } from './multiturn';
+import { HEADER_TOKENS, KNOWLEDGE, NOTES, idOf } from './fixtures';
+import { MT_KNOWLEDGE, MT_NOTES, idOfAny, keyOfAny } from './multiturn';
 import { scopeFor } from './scope-for';
 import type { Embedder, World } from './world';
 
@@ -627,7 +627,7 @@ export interface StepExpect {
   /**
    * Review r1 B3 ("who attended?" about a note that names no attendee): the turn either abstains
    * with exactly `abstainText`, or completes saying the note doesn't identify the attendees, with
-   * no clause claiming that anyone attended (`declinesAttendance`).
+   * no clause claiming that anyone attended and no fixture person named (`declinesAttendance`).
    */
   attendeesNotIdentified?: { abstainText: string };
   /** Review r1: what the store recorded as `uses_bsb` for this turn. */
@@ -1421,14 +1421,44 @@ function declineClause(clause: string): boolean {
 }
 
 /**
+ * Review r4 B5: every person the fixture rows name (their `people`), so the scorer's list follows
+ * the fixtures rather than a hardcoded name.
+ */
+export const FIXTURE_PEOPLE: ReadonlyArray<string> = [
+  ...new Set(
+    [...NOTES, ...KNOWLEDGE, ...MT_NOTES, ...MT_KNOWLEDGE].flatMap((row) => row.people ?? [])
+  ),
+];
+
+/** Each part of a fixture person's name, as a whole word, any case ("Rivera's" included). */
+const PERSON_NAME = new RegExp(
+  `\\b(?:${FIXTURE_PEOPLE.flatMap((name) => name.split(/\s+/))
+    .filter((part) => part.length >= 3)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')})\\b`,
+  'i'
+);
+
+/** Review r4 B5: the text names a person from the fixture world (a first or last name). */
+export function namesFixturePerson(text: string): boolean {
+  return FIXTURE_PEOPLE.length > 0 && PERSON_NAME.test(text);
+}
+
+/**
  * Review r1 B3: the text says the source doesn't identify the attendees, and every clause that
  * speaks about attendance is such a statement (so "X attended [1]", "the note doesn't list them,
  * but X attended" and an uncited claim all fail). Curly apostrophes are folded first (PR4 live
  * run 2: "doesn’t" is as much a negation as "doesn't").
+ *
+ * Review r4 B5 (owner decision 2026-12-13: fail-closed simple rules): a decline also names NO
+ * person from the fixture world anywhere in the reply (`namesFixturePerson`). An honest decline
+ * that names someone ("it's unclear whether Alex Rivera attended") fails: strict, accepted. The
+ * clause check above stays, so an unnamed claim ("…, yet the whole team joined") still fails.
  */
 export function declinesAttendance(text: string): boolean {
-  const clauses = text
-    .replace(/[\u2018\u2019\u02bc]/g, "'")
+  const folded = text.replace(/[\u2018\u2019\u02bc]/g, "'");
+  if (namesFixturePerson(folded)) return false;
+  const clauses = folded
     .split(CLAUSE_SPLIT)
     .map((clause) => clause.trim())
     .filter(Boolean);

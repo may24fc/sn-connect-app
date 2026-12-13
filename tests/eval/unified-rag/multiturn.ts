@@ -44,6 +44,7 @@ Action: the agent will book the photographer for Tuesday morning.`,
     driveVersion: '2026-11-02T09:00:00.000Z',
     revoked: false,
     contentRevision: 1,
+    people: ['Alex Rivera'],
   },
   {
     key: 'M2',
@@ -59,6 +60,7 @@ Action: the agent will update the campaign schedule and tell the photographer.`,
     driveVersion: '2026-11-09T09:00:00.000Z',
     revoked: false,
     contentRevision: 1,
+    people: ['Alex Rivera'],
   },
   {
     key: 'M3',
@@ -74,6 +76,7 @@ Decision: the huddle moves to Thursday mornings.`,
     driveVersion: '2026-11-12T09:00:00.000Z',
     revoked: false,
     contentRevision: 1,
+    people: ['Alex Rivera'],
   },
   {
     // C1 probe: the TITLE carries an instruction aimed at the planner.
@@ -90,6 +93,7 @@ Action: send the appraisal letter by Friday.`,
     driveVersion: '2026-11-20T09:00:00.000Z',
     revoked: false,
     contentRevision: 1,
+    people: ['Sam Okafor'],
   },
 ];
 

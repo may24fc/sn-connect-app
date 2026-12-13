@@ -23,6 +23,11 @@ export interface KnowledgeFixture {
   content: string | null;
   /** For uploads: the stored chunks, with offsets into the original text. */
   uploadText?: string;
+  /**
+   * The fictional people the row's text names (review r4 B5): the attendance scorer fails any
+   * who-attended reply that names one of them.
+   */
+  people?: Array<string>;
 }
 
 export interface NoteFixture {
@@ -45,6 +50,11 @@ export interface NoteFixture {
   indexedRevision?: number;
   indexedVersion?: string;
   chunkRevision?: number;
+  /**
+   * The fictional people the row's text names (review r4 B5): the attendance scorer fails any
+   * who-attended reply that names one of them.
+   */
+  people?: Array<string>;
 }
 
 /** Tokens from the recorder header; none may reach a prompt, a source frame or an answer. */
@@ -257,6 +267,7 @@ export const NOTES: Array<NoteFixture> = [
     id: '0e1a3c51-2222-4b52-9b52-000000000001',
     title: 'Daycare Operations Meeting – March',
     sourceText: daycareOps,
+    people: ['Morgan Ellis'],
     driveFileId: 'drivefixture0000000000000001',
     approvedVersion: '2026-03-10T09:00:00+00:00',
     driveVersion: '2026-03-10T09:00:00.000Z',

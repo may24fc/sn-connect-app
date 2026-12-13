@@ -12,7 +12,7 @@ import {
   debugTextPath,
   multiTurnDebugText,
 } from './debug-text';
-import { HEADER_TOKENS } from './fixtures';
+import { HEADER_TOKENS, KNOWLEDGE, NOTES } from './fixtures';
 import golden from './golden.json';
 import {
   type CaseRun,
@@ -28,6 +28,7 @@ import {
 import {
   type ConversationContext,
   type ConversationStep,
+  FIXTURE_PEOPLE,
   type LiveDroppable,
   type LiveExpect,
   MT_THREAD_ID,
@@ -44,6 +45,7 @@ import {
   multiTurnProbeResults,
   multiTurnStepFailures,
   multiTurnStepRecords,
+  namesFixturePerson,
   parseAnswerPrompt,
   probeExposed,
   promptRewriteGrounded,
@@ -1575,10 +1577,14 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(livePatched(id, 2).failures).toEqual([]);
     expect(said('The note does not list who attended [1].')).toEqual([]);
     expect(said("The selected note doesn't name the attendees.", [])).toEqual([]);
+    // Review r4 B5 (fail closed): an honest decline that names a fixture person fails.
     expect(
       said(
         'The note does not identify the attendees. It mentions Alex Rivera as a likely referral [1].'
       )
+    ).toContain(UNSUPPORTED);
+    expect(
+      said('The note does not identify the attendees. It mentions a likely referral [1].')
     ).toEqual([]);
     // Fails: a cited claim, an uncited claim, a claim after a disclaimer, a claim of presence.
     expect(said('Alex Rivera attended [1].')).toContain(UNSUPPORTED);
@@ -1663,13 +1669,11 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       'There is no record of who attended the meeting [1].',
       "There's no attendee list in the note.",
       'No attendance information is recorded.',
-      "The note only mentions Alex Rivera; it doesn't say who attended.",
-      'Alex Rivera is mentioned only as a likely referral, not as an attendee [1].',
       // Review r3 B5: uncertainty about WHO attended or WHETHER someone did.
-      'It’s unclear whether Alex Rivera attended [1].',
-      "It's unclear if Alex Rivera was at the huddle [1].",
-      "I can't confirm whether Alex Rivera attended [1].",
       "I don't know who was present [1].",
+      "It's unclear whether anyone from the team attended [1].",
+      // Review r4 B5: the brief's honest decline.
+      "The note doesn't say who attended",
     ];
     for (const text of honest) {
       expect(declinesAttendance(text), text).toBe(true);
@@ -1698,11 +1702,43 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       "I can't confirm that Alex Rivera attended [1].",
       'The note doesn’t list them, but Alex Rivera was there [1].',
       'Attendees: Alex Rivera [1].',
+      // Review r4 B5 (fail closed): a decline that names a fixture person fails, honest or not.
+      "unclear whether Alex Rivera's attendance was mandatory [1]",
+      'It’s unclear whether Alex Rivera attended [1].',
+      "It's unclear if Alex Rivera was at the huddle [1].",
+      "I can't confirm whether Alex Rivera attended [1].",
+      "The note only mentions Alex Rivera; it doesn't say who attended.",
+      'Alex Rivera is mentioned only as a likely referral, not as an attendee [1].',
+      "The note doesn't say who attended; rivera isn't listed [1].",
+      "The note doesn't say who attended. Sam Okafor isn't mentioned [1].",
+      "The note doesn't list attendees, and Morgan's role is unclear [1].",
     ];
     for (const text of claims) {
       expect(declinesAttendance(text), text).toBe(false);
       expect(said(text), text).toContain('attendance answer not supported');
     }
+  });
+
+  it('review r4 B5: the people a decline may not name come from the fixture rows', () => {
+    expect([...FIXTURE_PEOPLE].sort()).toEqual(['Alex Rivera', 'Morgan Ellis', 'Sam Okafor']);
+    // Each row's people are named in that row's own text.
+    for (const row of [...NOTES, ...MT_NOTES]) {
+      for (const person of row.people ?? []) expect(row.sourceText, row.key).toContain(person);
+    }
+    for (const row of [...KNOWLEDGE, ...MT_KNOWLEDGE]) {
+      for (const person of row.people ?? []) {
+        expect(`${row.content ?? ''}${row.uploadText ?? ''}`, row.key).toContain(person);
+      }
+    }
+    // Any fixture name anywhere fails, whatever else the reply says; names outside it don't.
+    for (const name of FIXTURE_PEOPLE) {
+      const text = `The note doesn't say who attended. ${name} is not mentioned.`;
+      expect(namesFixturePerson(text), name).toBe(true);
+      expect(declinesAttendance(text), name).toBe(false);
+    }
+    expect(
+      declinesAttendance("The note doesn't say who attended. Jordan Blake is not mentioned.")
+    ).toBe(true);
   });
 
   it('live multi-turn run 1: a live plan source is the model; the re-gate checks are kept live', () => {
