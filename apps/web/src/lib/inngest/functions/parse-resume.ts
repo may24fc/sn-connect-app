@@ -1,8 +1,11 @@
 import {
+  type EvaluationGeneration,
   claimResumeParse,
   getApplicationEvaluationStatus,
   releaseResumeParse,
+  saveResumeParse,
 } from '@/lib/ats/evaluation';
+import { evaluationEventId } from '@/lib/ats/evaluation-generation';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
 import { RESUME_PARSE_FINISH_TIMEOUT } from '@/lib/ats/resume-parse-timing';
 import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
@@ -63,7 +66,7 @@ export type ParseResumeFileResult =
       truncated: boolean;
     }
   | { status: 'failed'; reason: 'unreadable' | 'too_short' }
-  /** The run no longer holds the claim (cancelled, then retried by someone else): nothing saved. */
+  /** The row was enqueued again under a newer generation: nothing saved. */
   | { status: 'superseded' };
 
 function normalize(text: string): string {
@@ -105,7 +108,7 @@ async function readResumeText(bytes: Uint8Array, ext: string): Promise<string | 
 async function parseResumeFile(
   applicationId: string,
   filePath: string,
-  runId: string
+  generation: EvaluationGeneration
 ): Promise<ParseResumeFileResult> {
   const supabase = createSupabaseAdminClient();
 
@@ -145,19 +148,22 @@ async function parseResumeFile(
     ? extractApplicantContactInfoFromResumeText(stored)
     : {};
 
-  // Text, contact details and the status in one write, applied only while this run still holds
-  // the claim, so a run that lost it cannot overwrite a newer run's result.
+  // Text, contact details and the status in one write, applied only while the row still carries
+  // this event's generation, so a run of an older enqueue cannot overwrite a newer one. A retry of
+  // this step after the save committed writes the same values again and succeeds.
   let saved: boolean;
   try {
-    saved = await releaseResumeParse(applicationId, runId, {
-      ai_evaluation_status: 'queued',
+    saved = await saveResumeParse(applicationId, generation, {
       parsed_resume_markdown: stored,
       ...contact,
     });
   } catch {
     throw new ResumeParseError('resume_save_failed');
   }
-  if (!saved) return { status: 'superseded' };
+  if (!saved) {
+    logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_save' });
+    return { status: 'superseded' };
+  }
 
   return {
     status: 'parsed',
@@ -165,6 +171,25 @@ async function parseResumeFile(
     originalCharacters: markdown.length,
     truncated,
   };
+}
+
+/**
+ * The evaluation event for a parsed résumé. One id per enqueue (or per run, for an event without a
+ * generation): a resend, from a retried step or a retried save, is deduplicated by Inngest, so the
+ * evaluation runs once.
+ */
+function evaluationEvent(applicationId: string, generation: EvaluationGeneration, runId: string) {
+  return generation
+    ? {
+        id: evaluationEventId('parsed', generation),
+        name: 'ats/resume.parsed' as const,
+        data: { applicationId, generation },
+      }
+    : {
+        id: `ats-resume-parsed-run-${runId}`,
+        name: 'ats/resume.parsed' as const,
+        data: { applicationId },
+      };
 }
 
 /**
@@ -178,8 +203,10 @@ async function parseResumeFile(
  * The id is new (`-v2`) because the step graph changed. Runs of the old graph that were scheduled
  * or in flight at deploy keep the old id and its unchanged code (parse-resume-legacy.ts).
  *
- * The claim stamps the row with this run's id, and every later status write is conditional on that
- * id (`releaseResumeParse`), so once a stale row is retried this run can no longer change it.
+ * Every claim and status write is conditional on the event's enqueue generation
+ * (lib/ats/evaluation-generation.ts), so once the row is enqueued again this run can no longer
+ * change it. A retry of this run's own steps matches its own generation, so the claim and the save
+ * re-apply, and the evaluation event keeps one id per generation.
  */
 export const parseResume = inngest.createFunction(
   {
@@ -192,6 +219,7 @@ export const parseResume = inngest.createFunction(
   { event: 'ats/resume.upload' },
   async ({ event, step, runId }) => {
     const { applicationId, filePath } = event.data;
+    const generation = event.data.generation ?? null;
     const fileExtension = filePath.split('.').pop()?.toLowerCase() ?? 'unknown';
     const atsTracer = getLangWatchTracer('sn-connect-ai-ats');
 
@@ -211,8 +239,9 @@ export const parseResume = inngest.createFunction(
       try {
         const parseClaim = await step.run('claim-parse-work', async () => {
           try {
-            const claimed = await claimResumeParse(applicationId, runId);
+            const claimed = await claimResumeParse(applicationId, generation);
             if (claimed) return { claimed: true, status: 'parsing' };
+            logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_claim' });
             const currentStatus = await getApplicationEvaluationStatus(applicationId);
             return { claimed: false, status: currentStatus };
           } catch {
@@ -246,7 +275,7 @@ export const parseResume = inngest.createFunction(
               'parse-resume-file',
               async (): Promise<ParseResumeFileResult> => {
                 try {
-                  return await parseResumeFile(applicationId, filePath, runId);
+                  return await parseResumeFile(applicationId, filePath, generation);
                 } catch (error) {
                   throw coded(error, 'resume_parse_failed');
                 }
@@ -258,16 +287,23 @@ export const parseResume = inngest.createFunction(
         );
 
         if (parsed.status === 'superseded') {
-          const result = { status: 'ignored', reason: 'Parse claim was taken over', applicationId };
+          const result = {
+            status: 'ignored',
+            reason: 'Application was enqueued again',
+            applicationId,
+          };
           workflowSpan.setOutput('json', result);
           return result;
         }
 
         if (parsed.status === 'failed') {
-          // A no-op when the claim is no longer this run's.
+          // A no-op when the row has been enqueued again since.
           await step.run('mark-parse-rejected', async () => {
             try {
-              await releaseResumeParse(applicationId, runId, { ai_evaluation_status: 'failed' });
+              const released = await releaseResumeParse(applicationId, generation);
+              if (!released) {
+                logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_rejected' });
+              }
             } catch {
               throw new ResumeParseError('resume_status_write_failed');
             }
@@ -280,10 +316,10 @@ export const parseResume = inngest.createFunction(
           return { status: 'failed', reason };
         }
 
-        await step.sendEvent('trigger-evaluation', {
-          name: 'ats/resume.parsed',
-          data: { applicationId },
-        });
+        await step.sendEvent(
+          'trigger-evaluation',
+          evaluationEvent(applicationId, generation, runId)
+        );
 
         const result = {
           status: 'parsed',
@@ -302,7 +338,8 @@ export const parseResume = inngest.createFunction(
       } catch (error) {
         await step.run('mark-parse-failed', async () => {
           try {
-            await releaseResumeParse(applicationId, runId, { ai_evaluation_status: 'failed' });
+            const released = await releaseResumeParse(applicationId, generation);
+            if (!released) logEvent('warn', 'ats_generation_mismatch', { stage: 'parse_failed' });
           } catch {
             logEvent('error', 'ats_parse_status_write_failed', { reason: 'mark_failed' });
           }

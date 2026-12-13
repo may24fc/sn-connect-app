@@ -47,7 +47,8 @@ vi.mock('@/lib/observability/logger', () => ({ logEvent: mocks.logEvent }));
 
 import { POST } from '@/app/api/applications/[id]/evaluate/route';
 
-const QUEUED_AT = '2026-12-13T12:00:00.123456+00:00';
+const G1 = '11111111-1111-4111-8111-111111111111';
+const G2 = '22222222-2222-4222-8222-222222222222';
 
 async function evaluate() {
   const response = await POST(
@@ -66,21 +67,21 @@ beforeEach(() => {
     resume_url: null,
     job_posting_id: 'job-1',
   };
-  mocks.queue.mockResolvedValue(QUEUED_AT);
+  mocks.queue.mockResolvedValue(G1);
   mocks.send.mockResolvedValue({ ids: ['evt'] });
   mocks.revert.mockResolvedValue(true);
 });
 
 describe('POST /api/applications/[id]/evaluate', () => {
-  it('enqueues once and sends the upload with an id fixed to this enqueue', async () => {
+  it('enqueues once and sends the upload with its generation and an id derived from it', async () => {
     const { status } = await evaluate();
 
     expect(status).toBe(200);
     expect(mocks.queue).toHaveBeenCalledWith('app-1');
     expect(mocks.send).toHaveBeenCalledWith({
-      id: `ats-evaluate-app-1-${QUEUED_AT}`,
+      id: `ats-resume-upload-${G1}`,
       name: 'ats/resume.upload',
-      data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx' },
+      data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx', generation: G1 },
     });
     expect(mocks.revert).not.toHaveBeenCalled();
   });
@@ -97,7 +98,7 @@ describe('POST /api/applications/[id]/evaluate', () => {
   });
 
   it('concurrent requests enqueue once: only the request that won the update sends', async () => {
-    mocks.queue.mockResolvedValueOnce(QUEUED_AT).mockResolvedValueOnce(null);
+    mocks.queue.mockResolvedValueOnce(G1).mockResolvedValueOnce(null);
     mocks.getStatus.mockResolvedValue('queued');
 
     const results = await Promise.all([evaluate(), evaluate()]);
@@ -112,7 +113,7 @@ describe('POST /api/applications/[id]/evaluate', () => {
     const { status, body } = await evaluate();
 
     expect(status).toBe(502);
-    expect(mocks.revert).toHaveBeenCalledWith('app-1', QUEUED_AT);
+    expect(mocks.revert).toHaveBeenCalledWith('app-1', G1);
     expect(JSON.stringify(body)).not.toContain('network detail');
     expect(mocks.logEvent).toHaveBeenCalledWith('error', 'ats_evaluation_enqueue_failed', {
       reverted: true,
@@ -121,8 +122,9 @@ describe('POST /api/applications/[id]/evaluate', () => {
 
   it('a lost acknowledgement (event accepted, send reported failed) is undone the same way', async () => {
     // The event reached Inngest but the response was lost: the route cannot tell, so it reverts to
-    // `failed`. The run that the event starts claims `failed` rows, so the parse still happens, and
-    // a retry from the page is accepted at once (failed is settled), with a new event id.
+    // `failed`. A retry from the page is accepted at once (failed is settled) under a new
+    // generation, so if the first event is delivered after all, its run matches nothing (the
+    // database side is checked in the local-DB evidence).
     mocks.send.mockImplementationOnce(async () => {
       throw new Error('socket hang up');
     });
@@ -131,11 +133,14 @@ describe('POST /api/applications/[id]/evaluate', () => {
     expect(first.status).toBe(502);
     expect(mocks.revert).toHaveBeenCalledTimes(1);
 
-    mocks.queue.mockResolvedValue('2026-12-13T12:00:05.000001+00:00');
+    mocks.queue.mockResolvedValue(G2);
     const retry = await evaluate();
     expect(retry.status).toBe(200);
     expect(mocks.send).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: 'ats-evaluate-app-1-2026-12-13T12:00:05.000001+00:00' })
+      expect.objectContaining({
+        id: `ats-resume-upload-${G2}`,
+        data: expect.objectContaining({ generation: G2 }),
+      })
     );
   });
 
@@ -159,9 +164,9 @@ describe('POST /api/applications/[id]/evaluate', () => {
     expect(status).toBe(200);
     expect(body).toMatchObject({ data: { status: 'evaluation_queued' } });
     expect(mocks.send).toHaveBeenCalledWith({
-      id: `ats-evaluate-app-1-${QUEUED_AT}`,
+      id: `ats-resume-parsed-${G1}`,
       name: 'ats/resume.parsed',
-      data: { applicationId: 'app-1' },
+      data: { applicationId: 'app-1', generation: G1 },
     });
   });
 

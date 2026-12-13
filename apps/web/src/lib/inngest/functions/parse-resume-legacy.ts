@@ -19,21 +19,30 @@ const ALLOWED_RESUME_MIME_TYPES = new Set([
 ]);
 
 /**
- * LEGACY: the résumé parser as it was before `ats-parse-resume-v2`, kept verbatim (same id, step
- * ids and behaviour; only this comment, the export name and the trigger differ).
+ * LEGACY: the résumé parser as it was before `ats-parse-resume-v2`, kept with the same id, step ids
+ * and steps. Differences from the original: this comment, the export name, the trigger, and its
+ * database writes, which now apply only to rows with no enqueue generation (`.is(GENERATION, null)`
+ * here and in the claim/status helpers it calls).
  *
  * Inngest serves a run from the code registered under its function id and asks for each next step
  * by the hash of its step id, so runs of this function that were scheduled or in flight at deploy
  * must keep finding these exact steps. Its trigger is now an event nothing sends, so it only
  * finishes those runs; every new upload starts `ats-parse-resume-v2` (parse-resume.ts).
  *
- * Accepted residual: those runs finish with the old in-process parse (mammoth on the function's
- * own thread, no Worker), and their status writes are not fenced by run id. Recovery of a row left
- * `parsing` by this function waits `LEGACY_PARSE_STALE_AFTER_MS`, longer than such a run can live.
+ * Once a row is enqueued again it carries a generation, so none of this function's writes (claim,
+ * saved text, contact details, failure handlers) can touch it. This function has no enforced finish
+ * timeout, so a row with no generation left `queued`, `parsing` or `evaluating` is not
+ * retryable while it is registered (resume-parse-timing.ts).
  *
- * FOLLOW-UP: delete this file, its registration in /api/inngest and the
- * `ats/resume.upload.legacy` event once Inngest shows no runs for `ats-parse-resume`.
+ * Accepted residual: those runs finish with the old in-process parse (mammoth on the function's
+ * own thread, no Worker).
+ *
+ * FOLLOW-UP (docs/features/docx-parse-isolation/task-tracker.md): delete this file, its
+ * registration in /api/inngest and the `ats/resume.upload.legacy` event once Inngest shows no runs
+ * for `ats-parse-resume` (no earlier than 6 hours after the deploy), and then make rows with no
+ * generation recoverable in the retry rule.
  */
+const GENERATION = 'ai_evaluation_generation';
 export const parseResumeLegacy = inngest.createFunction(
   {
     id: 'ats-parse-resume',
@@ -191,7 +200,8 @@ export const parseResumeLegacy = inngest.createFunction(
               updated_at: new Date().toISOString(),
             })
             .eq('id', applicationId)
-            .is('deleted_at', null);
+            .is('deleted_at', null)
+            .is(GENERATION, null);
 
           if (error) {
             throw new Error(`Failed to save parsed resume: ${error.message}`);
@@ -227,7 +237,8 @@ export const parseResumeLegacy = inngest.createFunction(
             .from('job_applications')
             .update(updates)
             .eq('id', applicationId)
-            .is('deleted_at', null);
+            .is('deleted_at', null)
+            .is(GENERATION, null);
         });
 
         await step.sendEvent('trigger-evaluation', {

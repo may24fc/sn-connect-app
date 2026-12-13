@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   inFlight: { now: 0, max: 0 },
   sizes: new Map<string, number>(),
   send: vi.fn(),
+  inserts: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('@/app/api/jobs/_lib', () => ({
@@ -71,9 +72,12 @@ vi.mock('@/lib/supabase/server', () => ({
       }),
     },
     from: () => ({
-      insert: () => ({
-        select: () => ({ single: async () => ({ data: { id: randomUUID() }, error: null }) }),
-      }),
+      insert: (row: Record<string, unknown>) => {
+        mocks.inserts.push(row);
+        return {
+          select: () => ({ single: async () => ({ data: { id: randomUUID() }, error: null }) }),
+        };
+      },
     }),
   }),
 }));
@@ -100,6 +104,7 @@ function stagedImport(names: Array<string>): NextRequest {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.events.length = 0;
+  mocks.inserts.length = 0;
   mocks.inFlight.now = 0;
   mocks.inFlight.max = 0;
   mocks.sizes.clear();
@@ -130,6 +135,21 @@ describe('bulk import of staged files', () => {
       'store:applications',
       'send',
     ]);
+  });
+
+  it('each row is inserted queued under a fresh generation, and its event carries it', async () => {
+    await POST(stagedImport(['a.pdf', 'b.pdf']));
+
+    const generations = mocks.inserts.map((row) => row.ai_evaluation_generation);
+    expect(mocks.inserts.map((row) => row.ai_evaluation_status)).toEqual(['queued', 'queued']);
+    expect(new Set(generations).size).toBe(2);
+    expect(mocks.send.mock.calls.map(([payload]) => payload)).toEqual(
+      generations.map((generation) => ({
+        id: `ats-resume-upload-${generation}`,
+        name: 'ats/resume.upload',
+        data: expect.objectContaining({ generation }),
+      }))
+    );
   });
 
   it('a staged file over the limit is reported once read, and the rest are still imported', async () => {

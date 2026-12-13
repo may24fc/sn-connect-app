@@ -5,6 +5,7 @@ import {
   queueApplicationForEvaluation,
   revertEvaluationEnqueue,
 } from '@/lib/ats/evaluation';
+import { evaluationEventId } from '@/lib/ats/evaluation-generation';
 import { inngest } from '@/lib/inngest/client';
 import { logEvent } from '@/lib/observability/logger';
 
@@ -20,10 +21,13 @@ interface Params {
  * If it only has a cv_url/resume_url, fires ats/resume.upload to parse first.
  *
  * Accepted only from a state an evaluation may be requested from (`canRequestEvaluation` in
- * lib/ats/resume-parse-timing.ts): nothing running, or a `queued`/`parsing` row old enough that no
- * live run can still be working on it. The check and the change to `queued` are one conditional
- * update, so concurrent requests enqueue once. If the event cannot be sent, the enqueue is undone
- * (`failed`, retryable at once); if that also fails, the `queued` row becomes retryable once stale.
+ * lib/ats/resume-parse-timing.ts): nothing running, or a `queued`/`parsing`/`evaluating` row with
+ * an enqueue generation, old enough that no live run can still be working on it. The check, the
+ * change to `queued` and a new generation are one conditional update, so concurrent requests
+ * enqueue once, and runs of any earlier enqueue can no longer write the row. The event carries the
+ * generation and its id is derived from it, so a resend is deduplicated. If the event cannot be
+ * sent, the enqueue is undone (`failed`, retryable at once); if that also fails, the `queued` row
+ * becomes retryable once stale.
  */
 export async function POST(_request: NextRequest, { params }: Params) {
   try {
@@ -64,8 +68,8 @@ export async function POST(_request: NextRequest, { params }: Params) {
       );
     }
 
-    const queuedAt = await queueApplicationForEvaluation(id);
-    if (!queuedAt) {
+    const generation = await queueApplicationForEvaluation(id);
+    if (!generation) {
       const currentStatus = await getApplicationEvaluationStatus(id);
       return NextResponse.json(
         { error: `Application is already being processed (${currentStatus})` },
@@ -74,26 +78,26 @@ export async function POST(_request: NextRequest, { params }: Params) {
     }
 
     // Resume already parsed (including a parse cancelled after it saved the text): evaluate it.
-    // Otherwise parse first. The event id is fixed per enqueue, so a resend is deduplicated.
+    // Otherwise parse first.
     const parsed = Boolean(application.parsed_resume_markdown);
     try {
       if (parsed) {
         await inngest.send({
-          id: `ats-evaluate-${id}-${queuedAt}`,
+          id: evaluationEventId('parsed', generation),
           name: 'ats/resume.parsed',
-          data: { applicationId: id },
+          data: { applicationId: id, generation },
         });
       } else {
         await inngest.send({
-          id: `ats-evaluate-${id}-${queuedAt}`,
+          id: evaluationEventId('upload', generation),
           name: 'ats/resume.upload',
-          data: { applicationId: id, filePath: filePath as string },
+          data: { applicationId: id, filePath: filePath as string, generation },
         });
       }
     } catch {
       let reverted = false;
       try {
-        reverted = await revertEvaluationEnqueue(id, queuedAt);
+        reverted = await revertEvaluationEnqueue(id, generation);
       } catch {
         // The row stays `queued` and becomes retryable once stale.
       }

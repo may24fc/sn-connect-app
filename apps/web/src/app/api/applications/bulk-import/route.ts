@@ -4,6 +4,7 @@ import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { type OpenedFormData, openStagedFormData } from '@/lib/storage/upload-staging.server';
 import { type NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
+import { evaluationEventId, newEvaluationGeneration } from '@/lib/ats/evaluation-generation';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
@@ -227,7 +228,10 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        // Create application row
+        // Create application row, enqueued under a fresh generation (the fencing token of its
+        // parse and evaluation runs). If the event below is not sent, the row stays `queued` with
+        // that generation and can be retried once stale.
+        const generation = newEvaluationGeneration();
         const { data: application, error: insertError } = await adminClient
           .from('job_applications')
           .insert({
@@ -238,6 +242,7 @@ export async function POST(request: NextRequest) {
             resume_url: storagePath,
             status: 'pending',
             ai_evaluation_status: 'queued',
+            ai_evaluation_generation: generation,
           })
           .select('id')
           .single();
@@ -249,10 +254,12 @@ export async function POST(request: NextRequest) {
 
         // Fire Inngest event for parsing
         await inngest.send({
+          id: evaluationEventId('upload', generation),
           name: 'ats/resume.upload',
           data: {
             applicationId: application.id,
             filePath: storagePath,
+            generation,
           },
         });
 

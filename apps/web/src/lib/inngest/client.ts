@@ -36,6 +36,11 @@ type Events = {
       applicationId: string;
       /** Supabase Storage path to the uploaded CV file. */
       filePath: string;
+      /**
+       * Enqueue generation (fencing token, lib/ats/evaluation-generation.ts). Absent only on events
+       * from senders that predate it; their runs may write only rows with no generation.
+       */
+      generation?: string;
     };
   };
   /**
@@ -52,6 +57,11 @@ type Events = {
     data: {
       /** UUID of the job_applications row whose resume was parsed. */
       applicationId: string;
+      /**
+       * Enqueue generation (fencing token, lib/ats/evaluation-generation.ts). Absent only on events
+       * from senders that predate it; their runs may write only rows with no generation.
+       */
+      generation?: string;
     };
   };
   'project-intake/received': {

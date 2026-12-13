@@ -96,6 +96,62 @@ describe('POST /api/applications', () => {
     consoleError.mockRestore();
   });
 
+  it('enqueues a résumé under a fresh generation and sends it in the event, with an id derived from it', async () => {
+    const upload = vi.fn().mockResolvedValue({ error: null });
+    mocks.createAdmin.mockReturnValue({
+      rpc: mocks.rpc,
+      from: mocks.from,
+      storage: { from: () => ({ upload }) },
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    process.env.INNGEST_EVENT_KEY = 'test-event-key';
+    try {
+      const form = new FormData();
+      form.set('full_name', 'Jane Smith');
+      form.set('email', 'jane@example.com');
+      form.set('job_posting_id', 'job-1');
+      form.set('resume', new File(['%PDF-1.4'], 'cv.pdf', { type: 'application/pdf' }));
+      const response = await POST(
+        new NextRequest('http://localhost:3000/api/applications', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.9' },
+          body: form,
+        })
+      );
+
+      expect(response.status).toBe(201);
+      const row = mocks.applicationInsert.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(row.ai_evaluation_status).toBe('queued');
+      expect(row.ai_evaluation_generation).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
+      const inngestCall = fetchSpy.mock.calls.find(([url]) => String(url).includes('/e/'));
+      const body = JSON.parse(String((inngestCall?.[1] as RequestInit).body)) as {
+        id: string;
+        name: string;
+        data: Record<string, unknown>;
+      };
+      expect(body).toMatchObject({
+        id: `ats-resume-upload-${row.ai_evaluation_generation}`,
+        name: 'ats/resume.upload',
+        data: { applicationId: APPLICATION_ID, generation: row.ai_evaluation_generation },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(process.env, 'INNGEST_EVENT_KEY');
+    }
+  });
+
+  it('an application without a résumé is not enqueued and has no generation', async () => {
+    const response = await POST(createRequest());
+
+    expect(response.status).toBe(201);
+    expect(mocks.applicationInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ ai_evaluation_status: 'idle', ai_evaluation_generation: null })
+    );
+  });
+
   it('returns 429 with Retry-After on the 4th submission from one email in the window', async () => {
     // Distinct IPs so only the email bucket (3/hour) is exhausted.
     for (let i = 1; i <= 3; i += 1) {

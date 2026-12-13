@@ -3,16 +3,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   auditInsert: vi.fn(),
   openaiCreate: vi.fn(),
+  claim: vi.fn(),
+  save: vi.fn(),
+  fail: vi.fn(),
+  config: {} as Record<string, unknown>,
 }));
 
 type Handler = (ctx: {
-  event: { data: { applicationId: string } };
+  event: { data: { applicationId: string; generation?: string } };
   step: { run: <T>(id: string, fn: () => Promise<T>) => Promise<T> };
 }) => Promise<unknown>;
 
 vi.mock('../../apps/web/src/lib/inngest/client', () => ({
   inngest: {
-    createFunction: (_config: unknown, _trigger: unknown, handler: Handler) => handler,
+    createFunction: (config: Record<string, unknown>, _trigger: unknown, handler: Handler) => {
+      mocks.config = config;
+      return handler;
+    },
   },
 }));
 
@@ -39,9 +46,10 @@ vi.mock('openai', () => ({
 }));
 
 vi.mock('@/lib/ats/evaluation', () => ({
-  claimApplicationEvaluationStatus: vi.fn().mockResolvedValue(true),
+  claimResumeEvaluation: mocks.claim,
+  saveResumeEvaluation: mocks.save,
+  failResumeEvaluation: mocks.fail,
   getApplicationEvaluationStatus: vi.fn(),
-  updateApplicationEvaluationStatus: vi.fn(),
 }));
 
 function chain(result: unknown) {
@@ -50,9 +58,7 @@ function chain(result: unknown) {
     is: () => select,
     single: () => Promise.resolve(result),
   };
-  // save-result awaits `update(...).eq(...).is(...)` directly.
-  const update = { eq: () => ({ is: () => Promise.resolve({ error: null }) }) };
-  return { select: () => select, update: () => update };
+  return { select: () => select };
 }
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -89,11 +95,17 @@ vi.mock('@/lib/supabase/server', () => ({
 
 const APPLICATION_ID = '44444444-4444-4444-8444-444444444444';
 
-async function runHandler(): Promise<unknown> {
+const GENERATION = '55555555-5555-4555-8555-555555555555';
+
+async function runHandler(generation: string | null = GENERATION): Promise<unknown> {
   const { evaluateResume } = await import('@/lib/inngest/functions/evaluate-resume');
   const handler = evaluateResume as unknown as Handler;
   return handler({
-    event: { data: { applicationId: APPLICATION_ID } },
+    event: {
+      data: generation
+        ? { applicationId: APPLICATION_ID, generation }
+        : { applicationId: APPLICATION_ID },
+    },
     step: { run: (_id, fn) => fn() },
   });
 }
@@ -105,6 +117,10 @@ describe('evaluateResume audit-log step', () => {
     process.env.OPENAI_API_KEY = 'test-key';
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     mocks.auditInsert.mockReset().mockResolvedValue({ error: null });
+    mocks.openaiCreate.mockClear();
+    mocks.claim.mockReset().mockResolvedValue(true);
+    mocks.save.mockReset().mockResolvedValue(true);
+    mocks.fail.mockReset().mockResolvedValue(true);
     mocks.openaiCreate.mockResolvedValue({
       choices: [
         {
@@ -163,5 +179,48 @@ describe('evaluateResume audit-log step', () => {
     const logged = JSON.stringify(consoleError.mock.calls);
     expect(logged).toContain('22P02');
     expect(logged).not.toContain('leaky-value');
+  });
+
+  it("claims, saves and fails only under the event's generation", async () => {
+    await runHandler();
+    expect(mocks.claim).toHaveBeenCalledWith(APPLICATION_ID, GENERATION);
+    expect(mocks.save).toHaveBeenCalledWith(APPLICATION_ID, GENERATION, expect.any(Object));
+
+    mocks.openaiCreate.mockRejectedValueOnce(new Error('model down'));
+    await expect(runHandler()).rejects.toThrow();
+    expect(mocks.fail).toHaveBeenCalledWith(APPLICATION_ID, GENERATION);
+  });
+
+  it('an event without a generation (legacy parser) writes only rows with none', async () => {
+    await runHandler(null);
+    expect(mocks.claim).toHaveBeenCalledWith(APPLICATION_ID, null);
+    expect(mocks.save).toHaveBeenCalledWith(APPLICATION_ID, null, expect.any(Object));
+  });
+
+  it('a late run of a retried row saves nothing and writes no audit row', async () => {
+    mocks.save.mockResolvedValue(false); // the row now carries a newer generation
+    await expect(runHandler()).resolves.toMatchObject({ status: 'ignored' });
+    expect(mocks.auditInsert).not.toHaveBeenCalled();
+    expect(mocks.fail).not.toHaveBeenCalled();
+  });
+
+  it('an older enqueue whose claim does not match does nothing', async () => {
+    mocks.claim.mockResolvedValue(false);
+    await expect(runHandler()).resolves.toMatchObject({ status: 'ignored' });
+    expect(mocks.openaiCreate).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('a started run is bounded, so a stranded evaluating row is known stale after the margin', async () => {
+    const { EVALUATION_STALE_AFTER_MS, RESUME_EVALUATION_FINISH_TIMEOUT } = await import(
+      '@/lib/ats/resume-parse-timing'
+    );
+    await import('@/lib/inngest/functions/evaluate-resume');
+    expect(mocks.config).toMatchObject({
+      id: 'ats-evaluate-resume',
+      timeouts: { finish: RESUME_EVALUATION_FINISH_TIMEOUT },
+    });
+    expect(RESUME_EVALUATION_FINISH_TIMEOUT).toBe('15m');
+    expect(EVALUATION_STALE_AFTER_MS).toBe(20 * 60_000);
   });
 });

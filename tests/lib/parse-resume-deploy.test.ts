@@ -18,6 +18,8 @@ const env = vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   updates: [] as Array<Record<string, unknown>>,
+  filters: [] as Array<Array<unknown>>,
+  email: 'a@example.com',
   claim: vi.fn(),
   release: vi.fn(),
   legacyClaim: vi.fn(),
@@ -36,11 +38,21 @@ vi.mock('@/lib/supabase/server', () => ({
     from: () => ({
       update: (values: Record<string, unknown>) => {
         mocks.updates.push(values);
-        const chain = { eq: () => chain, is: async () => ({ error: null }) };
+        // Records every filter; awaiting the chain resolves like PostgREST with no error.
+        const filter =
+          (name: string) =>
+          (...args: Array<unknown>) => {
+            mocks.filters.push([name, ...args]);
+            return chain;
+          };
+        const chain = Object.assign(Promise.resolve({ error: null }), {
+          eq: filter('eq'),
+          is: filter('is'),
+        });
         return chain;
       },
       select: () => ({
-        eq: () => ({ single: async () => ({ data: { email: 'a@example.com', full_name: 'A' } }) }),
+        eq: () => ({ single: async () => ({ data: { email: mocks.email, full_name: 'A' } }) }),
       }),
     }),
   }),
@@ -70,10 +82,12 @@ const handler = serve({ client: inngest, functions: [parseResume, parseResumeLeg
 const OLD_FN = 'ats-parse-resume';
 const NEW_FN = 'ats-parse-resume-v2';
 const RUN_ID = '01JRUNFICTIONAL0000000000';
+const G1 = '11111111-1111-4111-8111-111111111111';
 const RESUME_LINE = 'Jordan Vale, barista and shift lead at the harbour branch';
 const event = {
   name: 'ats/resume.upload',
-  data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx' },
+  // Old (legacy) runs ignore the generation; new runs fence every write to it.
+  data: { applicationId: 'app-1', filePath: 'resumes/1_cv.docx', generation: G1 },
   id: 'evt-1',
   ts: 1,
 };
@@ -129,6 +143,8 @@ let downloadMemo: Record<string, Memo>;
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.updates.length = 0;
+  mocks.filters.length = 0;
+  mocks.email = 'a@example.com';
   send.mockResolvedValue({ ids: ['evt'] });
   mocks.release.mockResolvedValue(true);
   mocks.legacyStatus.mockResolvedValue(undefined);
@@ -165,18 +181,32 @@ describe('runs of the old function in flight at deploy', () => {
 
     const save = await call(OLD_FN, 'save-parsed-text', extracted);
     expect(save.status).toBe(206);
+    expect(JSON.parse(save.body)).toMatchObject([{ id: hash('save-parsed-text') }]);
+    expect(JSON.parse(save.body)[0]).not.toHaveProperty('error');
     expect(mocks.updates).toContainEqual(
       expect.objectContaining({
         parsed_resume_markdown: RESUME_LINE,
         ai_evaluation_status: 'queued',
       })
     );
+    // Only on a row with no generation: a row enqueued again since cannot be written by a legacy run.
+    expect(mocks.filters).toContainEqual(['is', 'ai_evaluation_generation', null]);
+    mocks.filters.length = 0;
+    mocks.updates.length = 0;
 
+    // A bulk-imported row (placeholder email): the contact update runs, fenced the same way.
+    mocks.email = 'imported-1a2b3c4d@placeholder.local';
     const contact = await call(OLD_FN, 'extract-contact-info', {
       ...extracted,
+      'extract-text': { data: `${RESUME_LINE}\njordan.vale@fictional-mail.test` },
       'save-parsed-text': { data: null },
     });
     expect(contact.status).toBe(206);
+    expect(JSON.parse(contact.body)[0]).not.toHaveProperty('error');
+    expect(mocks.updates).toContainEqual(
+      expect.objectContaining({ email: 'jordan.vale@fictional-mail.test' })
+    );
+    expect(mocks.filters).toContainEqual(['is', 'ai_evaluation_generation', null]);
 
     const trigger = await call(OLD_FN, 'step', {
       ...extracted,
@@ -219,7 +249,7 @@ describe('new graph failure handling', () => {
 
     expect(response.status).toBe(206);
     expect(JSON.parse(response.body)).toMatchObject([{ id: hash('mark-parse-rejected') }]);
-    expect(mocks.release).toHaveBeenCalledWith('app-1', RUN_ID, { ai_evaluation_status: 'failed' });
+    expect(mocks.release).toHaveBeenCalledWith('app-1', G1);
   });
 
   it('a failed status write is retried as its own step, without reading the file again', async () => {
@@ -249,7 +279,7 @@ describe('new graph failure handling', () => {
     expect(response.headers.get('x-inngest-no-retry')).toBe('true');
   });
 
-  it('a run whose claim was taken over sends no evaluation event', async () => {
+  it('a run whose row was enqueued again (newer generation) sends no evaluation event', async () => {
     const response = await call(NEW_FN, 'step', {
       ...claimed,
       'parse-resume-file': { data: { status: 'superseded' } },
