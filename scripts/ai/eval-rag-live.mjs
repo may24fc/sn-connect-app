@@ -40,7 +40,16 @@ if (!estimate && !env.OPENAI_API_KEY) {
 
 const result = spawnSync(
   'pnpm',
-  ['exec', 'vitest', 'run', '--config', 'vitest.eval.config.ts', '--reporter=verbose'],
+  // Only the unified-rag eval: the same config's glob also matches the rag-bench entry.
+  [
+    'exec',
+    'vitest',
+    'run',
+    '--config',
+    'vitest.eval.config.ts',
+    '--reporter=verbose',
+    'tests/eval/unified-rag',
+  ],
   { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' }
 );
 // A launch failure gets a fixed message: the error object can carry the command line and paths,

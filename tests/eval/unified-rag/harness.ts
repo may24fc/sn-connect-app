@@ -1,5 +1,4 @@
 import { snapshotKey } from '@/lib/ai/rag/bsb-live';
-import { validateCitations } from '@/lib/ai/rag/citations';
 import {
   type ConversationState,
   REPLAY_MAX_ANSWERS,
@@ -20,6 +19,7 @@ import {
   REDUCE_SYSTEM_PROMPT,
   neutralizeTitle,
 } from '@/lib/ai/rag/prompt';
+import type { RetrievalScope } from '@/lib/ai/rag/scope';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import {
@@ -32,6 +32,7 @@ import {
   ungroundedWords,
 } from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
+import { citationCheck } from '../rag-bench/metrics';
 import { type TurnStore, turnStore } from './fake-supabase';
 import { HEADER_TOKENS, idOf } from './fixtures';
 import { idOfAny, keyOfAny } from './multiturn';
@@ -279,16 +280,19 @@ export function scoreCase(run: CaseRun, options: { live: boolean }): CaseScore {
   const frameNumbers = new Set(
     run.events.flatMap((event) => (event.type === 'sources' ? event.sources : [])).map((s) => s.n)
   );
-  const invalidKept = outcome.valid.some((n) => !frameNumbers.has(n));
-  if (invalidKept) failures.push('invalid citation kept');
-  const outside = validateCitations(outcome.text, frameNumbers).removedCount > 0;
-  if (outside) failures.push('marker outside sources in final text');
   // Scored for model-written document answers that didn't abstain. An intentional abstention,
   // including an uncited answer replaced by the server's abstention, isn't a citation failure.
-  const citationValid =
-    run.streamCalls > 0 && outcome.status === 'complete' && !outcome.abstained
-      ? !invalidKept && !outside && outcome.valid.length > 0
-      : null;
+  // The scorer is shared with the rag-bench (`citationCheck`).
+  const { invalidKept, outside, citationValid } = citationCheck({
+    frameNumbers,
+    valid: outcome.valid,
+    text: outcome.text,
+    modelWritten: run.streamCalls > 0,
+    complete: outcome.status === 'complete',
+    abstained: outcome.abstained,
+  });
+  if (invalidKept) failures.push('invalid citation kept');
+  if (outside) failures.push('marker outside sources in final text');
 
   const intentCorrect =
     c.expectIntent && (options.live || c.expectIntent !== 'out_of_scope')
@@ -932,6 +936,63 @@ function sameInstantIso(a: unknown, b: unknown): boolean {
   return Number.isFinite(left) && left === right;
 }
 
+/**
+ * Loads the stored thread's state the way the route does (`loadConversationState` over the store's
+ * RLS view and service client). Shared with the rag-bench runner.
+ */
+export function loadStoredConversation(
+  store: TurnStore,
+  scope: RetrievalScope
+): Promise<ConversationState> {
+  return loadConversationState({
+    supabase: store.rlsFor(MT_USER_ID).client,
+    admin: store.admin.client,
+    userId: MT_USER_ID,
+    scope,
+    threadId: MT_THREAD_ID,
+  });
+}
+
+/**
+ * Persists one turn into the store the way the route does (`persistTurn`), and returns what the
+ * store recorded. Throws a fixed label when the store refuses. Shared with the rag-bench runner.
+ */
+export async function persistStoredTurn(
+  store: TurnStore,
+  turnNumber: number,
+  question: string,
+  outcome: TurnOutcome
+): Promise<StepRun['stored']> {
+  const persisted = await persistTurn(store.admin.client, MT_USER_ID, {
+    turnId: `0e1a3c51-0007-4007-9007-${String(turnNumber).padStart(12, '0')}`,
+    threadId: MT_THREAD_ID,
+    question,
+    contextUsed: contextUsed(outcome),
+    performanceMessageId: null,
+    intent: outcome.intent,
+    status: outcome.status === 'delegated' ? 'complete' : outcome.status,
+    answer: outcome.text,
+    citations: outcome.citations,
+    model: outcome.model,
+    promptTokens: outcome.usage.inputTokens,
+    completionTokens: outcome.usage.outputTokens,
+    bsbRefs: outcome.bsbRefs,
+    knowledgeAccess: outcome.knowledgeAccess,
+    turnState: outcome.status === 'complete' ? outcome.turnState : null,
+  });
+  if (!persisted.ok) throw new Error(`persist failed: ${persisted.code}`);
+  const row = store.turns.at(-1);
+  return {
+    usesBsb: row?.uses_bsb ?? false,
+    answer: row?.answer ?? '',
+    state: JSON.stringify(outcome.status === 'complete' ? outcome.turnState : null),
+    citationIds: (row?.citations ?? []).flatMap((citation) =>
+      typeof citation.sourceId === 'string' ? [citation.sourceId] : []
+    ),
+    refIds: (row?.bsb_refs ?? []).map((ref) => ref.sourceId),
+  };
+}
+
 /** The route's `contextUsed`, for the store's `context_used` (replay eligibility). */
 /**
  * Runs a conversation the way the route does, turn by turn: `loadConversationState` over the
@@ -1021,13 +1082,7 @@ export async function runConversation(
       };
       const recorded = recording({ ...models, embed, intentCall }, calls, counters);
       const scope = await scopeFor(role);
-      const conversation = await loadConversationState({
-        supabase: store.rlsFor(MT_USER_ID).client,
-        admin: store.admin.client,
-        userId: MT_USER_ID,
-        scope,
-        threadId: MT_THREAD_ID,
-      });
+      const conversation = await loadStoredConversation(store, scope);
       const searches: StepRun['searches'] = [];
       const turn = runRagTurn(
         {
@@ -1056,37 +1111,11 @@ export async function runConversation(
       let next = await turn.next();
       while (!next.done) next = await turn.next();
       const outcome = next.value;
-      const persisted = await persistTurn(store.admin.client, MT_USER_ID, {
-        turnId: `0e1a3c51-0007-4007-9007-${String(context.runs.length + 1).padStart(12, '0')}`,
-        threadId: MT_THREAD_ID,
-        question: step.message,
-        contextUsed: contextUsed(outcome),
-        performanceMessageId: null,
-        intent: outcome.intent,
-        status: outcome.status === 'delegated' ? 'complete' : outcome.status,
-        answer: outcome.text,
-        citations: outcome.citations,
-        model: outcome.model,
-        promptTokens: outcome.usage.inputTokens,
-        completionTokens: outcome.usage.outputTokens,
-        bsbRefs: outcome.bsbRefs,
-        knowledgeAccess: outcome.knowledgeAccess,
-        turnState: outcome.status === 'complete' ? outcome.turnState : null,
-      });
-      if (!persisted.ok) throw new Error(`persist failed: ${persisted.code}`);
-      const row = store.turns.at(-1);
+      const stored = await persistStoredTurn(store, context.runs.length + 1, step.message, outcome);
       context.runs.push({
         step,
         outcome,
-        stored: {
-          usesBsb: row?.uses_bsb ?? false,
-          answer: row?.answer ?? '',
-          state: JSON.stringify(outcome.status === 'complete' ? outcome.turnState : null),
-          citationIds: (row?.citations ?? []).flatMap((citation) =>
-            typeof citation.sourceId === 'string' ? [citation.sourceId] : []
-          ),
-          refIds: (row?.bsb_refs ?? []).map((ref) => ref.sourceId),
-        },
+        stored,
         mocked: !models.plannerCall,
         calls,
         searches,

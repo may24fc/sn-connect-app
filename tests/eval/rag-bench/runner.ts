@@ -1,0 +1,391 @@
+import { chunkBsbNote, embeddingInput } from '@/lib/ai/rag/bsb-chunks';
+import { turnStateSchema } from '@/lib/ai/rag/conversation';
+import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
+import type { IntentModelCall } from '@/lib/ai/rag/intent';
+import type { PlannerModelCall } from '@/lib/ai/rag/planner';
+import { type SearchFn, type SearchRequest, rpcSearch } from '@/lib/ai/rag/retrieve';
+import type { StreamEvent } from '@/lib/ai/rag/stream-events';
+import type { TextCall } from '@/lib/ai/rag/summarize';
+import { type EmbedFn, type TurnOutcome, runRagTurn } from '@/lib/ai/rag/turn';
+import type { RetrievedChunk } from '@/lib/ai/rag/types';
+import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
+import { turnStore } from '../unified-rag/fake-supabase';
+import { loadStoredConversation, persistStoredTurn } from '../unified-rag/harness';
+import { scopeFor } from '../unified-rag/scope-for';
+import type { BenchUser, SeedManifest } from './local-db';
+import type { ChunkVector } from './metrics';
+import type { BenchQuestion, Corpus, SourceRef, StepExpect } from './types';
+
+/**
+ * Runs bench questions through the real unified RAG turn against the local stack (plan "Local
+ * real-stack runner"). Every model call, embedding and search is wrapped to record what was sent,
+ * what came back and how long it took. The evidence keeps text (it is the judge's input) and
+ * stays in memory; reports derive ids, enums and numbers from it.
+ *
+ * Retrieval-only mode injects a recording stub `stream` (and `mapCall`): `generateAnswer` calls
+ * it after the final gate, so the stub sees exactly the prompt production would send, and no
+ * strong-tier request is made.
+ */
+
+export type BenchMode = 'retrieval' | 'full';
+
+export const STUB_ANSWER = 'Retrieval-only stub answer [1].';
+export const STUB_MAP_OUTPUT = '- Retrieval-only stub section summary.';
+
+/** The prompt a stub or real stream received (system prompt and user turns joined). */
+export interface StreamPrompt {
+  systemPrompt: string;
+  user: string;
+}
+
+/** The retrieval-only answer: one cited line, a normal stop, and a record of the prompt. */
+export function stubStream(record: Array<StreamPrompt>): StreamFn {
+  return async function* (options: CompletionStreamOptions): AsyncGenerator<ChatStreamEvent> {
+    record.push({
+      systemPrompt: options.systemPrompt,
+      user: options.messages.map((m) => m.content).join('\n'),
+    });
+    yield { type: 'text_delta', text: STUB_ANSWER };
+    yield { type: 'done', usage: { inputTokens: 0, outputTokens: 0 }, finishReason: 'stop' };
+  };
+}
+
+export const stubMap: TextCall = async () => STUB_MAP_OUTPUT;
+
+/** The model calls a run uses. Retrieval mode replaces `stream` and `mapCall` with stubs. */
+export interface BenchModels {
+  intentCall: IntentModelCall;
+  plannerCall: PlannerModelCall;
+  /** Full mode only (the strong tier). */
+  stream: StreamFn;
+  /** Full mode only (the fast tier's map pass). */
+  mapCall: TextCall;
+}
+
+export interface StageTimings {
+  embed: Array<number>;
+  search: Array<number>;
+  intent: Array<number>;
+  planner: Array<number>;
+  map: Array<number>;
+  stream: Array<number>;
+}
+
+export const STAGES = ['embed', 'search', 'intent', 'planner', 'map', 'stream'] as const;
+
+export interface SearchEvidence {
+  queryText: string;
+  sourceIds: Array<string> | null;
+  embedding: Array<number>;
+  rows: Array<RetrievedChunk>;
+}
+
+/** What one step did. Holds text: never written outside `--debug-text`. */
+export interface StepEvidence {
+  questionId: string;
+  stepIndex: number;
+  question: string;
+  expect: StepExpect;
+  role: 'admin' | 'employee';
+  outcome: TurnOutcome | null;
+  /** Everything the client was shown as answer text (deltas, including a replaced draft). */
+  streamed: string;
+  /** Numbers in the `sources` frame the client received. */
+  frameNumbers: Array<number>;
+  searches: Array<SearchEvidence>;
+  streamPrompts: Array<StreamPrompt>;
+  mapCalls: Array<{ input: string; output: string }>;
+  intentCalls: number;
+  plannerCalls: number;
+  timings: StageTimings;
+  /** A fixed label when the step failed (never provider text). */
+  error: string | null;
+}
+
+export interface QuestionRun {
+  question: BenchQuestion;
+  steps: Array<StepEvidence>;
+}
+
+export interface RunnerDeps {
+  corpus: Corpus;
+  manifest: SeedManifest;
+  admin: BenchUser['client'];
+  users: Record<'admin' | 'employee', BenchUser>;
+  /** Query embeddings (cached). */
+  embed: EmbedFn;
+  /** Production search over the service-role client; the spy wraps it. */
+  search?: SearchFn;
+  models: BenchModels;
+  mode: BenchMode;
+  /** Questions run in parallel (a small in-file pool). */
+  concurrency?: number;
+  onQuestion?: (done: number, total: number) => void;
+}
+
+// ---------------------------------------------------------------------------
+// Reference resolution
+// ---------------------------------------------------------------------------
+
+/** A key or uuid ref to the seeded source id; throws on an unknown key. */
+export function resolveRef(ref: SourceRef, manifest: SeedManifest): string {
+  if ('id' in ref) return ref.id.toLowerCase();
+  const note = manifest.notes[ref.key];
+  if (note) return note.id;
+  const doc = manifest.documents[ref.key];
+  if (doc) return doc.id;
+  throw new Error('unknown source key in the question file');
+}
+
+// ---------------------------------------------------------------------------
+// Recording wrappers
+// ---------------------------------------------------------------------------
+
+function emptyTimings(): StageTimings {
+  return { embed: [], search: [], intent: [], planner: [], map: [], stream: [] };
+}
+
+async function timed<T>(list: Array<number>, work: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try {
+    return await work();
+  } finally {
+    list.push(performance.now() - started);
+  }
+}
+
+function timedStream(inner: StreamFn, list: Array<number>): StreamFn {
+  return async function* (options) {
+    const started = performance.now();
+    try {
+      yield* inner(options);
+    } finally {
+      list.push(performance.now() - started);
+    }
+  };
+}
+
+function recordingStream(inner: StreamFn, record: Array<StreamPrompt>): StreamFn {
+  return (options) => {
+    record.push({
+      systemPrompt: options.systemPrompt,
+      user: options.messages.map((m) => m.content).join('\n'),
+    });
+    return inner(options);
+  };
+}
+
+/** The stage timers and spies for one step. */
+function instrument(deps: RunnerDeps, evidence: StepEvidence) {
+  const t = evidence.timings;
+  const search = deps.search ?? rpcSearch(deps.admin);
+  const stream =
+    deps.mode === 'retrieval'
+      ? stubStream(evidence.streamPrompts)
+      : recordingStream(deps.models.stream, evidence.streamPrompts);
+  const mapCall: TextCall =
+    deps.mode === 'retrieval'
+      ? async (messages, options) => {
+          const output = await stubMap(messages, options);
+          evidence.mapCalls.push({ input: messages.map((m) => m.content).join('\n'), output });
+          return output;
+        }
+      : async (messages, options) => {
+          const output = await timed(t.map, () => deps.models.mapCall(messages, options));
+          evidence.mapCalls.push({ input: messages.map((m) => m.content).join('\n'), output });
+          return output;
+        };
+  return {
+    embed: ((text, signal, options) =>
+      timed(t.embed, () => deps.embed(text, signal, options))) as EmbedFn,
+    search: (async (request: SearchRequest) => {
+      const rows = await timed(t.search, () => search(request));
+      evidence.searches.push({
+        queryText: request.queryText,
+        sourceIds: request.sourceIds ? [...request.sourceIds] : null,
+        embedding: [...request.embedding],
+        rows,
+      });
+      return rows;
+    }) as SearchFn,
+    intentCall: ((messages, options) => {
+      evidence.intentCalls += 1;
+      return timed(t.intent, () => deps.models.intentCall(messages, options));
+    }) as IntentModelCall,
+    plannerCall: ((messages, options) => {
+      evidence.plannerCalls += 1;
+      return timed(t.planner, () => deps.models.plannerCall(messages, options));
+    }) as PlannerModelCall,
+    stream: timedStream(stream, t.stream),
+    mapCall,
+  };
+}
+
+/** A thrown error as a fixed label (provider text can echo the request). */
+export function errorLabel(error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const name = (error as { name?: unknown }).name;
+    const status = (error as { status?: unknown }).status;
+    const reason = (error as { reason?: unknown }).reason;
+    if (name === 'EmbedCacheMiss') return 'embed_cache_miss';
+    if (name === 'RetrievalError') return 'retrieval_error';
+    if (name === 'CompleteJsonError' && typeof reason === 'string') return `provider_${reason}`;
+    if (typeof status === 'number' && Number.isInteger(status)) return `provider_error_${status}`;
+  }
+  return 'step_failed';
+}
+
+// ---------------------------------------------------------------------------
+// Running
+// ---------------------------------------------------------------------------
+
+/**
+ * Runs one question: a fresh in-memory thread store per question, so a multi-turn conversation
+ * carries its stored state between steps exactly as the route does (load, turn, persist).
+ */
+export async function runQuestion(deps: RunnerDeps, question: BenchQuestion): Promise<QuestionRun> {
+  const byDrive = new Map(Object.values(deps.manifest.notes).map((n) => [n.driveFileId, n]));
+  const byId = new Map(Object.values(deps.manifest.notes).map((n) => [n.id, n]));
+  const role = question.role;
+  const store = turnStore({
+    noteIsCurrent: (ref) => {
+      const note = byId.get(ref.sourceId.toLowerCase());
+      return Boolean(
+        note &&
+          note.revision === ref.revision &&
+          Date.parse(note.version) === Date.parse(ref.version)
+      );
+    },
+    stateIsValid: (state) => turnStateSchema.safeParse(state).success,
+    isAdmin: () => role === 'admin',
+  });
+  const user = deps.users[role];
+  const steps: Array<StepEvidence> = [];
+  for (const [stepIndex, step] of question.steps.entries()) {
+    const evidence: StepEvidence = {
+      questionId: question.id,
+      stepIndex,
+      question: step.question,
+      expect: step.expect,
+      role,
+      outcome: null,
+      streamed: '',
+      frameNumbers: [],
+      searches: [],
+      streamPrompts: [],
+      mapCalls: [],
+      intentCalls: 0,
+      plannerCalls: 0,
+      timings: emptyTimings(),
+      error: null,
+    };
+    steps.push(evidence);
+    try {
+      const calls = instrument(deps, evidence);
+      const scope = await scopeFor(role);
+      const conversation = await loadStoredConversation(store, scope);
+      const turn = runRagTurn(
+        {
+          callerId: user.userId,
+          supabase: user.client,
+          admin: deps.admin,
+          scope,
+          embed: calls.embed,
+          search: calls.search,
+          intentCall: calls.intentCall,
+          plannerCall: calls.plannerCall,
+          mapCall: calls.mapCall,
+          stream: calls.stream,
+          gate: {
+            readVersion: async (fileId) => {
+              const note = byDrive.get(fileId);
+              if (!note) throw new Error('unknown drive file');
+              return note.version;
+            },
+          },
+          consumeBsbLimit: async () => true,
+        },
+        { question: step.question, history: conversation.history, conversation }
+      );
+      const events: Array<StreamEvent> = [];
+      let next = await turn.next();
+      while (!next.done) {
+        events.push(next.value);
+        next = await turn.next();
+      }
+      evidence.outcome = next.value;
+      evidence.streamed = events.flatMap((e) => (e.type === 'delta' ? [e.text] : [])).join('');
+      evidence.frameNumbers = events.flatMap((e) =>
+        e.type === 'sources' ? e.sources.map((s) => s.n) : []
+      );
+      await persistStoredTurn(store, stepIndex + 1, step.question, next.value);
+    } catch (error) {
+      evidence.error = errorLabel(error);
+      // A failed step ends its conversation: later steps would run on a broken thread.
+      break;
+    }
+  }
+  return { question, steps };
+}
+
+/** Runs every question with a small pool (default 4). Order of results follows the input. */
+export async function runQuestions(
+  deps: RunnerDeps,
+  questions: ReadonlyArray<BenchQuestion>
+): Promise<Array<QuestionRun>> {
+  const results: Array<QuestionRun | undefined> = new Array(questions.length);
+  let next = 0;
+  let done = 0;
+  const lane = async () => {
+    while (next < questions.length) {
+      const index = next;
+      next += 1;
+      results[index] = await runQuestion(deps, questions[index] as BenchQuestion);
+      done += 1;
+      deps.onQuestion?.(done, questions.length);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(deps.concurrency ?? 4, questions.length) }, lane)
+  );
+  return results as Array<QuestionRun>;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers for scoring
+// ---------------------------------------------------------------------------
+
+/** The turn gave the fixed out-of-scope reply. */
+export function isOutOfScope(outcome: TurnOutcome | null): boolean {
+  return outcome?.text === OUT_OF_SCOPE_REPLY;
+}
+
+/**
+ * Every bench chunk's embedding input, as `indexBsbSource` builds it (`embeddingInput` over
+ * production's chunker, with the seeded version), for the exact-rank diagnostics.
+ */
+export function chunkInputs(
+  corpus: Corpus,
+  manifest: SeedManifest
+): Array<{ sourceId: string; input: string }> {
+  const out: Array<{ sourceId: string; input: string }> = [];
+  for (const note of corpus.notes) {
+    const seeded = manifest.notes[note.key];
+    if (!seeded) continue;
+    for (const chunk of chunkBsbNote(note.text)) {
+      out.push({ sourceId: seeded.id, input: embeddingInput(note.title, seeded.version, chunk) });
+    }
+  }
+  return out;
+}
+
+/** The cached vectors of every chunk input (missing ones are skipped). */
+export function chunkVectors(
+  inputs: ReadonlyArray<{ sourceId: string; input: string }>,
+  lookup: (input: string) => ArrayLike<number> | null
+): Array<ChunkVector> {
+  return inputs.flatMap(({ sourceId, input }) => {
+    const embedding = lookup(input);
+    return embedding ? [{ sourceId, embedding }] : [];
+  });
+}

@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+// The fictional RAG benchmark against the LOCAL Supabase stack: `pnpm eval:rag:bench -- <flags>`.
+//   --estimate                 requests, tokens and $ per mode; no network, no database
+//   --seed / --reset           seed (idempotent) or delete the bench rows in the local database
+//   --retrieval-only           real embed, search, intent and planner; stub answers; no judge
+//   (default)                  full turn + judge          --calibrate   judge on calibration.json
+//   --judge-runs=2  --offline  --debug-text  --update-baseline  --limit=N
+// Spends OpenAI credit in every mode but --estimate and --reset. Reads OPENAI_API_KEY from the
+// shell or apps/web/.env.local. Writes scores only, to scratch/eval/rag-bench/ (and the committed
+// baseline with --update-baseline). `--debug-text` (refused in CI) also writes step text from the
+// fictional corpus to a separate scratch file.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const args = process.argv.slice(2);
+const has = (flag) => args.includes(flag);
+const value = (flag) => args.find((arg) => arg.startsWith(`${flag}=`))?.split('=')[1];
+const ci = process.env.CI;
+const inCi = ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false';
+
+const modes = [
+  ['--estimate', 'estimate'],
+  ['--seed', 'seed'],
+  ['--reset', 'reset'],
+  ['--retrieval-only', 'retrieval'],
+  ['--calibrate', 'calibrate'],
+].filter(([flag]) => has(flag));
+if (modes.length > 1) {
+  console.error('Pass at most one of --estimate, --seed, --reset, --retrieval-only, --calibrate.');
+  process.exit(1);
+}
+const mode = modes[0]?.[1] ?? 'full';
+const debugText = has('--debug-text');
+if (debugText && inCi) {
+  console.error('--debug-text is never allowed in CI.');
+  process.exit(1);
+}
+if (inCi && mode !== 'estimate') {
+  console.error('rag-bench runs against the local database only, never in CI.');
+  process.exit(1);
+}
+const judgeRuns = value('--judge-runs') ?? '1';
+if (judgeRuns !== '1' && judgeRuns !== '2') {
+  console.error('--judge-runs must be 1 or 2.');
+  process.exit(1);
+}
+const limit = value('--limit') ?? '0';
+if (!/^\d+$/.test(limit)) {
+  console.error('--limit must be a whole number.');
+  process.exit(1);
+}
+
+// Only the flags turn these on; inherited values never do.
+const env = {
+  ...process.env,
+  RAG_BENCH_MODE: mode,
+  RAG_BENCH_JUDGE_RUNS: judgeRuns,
+  RAG_BENCH_OFFLINE: has('--offline') ? '1' : '0',
+  RAG_BENCH_DEBUG_TEXT: debugText ? '1' : '0',
+  RAG_BENCH_UPDATE_BASELINE: has('--update-baseline') ? '1' : '0',
+  RAG_BENCH_LIMIT: limit,
+  RAG_BENCH_ESTIMATE_FOR: value('--for') ?? 'all',
+};
+if (debugText)
+  console.warn('WARNING: --debug-text writes step text (fictional corpus) under scratch/.');
+
+if (!['estimate', 'reset'].includes(mode) && !env.OPENAI_API_KEY) {
+  const file = path.join(root, 'apps/web/.env.local');
+  if (existsSync(file)) {
+    const match = readFileSync(file, 'utf8').match(/^OPENAI_API_KEY=(.*)$/m);
+    if (match?.[1]) env.OPENAI_API_KEY = match[1].trim().replace(/^["']|["']$/g, '');
+  }
+}
+
+const result = spawnSync(
+  'pnpm',
+  [
+    'exec',
+    'vitest',
+    'run',
+    '--config',
+    'vitest.eval.config.ts',
+    '--testTimeout=7200000',
+    '--reporter=verbose',
+    'tests/eval/rag-bench/bench.eval.ts',
+  ],
+  { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' }
+);
+// A launch failure gets a fixed message; nothing from the environment is ever printed.
+if (result.error) {
+  console.error('The RAG bench could not be started.');
+  process.exit(1);
+}
+process.exit(result.status ?? 1);

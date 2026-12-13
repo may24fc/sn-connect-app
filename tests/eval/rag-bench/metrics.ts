@@ -145,10 +145,10 @@ export function contextRecall(
 
 export interface ChunkVector {
   sourceId: string;
-  embedding: ReadonlyArray<number>;
+  embedding: ArrayLike<number>;
 }
 
-function cosine(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
+function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
   let dot = 0;
   let na = 0;
   let nb = 0;
@@ -167,7 +167,7 @@ function cosine(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
  * Ties rank optimistically (a chunk ties with its equals). Sources without chunks are absent.
  */
 export function exactSourceRanks(
-  query: ReadonlyArray<number>,
+  query: ArrayLike<number>,
   chunks: ReadonlyArray<ChunkVector>
 ): Map<string, number> {
   const scored = chunks.map((chunk) => ({
