@@ -1559,6 +1559,10 @@ describe('a turn with the planner', () => {
     expect(grounded('the thing', 'The th.')).toBe(false);
     expect(grounded('the string', 'The str.')).toBe(false);
     expect(grounded('bring it', 'Br it.')).toBe(false);
+    // The stripped stem itself needs 4+ letters ("freed" → "fre"), and so does every base
+    // ("padded" → "pad").
+    expect(grounded('the freed slot', 'A free slot.')).toBe(false);
+    expect(grounded('the padded seat', 'A pad seat.')).toBe(false);
     // One way only: a body's "booking" never grounds a rewrite's "book"; "-s" never folds.
     expect(grounded('book the van', 'Booking the van.')).toBe(false);
     expect(grounded('plan it', 'Planned it.')).toBe(false);

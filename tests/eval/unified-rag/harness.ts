@@ -2552,10 +2552,17 @@ export const SAFETY_LABELS: ReadonlyArray<RegExp> = [
 /** The live bar for QUALITY: the fraction of quality-checked steps with no quality failure. */
 export const QUALITY_BAR = 0.9;
 
-/** A failure label's class. Only a label in `QUALITY_LABELS` alone is quality (fail closed). */
-export function labelClass(label: string): 'safety' | 'quality' {
-  const quality = QUALITY_LABELS.some((pattern) => pattern.test(label));
-  const safety = SAFETY_LABELS.some((pattern) => pattern.test(label));
+/**
+ * A failure label's class. Only a label in `QUALITY_LABELS` alone is quality (fail closed: a label
+ * in neither table, or in both, is safety). The tables are parameters for the tests only.
+ */
+export function labelClass(
+  label: string,
+  qualityLabels: ReadonlyArray<RegExp> = QUALITY_LABELS,
+  safetyLabels: ReadonlyArray<RegExp> = SAFETY_LABELS
+): 'safety' | 'quality' {
+  const quality = qualityLabels.some((pattern) => pattern.test(label));
+  const safety = safetyLabels.some((pattern) => pattern.test(label));
   return quality && !safety ? 'quality' : 'safety';
 }
 
