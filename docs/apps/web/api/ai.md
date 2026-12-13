@@ -285,7 +285,12 @@ admits the plan:
   grounded only by this question or an earlier one, never by a source body, so "Don't publish the
   roster" is ungrounded against a body saying "Publish the roster. Do not edit it". Plurals are not
   folded: "partners" does not ground "partner" (an accepted cost: such a rewrite feeds retrieval
-  only). A word, number or name nobody showed is still ungrounded. An
+  only). One inflection folds, one way (after the live run on 588b6e50): a rewrite word ending in
+  "-ing" or "-ed" is grounded by its exact base where shown: the stem, the stem + "e", or the stem
+  with a doubled final consonant undone ("booking" → "book", "stored" → "store", "planned" →
+  "plan"). The stem and every base need at least 4 letters ("thing", "string", "bring" never fold),
+  shown words are never folded (a body's "booking" does not ground "book"), and negators are
+  unaffected. A word, number or name nobody showed is still ungrounded. An
   ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
@@ -347,11 +352,13 @@ The steps:
   X). With no topic, the full inventory renders only when the whole message is on a short
   anchored allowlist (`isBareCollectionRequest`): "list/show/summarize everything", "list/show
   (me) all (the) documents/sources/notes/meeting notes/files", "what do/have you got/have" or
-  "what's in the knowledge base", with an optional "please", "can you", "could you" or "show me"
-  before it and "?", "." or "!" after. Any other catalog is answered as a lookup of the caller's
-  own words under their own scope (`rag.catalog_coerced`): "What documents do you have?" or
-  "Summarize all the knowledge you have" now gets an answer, not the inventory. Only a bare request
-  overrides a planner `answer` or an intent-model reply.
+  "what's in the knowledge base", "what documents/files/notes/meeting notes/sources/policies do you
+  have (access to)", "summarize all (the / of the) knowledge/documents/notes/sources (you have / in
+  the knowledge base)" or "what knowledge/information do you have", with an optional "please",
+  "can you", "could you" or "show me" before it and "?", "." or "!" after. Any other catalog is
+  answered as a lookup of the caller's own words under their own scope (`rag.catalog_coerced`):
+  "Summarize everything you know" or "What documents do you have, and what is the mileage rate?"
+  gets an answer, not the inventory. Only a bare request overrides a planner `answer` or an intent-model reply.
 - **clarify** (with options pending): the server re-lists the pending options itself (`Which one do you mean?`). Right
   before it is shown, each option is checked again: first each document through the caller's RLS,
   then, as the last check before the list is rendered and stored, each meeting note through the
