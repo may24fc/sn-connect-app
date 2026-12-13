@@ -51,6 +51,24 @@ describe('extractApplicantContactInfoFromResumeText', () => {
   });
 
   it.each([
+    // The cutoff falls inside the domain, inside the top-level label, and right after the @.
+    ['jordan.vale@aur', 'ora-cafe.test'],
+    ['jordan.vale@aurora-cafe.te', 'st'],
+    ['jordan.vale@', 'aurora-cafe.test'],
+  ])('never saves an address cut by the scan limit (%s|%s)', (before, after) => {
+    const text = `${' '.repeat(MAX_CONTACT_SCAN_CHARS - before.length)}${before}${after} more`;
+    expect(text.indexOf('@')).toBeLessThan(MAX_CONTACT_SCAN_CHARS);
+    expect(extractApplicantContactInfoFromResumeText(text).email).toBe(
+      'jordan.vale@aurora-cafe.test'
+    );
+  });
+
+  it('does not pick up an address whose @ is past the scan limit', () => {
+    const text = `${' '.repeat(MAX_CONTACT_SCAN_CHARS - 6)}jordan@aurora-cafe.test`;
+    expect(extractApplicantContactInfoFromResumeText(text).email).toBeUndefined();
+  });
+
+  it.each([
     ['one run with no @', 'a'.repeat(2_000_000)],
     [
       'a long local run, @, then a long domain without a dot',

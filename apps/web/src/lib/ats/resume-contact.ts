@@ -2,7 +2,7 @@
  * Name and email from the top of a résumé's text.
  *
  * The text is untrusted and can be up to 2,000,000 characters, so only the first
- * `MAX_CONTACT_SCAN_CHARS` are read (contact details sit at the top) and the email is found by a
+ * `MAX_CONTACT_SCAN_CHARS` are scanned (contact details sit at the top) and the email is found by a
  * single left-to-right pass with bounded candidate lengths. A backtracking regex here would retry
  * from every position of a long run without an `@` match, costing quadratic time on the server.
  */
@@ -52,14 +52,18 @@ function domainEnd(text: string, from: number): number {
 }
 
 /**
- * The first `local@domain.tld` in the text, in one pass: the length of the local-part run before
- * each `@` is tracked as the scan goes, so nothing is rescanned to the left, and each domain read
- * stops at its first character outside the domain set (an `@` included), so domain reads do not
- * overlap. Total work is linear in the text's length.
+ * The first `local@domain.tld` whose `@` is among the first `scanChars` characters, in one pass:
+ * the length of the local-part run before each `@` is tracked as the scan goes, so nothing is
+ * rescanned to the left, and each domain read stops at its first character outside the domain set
+ * (an `@` included), so domain reads do not overlap. Total work is linear in `scanChars`.
+ *
+ * The domain is read from the whole text, not just the scanned part, so an address that straddles
+ * the scan limit is returned whole, never cut at the limit.
  */
-export function findFirstEmail(text: string): string | null {
+export function findFirstEmail(text: string, scanChars: number = text.length): string | null {
+  const scanEnd = Math.min(text.length, scanChars);
   let localRun = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = 0; i < scanEnd; i++) {
     const code = text.charCodeAt(i);
     if (code === 64 /* @ */) {
       if (localRun > 0 && localRun <= MAX_LOCAL_PART) {
@@ -86,7 +90,7 @@ export function extractApplicantContactInfoFromResumeText(text: string): {
   } = {};
   const head = text.slice(0, MAX_CONTACT_SCAN_CHARS);
 
-  const email = findFirstEmail(head);
+  const email = findFirstEmail(text, MAX_CONTACT_SCAN_CHARS);
   if (email) {
     const extracted = email.toLowerCase();
     if (!extracted.endsWith('@example.com') && !extracted.endsWith('@placeholder.local')) {
