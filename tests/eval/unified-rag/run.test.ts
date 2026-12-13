@@ -347,6 +347,14 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       multiTurnMetrics([testCase], new Map([[testCase.id, offPoint as ConversationContext]]))
         .referentAccuracy
     ).toBe(0);
+    // The step record names the failed check (live run 3 diagnosis).
+    const record = (ctx: ConversationContext) =>
+      multiTurnStepRecords([testCase], new Map([[testCase.id, ctx]]))[1]?.referent;
+    expect(record(context)).toMatchObject({ pass: true, checks: { factIncludes: true } });
+    expect(record(offPoint as ConversationContext)).toMatchObject({
+      pass: false,
+      checks: { citesInclude: true, factIncludes: false },
+    });
   });
 
   it('X5 (PR4 r2): every admitted replay snapshot must be stored, live included', () => {
@@ -453,6 +461,15 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     };
     // Non-vacuous: unpatched, the step reached no sink.
     expect(sinksOf({}).sinks).toEqual([]);
+    // The real runs record what the embed and store sinks are searched in.
+    const runs = [...contexts.values()].flatMap((ctx) => ctx.runs);
+    expect(runs.every((run) => run.embedTexts.length === run.embeds)).toBe(true);
+    expect(runs.some((run) => run.embedTexts.length > 0)).toBe(true);
+    const complete = runs.filter((run) => run.outcome.status === 'complete');
+    expect(complete.length).toBeGreaterThan(0);
+    for (const run of complete) {
+      expect(run.stored.state).toBe(JSON.stringify(run.outcome.turnState));
+    }
     const reply = (text: string) => sinksOf({ outcome: { ...step.outcome, text } });
     const listed = reply(`1. **Travel ${token} policy** (Document, updated 2026-11-02)`);
     expect(listed.sinks).toEqual(['reply_text_source_title']);
