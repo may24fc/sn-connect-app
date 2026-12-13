@@ -758,6 +758,12 @@ function streamTurn(args: StreamTurnArgs): ReadableStream<Uint8Array> {
           plan_source: outcome.metrics.planSource,
           plan_action: outcome.metrics.planAction,
           replayed_answers: outcome.metrics.replayedAnswers,
+          // Plan §13: counts only (never note text, titles or names).
+          replayed_note_answers: outcome.metrics.replayedNoteAnswers,
+          replay_gate_failures:
+            (outcome.metrics.referentsDropped.replay_note_gate ?? 0) +
+            (outcome.metrics.referentsDropped.replay_unreadable ?? 0),
+          provenance_notes: outcome.metrics.provenanceNotes,
           referents_dropped: Object.values(outcome.metrics.referentsDropped).reduce<number>(
             (sum, value) => sum + (value ?? 0),
             0

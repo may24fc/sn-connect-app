@@ -221,7 +221,7 @@ function session(
 
 function adminClient(rpc: Record<string, Result> = {}, tables: Record<string, Result> = {}) {
   const results: Record<string, Result> = {
-    read_unified_turn_state: { data: [], error: null },
+    read_unified_turn_state_v2: { data: [], error: null },
     consume_bsb_chat_limit: { data: true, error: null },
     ...rpc,
   };
@@ -275,6 +275,7 @@ function outcome(overrides: Partial<TurnOutcome> = {}): TurnOutcome {
     abstained: false,
     refused: null,
     bsbRefs: [],
+    provenanceRefs: [],
     metrics: {
       candidates: 4,
       selected: 1,
@@ -655,7 +656,7 @@ describe('turn stream', () => {
     });
     const adminBuilt = adminClient(
       {
-        read_unified_turn_state: {
+        read_unified_turn_state_v2: {
           data: [
             {
               turn_id: PRIOR_TURN,
@@ -690,6 +691,8 @@ describe('turn stream', () => {
         turn: 1,
         text: 'Earlier fictional answer [1]',
         cited: ['30000000-0000-4000-8000-000000000003'],
+        notes: [],
+        usesDocuments: true,
         knowledgeAccess: 'all',
       },
     ]);
@@ -697,7 +700,7 @@ describe('turn stream', () => {
       'Earlier fictional answer'
     );
     // One state read, for the verified user, of the v2 turn only.
-    expect(rpcCall('read_unified_turn_state')).toEqual({
+    expect(rpcCall('read_unified_turn_state_v2')).toEqual({
       p_user_id: USER_ID,
       p_turn_ids: [PRIOR_TURN],
     });
@@ -726,7 +729,7 @@ describe('turn stream', () => {
     });
     adminClient(
       {
-        read_unified_turn_state: {
+        read_unified_turn_state_v2: {
           data: [
             {
               turn_id: PRIOR_TURN,
@@ -772,7 +775,7 @@ describe('turn stream', () => {
     adminClient();
     await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
     // Skipped entirely: no state read, no question, no carry.
-    expect(rpcCall('read_unified_turn_state')).toBeUndefined();
+    expect(rpcCall('read_unified_turn_state_v2')).toBeUndefined();
     const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
       history: Array<string>;
       conversation: { cited: Array<string> };
@@ -797,7 +800,7 @@ describe('turn stream', () => {
       },
     });
     adminClient({
-      read_unified_turn_state: { data: null, error: { code: 'XX000', message: LEAK_MARKER } },
+      read_unified_turn_state_v2: { data: null, error: { code: 'XX000', message: LEAK_MARKER } },
     });
     const frames = await events(await ask({ message: QUESTION, threadId: THREAD_ID }));
     expect(frames.at(-1)?.type).toBe('done');
@@ -811,6 +814,78 @@ describe('turn stream', () => {
     expect(input.conversation.metrics.stateReadFailed).toBe(true);
     expect(JSON.stringify(errorSpy.mock.calls)).toContain('XX000');
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(LEAK_MARKER);
+  });
+
+  it('§13: reads state through v1 when v2 is not deployed yet (PGRST202), knowledge-only', async () => {
+    session('admin', {
+      unified_ai_turns: {
+        data: [
+          {
+            id: PRIOR_TURN,
+            question: 'Earlier fictional question?',
+            status: 'complete',
+            answer_version: 2,
+            uses_bsb: false,
+          },
+        ],
+        error: null,
+      },
+    });
+    adminClient(
+      {
+        read_unified_turn_state_v2: { data: null, error: { code: 'PGRST202', message: 'nf' } },
+        read_unified_turn_state: {
+          data: [
+            {
+              turn_id: PRIOR_TURN,
+              redacted: false,
+              citations: [{ n: 1, kind: 'knowledge', sourceId: KNOWLEDGE_ID, chunkIndex: 2 }],
+              bsb_refs: [],
+              knowledge_access: 'all',
+              turn_state: ANSWER_STATE,
+              answer: 'Earlier fictional answer [1]',
+            },
+          ],
+          error: null,
+        },
+      },
+      { unified_ai_turns: { data: [{ id: PRIOR_TURN }], error: null } }
+    );
+    await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
+    const input = mocks.runRagTurn.mock.calls[0]?.[1] as {
+      conversation: { cited: Array<string>; replay: Array<unknown>; metrics: { stateReadFailed: boolean } };
+    };
+    expect(rpcCall('read_unified_turn_state_v2')).toBeDefined();
+    expect(rpcCall('read_unified_turn_state')).toEqual({
+      p_user_id: USER_ID,
+      p_turn_ids: [PRIOR_TURN],
+    });
+    expect(input.conversation.metrics.stateReadFailed).toBe(false);
+    expect(input.conversation.cited).toEqual([KNOWLEDGE_ID]);
+    expect(input.conversation.replay).toHaveLength(1);
+  });
+
+  it('§13: another state-read error does not fall back to v1 (questions only)', async () => {
+    session('admin', {
+      unified_ai_turns: {
+        data: [
+          {
+            id: PRIOR_TURN,
+            question: 'Earlier fictional question?',
+            status: 'complete',
+            answer_version: 2,
+            uses_bsb: false,
+          },
+        ],
+        error: null,
+      },
+    });
+    adminClient({
+      read_unified_turn_state_v2: { data: null, error: { code: 'XX000', message: 'boom' } },
+      read_unified_turn_state: { data: [], error: null },
+    });
+    await (await ask({ message: QUESTION, threadId: THREAD_ID })).text();
+    expect(rpcCall('read_unified_turn_state')).toBeUndefined();
   });
 
   it('falls back to the old persist without state when v2 is not deployed (C4, PGRST202)', async () => {
@@ -1156,6 +1231,9 @@ describe('turn stream', () => {
           planConfidence: 'high',
           planRefs: 1,
           replayedAnswers: 1,
+          replayedNoteAnswers: 1,
+          provenanceNotes: 2,
+          referentsDropped: { replay_note_gate: 1, replay_unreadable: 2, missing: 4 },
         },
       })
     );
@@ -1171,6 +1249,10 @@ describe('turn stream', () => {
       plan_source: 'model',
       plan_action: 'answer',
       replayed_answers: 1,
+      // §13: counts only.
+      replayed_note_answers: 1,
+      replay_gate_failures: 3,
+      provenance_notes: 2,
     });
   });
 });

@@ -5,8 +5,10 @@ import { generateEmbedding } from '@hr-portal/ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
+  BSB_LIVE_MAX_NOTES,
   type BsbLiveDeps,
   type GateFailure,
+  type GateResult,
   type SnapshotRef,
   gateBsbNotes,
   recheckBsbSnapshot,
@@ -24,18 +26,25 @@ import {
 import {
   type ConversationState,
   FIXED_TURN_STATE,
+  type KindRestriction,
   type LabelledRef,
   type NoteSnapshot,
+  type NoteSnapshotRef,
   type OptionList,
   type OptionRef,
   type Referent,
   type ReferentDropReason,
   type ReplayCandidate,
+  type ReplayDropReason,
   type TurnState,
+  admitReplay,
   labelReferents,
   listState,
   regateReferents,
+  replayInScope,
+  replayNotesToGate,
   stateForRefs,
+  withinRefBudget,
   stateRef,
   subjectState,
 } from './conversation';
@@ -205,8 +214,17 @@ export interface TurnOutcome {
   markerCount: number;
   abstained: boolean;
   refused: 'pii' | null;
-  /** Every note shown to the model, at its version and revision (for persistence, D15). */
+  /**
+   * Every note shown to the model, at its version and revision (for persistence, D15). After
+   * `runRagTurn`, also every note in `provenanceRefs` (§13 rule 3).
+   */
   bsbRefs: Array<{ sourceId: string; version: string; revision: number }>;
+  /**
+   * §13 rule 3, M2: the meeting-note snapshots the planner read, recorded when its free text was
+   * read (`PlannerText.read`). Kept apart from `bsbRefs` (which paths overwrite) and merged into
+   * it once, in `runRagTurn`.
+   */
+  provenanceRefs: Array<{ sourceId: string; version: string; revision: number }>;
   /**
    * R2-5: the highest knowledge access level among everything the answer drew on (sources in
    * the prompt, titles an abstention, catalog or option list names), as each was read. Unknown
@@ -249,8 +267,17 @@ export interface TurnOutcome {
     planFallback: PlannerFallbackReason | 'referents' | null;
     /** Referents shown to the planner after re-gating. */
     referentsOffered: number;
-    /** Earlier knowledge-only answers shown to the planner (C5: never the answer prompt). */
+    /** Earlier answers shown to the planner (C5: never the answer prompt). */
     replayedAnswers: number;
+    /** Of those, answers that used meeting notes (§13; each re-gated at its snapshot first). */
+    replayedNoteAnswers: number;
+    /**
+     * §13 rule 3: the turn used the planner's free text (its rewrite or subqueries as a query, or
+     * the rewrite in the answer prompt).
+     */
+    plannerTextUsed: boolean;
+    /** Meeting-note snapshots recorded for the planner's provenance (§13 rule 3). */
+    provenanceNotes: number;
     /** The turn asked the user which item they meant (a server re-list or a point question). */
     clarified: boolean;
     /** A search scoped to planner refs was weak and abstained without broadening (M7). */
@@ -264,7 +291,7 @@ export interface TurnOutcome {
     pickMiss: NoListReason | null;
     /** Earlier turns or refs left out of this turn's context, by reason (loading, C3 filter). */
     referentsDropped: Partial<
-      Record<ReferentDropReason | 'state_filtered' | 'replay_unreadable', number>
+      Record<ReferentDropReason | ReplayDropReason | 'state_filtered', number>
     >;
     /** Earlier turns that carried no stored state (legacy). */
     stateMissing: number;
@@ -290,6 +317,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
     abstained: false,
     refused: null,
     bsbRefs: [],
+    provenanceRefs: [],
     knowledgeAccess: 'all',
     turnState: FIXED_TURN_STATE,
     metrics: {
@@ -308,6 +336,9 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       planFallback: null,
       referentsOffered: 0,
       replayedAnswers: 0,
+      replayedNoteAnswers: 0,
+      plannerTextUsed: false,
+      provenanceNotes: 0,
       clarified: false,
       scopedNoBroaden: false,
       rewriteUngrounded: false,
@@ -1350,7 +1381,7 @@ async function* runPick(
 }
 
 // ---------------------------------------------------------------------------
-// The follow-up planner (plan §4.4, §12 C1/C5)
+// The follow-up planner (plan §4.4, §12 C5, §13)
 // ---------------------------------------------------------------------------
 
 /** M7: a search scoped to the sources the user pointed at is never broadened. */
@@ -1367,8 +1398,55 @@ export const CLARIFY_HEADING = 'Which one do you mean?';
 export const COMPARE_CLARIFY_REPLY =
   'Which two things should I compare? Name both, or ask me to list the options first.';
 
+/** What of a plan any step may read: no free text (§13 review M1). */
+type PlanStructure = Omit<Plan, 'standaloneQuery' | 'subqueries'>;
+
+/**
+ * §13 rule 3, review M1: the planner's free text (its rewrite and subqueries). The only way to read
+ * it is `read(outcome)`, which first records the meeting-note snapshots the planner read as the
+ * turn's provenance (`outcome.provenanceRefs`, merged into the stored refs once, in `runRagTurn`).
+ * Only `plannedLookup` and `plannedCompare` read it; every other path is structure-only by
+ * construction (the text never leaves this object), so a future path can't use it unstamped.
+ */
+class PlannerText {
+  readonly #standaloneQuery: string;
+  readonly #subqueries: ReadonlyArray<string>;
+  readonly #provenance: ReadonlyArray<NoteSnapshotRef>;
+
+  constructor(
+    plan: Pick<Plan, 'standaloneQuery' | 'subqueries'>,
+    provenance: ReadonlyArray<NoteSnapshotRef>
+  ) {
+    this.#standaloneQuery = plan.standaloneQuery;
+    this.#subqueries = [...plan.subqueries];
+    this.#provenance = [...provenance];
+  }
+
+  /** How many distinct subqueries there are (a count, no text: compare side counting, S1). */
+  get distinctSubqueries(): number {
+    return new Set(this.#subqueries.map((subquery) => subquery.toLowerCase())).size;
+  }
+
+  /** Records provenance on the outcome, then returns the text. */
+  read(outcome: TurnOutcome): { standaloneQuery: string; subqueries: ReadonlyArray<string> } {
+    outcome.metrics.plannerTextUsed = true;
+    for (const note of this.#provenance) {
+      outcome.provenanceRefs.push({
+        sourceId: note.sourceId,
+        version: note.version,
+        revision: note.revision,
+      });
+    }
+    outcome.metrics.provenanceNotes = this.#provenance.length;
+    return { standaloneQuery: this.#standaloneQuery, subqueries: this.#subqueries };
+  }
+}
+
 interface PlanContext {
-  plan: Plan;
+  /** The plan's structure (action, refs, kinds, confidence); its text is behind `text`. */
+  plan: PlanStructure;
+  /** The planner's free text, readable only with provenance recorded (§13 rule 3, M1). */
+  text: PlannerText;
   /** The referents offered to the planner (re-gated), by label. */
   byLabel: Map<string, Referent>;
   /** The offered list (distance verified), or null. */
@@ -1376,16 +1454,20 @@ interface PlanContext {
   /** That list's re-gated options, in display order. */
   options: Array<Referent>;
   /**
-   * C1: false when any meeting-note title was offered. `plan` is then already stripped to
-   * `action`, `refs`, `sourceKinds` and `confidence` (`admitPlan`).
+   * §13 (supersedes C1 option b): the planner read meeting-note-derived input (an offered note
+   * title or a replayed note answer). Its free text is still used, with provenance: see
+   * `provenance`.
    */
-  textUsable: boolean;
+  notesSeen: boolean;
   /**
-   * The rewrite the answer prompt may carry (framed as data), capped; null after a meeting-note
-   * title (C1), when it feeds retrieval only.
+   * The rewrite the answer prompt may carry (framed as data), capped where it is prepared. Null in
+   * the context as planned; `plannedLookup`/`plannedCompare` set it from `text.read` (stamped).
    */
   rewrite: string | null;
-  /** A replayed answer was shown to the planner: the rewrite must be grounded (R8). */
+  /**
+   * The planner read earlier-answer text or a meeting-note title, so the rewrite reaches the answer
+   * prompt only when grounded (R8; §13 applies it to note titles and note-backed replays alike).
+   */
   replayOffered: boolean;
   /** Knowledge levels of everything the planner read (offered documents, replayed answers). */
   levels: Array<string | null | undefined>;
@@ -1404,12 +1486,8 @@ type PlanMetrics = Pick<
   | 'planFallback'
   | 'referentsOffered'
   | 'replayedAnswers'
+  | 'replayedNoteAnswers'
 > & { referentsDropped: TurnOutcome['metrics']['referentsDropped'] };
-
-/** The rules path's follow-up query: the previous question plus the message (#7). */
-function followUpQuery(input: TurnInput): string {
-  return `${input.history[input.history.length - 1] ?? ''} ${input.question}`.trim();
-}
 
 /** Words that name meeting-note content. */
 const NOTE_KIND = /\b(?:meetings?|notes?|transcripts?|huddles?|calls?|minutes)\b/i;
@@ -1435,35 +1513,85 @@ export function asksForDocumentsOnly(question: string): boolean {
   return negated || EXCLUSIVE_DOCUMENTS.test(rest);
 }
 
-/** R2: the explicit restriction, applied to scope before either execution path. */
-function documentsOnlyDeps(deps: TurnDeps, question: string): TurnDeps {
-  return asksForDocumentsOnly(question)
-    ? { ...deps, scope: { ...deps.scope, includeBsb: false } }
-    : deps;
+/** Words that name document content. */
+const DOCUMENT_KIND =
+  /\b(?:knowledge base|documents?|docs?|polic(?:y|ies)|procedures?|handbooks?|guides?|specs?)\b/i;
+/** A negated document reference ("not the documents", "without the knowledge base"). */
+const NEGATED_DOCUMENTS =
+  /\b(?:not|no|without|excluding|except)\b(?:\s+(?:in|from|the|any|my|our))*\s+(?:knowledge base|documents?|docs|polic(?:y|ies)|policy documents)\b/gi;
+/** "only/just/exclusively … meeting notes", "transcripts only". */
+const EXCLUSIVE_NOTES =
+  /\b(?:only|just|exclusively|solely)\b(?:\s+(?:in|from|the|search|use|using|look|at|my|our))*\s+(?:meeting\s+)?(?:notes?|meetings?|transcripts?|huddles?|minutes)\b|\b(?:meeting\s+)?(?:notes?|transcripts?|minutes)\s+only\b/i;
+
+/**
+ * §13 rule 4, the mirror of R7: the caller's own words ask for meeting notes only. It fires only
+ * when the message is exclusive ("only the meeting notes", "transcripts only", "not the
+ * documents") and names no document-kind word other than a negated one. Like documents-only it
+ * binds the whole turn: no document titles or document-backed replays reach the planner,
+ * `sourceKinds` is `meeting_notes`, and the scope reads no document (planner and rules path).
+ */
+export function asksForNotesOnly(question: string): boolean {
+  const negated = question.match(NEGATED_DOCUMENTS) !== null;
+  const rest = question.replace(NEGATED_DOCUMENTS, ' ');
+  if (DOCUMENT_KIND.test(rest)) return false;
+  return negated || EXCLUSIVE_NOTES.test(rest);
+}
+
+/** The explicit restriction in the caller's own words (R7 and its §13 mirror), if any. */
+export function requestedKinds(question: string): KindRestriction {
+  if (asksForDocumentsOnly(question)) return 'documents';
+  if (asksForNotesOnly(question)) return 'meeting_notes';
+  return null;
 }
 
 /**
- * C1 (review r1, B3): what of the plan the server acts on, settled before any execution decision.
- * After a meeting-note title was offered, only `action`, `refs`, `sourceKinds` and `confidence`
- * survive: the query is the rules path's and there are no subqueries. The caller's explicit
- * documents-only words bind `sourceKinds` (S2).
+ * R2, §13 rule 4: the explicit restriction, applied to scope before either execution path.
+ * Documents only: no meeting-note scope. Meeting notes only: no document access level, so no
+ * search, title read, catalog or pick reaches a document.
+ */
+function restrictedDeps(deps: TurnDeps, restriction: KindRestriction): TurnDeps {
+  if (restriction === 'documents') return { ...deps, scope: { ...deps.scope, includeBsb: false } };
+  if (restriction === 'meeting_notes') {
+    return { ...deps, scope: { ...deps.scope, allowedAccessLevels: [] } };
+  }
+  return deps;
+}
+
+/**
+ * What of the plan the server acts on, settled before any execution decision: the structure, and
+ * the free text behind its provenance-recording accessor (§13 rule 3, M1). The caller's explicit
+ * restriction binds `sourceKinds` (S2, rule 4). (The C1 option b strip of the text is gone: the
+ * accessor, not admission, is what keeps unstamped text out of every path.)
  */
 function admitPlan(
   plan: Plan,
-  input: TurnInput,
-  notesOffered: boolean,
-  documentsOnly: boolean
-): Plan {
-  const sourceKinds: SourceKindFilter = documentsOnly ? 'documents' : plan.sourceKinds;
-  if (!notesOffered) return { ...plan, sourceKinds };
+  restriction: KindRestriction,
+  provenance: ReadonlyArray<NoteSnapshotRef>
+): { plan: PlanStructure; text: PlannerText } {
+  const { standaloneQuery, subqueries, ...structure } = plan;
   return {
-    action: plan.action,
-    refs: plan.refs,
-    sourceKinds,
-    confidence: plan.confidence,
-    standaloneQuery: followUpQuery(input),
-    subqueries: [],
+    plan: { ...structure, sourceKinds: restriction ?? structure.sourceKinds },
+    text: new PlannerText({ standaloneQuery, subqueries }, provenance),
   };
+}
+
+/**
+ * §13 rule 3, review M2: the stored refs are what the answer used plus the planner's provenance,
+ * merged once (here, before `stateForRefs`). One ref per note (lowercased id); when the two
+ * snapshots differ the LOWER revision is kept, so persist stores the redaction marker (the note
+ * has moved past what one of them read) rather than a newer snapshot than the planner saw.
+ */
+export function mergeProvenance(
+  used: TurnOutcome['bsbRefs'],
+  provenance: TurnOutcome['bsbRefs']
+): TurnOutcome['bsbRefs'] {
+  const refs = new Map<string, TurnOutcome['bsbRefs'][number]>();
+  for (const ref of [...used, ...provenance]) {
+    const key = ref.sourceId.toLowerCase();
+    const seen = refs.get(key);
+    if (!seen || ref.revision < seen.revision) refs.set(key, ref);
+  }
+  return [...refs.values()];
 }
 
 /** `sourceKinds`, applied before selection, so a filtered kind never reaches the gate or quota. */
@@ -1496,16 +1624,48 @@ function addDrops(
   }
 }
 
-/** The referents the planner may be offered: none of the notes when the caller asked for documents. */
-function offeredReferents(input: TurnInput, documentsOnly: boolean): Array<LabelledRef> {
+/**
+ * The referents the planner may be offered: none of the notes when the caller asked for documents
+ * only, none of the documents when they asked for meeting notes only (§13 rule 4).
+ */
+function offeredReferents(input: TurnInput, restriction: KindRestriction): Array<LabelledRef> {
   const conversation = input.conversation;
   if (!conversation) return [];
   return labelReferents({
     list: conversation.list,
     subject: conversation.subject,
     citedRefs: conversation.citedRefs ?? [],
-  }).filter((item) => !documentsOnly || item.ref.kind === 'knowledge');
+  }).filter(
+    (item) =>
+      (restriction !== 'documents' || item.ref.kind === 'knowledge') &&
+      (restriction !== 'meeting_notes' || item.ref.kind === 'bsb')
+  );
 }
+
+/** §13 rule 3: the meeting-note snapshots the planner read, one per note (first seen wins). */
+function notesRead(
+  referents: ReadonlyArray<Referent>,
+  replay: ReadonlyArray<ReplayCandidate>
+): Array<NoteSnapshotRef> {
+  const notes = new Map<string, NoteSnapshotRef>();
+  const add = (note: NoteSnapshotRef) => {
+    const key = note.sourceId.toLowerCase();
+    if (!notes.has(key)) notes.set(key, note);
+  };
+  for (const referent of referents) {
+    if (referent.kind === 'bsb' && referent.live) {
+      add({
+        sourceId: referent.sourceId,
+        version: referent.live.version,
+        revision: referent.live.revision,
+      });
+    }
+  }
+  for (const candidate of replay) candidate.notes.forEach(add);
+  return [...notes.values()];
+}
+
+const NO_NOTES_GATED: GateResult = { live: new Map(), dropped: new Map() };
 
 /** B1: the knowledge levels of everything the planner read (offered documents, replayed answers). */
 function levelsRead(
@@ -1524,9 +1684,11 @@ function levelsRead(
 }
 
 /**
- * Re-gates the referents (M4), keeps the replayable answers whose cited documents are still
- * readable (criterion 10), then calls the planner. Throws only when the turn is aborted; every
- * other failure is a fallback.
+ * Re-gates the referents (M4) and the replay candidates (criterion 10, §13 rule 2), then calls
+ * the planner. Both checks run right before the planner input is assembled: a candidate is
+ * replayed only if every document it cited is readable through the caller's RLS and every note it
+ * used passes the live gate for this caller at exactly its recorded snapshot. Throws only when the
+ * turn is aborted; every other failure is a fallback.
  */
 async function* planFollowUp(
   deps: TurnDeps,
@@ -1535,20 +1697,26 @@ async function* planFollowUp(
   metrics: PlanMetrics
 ): AsyncGenerator<StreamEvent, Planning> {
   const conversation = input.conversation;
-  const documentsOnly = asksForDocumentsOnly(input.question);
-  const labelled = offeredReferents(input, documentsOnly);
-  const candidates = conversation?.replay ?? [];
+  const restriction = requestedKinds(input.question);
+  const labelled = offeredReferents(input, restriction);
+  const scoped = replayInScope(conversation?.replay ?? [], deps.scope, restriction);
+  addDrops(metrics.referentsDropped, scoped.dropped);
+  const candidates = scoped.candidates;
+  const replayNotes = replayNotesToGate(candidates);
   const startedAt = performance.now();
   let regated: Awaited<ReturnType<typeof regateReferents>>;
+  let replayGate: GateResult;
   try {
-    regated =
+    [regated, replayGate] = await Promise.all([
       labelled.length > 0 || candidates.length > 0
-        ? await regateReferents(
+        ? regateReferents(
             { supabase: deps.supabase, scope: deps.scope, gate: gateDeps(deps, input) },
             labelled,
             candidates.flatMap((candidate) => candidate.cited)
           )
-        : { referents: [], dropped: {}, readable: new Map() };
+        : { referents: [], dropped: {}, readable: new Map<string, { accessLevel: string | null }>() },
+      replayNotes.length > 0 ? gateBsbNotes(gateDeps(deps, input), replayNotes) : NO_NOTES_GATED,
+    ]);
   } catch (error) {
     if (input.signal?.aborted) throw new TurnAborted();
     logSafeError('unified_rag', 'regate referents', error);
@@ -1559,12 +1727,17 @@ async function* planFollowUp(
   throwIfAborted(input.signal);
   addDrops(metrics.referentsDropped, regated.dropped);
 
-  const replay = candidates.filter((candidate) =>
-    candidate.cited.every((id) => regated.readable.has(id.toLowerCase()))
+  const admitted = admitReplay(candidates, regated.readable, replayGate.live);
+  addDrops(metrics.referentsDropped, admitted.dropped);
+  // M2: the provenance must fit persist's ref cap with room for the notes the answer itself may
+  // use (one gate's worth); a replay that wouldn't fit is dropped, never the persist.
+  const budgeted = withinRefBudget(
+    admitted.replay,
+    regated.referents.flatMap((referent) => (referent.kind === 'bsb' ? [referent.sourceId] : [])),
+    BSB_LIVE_MAX_NOTES
   );
-  if (replay.length < candidates.length) {
-    addDrops(metrics.referentsDropped, { replay_unreadable: candidates.length - replay.length });
-  }
+  addDrops(metrics.referentsDropped, budgeted.dropped);
+  const replay = budgeted.replay;
   const list = labelled.some((item) => item.role === 'option')
     ? (conversation?.list ?? null)
     : null;
@@ -1576,6 +1749,7 @@ async function* planFollowUp(
   }));
   metrics.referentsOffered = items.length;
   metrics.replayedAnswers = replay.length;
+  metrics.replayedNoteAnswers = replay.filter((candidate) => candidate.notes.length > 0).length;
 
   // M9: no new phase; this label only when the planner model is called.
   yield { type: 'status', phase: 'reading', label: 'Reading the conversation' };
@@ -1593,8 +1767,9 @@ async function* planFollowUp(
   ).finally(() => deps.timing?.('plan', planStartedAt));
   if (result.source === 'fallback') return { type: 'fallback', reason: result.reason };
 
-  const notesOffered = regated.referents.some((referent) => referent.kind === 'bsb');
-  const plan = admitPlan(result.plan, input, notesOffered, documentsOnly);
+  const provenance = notesRead(regated.referents, replay);
+  const notesSeen = provenance.length > 0;
+  const { plan, text } = admitPlan(result.plan, restriction, provenance);
   const options = regated.referents
     .filter((referent) => referent.role === 'option')
     .sort((a, b) => Number(a.label.slice(1)) - Number(b.label.slice(1)));
@@ -1602,13 +1777,15 @@ async function* planFollowUp(
     type: 'plan',
     context: {
       plan,
+      text,
       byLabel: new Map(regated.referents.map((referent) => [referent.label, referent])),
       list,
       options,
-      textUsable: !notesOffered,
-      // Capped and neutralized once, where the answer prompt is prepared (R8).
-      rewrite: notesOffered ? null : plan.standaloneQuery,
-      replayOffered: replay.length > 0,
+      notesSeen,
+      // Set only from `text.read` (stamped); capped and neutralized where it is prepared (R8).
+      rewrite: null,
+      // R8 grounding for any earlier-answer text (documents or notes) and any note title.
+      replayOffered: replay.length > 0 || notesSeen,
       levels: levelsRead(regated, replay),
     },
   };
@@ -1786,7 +1963,7 @@ function plannedAbstention(
   if (refs.length > 0) {
     outcome.abstained = true;
     outcome.metrics.scopedNoBroaden = true;
-    if (!context.textUsable && refs.every((ref) => ref.role === 'cited')) {
+    if (context.notesSeen && refs.every((ref) => ref.role === 'cited')) {
       outcome.metrics.clarified = true;
       return fixed(outcome, POINT_CLARIFY_REPLY);
     }
@@ -1841,9 +2018,9 @@ export function rewriteGrounded(prepared: PreparedAnswerPrompt): boolean {
 }
 
 /**
- * The answer prompt of a planned step. The rewrite rides along, framed as data, unless a note
- * title was offered (C1), or a replayed answer was and the rewrite isn't grounded (R8): it then
- * stays a retrieval query, and the trace records that (a boolean, no text).
+ * The answer prompt of a planned step. The rewrite rides along, framed as data, unless the planner
+ * read an earlier answer or a note title (§13) and the rewrite isn't grounded (R8): it then stays
+ * a retrieval query, and the trace records that (a boolean, no text).
  */
 function answerMessages(
   input: TurnInput,
@@ -1880,8 +2057,9 @@ async function* plannedLookup(
   outOfScope: boolean
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
-  // The admitted rewrite (C1: the rules path's query after a meeting-note title was offered).
-  const query = context.plan.standaloneQuery;
+  // §13 rule 3, M1: the planner's rewrite is the query; reading it records its provenance, even
+  // if R8 later keeps it out of the answer prompt.
+  const query = context.text.read(outcome).standaloneQuery;
   const ids = new Set(refs.map((ref) => ref.sourceId.toLowerCase()));
   const embedding = await deps.embed(query, input.signal);
   throwIfAborted(input.signal);
@@ -1923,7 +2101,7 @@ async function* plannedLookup(
     input,
     outcome,
     sources,
-    answerMessages(input, outcome, context, sources),
+    answerMessages(input, outcome, { ...context, rewrite: query }, sources),
     null,
     WITHHELD_REPLY,
     subjectState('answer', [])
@@ -1935,19 +2113,27 @@ interface CompareSide {
   sourceId?: string;
 }
 
+function distinctRefSides(refs: ReadonlyArray<Referent>): number {
+  return new Set(refs.map((ref) => `${ref.kind}:${ref.sourceId.toLowerCase()}`)).size;
+}
+
 /**
- * S1 (review r1): the sides a compare will actually search, counted after C1 (`admitPlan` already
- * dropped the subqueries) and after resolving refs: one per distinct source (two labels for the
- * same source are one side), then one per distinct admitted subquery.
+ * S1 (review r1): the sides a compare will actually search, after resolving refs: one per distinct
+ * source (two labels for the same source are one side), then one per distinct subquery. Built
+ * from text already read (stamped); `distinctRefSides` + `text.distinctSubqueries` counts the
+ * same sides without reading it.
  */
-function compareSides(context: PlanContext, refs: ReadonlyArray<Referent>): Array<CompareSide> {
-  const query = context.plan.standaloneQuery;
+function compareSides(
+  text: { standaloneQuery: string; subqueries: ReadonlyArray<string> },
+  refs: ReadonlyArray<Referent>
+): Array<CompareSide> {
+  const query = text.standaloneQuery;
   const sides = new Map<string, CompareSide>();
   for (const ref of refs) {
     const sourceId = ref.sourceId.toLowerCase();
     sides.set(`${ref.kind}:${sourceId}`, { query, sourceId });
   }
-  for (const subquery of context.plan.subqueries) {
+  for (const subquery of text.subqueries) {
     sides.set(`q:${subquery.toLowerCase()}`, { query: subquery });
   }
   return [...sides.values()];
@@ -1962,10 +2148,13 @@ async function* plannedCompare(
   input: TurnInput,
   outcome: TurnOutcome,
   context: PlanContext,
-  refs: ReadonlyArray<Referent>,
-  sides: ReadonlyArray<CompareSide>
+  refs: ReadonlyArray<Referent>
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
+  // §13 rule 3, M1: every side's query is the planner's rewrite or one of its subqueries; reading
+  // them records their provenance.
+  const text = context.text.read(outcome);
+  const sides = compareSides(text, refs);
   const lists = await searchSides(deps, input, sides);
   outcome.metrics.candidates = lists.reduce((sum, list) => sum + list.length, 0);
   const perSide = lists.map((list, index) => {
@@ -1992,7 +2181,13 @@ async function* plannedCompare(
     input,
     outcome,
     sources,
-    answerMessages(input, outcome, context, sources, COMPARE_INSTRUCTION),
+    answerMessages(
+      input,
+      outcome,
+      { ...context, rewrite: text.standaloneQuery },
+      sources,
+      COMPARE_INSTRUCTION
+    ),
     null,
     WITHHELD_REPLY,
     subjectState(
@@ -2074,7 +2269,7 @@ async function* plannedSummary(
 
 /**
  * The execution map (plan §4.4). The plan only chooses among fixed steps; every step retrieves
- * and gates this turn's sources itself, and the model's text is used only as C1 allows.
+ * and gates this turn's sources itself; the model's text carries its provenance (§13 rule 3).
  */
 /**
  * S2 (review r1): a documents-only plan runs with meeting notes out of scope for the whole turn:
@@ -2106,9 +2301,9 @@ async function* plannedCompareOrClarify(
   refs: ReadonlyArray<Referent>,
   pending: boolean
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
-  const sides = compareSides(context, refs);
-  if (sides.length >= 2) {
-    return yield* plannedCompare(deps, input, outcome, context, refs, sides);
+  // Counted without reading the text: a compare that ends in a question stays structure-only.
+  if (distinctRefSides(refs) + context.text.distinctSubqueries >= 2) {
+    return yield* plannedCompare(deps, input, outcome, context, refs);
   }
   const list = context.list;
   if (pending && list) return yield* clarifyTurn(deps, input, outcome, { ...context, list });
@@ -2138,6 +2333,9 @@ async function* executePlan(
     case 'chitchat':
       return yield* fixed(outcome, CHITCHAT_REPLY);
     case 'performance':
+      // §13 rule 3: this path can't carry meeting-note refs (the route stores a reflection
+      // pointer), so it stays structure-only: the delegated turn gets the caller's message and
+      // none of the planner's text.
       return { ...outcome, status: 'delegated' };
     case 'catalog':
       return yield* catalogTurn(deps, input, outcome, plannedTopic(input));
@@ -2213,7 +2411,13 @@ export async function* runRagTurn(
   deps: TurnDeps,
   input: TurnInput
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
-  const outcome = yield* runTurn(deps, input);
+  const ran = yield* runTurn(deps, input);
+  // §13 rule 3, M2: the planner's provenance joins the stored refs once, here, after every path
+  // has set the refs it used, and before the state is checked against them (C3).
+  const outcome: TurnOutcome = {
+    ...ran,
+    bsbRefs: mergeProvenance(ran.bsbRefs, ran.provenanceRefs),
+  };
   const loaded = input.conversation?.metrics;
   const settled = stateForRefs(
     outcome.status === 'complete' ? outcome.turnState : null,
@@ -2267,8 +2471,9 @@ async function* runTurn(
     }
   }
 
-  // R2: explicit documents-only words bind the turn's scope before the planner or the rules path.
-  const turnDeps = documentsOnlyDeps(deps, input.question);
+  // R2, §13 rule 4: explicit documents-only or notes-only words bind the turn's scope before the
+  // planner or the rules path.
+  const turnDeps = restrictedDeps(deps, requestedKinds(input.question));
   let intent: IntentResult;
   let planning: Planning | null;
   const planMetrics: PlanMetrics = {
@@ -2279,6 +2484,7 @@ async function* runTurn(
     planFallback: null,
     referentsOffered: 0,
     replayedAnswers: 0,
+    replayedNoteAnswers: 0,
     referentsDropped: {},
   };
   try {
@@ -2387,6 +2593,9 @@ export function turnSpanAttributes(
     'rag.plan_refs': outcome.metrics.planRefs,
     'rag.referents_offered': outcome.metrics.referentsOffered,
     'rag.replayed_answers': outcome.metrics.replayedAnswers,
+    'rag.replayed_note_answers': outcome.metrics.replayedNoteAnswers,
+    'rag.planner_text_used': outcome.metrics.plannerTextUsed,
+    'rag.provenance_notes': outcome.metrics.provenanceNotes,
     'rag.clarified': outcome.metrics.clarified,
     'rag.scoped_no_broaden': outcome.metrics.scopedNoBroaden,
     'rag.rewrite_ungrounded': outcome.metrics.rewriteUngrounded,
