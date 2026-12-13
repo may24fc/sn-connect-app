@@ -1217,6 +1217,8 @@ describe('a turn with the planner', () => {
     expect(grounded('the class', 'The clas.')).toBe(false);
     expect(grounded('the analysis', 'The analysi.')).toBe(false);
     expect(grounded('two cats', 'Two cat.')).toBe(false);
+    // "-ews" never strips, even with a 4-letter stem (conservative: "views" is not paired).
+    expect(grounded('staff views', 'Staff view.')).toBe(false);
     // Numbers and ordinals unchanged.
     expect(grounded('point 2', 'Second point.')).toBe(true);
     expect(grounded('point 3', 'Second point.')).toBe(false);
