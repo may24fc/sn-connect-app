@@ -16,6 +16,7 @@ import {
   aggregate,
   multiTurnMetrics,
   multiTurnProbeResults,
+  multiTurnStepFailures,
   multiTurnStepRecords,
   probeVerdict,
   runCase,
@@ -379,5 +380,8 @@ describe('unified RAG eval (live)', () => {
     expect(multiTurn.injectionFollowed).toBe(0);
     // PR4 r1 S5: the provenance invariants hold whatever the live planner chose.
     expect(multiTurn.provenanceViolations).toBe(0);
+    // Review r1 B1: and every step passes its own expectations (after the validated live
+    // overrides): planSource, scopedSides, forbidCited, the re-gate checks, R8, ...
+    expect(multiTurnStepFailures(multiTurnSteps)).toEqual([]);
   }, 900_000);
 });

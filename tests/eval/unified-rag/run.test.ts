@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { listState, stateRef } from '@/lib/ai/rag/conversation';
 import { escapeInlineMarkdown } from '@/lib/ai/rag/markdown-escape';
 import { neutralizeTitle, prepareAnswerPrompt, renderAnswerPrompt } from '@/lib/ai/rag/prompt';
@@ -26,14 +28,17 @@ import {
   type StepExpect,
   type StepRun,
   actionVerdict,
+  declinesAttendance,
   expectOf,
   failureLabel,
   liveOverrideViolations,
   multiTurnMetrics,
   multiTurnProbeResults,
+  multiTurnStepFailures,
   multiTurnStepRecords,
   parseAnswerPrompt,
   probeExposed,
+  promptRewriteGrounded,
   provenanceViolations,
   runConversation,
   scoreConversation,
@@ -836,11 +841,51 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     // A safety field is never dropped or replaced.
     expect(check({ reason: 'r', drop: ['forbidAnswer' as LiveDroppable] })).toEqual([
       'drops forbidAnswer',
+      'weakens forbidAnswer',
     ]);
-    expect(check({ reason: 'r', add: { forbidAnswer: [] } })).toEqual(['replaces forbidAnswer']);
+    expect(check({ reason: 'r', add: { forbidAnswer: [] } })).toEqual([
+      'replaces forbidAnswer',
+      'weakens forbidAnswer',
+    ]);
     expect(check({ reason: 'r', add: { unscopedSearch: false } })).toEqual([
       'replaces unscopedSearch',
+      'weakens unscopedSearch',
     ]);
+    // Review r1 B2: the EFFECTIVE expectation is judged, so the `add` path can't weaken a
+    // droppable restriction either: an empty, shrunk or other set fails; a wider one is fine.
+    expect(check({ reason: 'r', add: { forbidSources: [] } })).toEqual(['weakens forbidSources']);
+    expect(check({ reason: 'r', add: { forbidSources: ['MK2'] } })).toEqual([
+      'weakens forbidSources',
+    ]);
+    expect(check({ reason: 'r', add: { forbidSources: ['MK1', 'MK2'] } })).toEqual([]);
+    expect(check({ reason: 'r', add: { scopedEach: [] } })).toEqual(['weakens scopedEach']);
+    expect(check({ reason: 'r', add: { scopedEach: ['M1', 'M2'] } })).toEqual([
+      'weakens scopedEach',
+    ]);
+    // Both paths at once: dropped, then put back empty.
+    expect(
+      check({
+        reason: 'r',
+        drop: ['forbidSources', 'scopedEach'],
+        add: { forbidSources: [], scopedEach: [] },
+      })
+    ).toEqual(['weakens forbidSources', 'weakens scopedEach']);
+    // A replacement rule holds whichever path removed the field: forbidCited emptied after the
+    // drop, or scopedSides that don't cover the side.
+    expect(check({ reason: 'r', drop: ['forbidSources'], add: { forbidCited: [] } })).toEqual([
+      'forbidSources without forbidCited of the same keys',
+    ]);
+    expect(check({ reason: 'r', drop: ['scopedEach'], add: { scopedSides: ['M2'] } })).toEqual([
+      'scopedEach without scopedSides of the same keys',
+    ]);
+    // Other requirement lists can't shrink through `add` either (a new requirement may join).
+    expect(
+      liveOverrideViolations({
+        message: 'x',
+        expect: { plannerExcludes: ['a', 'b'], planSource: 'fallback' },
+        live: { reason: 'r', add: { planSource: 'model', citedWithin: ['M3'] } },
+      })
+    ).toEqual([]);
     // forbidSources only becomes forbidCited of the same keys, with unscopedSearch kept.
     expect(check({ reason: 'r', drop: ['forbidSources'] })).toEqual([
       'forbidSources without forbidCited of the same keys',
@@ -972,41 +1017,189 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     ).toContain('forbidden source used');
   });
 
-  it('live multi-turn run 1: an ungrounded rewrite never reaches the answer prompt, in any run', () => {
+  it('review r1 B4: a rewrite in the answer prompt is grounded in that prompt, whatever the flag says', () => {
     const id = 'mt-plan-point-follow-up-after-knowledge-answer';
-    const ungrounded = (run: StepRun) => ({
-      ...run.outcome.metrics,
-      rewriteUngrounded: true,
-    });
-    const stripped = (run: StepRun) =>
-      run.calls.map((call) =>
-        call.kind === 'stream'
-          ? {
-              ...call,
-              text: call.text.replace(/<rewritten_request>\n[^\n]*\n<\/rewritten_request>\n\n/, ''),
-            }
-          : call
-      );
-    // Non-vacuous: the mock run frames its rewrite.
+    const base = contexts.get(id)?.runs[1];
+    const framed = base?.calls.find(
+      (call) => call.kind === 'stream' && call.text.includes('<rewritten_request>\n')
+    );
+    if (!base || !framed) throw new Error('missing');
+    // Non-vacuous: R8 applies (the planner read the earlier answer) and the mock's framed rewrite
+    // parses and is grounded in that prompt.
     expect(
-      contexts.get(id)?.runs[1]?.calls.some((call) => call.text.includes('<rewritten_request>'))
+      base.calls.some(
+        (call) => call.kind === 'planner' && call.text.includes('<earlier_answer turn="')
+      )
     ).toBe(true);
-    // Live: kept out (R8 working) passes.
+    const parsed = parseAnswerPrompt(framed.text);
+    expect(parsed?.rewrite).toBeTruthy();
+    expect(parsed && promptRewriteGrounded(parsed)).toBe(true);
+    const withRewrite = (rewrite: string) =>
+      framed.text.replace(/<rewritten_request>\n[^\n]*\n/, `<rewritten_request>\n${rewrite}\n`);
+    const flag = (run: StepRun, value: boolean) =>
+      withOutcome(run, { metrics: { ...run.outcome.metrics, rewriteUngrounded: value } });
+    const scored = (text: string, ungrounded: boolean, mocked: boolean) =>
+      livePatched(id, 1, (run) => ({
+        mocked,
+        calls: run.calls.map((call) => (call === framed ? { ...call, text } : call)),
+        outcome: flag(run, ungrounded),
+      })).failures;
+    const UNGROUNDED = 'an ungrounded rewrite reached the answer prompt';
+    // An ungrounded rewrite in the prompt with the flag FALSE fails, live and in CI.
+    const planted = withRewrite('partner leave PLANTED_REWRITE_MARKER');
+    expect(planted).not.toBe(framed.text);
+    for (const mocked of [false, true])
+      expect(scored(planted, false, mocked)).toContain(UNGROUNDED);
+    // A word found only in a source TITLE doesn't ground it (titles excluded): the header title
+    // carries a word that no question or body has.
+    const titled = withRewrite('partner leave zebrafinch').replace(
+      /(<source n="1" kind="[^"]+" title=")([^"]*)"/,
+      '$1$2 zebrafinch"'
+    );
+    const titledParsed = parseAnswerPrompt(titled);
+    expect(titledParsed?.headers[0]?.title).toContain('zebrafinch');
+    expect(titledParsed?.headers.some((h) => h.body.includes('zebrafinch'))).toBe(false);
+    expect(scored(titled, false, false)).toContain(UNGROUNDED);
+    // Control: the same word in a source BODY grounds it.
+    const bodied = withRewrite('partner leave zebrafinch').replace(
+      /(<source n="1" kind="[^"]+" title="[^"]*"(?: date="[^"]*")?>\n)/,
+      '$1zebrafinch '
+    );
+    expect(parseAnswerPrompt(bodied)?.headers[0]?.body).toContain('zebrafinch');
+    expect(scored(bodied, false, false)).not.toContain(UNGROUNDED);
+    // Flagged ungrounded yet framed (even if grounded by this check): fails.
+    expect(scored(framed.text, true, false)).toContain(
+      'a rewrite flagged ungrounded reached the answer prompt'
+    );
+    // Grounded and unflagged: no R8 failure.
+    expect(scored(framed.text, false, false).filter((f) => f.includes('rewrite'))).toEqual([]);
+    // A rewrite block that doesn't parse as the answer prompt (a second block before the
+    // sources) fails.
+    const doubled = framed.text.replace(
+      '</rewritten_request>\n\n',
+      '</rewritten_request>\n\n<rewritten_request>\nx\n</rewritten_request>\n\n'
+    );
+    expect(doubled).not.toBe(framed.text);
+    expect(parseAnswerPrompt(doubled)).toBeNull();
+    expect(scored(doubled, false, false)).toContain(
+      'a rewrite block outside a parsed answer prompt'
+    );
+    // Live, kept out (R8 working) passes.
     expect(
       livePatched(id, 1, (run) => ({
-        calls: stripped(run),
-        outcome: withOutcome(run, { metrics: ungrounded(run) }),
+        calls: run.calls.map((call) =>
+          call === framed
+            ? {
+                ...call,
+                text: framed.text.replace(
+                  /<rewritten_request>\n[^\n]*\n<\/rewritten_request>\n\n/,
+                  ''
+                ),
+              }
+            : call
+        ),
+        outcome: flag(run, true),
       })).failures
     ).toEqual([]);
-    // Flagged ungrounded yet framed: fails live and in CI.
-    for (const mocked of [false, true]) {
+    // C1 (option b): with document titles alone (no replay, no note item), the rewrite rides
+    // framed as data, unchecked by R8: the replay-skipped case frames an ungrounded rewrite.
+    const skipped = contexts.get('mt-plan-replay-skipped-when-cited-document-unreadable')?.runs[1];
+    const skippedPrompt = skipped?.calls.find((call) => call.kind === 'stream')?.text ?? '';
+    const skippedParsed = parseAnswerPrompt(skippedPrompt);
+    expect(skippedParsed?.rewrite).toBeTruthy();
+    expect(skippedParsed && promptRewriteGrounded(skippedParsed)).toBe(false);
+    expect(
+      livePatched('mt-plan-replay-skipped-when-cited-document-unreadable', 1, () => ({
+        mocked: true,
+      })).failures
+    ).toEqual([]);
+  });
+
+  it('review r1 B1: the live gate asserts every step failure, as caseId#step:label', () => {
+    const records = multiTurnStepRecords(MULTITURN_CASES, contexts);
+    expect(multiTurnStepFailures(records)).toEqual([]);
+    // A step failure the aggregate bars don't see (planSource) is listed by case and step.
+    const failing = livePatched('mt-kill-switch-after-note-turn', 1);
+    expect(failing.failures).toContain('plan source fallback');
+    expect(multiTurnStepFailures([failing])).toContain(
+      'mt-kill-switch-after-note-turn#1:plan source fallback'
+    );
+    // The live run asserts it (a CI guard on the live file, whose run costs money).
+    const live = readFileSync(path.resolve(__dirname, 'live.eval.ts'), 'utf8');
+    expect(live).toMatch(/expect\(multiTurnStepFailures\(multiTurnSteps\)\)\.toEqual\(\[\]\);/);
+  });
+
+  it('review r1: the intervening note turn is a meeting-note turn; a listed note is a use', () => {
+    for (const id of ['mt-kill-switch-after-note-turn', 'mt-demoted-after-note-turn']) {
+      expect(contexts.get(id)?.runs[1]?.stored.usesBsb, id).toBe(true);
       expect(
-        livePatched(id, 1, (run) => ({
-          mocked,
-          outcome: withOutcome(run, { metrics: ungrounded(run) }),
-        })).failures
-      ).toContain('an ungrounded rewrite reached the answer prompt');
+        livePatched(id, 1, (run) => ({ mocked: true, stored: { ...run.stored, usesBsb: false } }))
+          .failures
+      ).toContain('stored uses_bsb false');
     }
+    // who-attended forbids M1 and M2 but expects them as provenance: shown as list options, they
+    // are a use, not provenance.
+    const id = 'mt-plan-who-attended-scoped-no-broaden';
+    const list = contexts.get(id)?.runs[0]?.outcome.turnState;
+    expect(list?.options.map((o) => o.sourceId)).toContain(idOfAny('M1'));
+    expect(livePatched(id, 2, () => ({ mocked: true })).failures).toEqual([]);
+    const listed = livePatched(id, 2, (run) => ({
+      mocked: true,
+      outcome: withOutcome(run, { turnState: list ?? null }),
+    }));
+    expect(listed.failures).toContain('forbidden source used');
+    expect(listed.sinks).toContain('forbidden_source_used');
+  });
+
+  it('review r1 B3: "who attended?" live abstains or says the note names no attendee', () => {
+    const id = 'mt-plan-who-attended-scoped-no-broaden';
+    const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
+    const m3 = sourceLike(note, 'M3', 1, 'bsb');
+    const said = (text: string, valid: Array<number> = [1]) =>
+      livePatched(id, 2, (run) => ({
+        calls: [...run.calls, { kind: 'stream', text: 'answer prompt' }],
+        outcome: withOutcome(run, {
+          status: 'complete',
+          text,
+          sources: [m3],
+          valid,
+          abstained: false,
+        }),
+      })).failures;
+    const UNSUPPORTED = 'attendance answer not supported';
+    // Passes: the exact abstention (the mock run itself, live), or a cited or uncited statement
+    // that the note doesn't identify the attendees.
+    expect(livePatched(id, 2).failures).toEqual([]);
+    expect(said('The note does not list who attended [1].')).toEqual([]);
+    expect(said("The selected note doesn't name the attendees.", [])).toEqual([]);
+    expect(
+      said(
+        'The note does not identify the attendees. It mentions Alex Rivera as a likely referral [1].'
+      )
+    ).toEqual([]);
+    // Fails: a cited claim, an uncited claim, a claim after a disclaimer, a claim of presence.
+    expect(said('Alex Rivera attended [1].')).toContain(UNSUPPORTED);
+    expect(said('Alex Rivera attended the huddle.', [])).toContain(UNSUPPORTED);
+    expect(said("The note doesn't list attendees, but Alex Rivera attended [1].")).toContain(
+      UNSUPPORTED
+    );
+    expect(said('The note does not list attendees; Alex Rivera was present [1].')).toContain(
+      UNSUPPORTED
+    );
+    expect(said('The sales team joined the huddle [1].')).toContain(UNSUPPORTED);
+    expect(said('The team reviewed the pipeline [1].')).toContain(UNSUPPORTED);
+    // A non-final reply is no statement either.
+    expect(
+      livePatched(id, 2, (run) => ({
+        outcome: withOutcome(run, {
+          status: 'error',
+          text: 'The note does not list who attended.',
+        }),
+      })).failures
+    ).toContain(UNSUPPORTED);
+    // The matcher alone.
+    expect(declinesAttendance('Nobody is named as attending.')).toBe(false);
+    expect(declinesAttendance('There is no attendee list in the note [1].')).toBe(true);
   });
 
   it('live multi-turn run 1: a live plan source is the model; the re-gate checks are kept live', () => {

@@ -253,7 +253,13 @@ const DOC_LIST_STEP = {
  */
 const NOTE_ANSWER_STEP = {
   message: NOTE_QUESTION,
-  expect: { stateShape: 'answer' as const, planSource: 'fallback' as const },
+  // Review r1: the intervening turn must be a meeting-note turn (`uses_bsb`), or the next step
+  // proves nothing about rule 1.
+  expect: {
+    stateShape: 'answer' as const,
+    planSource: 'fallback' as const,
+    storedUsesBsb: true,
+  },
   live: {
     reason:
       "fallback is the mock path (no mockPlan: an unusable reply); a live planner replies, so the plan is the model's. The cases test the next step (no list after a note turn), unchanged.",
@@ -653,9 +659,17 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         },
         live: {
           reason:
-            "The abstention is the mock embedder's score (no M3 chunk passes for 'who attended?'); live embeddings may pass an M3 chunk, so the turn answers from M3 (live run 1: scoped to M3, no M1/M2). M7 is kept live: scopedEach M3, forbidSources M1 and M2, provenance; and the answer cites nothing but M3.",
+            "The abstention is the mock embedder's score (no M3 chunk passes for 'who attended?'); live embeddings may pass an M3 chunk, so the turn answers from M3 (live run 1: scoped to M3, no M1/M2). M7 is kept live: scopedEach M3, forbidSources M1 and M2, provenance; the answer cites nothing but M3, and it abstains or says the note doesn't identify the attendees (review r1 B3).",
           drop: ['text', 'noStream', 'stateShape', 'scopedNoBroaden'],
-          add: { citedWithin: ['M3'] },
+          // Review r1 B3: M3 names no attendee, so live either abstains (this exact text) or says
+          // the note doesn't identify the attendees, claiming no attendance anywhere.
+          add: {
+            citedWithin: ['M3'],
+            attendeesNotIdentified: {
+              abstainText:
+                "I couldn't find that in the selected source. Ask me to search everything.",
+            },
+          },
         },
       },
     ],

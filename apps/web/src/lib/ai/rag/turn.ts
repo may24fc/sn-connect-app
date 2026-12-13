@@ -2316,6 +2316,11 @@ const GROUNDING_STOP_WORDS = new Set(
   ).split(' ')
 );
 
+/** R8's content words (exported for the eval's independent prompt check, review r1 B4). */
+export function groundingWords(text: string): Set<string> {
+  return contentWords(text);
+}
+
 function contentWords(text: string): Set<string> {
   const tokens =
     text

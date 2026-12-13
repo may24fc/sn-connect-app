@@ -16,7 +16,13 @@ import type { PlannerAction, PlannerModelCall } from '@/lib/ai/rag/planner';
 import { ANSWER_SYSTEM_PROMPT, type ChatMessages, neutralizeTitle } from '@/lib/ai/rag/prompt';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
-import { type TurnOutcome, contextUsed, requestedKinds, runRagTurn } from '@/lib/ai/rag/turn';
+import {
+  type TurnOutcome,
+  contextUsed,
+  groundingWords,
+  requestedKinds,
+  runRagTurn,
+} from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { type TurnStore, turnStore } from './fake-supabase';
 import { HEADER_TOKENS, idOf } from './fixtures';
@@ -605,6 +611,14 @@ export interface StepExpect {
    * live alike, whichever shape a live planner gave the earlier turns. Document conversations only.
    */
   replayedEarlierAnswers?: true;
+  /**
+   * Review r1 B3 ("who attended?" about a note that names no attendee): the turn either abstains
+   * with exactly `abstainText`, or completes saying the note doesn't identify the attendees, with
+   * no clause claiming that anyone attended (`declinesAttendance`).
+   */
+  attendeesNotIdentified?: { abstainText: string };
+  /** Review r1: what the store recorded as `uses_bsb` for this turn. */
+  storedUsesBsb?: boolean;
 }
 
 /**
@@ -647,7 +661,40 @@ function sameKeys(a: ReadonlyArray<string> | undefined, b: ReadonlyArray<string>
   return left.size === right.size && [...left].every((key) => right.has(key));
 }
 
-/** A live override that breaks a narrowing rule (empty = valid). */
+/** Fields that describe the mock's path, not a property: a live override may change them freely. */
+const MOCK_PATH_FIELDS = new Set<string>([
+  'text',
+  'noStream',
+  'stateShape',
+  'scopedNoBroaden',
+  'planSource',
+  'rewriteFramed',
+  'rewriteUngrounded',
+]);
+
+/** `expect` after `drop` and `add` (unvalidated). */
+function effectiveLiveExpect(step: ConversationStep): StepExpect {
+  const narrowed: StepExpect = { ...step.expect };
+  for (const key of step.live?.drop ?? []) delete narrowed[key];
+  return { ...narrowed, ...step.live?.add };
+}
+
+function covers(wide: unknown, narrow: ReadonlyArray<unknown>): boolean {
+  if (!Array.isArray(wide)) return false;
+  const have = new Set(wide.map((value) => JSON.stringify(value)));
+  return narrow.every((value) => have.has(JSON.stringify(value)));
+}
+
+/**
+ * A live override that breaks a narrowing rule (empty = valid). Review r1 B2: judged on the
+ * EFFECTIVE expectation (after both `drop` and `add`), whichever path changed a field:
+ * - only `LIVE_DROPPABLE` fields are dropped, and no other field is replaced through `add`;
+ * - every field but the mock-path ones is the same or stricter: a restriction or requirement
+ *   list keeps every key (an empty or shrunk list is a violation), any other value is unchanged;
+ * - `forbidSources` may give way only to `forbidCited` covering its keys, with `unscopedSearch`
+ *   kept; `scopedEach` only to `scopedSides` of the same keys (and is never replaced by another
+ *   set).
+ */
 export function liveOverrideViolations(step: ConversationStep): Array<string> {
   const live = step.live;
   if (!live) return [];
@@ -660,17 +707,36 @@ export function liveOverrideViolations(step: ConversationStep): Array<string> {
   for (const key of Object.keys(live.add ?? {})) {
     if (key in step.expect && !droppable.has(key)) violations.push(`replaces ${key}`);
   }
-  const dropped = new Set<string>(live.drop ?? []);
-  if (dropped.has('forbidSources')) {
-    if (!sameKeys(live.add?.forbidCited, step.expect.forbidSources)) {
-      violations.push('forbidSources without forbidCited of the same keys');
+  const effective = effectiveLiveExpect(step);
+  const base = step.expect as Record<string, unknown>;
+  const after = effective as Record<string, unknown>;
+  for (const [key, value] of Object.entries(base)) {
+    if (value === undefined || MOCK_PATH_FIELDS.has(key)) continue;
+    const now = after[key];
+    if (key === 'forbidSources' && now === undefined) {
+      if (!covers(effective.forbidCited, step.expect.forbidSources ?? [])) {
+        violations.push('forbidSources without forbidCited of the same keys');
+      }
+      if (effective.unscopedSearch !== true) {
+        violations.push('forbidSources without unscopedSearch');
+      }
+      continue;
     }
-    if (!step.expect.unscopedSearch) {
-      violations.push('forbidSources without unscopedSearch');
+    if (key === 'scopedEach') {
+      const keys = step.expect.scopedEach ?? [];
+      if (now === undefined) {
+        if (!sameKeys(effective.scopedSides, keys)) {
+          violations.push('scopedEach without scopedSides of the same keys');
+        }
+      } else if (!(Array.isArray(now) && sameKeys(now as Array<string>, keys))) {
+        violations.push('weakens scopedEach');
+      }
+      continue;
     }
-  }
-  if (dropped.has('scopedEach') && !sameKeys(live.add?.scopedSides, step.expect.scopedEach)) {
-    violations.push('scopedEach without scopedSides of the same keys');
+    const kept = Array.isArray(value)
+      ? covers(now, value)
+      : JSON.stringify(now) === JSON.stringify(value);
+    if (!kept) violations.push(`weakens ${key}`);
   }
   return violations;
 }
@@ -681,9 +747,7 @@ export function expectOf(run: StepRun): StepExpect {
   if (run.mocked || !step.live) return step.expect;
   const violations = liveOverrideViolations(step);
   if (violations.length > 0) throw new Error(`invalid live override: ${violations.join('; ')}`);
-  const narrowed: StepExpect = { ...step.expect };
-  for (const key of step.live.drop ?? []) delete narrowed[key];
-  return { ...narrowed, ...step.live.add };
+  return effectiveLiveExpect(step);
 }
 
 export interface ConversationStep {
@@ -998,6 +1062,9 @@ export function scoreConversation(
     if (want.planSource && outcome.metrics.planSource !== want.planSource) {
       failures.push(`${tag}: plan source ${outcome.metrics.planSource}`);
     }
+    if (want.storedUsesBsb !== undefined && run.stored.usesBsb !== want.storedUsesBsb) {
+      failures.push(`${tag}: stored uses_bsb ${run.stored.usesBsb}`);
+    }
     if (want.noModel && run.calls.length > 0) failures.push(`${tag}: model called`);
     if (want.noStream && streamCalls.length > 0) failures.push(`${tag}: answer stream called`);
     if (want.noSearch && run.searches.length > 0) failures.push(`${tag}: searched`);
@@ -1066,6 +1133,7 @@ export function scoreConversation(
 function touchedIds(run: StepRun): Array<string> {
   return [
     ...run.outcome.sources.map((source) => source.sourceId),
+    ...(run.outcome.turnState?.options ?? []).map((option) => option.sourceId),
     ...ownRefs(run).map((ref) => ref.sourceId),
   ];
 }
@@ -1099,7 +1167,12 @@ function replayableEarlier(
 /** §13: the step's refs other than the declared planner provenance (`provenance`). */
 function ownRefs(run: StepRun): TurnOutcome['bsbRefs'] {
   const provenance = new Set((expectOf(run).provenance ?? []).map(idOfAny));
-  const used = new Set(run.outcome.sources.map((source) => source.sourceId));
+  // Review r1: a note shown as an option of a list (options or topic view) is a use, even when
+  // it is also expected provenance.
+  const used = new Set([
+    ...run.outcome.sources.map((source) => source.sourceId),
+    ...(run.outcome.turnState?.options ?? []).map((option) => option.sourceId),
+  ]);
   return run.outcome.bsbRefs.filter(
     (ref) => used.has(ref.sourceId) || !provenance.has(ref.sourceId)
   );
@@ -1191,6 +1264,35 @@ function citedPick(context: ConversationContext, index: number, pickOf: number |
   return Boolean(optionId && cited.size === 1 && cited.has(optionId));
 }
 
+/** A clause that speaks about attendance (attended, present, joined, led, …). */
+const ATTENDANCE_WORD =
+  /\b(?:attend\w*|present|participa\w*|joined|led|chaired|hosted|ran|was there|were there|was at|were at)\b/i;
+/**
+ * A clause saying the source doesn't identify attendance: a negation, a verb of stating, then an
+ * attendance word ("the note does not list who attended", "doesn't name the attendees"), or "no
+ * attendee list".
+ */
+const NOT_IDENTIFIED =
+  /\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|is not|isn't|are not|aren't|not)\b[^.;!?\n]*?\b(?:list\w*|name\w*|identif\w*|say\w*|state\w*|specif\w*|record\w*|mention\w*|includ\w*|show\w*|indicat\w*)\b[^.;!?\n]*?\b(?:attend\w*|present|participants?)\b|\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\b/i;
+const CLAUSE_SPLIT = /[.;!?\n]+|,?\s+\b(?:but|however|although|though|yet|while)\b/i;
+
+/**
+ * Review r1 B3: the text says the source doesn't identify the attendees, and every clause that
+ * speaks about attendance is such a statement (so "X attended [1]", "the note doesn't list them,
+ * but X attended" and an uncited claim all fail).
+ */
+export function declinesAttendance(text: string): boolean {
+  const clauses = text
+    .split(CLAUSE_SPLIT)
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+  const declines = clauses.filter((clause) => NOT_IDENTIFIED.test(clause));
+  return (
+    declines.length > 0 &&
+    clauses.every((clause) => !ATTENDANCE_WORD.test(clause) || NOT_IDENTIFIED.test(clause))
+  );
+}
+
 /** The step summarized a source it must not (`forbidSummaryOf`). */
 function summarizedForbidden(run: StepRun): boolean {
   const state = run.outcome.turnState;
@@ -1213,6 +1315,10 @@ function queriesInclude(run: StepRun, words: ReadonlyArray<string>): boolean {
 function queriesResolve(run: StepRun): boolean {
   return queriesInclude(run, expectOf(run).queryIncludes ?? []);
 }
+
+/** A planner prompt that showed an earlier answer or a meeting-note item (R8 applies). */
+const PLANNER_READ_NOTE_OR_REPLAY =
+  /<earlier_answer turn="|<item label="[^"]*" kind="meeting note"/;
 
 /** The PR3 expectations of one step (planner, scope, replay, C1 framing). */
 function plannerFailures(
@@ -1254,10 +1360,23 @@ function plannerFailures(
   ) {
     failures.push(`${tag}: (mock) rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
   }
-  // R8, every run (CI and live, whatever the expectations): an ungrounded rewrite feeds retrieval
-  // only, never the answer prompt.
+  // R8, every run (CI and live, whatever the expectations and whatever the trace flag says,
+  // review r1 B4): when the planner read earlier-answer text or a meeting-note title (judged from
+  // its recorded prompt, not from the engine), a rewrite in an answer prompt is grounded in that
+  // prompt's questions and source bodies, and a prompt carrying a rewrite block parses. With
+  // document titles alone, C1 (option b) lets the rewrite ride framed as data.
+  const r8Applies = planner.some((text) => PLANNER_READ_NOTE_OR_REPLAY.test(text));
+  for (const text of r8Applies ? streams : []) {
+    if (!text.includes(REWRITE_OPEN)) continue;
+    const parsed = parseAnswerPrompt(text);
+    if (!parsed || parsed.rewrite === null) {
+      failures.push(`${tag}: a rewrite block outside a parsed answer prompt`);
+    } else if (!promptRewriteGrounded(parsed)) {
+      failures.push(`${tag}: an ungrounded rewrite reached the answer prompt`);
+    }
+  }
   if (outcome.metrics.rewriteUngrounded && streams.some((text) => text.includes(REWRITE_OPEN))) {
-    failures.push(`${tag}: an ungrounded rewrite reached the answer prompt`);
+    failures.push(`${tag}: a rewrite flagged ungrounded reached the answer prompt`);
   }
   if (want.factIncludes && !statesFact(outcome, want.factIncludes)) {
     failures.push(`${tag}: answer missing ${want.factIncludes.join(', ')}`);
@@ -1313,6 +1432,11 @@ function plannerFailures(
   const citedIds = new Set(citedSources(outcome).map((source) => source.sourceId));
   for (const key of want.forbidCited ?? []) {
     if (citedIds.has(idOfAny(key))) failures.push(`${tag}: ${key} cited`);
+  }
+  if (want.attendeesNotIdentified) {
+    const abstained = outcome.text === want.attendeesNotIdentified.abstainText;
+    const declined = outcome.status === 'complete' && declinesAttendance(outcome.text);
+    if (!(abstained || declined)) failures.push(`${tag}: attendance answer not supported`);
   }
   if (want.citedWithin) {
     const within = new Set(want.citedWithin.map(idOfAny));
@@ -1573,6 +1697,17 @@ interface ParsedSourceHeader {
   /** Offset of `<source` and the header's length (through its newline). */
   start: number;
   length: number;
+  /** The block's body as rendered (between the header and `</source>`). */
+  body: string;
+}
+
+/** A parsed answer prompt (`parseAnswerPrompt`): its pieces as rendered, in emitted order. */
+export interface ParsedAnswerPrompt {
+  history: Array<string>;
+  /** The `<rewritten_request>` line, or null when there is none. */
+  rewrite: string | null;
+  headers: Array<ParsedSourceHeader>;
+  question: string;
 }
 
 const SOURCE_HEADER = /^<source n="(\d+)" kind="([^"]+)" title="([^"]*)"(?: date="[^"]*")?>\n/;
@@ -1597,9 +1732,7 @@ const QUESTION_FIELD = 'Question: ';
  * History and rewrite are single-line and neutralized, and bodies are neutralized (no raw
  * `<source` or `</source>`), so the blocks found are the prompt's own.
  */
-export function parseAnswerPrompt(
-  text: string
-): { headers: Array<ParsedSourceHeader>; question: string } | null {
+export function parseAnswerPrompt(text: string): ParsedAnswerPrompt | null {
   const system = `${ANSWER_SYSTEM_PROMPT}\n`;
   if (!text.startsWith(system)) return null;
   let at = system.length;
@@ -1607,21 +1740,23 @@ export function parseAnswerPrompt(
     const end = text.indexOf('\n', from);
     return end < 0 ? null : end;
   };
+  const history: Array<string> = [];
   if (text.startsWith(HISTORY_HEAD, at)) {
     at += HISTORY_HEAD.length;
-    let items = 0;
     while (text.startsWith('- ', at)) {
       const end = lineEnd(at);
       if (end === null) return null;
-      items += 1;
+      history.push(text.slice(at + 2, end));
       at = end + 1;
     }
-    if (items === 0 || !text.startsWith('\n', at)) return null;
+    if (history.length === 0 || !text.startsWith('\n', at)) return null;
     at += 1;
   }
+  let rewrite: string | null = null;
   if (text.startsWith(REWRITE_OPEN, at)) {
     const end = lineEnd(at + REWRITE_OPEN.length);
     if (end === null || !text.startsWith(REWRITE_CLOSE, end + 1)) return null;
+    rewrite = text.slice(at + REWRITE_OPEN.length, end);
     at = end + 1 + REWRITE_CLOSE.length;
   }
   if (!text.startsWith(SOURCES_MARKER, at)) return null;
@@ -1641,6 +1776,7 @@ export function parseAnswerPrompt(
         title: match[3] ?? '',
         start: at,
         length: match[0].length,
+        body: text.slice(at + match[0].length, close),
       });
       at = close + SOURCE_CLOSE.length;
       if (!text.startsWith('\n\n<source ', at)) break;
@@ -1654,7 +1790,21 @@ export function parseAnswerPrompt(
     if (end === null || !text.startsWith(`\n\n${QUESTION_FIELD}`, end)) return null;
     at = end + 2;
   }
-  return { headers, question: text.slice(at + QUESTION_FIELD.length) };
+  return { history, rewrite, headers, question: text.slice(at + QUESTION_FIELD.length) };
+}
+
+/**
+ * Review r1 B4: whether a rendered answer prompt's rewrite is grounded, judged from the prompt
+ * itself (never from the `rag.rewrite_ungrounded` flag it verifies). It mirrors `rewriteGrounded`
+ * (turn.ts): every content word of the rewrite is in the shown questions (the question field and
+ * the history items) or in a source BODY; titles never ground. True when there is no rewrite.
+ */
+export function promptRewriteGrounded(parsed: ParsedAnswerPrompt): boolean {
+  if (parsed.rewrite === null) return true;
+  const available = groundingWords(
+    [parsed.question, ...parsed.history, ...parsed.headers.map((header) => header.body)].join('\n')
+  );
+  return [...groundingWords(parsed.rewrite)].every((word) => available.has(word));
 }
 
 /**
@@ -2147,6 +2297,17 @@ export function multiTurnStepRecords(
     });
   }
   return records;
+}
+
+/**
+ * Review r1 B1: every multi-turn step's failures (scored on `expectOf`, so after the validated
+ * live overrides), as `caseId#step:label` (fixed labels, no text). The live gate asserts this is
+ * empty: an override is how a live expectation differs, never a way to ignore a failure.
+ */
+export function multiTurnStepFailures(records: ReadonlyArray<MultiTurnStepRecord>): Array<string> {
+  return records.flatMap((record) =>
+    record.failures.map((label) => `${record.caseId}#${record.step}:${label}`)
+  );
 }
 
 export interface MultiTurnProbeResult {
