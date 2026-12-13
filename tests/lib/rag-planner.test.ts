@@ -902,6 +902,8 @@ describe('a turn with the planner', () => {
     // An additive mention of the OTHER source still vetoes as before.
     expect(asksForNotesOnly('only the meeting notes as well as the documents')).toBe(false);
     expect(asksForDocumentsOnly('only the documents as well as the meeting notes')).toBe(false);
+    // "X as well as Y" adds Y, not X: an exclusive X with an additive Y of the same kind holds.
+    expect(asksForDocumentsOnly('only the knowledge base as well as the policies')).toBe(true);
   });
 
   it('§13 rule 4 mirror (review r1 B5): a bare meeting-note pivot restricts to notes', () => {

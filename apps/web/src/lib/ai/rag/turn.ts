@@ -1649,12 +1649,14 @@ const DOCUMENTS_PIVOT = sourcePivot('(?:knowledge base|documents|docs|policies|p
 /**
  * Owner decision (2026-12-13): an ADDITIVE mention of a source means "also", never "only": "not
  * just in the knowledge base", "not only the meeting notes", "as well as the documents", "also in
- * the knowledge base", "the documents too". Its spans are removed before the exclusive and pivot
- * checks of that same source (a mention of the other source still vetoes as before).
+ * the knowledge base". Its spans are removed before the exclusive and pivot checks of that same
+ * source (a mention of the other source still vetoes as before). A trailing "too" or "as well"
+ * ("the documents too?") is no pivot filler, so it doesn't restrict either; no trailing match here,
+ * which would also cut "X as well" out of "X as well as Y".
  */
 function additiveSource(source: string): RegExp {
   return new RegExp(
-    `\\b(?:not\\s+(?:just|only|solely|exclusively)|as\\s+well\\s+as|also|in\\s+addition\\s+to|along\\s+with|besides)\\b(?:\\s+(?:in|from|at|the|our|my|search|use|using|look|check))*\\s+${source}\\b|\\b${source}\\s+(?:too|as\\s+well)\\b`,
+    `\\b(?:not\\s+(?:just|only|solely|exclusively)|as\\s+well\\s+as|also|in\\s+addition\\s+to|along\\s+with|besides)\\b(?:\\s+(?:in|from|at|the|our|my|search|use|using|look|check))*\\s+${source}\\b`,
     'gi'
   );
 }
