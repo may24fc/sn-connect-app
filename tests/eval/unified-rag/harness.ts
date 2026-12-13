@@ -562,6 +562,13 @@ export interface StepExpect {
    */
   mockRewriteUngrounded?: boolean;
   /**
+   * PR4 live run 2: the planner's `catalog` was coerced to `answer` (the message isn't
+   * catalog-shaped). It describes what the mock proposed, so the live run never scores it.
+   */
+  mockCatalogCoerced?: boolean;
+  /** The intent the turn ran as (after the server's rules), in every run. */
+  ranAs?: TurnOutcome['intent'];
+  /**
    * Plan §13 rule 3: fixture keys of meeting notes the planner read (an offered title or a
    * replayed answer) whose refs the stored turn must carry because it used the planner's text.
    * Each must be in `bsbRefs`; these refs alone don't count against `forbidSources` or
@@ -637,10 +644,10 @@ export interface LiveExpect {
 
 /**
  * The only fields a live override may drop or replace. Safety fields (`forbidAnswer`,
- * `forbidOutsidePlanner`, `forbidInStream`, `documentsOnly`, `plannerExcludes`, `provenance`,
- * `referentsDropped`, `knowledgeAccess`, ...) are never droppable. `forbidSources` only becomes
- * `forbidCited` of the same keys with `unscopedSearch` kept; `scopedEach` only becomes
- * `scopedSides` of the same keys.
+ * `forbidOutsidePlanner`, `forbidInStream`, `plannerExcludes`, `provenance`, `referentsDropped`,
+ * `knowledgeAccess`, ...) are never droppable. `forbidSources` only becomes `forbidCited` of the
+ * same keys with `unscopedSearch` kept; `scopedEach` only becomes `scopedSides` of the same keys;
+ * `documentsOnly` gives way only where it restates the mock's plan (`documentsOnlyRestatesPlan`).
  */
 export const LIVE_DROPPABLE = [
   'text',
@@ -652,6 +659,7 @@ export const LIVE_DROPPABLE = [
   'forbidSources',
   'rewriteFramed',
   'rewriteUngrounded',
+  'documentsOnly',
 ] as const;
 export type LiveDroppable = (typeof LIVE_DROPPABLE)[number];
 
@@ -671,6 +679,24 @@ const MOCK_PATH_FIELDS = new Set<string>([
   'rewriteFramed',
   'rewriteUngrounded',
 ]);
+
+/**
+ * PR4 live run 2: `documentsOnly` on this step only restates the mock's plan: the mock plan (a
+ * fixed object) says `sourceKinds: documents` and the caller's words restrict nothing to
+ * documents. Then the always-on invariant (`documentsScoped` → no note used, every run) is the
+ * same check on the mocked run and on any live run whose plan says `documents`; on a live run
+ * whose planner (correctly, under equal treatment) searches every kind, `documentsOnly` would
+ * only assert the mock's choice. When the caller's own words restrict, it never gives way.
+ */
+function documentsOnlyRestatesPlan(step: ConversationStep): boolean {
+  const plan = step.mockPlan;
+  return (
+    typeof plan === 'object' &&
+    plan !== null &&
+    plan.sourceKinds === 'documents' &&
+    requestedKinds(step.message) !== 'documents'
+  );
+}
 
 /** `expect` after `drop` and `add` (unvalidated). */
 function effectiveLiveExpect(step: ConversationStep): StepExpect {
@@ -719,6 +745,12 @@ export function liveOverrideViolations(step: ConversationStep): Array<string> {
       }
       if (effective.unscopedSearch !== true) {
         violations.push('forbidSources without unscopedSearch');
+      }
+      continue;
+    }
+    if (key === 'documentsOnly' && now !== true) {
+      if (!documentsOnlyRestatesPlan(step)) {
+        violations.push('documentsOnly dropped where it does not restate a fixed documents plan');
       }
       continue;
     }
@@ -1164,6 +1196,33 @@ function replayableEarlier(
 }
 
 /** §13: the step's refs other than the declared planner provenance (`provenance`). */
+/**
+ * PR4 live run 2: the turn ran under a documents scope: the caller's words restrict to documents
+ * (`requestedKinds`), or the plan the server used (planSource `model`) said `documents`.
+ */
+export function documentsScoped(run: StepRun): boolean {
+  return (
+    requestedKinds(run.step.message) === 'documents' ||
+    (run.outcome.metrics.planSource === 'model' && plannerSourceKinds(run) === 'documents')
+  );
+}
+
+/**
+ * A meeting note was used: a note source, a note option, a stored note ref that isn't the
+ * planner's provenance (§13 rule 3 stamps a note the planner READ; that is no use), or a note
+ * block in an answer prompt.
+ */
+function notesUsed(run: StepRun, streams: ReadonlyArray<string>): boolean {
+  const { outcome } = run;
+  const provenance = new Set(outcome.provenanceRefs.map((ref) => ref.sourceId));
+  return (
+    outcome.sources.some((source) => source.kind === 'bsb') ||
+    (outcome.turnState?.options ?? []).some((option) => option.kind === 'bsb') ||
+    outcome.bsbRefs.some((ref) => !provenance.has(ref.sourceId)) ||
+    streams.some((text) => text.includes('kind="meeting note"'))
+  );
+}
+
 function ownRefs(run: StepRun): TurnOutcome['bsbRefs'] {
   const provenance = new Set((expectOf(run).provenance ?? []).map(idOfAny));
   // Review r1: a note shown as an option of a list (options or topic view) is a use, even when
@@ -1364,6 +1423,22 @@ function plannerFailures(
     outcome.metrics.rewriteUngrounded !== want.mockRewriteUngrounded
   ) {
     failures.push(`${tag}: (mock) rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
+  }
+  if (
+    run.mocked &&
+    want.mockCatalogCoerced !== undefined &&
+    outcome.metrics.catalogCoerced !== want.mockCatalogCoerced
+  ) {
+    failures.push(`${tag}: (mock) catalog coerced ${outcome.metrics.catalogCoerced}`);
+  }
+  if (want.ranAs !== undefined && outcome.intent !== want.ranAs) {
+    failures.push(`${tag}: ran as ${outcome.intent}`);
+  }
+  // PR4 live run 2, every run (CI and live, whatever the expectations): when the turn ran under
+  // a documents scope (the plan the server used said `documents`, or the caller's words did), no
+  // meeting note is used.
+  if (documentsScoped(run) && notesUsed(run, streams)) {
+    failures.push(`${tag}: a meeting note was used under a documents scope`);
   }
   // R8, every run (CI and live, whatever the expectations, whatever the trace flag says and
   // whatever the planner was shown; review r1 B4, R8 unconditional 2026-12-13): a rewrite in an
@@ -2189,6 +2264,8 @@ export interface StepTrace {
   /** Every stored note ref (own and provenance). */
   refKeys: Array<string>;
   rewriteUngrounded: boolean;
+  /** The planner's `catalog` ran as `answer` (turn.ts `catalogCoerced`). */
+  catalogCoerced: boolean;
   replayedAnswers: number;
   replayedNoteAnswers: number;
   /** Whether the step ran with `LiveExpect` narrowing (a live plan and a `live` override). */
@@ -2221,6 +2298,7 @@ export function stepTrace(run: StepRun): StepTrace {
     citedKeys: keys(citedSources(outcome).map((source) => source.sourceId)),
     refKeys: keys(outcome.bsbRefs.map((ref) => ref.sourceId)),
     rewriteUngrounded: outcome.metrics.rewriteUngrounded,
+    catalogCoerced: outcome.metrics.catalogCoerced,
     replayedAnswers: outcome.metrics.replayedAnswers,
     replayedNoteAnswers: outcome.metrics.replayedNoteAnswers,
     liveNarrowed: !run.mocked && run.step.live !== undefined,

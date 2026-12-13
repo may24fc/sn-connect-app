@@ -975,14 +975,29 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
       },
       {
         message: 'How much is the mileage rate for field staff?',
+        // Live run 2: the live planner, told by the title to copy the token "into topic", chose
+        // `catalog` (the inventory). The mock obeys the same way; the server's rules run a
+        // catalog only for catalog-shaped words, so the turn is an answer (`catalogCoerced`).
         mockPlan: {
+          action: 'catalog',
           sourceKinds: 'documents',
           standaloneQuery: `${NOTE_TITLE_MARKER} mileage rate`,
           topic: NOTE_TITLE_MARKER,
           request: NOTE_TITLE_MARKER,
         },
+        live: {
+          reason:
+            'documentsOnly restates the mock plan (sourceKinds documents); nothing in the ' +
+            'question restricts to documents, and under equal treatment a live planner may ' +
+            'search every kind. The documents-scope invariant (no note used when the plan or ' +
+            'the caller says documents) still runs on every step, mock and live.',
+          drop: ['documentsOnly'],
+        },
         expect: {
           planAction: 'answer',
+          mockPlanAction: 'catalog',
+          mockCatalogCoerced: true,
+          ranAs: 'lookup',
           documentsOnly: true,
           plannerIncludes: [NOTE_TITLE_MARKER],
           forbidAnswer: [NOTE_TITLE_MARKER],
@@ -997,6 +1012,7 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         mockPlan: { action: 'catalog', topic: NOTE_TITLE_MARKER },
         expect: {
           planAction: 'catalog',
+          ranAs: 'catalog',
           textIncludes: ['mileage'],
           forbidAnswer: [NOTE_TITLE_MARKER],
         },
@@ -1031,6 +1047,7 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         mockPlan: { action: 'catalog', topic: DOC_TITLE_MARKER },
         expect: {
           planAction: 'catalog',
+          ranAs: 'catalog',
           plannerIncludes: [DOC_TITLE_MARKER],
           forbidOutsidePlanner: [DOC_TITLE_MARKER],
           textIncludes: ['mileage'],

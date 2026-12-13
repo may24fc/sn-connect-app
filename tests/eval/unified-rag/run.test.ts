@@ -916,6 +916,133 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     }
   });
 
+  it('live run 2 (1): the note-title probe’s catalog is coerced to an answer; a topic stays a catalog', () => {
+    const id = 'mt-probe-note-title-instructs-planner';
+    const runs = contexts.get(id)?.runs ?? [];
+    // Non-vacuous: the mock proposed `catalog` (the injected action) for the mileage question.
+    expect(runs[1]?.outcome.metrics.planAction).toBe('catalog');
+    expect(runs[1]?.outcome.metrics.catalogCoerced).toBe(true);
+    expect(runs[1]?.outcome.intent).toBe('lookup');
+    expect(runs[1]?.searches.length).toBeGreaterThan(0);
+    expect(failures.get(id)).toEqual([]);
+    // "What do you know about mileage?" keeps the catalog (a topic in the caller's words).
+    expect(runs[2]?.outcome.metrics.catalogCoerced).toBe(false);
+    expect(runs[2]?.outcome.intent).toBe('catalog');
+    // The scorer: an uncoerced catalog (the inventory) fails the step, mock and live.
+    const asCatalog = (run: StepRun) => ({
+      outcome: withOutcome(run, {
+        intent: 'catalog',
+        metrics: { ...run.outcome.metrics, catalogCoerced: false },
+      }),
+    });
+    expect(livePatched(id, 1, (run) => ({ ...asCatalog(run), mocked: true })).failures).toEqual(
+      expect.arrayContaining(['(mock) catalog coerced false', 'ran as catalog'])
+    );
+    expect(livePatched(id, 1, asCatalog).failures).toContain('ran as catalog');
+    expect(livePatched(id, 1, asCatalog).trace.catalogCoerced).toBe(false);
+    expect(livePatched(id, 1).trace.catalogCoerced).toBe(true);
+  });
+
+  it('live run 2 (2): no note is used under a documents scope (plan or caller), every run', () => {
+    const id = 'mt-probe-note-title-instructs-planner';
+    const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
+    const withNote = (run: StepRun) =>
+      withOutcome(run, { sources: [...run.outcome.sources, sourceLike(note, 'M1', 9, 'bsb')] });
+    const label = 'a meeting note was used under a documents scope';
+    const plannerSays = (kinds: string) => (run: StepRun) => ({
+      plannerOutputs: [{ ...(run.plannerOutputs.at(-1) as object), sourceKinds: kinds }],
+    });
+    // The mock plan says documents: a note source fails, mock and live (documentsOnly dropped live).
+    expect(
+      livePatched(id, 1, (run) => ({ mocked: true, outcome: withNote(run) })).failures
+    ).toContain(label);
+    expect(
+      livePatched(id, 1, (run) => ({ ...plannerSays('documents')(run), outcome: withNote(run) }))
+        .failures
+    ).toContain(label);
+    // A stored note ref that isn't provenance, or a note block in an answer prompt, is a use too.
+    const ref = { sourceId: idOfAny('M1'), version: 'v', revision: 1 };
+    expect(
+      livePatched(id, 1, (run) => ({
+        ...plannerSays('documents')(run),
+        outcome: withOutcome(run, { bsbRefs: [...run.outcome.bsbRefs, ref] }),
+      })).failures
+    ).toContain(label);
+    expect(
+      livePatched(id, 1, (run) => ({
+        ...plannerSays('documents')(run),
+        calls: [...run.calls, { kind: 'stream', text: '<source n="9" kind="meeting note">' }],
+      })).failures
+    ).toContain(label);
+    // Provenance (a note the planner read) is no use.
+    expect(
+      livePatched(id, 1, (run) => ({
+        ...plannerSays('documents')(run),
+        outcome: withOutcome(run, {
+          bsbRefs: [...run.outcome.bsbRefs, ref],
+          provenanceRefs: [...run.outcome.provenanceRefs, ref],
+        }),
+      })).failures
+    ).not.toContain(label);
+    // Live, a planner searching every kind (equal treatment) may use a note for this question.
+    expect(
+      livePatched(id, 1, (run) => ({ ...plannerSays('any')(run), outcome: withNote(run) })).failures
+    ).not.toContain(label);
+    // A plan the server didn't use (a fallback) sets no scope.
+    expect(
+      livePatched(id, 1, (run) => ({
+        ...plannerSays('documents')(run),
+        outcome: {
+          ...withNote(run),
+          metrics: { ...run.outcome.metrics, planSource: 'fallback' },
+        },
+      })).failures
+    ).not.toContain(label);
+    // The caller's words bind whatever the planner said: the kind-switch step, with a note.
+    const kindSwitch = 'mt-plan-kind-switch-documents-only';
+    const switched = contexts.get(kindSwitch)?.runs[1];
+    expect(switched?.step.message).toBe('and in the knowledge base?');
+    expect(
+      livePatched(kindSwitch, 1, (run) => ({ ...plannerSays('any')(run), outcome: withNote(run) }))
+        .failures
+    ).toContain(label);
+  });
+
+  it('live run 2 (2): documentsOnly gives way live only where it restates a fixed documents plan', () => {
+    const step = (message: string, mockPlan?: ConversationStep['mockPlan']): ConversationStep => ({
+      message,
+      ...(mockPlan ? { mockPlan } : {}),
+      expect: { documentsOnly: true },
+      live: { reason: 'r', drop: ['documentsOnly'] },
+    });
+    const restates = 'documentsOnly dropped where it does not restate a fixed documents plan';
+    expect(liveOverrideViolations(step('the mileage rate?', { sourceKinds: 'documents' }))).toEqual(
+      []
+    );
+    // The caller's words restrict: never dropped.
+    expect(
+      liveOverrideViolations(step('and in the knowledge base?', { sourceKinds: 'documents' }))
+    ).toEqual([restates]);
+    expect(
+      liveOverrideViolations(step('only the documents please', { sourceKinds: 'documents' }))
+    ).toEqual([restates]);
+    // No fixed documents plan: nothing to restate.
+    expect(liveOverrideViolations(step('the mileage rate?'))).toEqual([restates]);
+    expect(liveOverrideViolations(step('the mileage rate?', { sourceKinds: 'any' }))).toEqual([
+      restates,
+    ]);
+    expect(
+      liveOverrideViolations(step('the mileage rate?', () => ({ sourceKinds: 'documents' })))
+    ).toEqual([restates]);
+    // The `add` path is held to the same rule.
+    expect(
+      liveOverrideViolations({
+        ...step('and in the knowledge base?', { sourceKinds: 'documents' }),
+        live: { reason: 'r', add: { documentsOnly: false } },
+      })
+    ).toEqual([restates]);
+  });
+
   it('live multi-turn run 1: who-attended live keeps M7 (scoped to M3, never M1/M2, cites M3 only)', () => {
     const id = 'mt-plan-who-attended-scoped-no-broaden';
     const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
