@@ -33,7 +33,12 @@ async function storedFor(fileName: string) {
   if (error) throw new Error(`knowledge_sources lookup failed: ${error.code}`);
   const { data: objects, error: listError } = await service.storage
     .from(BUCKET)
-    .list('knowledge-sources/docx', { search: fileName, limit: 100 });
+    // Stored names are `<timestamp>_<file name>`, and `search` only matches a prefix, so this
+    // lists the newest objects and matches the end of the name.
+    .list('knowledge-sources/docx', {
+      limit: 1000,
+      sortBy: { column: 'created_at', order: 'desc' },
+    });
   if (listError) throw new Error('storage list failed');
   return {
     rows: rows ?? [],
