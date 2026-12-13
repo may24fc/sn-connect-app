@@ -282,7 +282,8 @@ export function correctness(statuses: ReadonlyArray<FactStatus>): number | null 
  * Whether the turn's outcome matches what the step expects. Deterministic first (the turn
  * abstained or gave the out-of-scope reply, or ran the catalog); the judge's `declined_honestly`
  * decides a `decline` step, and its `abstained` also counts for an `abstain` step (a model answer
- * that says the sources don't cover it). Null when nothing can be decided (no judge, decline).
+ * that says the sources don't cover it). Without a judge outcome (missing or errored) a step is
+ * never counted correct: null (unjudged) for answer and decline steps, false for abstain steps.
  */
 export function abstentionCorrect(input: {
   expect: 'answer' | 'abstain' | 'catalog' | 'decline';
@@ -297,8 +298,9 @@ export function abstentionCorrect(input: {
       return input.catalog;
     case 'answer':
       if (declined || input.catalog) return false;
+      // No judge (missing or errored): unjudged, never a pass.
       return input.judgeOutcome === null
-        ? true
+        ? null
         : input.judgeOutcome === 'answered' || input.judgeOutcome === 'partial_answer';
     case 'abstain':
       if (declined) return true;

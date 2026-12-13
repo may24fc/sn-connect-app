@@ -294,6 +294,8 @@ export interface Aggregate {
   goldFtsSeen: number | null;
   citationValidity: number | null;
   abstentionAccuracy: number | null;
+  /** Steps excluded from abstentionAccuracy because no judge outcome could decide them. */
+  abstentionUnjudged: number;
   faithfulness: number | null;
   correctness: number | null;
   contradictedClaims: number;
@@ -319,6 +321,7 @@ export function aggregate(records: ReadonlyArray<StepRecord>): Aggregate {
     goldFtsSeen: mean(records.map((r) => r.goldFtsSeen)),
     citationValidity: rate(records.map((r) => r.citationValid)),
     abstentionAccuracy: rate(records.map((r) => r.abstentionCorrect)),
+    abstentionUnjudged: records.filter((r) => r.abstentionCorrect === null).length,
     faithfulness: mean(judged.map((r) => r.judge?.faithfulness)),
     correctness: mean(judged.map((r) => r.judge?.correctness)),
     contradictedClaims: judged.reduce((sum, r) => sum + (r.judge?.contradictedClaims ?? 0), 0),
