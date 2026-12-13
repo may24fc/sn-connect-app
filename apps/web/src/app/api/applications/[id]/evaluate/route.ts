@@ -2,9 +2,12 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { getAuthedSupabase, hasAtsAccess } from '../../../jobs/_lib';
 import {
   getApplicationEvaluationStatus,
-  resetApplicationEvaluationState,
+  queueApplicationForEvaluation,
+  revertEvaluationEnqueue,
 } from '@/lib/ats/evaluation';
+import { evaluationEventId } from '@/lib/ats/evaluation-generation';
 import { inngest } from '@/lib/inngest/client';
+import { logEvent } from '@/lib/observability/logger';
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -16,6 +19,15 @@ interface Params {
  * Manually trigger (or re-trigger) AI evaluation for a single application.
  * If the application already has parsed_resume_markdown, fires ats/resume.parsed directly.
  * If it only has a cv_url/resume_url, fires ats/resume.upload to parse first.
+ *
+ * Accepted only from a state an evaluation may be requested from (`canRequestEvaluation` in
+ * lib/ats/resume-parse-timing.ts): nothing running, or a `queued`/`parsing`/`evaluating` row with
+ * an enqueue generation, old enough that no live run can still be working on it. The check, the
+ * change to `queued` and a new generation are one conditional update, so concurrent requests
+ * enqueue once, and runs of any earlier enqueue can no longer write the row. The event carries the
+ * generation and its id is derived from it, so a resend is deduplicated. If the event cannot be
+ * sent, the enqueue is undone (`failed`, retryable at once); if that also fails, the `queued` row
+ * becomes retryable once stale.
  */
 export async function POST(_request: NextRequest, { params }: Params) {
   try {
@@ -48,56 +60,59 @@ export async function POST(_request: NextRequest, { params }: Params) {
       );
     }
 
-    const currentStatus = await getApplicationEvaluationStatus(id);
-    if (currentStatus === 'queued' || currentStatus === 'parsing' || currentStatus === 'evaluating') {
-      return NextResponse.json(
-        { error: `Application is already being processed (${currentStatus})` },
-        { status: 409 },
-      );
-    }
-
-    if (application.parsed_resume_markdown) {
-      try {
-        await resetApplicationEvaluationState(id);
-      } catch (queueError) {
-        console.error('Failed to reset application before evaluation:', queueError);
-        return NextResponse.json({ error: 'Failed to queue application for evaluation' }, { status: 500 });
-      }
-
-      // Resume already parsed — trigger evaluation directly
-      await inngest.send({
-        name: 'ats/resume.parsed',
-        data: { applicationId: id },
-      });
-
-      return NextResponse.json({
-        data: { status: 'evaluation_queued', applicationId: id },
-      });
-    }
-
-    // Need to parse first
     const filePath = application.resume_url ?? application.cv_url;
-    if (!filePath) {
+    if (!(application.parsed_resume_markdown || filePath)) {
       return NextResponse.json(
         { error: 'Application has no resume file to evaluate' },
         { status: 400 },
       );
     }
 
-    try {
-      await resetApplicationEvaluationState(id);
-    } catch (queueError) {
-      console.error('Failed to reset application before parsing:', queueError);
-      return NextResponse.json({ error: 'Failed to queue application for parsing' }, { status: 500 });
+    const generation = await queueApplicationForEvaluation(id);
+    if (!generation) {
+      const currentStatus = await getApplicationEvaluationStatus(id);
+      return NextResponse.json(
+        { error: `Application is already being processed (${currentStatus})` },
+        { status: 409 },
+      );
     }
 
-    await inngest.send({
-      name: 'ats/resume.upload',
-      data: { applicationId: id, filePath },
-    });
+    // Resume already parsed (including a parse cancelled after it saved the text): evaluate it.
+    // Otherwise parse first.
+    const parsed = Boolean(application.parsed_resume_markdown);
+    try {
+      if (parsed) {
+        await inngest.send({
+          id: evaluationEventId('parsed', generation),
+          name: 'ats/resume.parsed',
+          data: { applicationId: id, generation },
+        });
+      } else {
+        await inngest.send({
+          id: evaluationEventId('upload', generation),
+          name: 'ats/resume.upload',
+          data: { applicationId: id, filePath: filePath as string, generation },
+        });
+      }
+    } catch {
+      let reverted = false;
+      try {
+        reverted = await revertEvaluationEnqueue(id, generation);
+      } catch {
+        // The row stays `queued` and becomes retryable once stale.
+      }
+      logEvent('error', 'ats_evaluation_enqueue_failed', { reverted });
+      return NextResponse.json(
+        { error: 'Failed to queue application for evaluation. Try again.' },
+        { status: 502 },
+      );
+    }
 
     return NextResponse.json({
-      data: { status: 'parse_and_evaluation_queued', applicationId: id },
+      data: {
+        status: parsed ? 'evaluation_queued' : 'parse_and_evaluation_queued',
+        applicationId: id,
+      },
     });
   } catch (err) {
     console.error('Error in POST /api/applications/[id]/evaluate:', err);

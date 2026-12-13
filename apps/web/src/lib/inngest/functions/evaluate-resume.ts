@@ -5,10 +5,13 @@ import { z } from 'zod';
 import { getLangWatchTracer } from 'langwatch/observability';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import {
-  claimApplicationEvaluationStatus,
+  claimResumeEvaluation,
+  failResumeEvaluation,
   getApplicationEvaluationStatus,
-  updateApplicationEvaluationStatus,
+  saveResumeEvaluation,
 } from '@/lib/ats/evaluation';
+import { RESUME_EVALUATION_FINISH_TIMEOUT } from '@/lib/ats/resume-parse-timing';
+import { logEvent } from '@/lib/observability/logger';
 import { inngest } from '../client';
 
 const EVALUATION_MODEL = AI_MODELS.strong;
@@ -107,16 +110,27 @@ interface EvaluationContext {
  * Triggered by `ats/resume.parsed`.
  * Fetches the parsed markdown and job posting, sends to the strong model
  * with structured output, and saves the evaluation result.
+ *
+ * Every status write is conditional on the event's enqueue generation and on this run's id
+ * (lib/ats/evaluation.ts): the claim records the run, and the save and failure write require it. A
+ * run of an older enqueue, a run left behind after the row was retried, or a second run of the same
+ * event (rerun, or a resend after deduplication) changes nothing. An event without a generation
+ * (sent by the legacy parser) writes only rows that have none. Step ids are unchanged, so runs in
+ * flight at deploy continue.
  */
 export const evaluateResume = inngest.createFunction(
   {
     id: 'ats-evaluate-resume',
     retries: 3,
     concurrency: { limit: 5 },
+    // Bounds a started run, retries included, so an `evaluating` row older than this plus a margin
+    // has no live run (EVALUATION_STALE_AFTER_MS) and may be retried.
+    timeouts: { finish: RESUME_EVALUATION_FINISH_TIMEOUT },
   },
   { event: 'ats/resume.parsed' },
-  async ({ event, step }) => {
+  async ({ event, step, runId }) => {
     const { applicationId } = event.data;
+    const generation = event.data.generation ?? null;
     const atsTracer = getLangWatchTracer('sn-connect-ai-ats');
 
     return await atsTracer.withActiveSpan('ats-evaluate-resume', async (workflowSpan) => {
@@ -130,15 +144,13 @@ export const evaluateResume = inngest.createFunction(
 
       try {
         const evaluationClaim = await step.run('claim-evaluation-work', async () => {
-          const claimed = await claimApplicationEvaluationStatus(
-            applicationId,
-            'evaluating',
-            ['queued', 'failed'],
-          );
+          const claimed = await claimResumeEvaluation(applicationId, generation, runId);
 
           if (claimed) {
             return { claimed: true, status: 'evaluating' };
           }
+
+          logEvent('warn', 'ats_fence_mismatch', { stage: 'evaluation_claim' });
 
           const currentStatus = await getApplicationEvaluationStatus(applicationId);
           return { claimed: false, status: currentStatus };
@@ -301,28 +313,26 @@ export const evaluateResume = inngest.createFunction(
           return parsed;
         });
 
-        await step.run('save-result', async () => {
-          const supabase = createSupabaseAdminClient();
-
-          const { error } = await supabase
-            .from('job_applications')
-            .update({
-              ai_evaluation_status: 'completed',
-              ai_match_score: evaluation.matchScore,
-              ai_top_strengths: evaluation.topStrengths,
-              ai_missing_requirements: evaluation.missingRequirements,
-              ai_executive_summary: evaluation.executiveSummary,
-              ai_evaluated_at: new Date().toISOString(),
-              ai_evaluation_model: EVALUATION_MODEL,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', applicationId)
-            .is('deleted_at', null);
-
-          if (error) {
-            throw new Error(`Failed to save evaluation: ${error.message}`);
-          }
+        // Returns `{ saved: false }` when the row was enqueued again meanwhile. Runs in flight at
+        // deploy stored no output for this step (undefined), which counts as saved.
+        const saveOutcome = await step.run('save-result', async () => {
+          const saved = await saveResumeEvaluation(applicationId, generation, runId, {
+            ai_match_score: evaluation.matchScore,
+            ai_top_strengths: evaluation.topStrengths,
+            ai_missing_requirements: evaluation.missingRequirements,
+            ai_executive_summary: evaluation.executiveSummary,
+            ai_evaluated_at: new Date().toISOString(),
+            ai_evaluation_model: EVALUATION_MODEL,
+          });
+          if (!saved) logEvent('warn', 'ats_fence_mismatch', { stage: 'evaluation_save' });
+          return { saved };
         });
+
+        if (saveOutcome?.saved === false) {
+          const result = { status: 'ignored', reason: 'Application was enqueued again', applicationId };
+          workflowSpan.setOutput('json', result);
+          return result;
+        }
 
         await step.run('audit-log', async () => {
           // Best-effort: nothing in the audit path (client creation included) may fail the step.
@@ -368,9 +378,10 @@ export const evaluateResume = inngest.createFunction(
       } catch (error) {
         await step.run('mark-evaluation-failed', async () => {
           try {
-            await updateApplicationEvaluationStatus(applicationId, 'failed');
-          } catch (statusError) {
-            console.error('Failed to mark evaluation status as failed:', statusError);
+            const failed = await failResumeEvaluation(applicationId, generation, runId);
+            if (!failed) logEvent('warn', 'ats_fence_mismatch', { stage: 'evaluation_failed' });
+          } catch {
+            logEvent('error', 'ats_evaluation_status_write_failed', { reason: 'mark_failed' });
           }
         });
         workflowSpan.recordException(error instanceof Error ? error : new Error(String(error)));

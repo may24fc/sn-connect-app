@@ -50,6 +50,15 @@ export const FILE_READING_TESTS = [
     test: 'tests/lib/ai-model-ids.test.ts',
   },
   { reads: /^scripts\/playwright\//, test: 'tests/scripts/local-test-speed/local-lanes.test.ts' },
+  // Loaded by path into a worker thread (and by next.config.ts tracing), not imported.
+  {
+    reads: /^apps\/web\/src\/lib\/docx\/docx-extract-worker\.cjs$/,
+    test: 'tests/lib/docx-extract.test.ts',
+  },
+  {
+    reads: /^apps\/web\/src\/lib\/docx\/docx-extract-worker\.cjs$/,
+    test: 'tests/api/ai-sources-upload-route.test.ts',
+  },
 ];
 
 function isSuiteTest(file) {

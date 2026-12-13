@@ -8,6 +8,7 @@ import {
 } from '@/lib/ai/knowledge-file';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { insertAuditRow } from '@/lib/audit';
+import { type DocxPackageProblem, extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { logEvent } from '@/lib/observability/logger';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 import { chunkDocument, embedTexts } from '@hr-portal/ai';
@@ -25,6 +26,11 @@ const MAX_DURATION_MS = maxDuration * 1000;
 const STATUS_WRITE_RESERVE_MS = 10_000;
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+
+/** Ceiling for reading a .docx in its Worker, inside the 60 s invocation. */
+const DOCX_EXTRACTION_TIMEOUT_MS = 20_000;
+
+const DOCX_UNAVAILABLE_MESSAGE = 'Word files cannot be read right now. Try again in a few minutes.';
 
 const LEGACY_WORD_MESSAGE =
   'Old Word (.doc) files are not supported. Open the file in Word, save it as .docx, and upload that.';
@@ -71,7 +77,9 @@ function failureResponse(reason: UploadFailureReason, message: string) {
   return NextResponse.json({ error: message }, { status: 500 });
 }
 
-function contentProblemMessage(problem: KnowledgeFileProblem): string {
+function contentProblemMessage(
+  problem: KnowledgeFileProblem | DocxPackageProblem | 'extraction_failed'
+): string {
   switch (problem) {
     case 'too_many_entries':
     case 'entry_too_large':
@@ -79,14 +87,19 @@ function contentProblemMessage(problem: KnowledgeFileProblem): string {
       return 'This Word file is too large once unpacked. Save a smaller copy as .docx and upload that.';
     case 'content_mismatch':
       return 'The file content does not match its type. Check the file and try again.';
+    case 'extraction_failed':
+      return 'This Word file could not be read. Open it in Word, save it as .docx, and upload that.';
     default:
       return 'This is not a valid .docx file. Open it in Word, save it as .docx, and upload that.';
   }
 }
 
-/** Text of the file, or `null` when the file cannot be read as its resolved type. */
+/**
+ * Text of a PDF or text file, or `null` when it cannot be read as its resolved type. A .docx is
+ * read before anything is stored, by `extractDocxText`.
+ */
 async function extractSourceText(
-  sourceType: KnowledgeFileType,
+  sourceType: Exclude<KnowledgeFileType, 'docx'>,
   fileBuffer: ArrayBuffer
 ): Promise<string | null> {
   try {
@@ -98,18 +111,6 @@ async function extractSourceText(
       } finally {
         await pdf.destroy();
       }
-    }
-
-    if (sourceType === 'docx') {
-      // A .docx is a ZIP of compressed XML; only mammoth can read its text. The package was
-      // checked against the inflate budget before this point.
-      const mammoth = await import('mammoth');
-      const result = await mammoth.extractRawText({ buffer: Buffer.from(fileBuffer) });
-      return result.value
-        .replace(/\r\n/g, '\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .replace(/[ \t]+/g, ' ')
-        .trim();
     }
 
     return Buffer.from(fileBuffer).toString('utf-8');
@@ -129,12 +130,22 @@ async function indexKnowledgeSource(params: {
   title: string;
   sourceType: KnowledgeFileType;
   fileBuffer: ArrayBuffer;
+  /** Text already read from a .docx (in its Worker, before storage). */
+  docxText: { text: string; truncated: boolean } | null;
   /** Epoch ms after which no new work starts, so the terminal status can still be written. */
   deadlineAt: number;
 }): Promise<IndexFailureReason | null> {
-  const { adminClient, sourceId, title, sourceType, fileBuffer, deadlineAt } = params;
+  const { adminClient, sourceId, title, sourceType, fileBuffer, docxText, deadlineAt } = params;
 
-  const rawText = await extractSourceText(sourceType, fileBuffer);
+  let rawText: string | null;
+  if (sourceType === 'docx') {
+    if (!docxText) return 'extraction_failed';
+    // The Worker cuts the text at the cap and says so.
+    if (docxText.truncated) return 'text_too_large';
+    rawText = docxText.text;
+  } else {
+    rawText = await extractSourceText(sourceType, fileBuffer);
+  }
   if (rawText === null) return 'extraction_failed';
   if (rawText.trim().length < MIN_EXTRACTED_TEXT_LENGTH) return 'text_too_short';
   if (rawText.length > MAX_EXTRACTED_TEXT_LENGTH) return 'text_too_large';
@@ -245,12 +256,27 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Title is required' }, { status: 400 });
     }
 
-    // The bytes must be the type the extension claims (and, for .docx, a package that stays
-    // within the inflate budget) before anything is stored.
+    // The bytes must be the type the extension claims before anything is stored. A .docx is
+    // read here too, in a resource-limited Worker (package within the inflate budget, then
+    // mammoth), so a file that cannot be read is a 400 that leaves no file and no row behind.
     const fileBuffer = await file.arrayBuffer();
-    const contentProblem = await verifyKnowledgeFileBytes(sourceType, new Uint8Array(fileBuffer));
-    if (contentProblem) {
-      return NextResponse.json({ error: contentProblemMessage(contentProblem) }, { status: 400 });
+    let docxText: { text: string; truncated: boolean } | null = null;
+    if (sourceType === 'docx') {
+      const extraction = await extractDocxText(new Uint8Array(fileBuffer), {
+        timeoutMs: DOCX_EXTRACTION_TIMEOUT_MS,
+      });
+      if (!extraction.ok) {
+        // `unavailable` is the server's state (worker busy or broken), not the file's: retry later.
+        return extraction.kind === 'unavailable'
+          ? NextResponse.json({ error: DOCX_UNAVAILABLE_MESSAGE }, { status: 503 })
+          : NextResponse.json({ error: contentProblemMessage(extraction.reason) }, { status: 400 });
+      }
+      docxText = { text: extraction.text, truncated: extraction.truncated };
+    } else {
+      const contentProblem = verifyKnowledgeFileBytes(sourceType, new Uint8Array(fileBuffer));
+      if (contentProblem) {
+        return NextResponse.json({ error: contentProblemMessage(contentProblem) }, { status: 400 });
+      }
     }
 
     const accessLevel = accessLevelRaw === 'admin' ? 'admin' : 'all';
@@ -343,6 +369,7 @@ export async function POST(request: NextRequest) {
         title: title.trim(),
         sourceType,
         fileBuffer,
+        docxText,
         deadlineAt: startedAt + MAX_DURATION_MS - STATUS_WRITE_RESERVE_MS,
       });
     } catch {

@@ -36,12 +36,32 @@ type Events = {
       applicationId: string;
       /** Supabase Storage path to the uploaded CV file. */
       filePath: string;
+      /**
+       * Enqueue generation (fencing token, lib/ats/evaluation-generation.ts). Absent only on events
+       * from senders that predate it; their runs may write only rows with no generation.
+       */
+      generation?: string;
+    };
+  };
+  /**
+   * Never sent. Trigger of the legacy `ats-parse-resume` function, which is kept only so runs of it
+   * that were scheduled or in flight at deploy can finish (see parse-resume-legacy.ts).
+   */
+  'ats/resume.upload.legacy': {
+    data: {
+      applicationId: string;
+      filePath: string;
     };
   };
   'ats/resume.parsed': {
     data: {
       /** UUID of the job_applications row whose resume was parsed. */
       applicationId: string;
+      /**
+       * Enqueue generation (fencing token, lib/ats/evaluation-generation.ts). Absent only on events
+       * from senders that predate it; their runs may write only rows with no generation.
+       */
+      generation?: string;
     };
   };
   'project-intake/received': {

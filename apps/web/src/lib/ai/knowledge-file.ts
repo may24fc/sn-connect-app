@@ -1,11 +1,11 @@
-import JSZip from 'jszip';
+import type { DocxPackageProblem } from '@/lib/docx/extract-docx-text.server';
 
 /**
  * File-type and content checks for the AI knowledge upload route.
  *
- * The 10 MiB upload cap bounds only the compressed bytes. A .docx is a ZIP whose entries mammoth
- * inflates fully in memory, so {@link checkDocxPackage} first inflates every entry as a stream
- * and counts the bytes that actually come out (the sizes declared in ZIP headers can lie).
+ * A .docx is not checked here: `extractDocxText` (`@/lib/docx/extract-docx-text.server`) checks
+ * its package against the inflate budget and reads its text in a resource-limited Worker. The
+ * inflate budget bounds inflated bytes; the Worker's heap cap and deadline bound the parse cost.
  */
 
 export type KnowledgeFileType = 'pdf' | 'docx' | 'txt';
@@ -17,8 +17,6 @@ export interface KnowledgeFileKind {
   /** Declared MIME types that agree with the extension. */
   acceptedMimes: ReadonlyArray<string>;
 }
-
-const MIB = 1024 * 1024;
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -74,116 +72,6 @@ export function resolveKnowledgeFileKind(filename: string, declaredMime: string)
   return { ok: true, kind };
 }
 
-// ── DOCX package budget ──
-
-export interface DocxPackageLimits {
-  maxEntries: number;
-  /** Inflated bytes of any one entry. */
-  maxEntryBytes: number;
-  /** Inflated bytes of all entries together. */
-  maxTotalBytes: number;
-}
-
-export const DOCX_PACKAGE_LIMITS: DocxPackageLimits = {
-  maxEntries: 1_000,
-  maxEntryBytes: 20 * MIB,
-  maxTotalBytes: 50 * MIB,
-};
-
-export type DocxPackageProblem =
-  | 'not_a_zip'
-  | 'too_many_entries'
-  | 'entry_too_large'
-  | 'package_too_large'
-  | 'corrupt_entry'
-  | 'missing_parts';
-
-interface InflateStream {
-  on(event: 'data', callback: (chunk: Uint8Array) => void): InflateStream;
-  on(event: 'end', callback: () => void): InflateStream;
-  on(event: 'error', callback: () => void): InflateStream;
-  pause(): InflateStream;
-  resume(): InflateStream;
-}
-
-/** `internalStream` exists at runtime but is missing from JSZip's type declarations. */
-interface StreamableEntry {
-  internalStream(type: 'uint8array'): InflateStream;
-}
-
-type InflateOutcome = { ok: true; bytes: number } | { ok: false; problem: DocxPackageProblem };
-
-/**
- * Inflates one entry, counting the bytes produced, and stops as soon as a budget is exceeded.
- * The output is discarded as it is counted. Overshoot is bounded by the output of one input
- * block (about 16.5 MiB at deflate's maximum ratio), not by the entry's size.
- */
-function inflateWithinBudget(
-  entry: StreamableEntry,
-  entryLimit: number,
-  totalRemaining: number
-): Promise<InflateOutcome> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let bytes = 0;
-    const settle = (outcome: InflateOutcome, stream: InflateStream) => {
-      if (settled) return;
-      settled = true;
-      stream.pause();
-      resolve(outcome);
-    };
-    const stream = entry.internalStream('uint8array');
-    stream
-      .on('data', (chunk) => {
-        if (settled) return;
-        bytes += chunk.length;
-        if (bytes > entryLimit) settle({ ok: false, problem: 'entry_too_large' }, stream);
-        else if (bytes > totalRemaining)
-          settle({ ok: false, problem: 'package_too_large' }, stream);
-      })
-      .on('error', () => settle({ ok: false, problem: 'corrupt_entry' }, stream))
-      .on('end', () => settle({ ok: true, bytes }, stream))
-      .resume();
-  });
-}
-
-/**
- * Checks a .docx before mammoth sees it: a ZIP with `[Content_Types].xml` and `word/document.xml`,
- * at most `maxEntries` entries, and no entry or total that inflates past its budget. Returns the
- * first problem, or `null` when none of those budgets is exceeded. This bounds the inflated
- * bytes only; it does not bound the cost of parsing the package afterwards.
- */
-export async function checkDocxPackage(
-  bytes: Uint8Array | ArrayBuffer,
-  limits: DocxPackageLimits = DOCX_PACKAGE_LIMITS
-): Promise<DocxPackageProblem | null> {
-  let zip: JSZip;
-  try {
-    // Reads the central directory only; nothing is inflated here.
-    zip = await JSZip.loadAsync(bytes);
-  } catch {
-    return 'not_a_zip';
-  }
-
-  const names = Object.keys(zip.files);
-  if (names.length > limits.maxEntries) return 'too_many_entries';
-  if (!zip.file('[Content_Types].xml') || !zip.file('word/document.xml')) return 'missing_parts';
-
-  let total = 0;
-  for (const name of names) {
-    const entry = zip.files[name];
-    if (!entry || entry.dir) continue;
-    const outcome = await inflateWithinBudget(
-      entry as unknown as StreamableEntry,
-      limits.maxEntryBytes,
-      limits.maxTotalBytes - total
-    );
-    if (!outcome.ok) return outcome.problem;
-    total += outcome.bytes;
-  }
-  return null;
-}
-
 // ── Byte checks for the other types ──
 
 const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
@@ -209,12 +97,11 @@ export function isPlainUtf8Text(bytes: Uint8Array): boolean {
 
 export type KnowledgeFileProblem = DocxPackageProblem | 'content_mismatch';
 
-/** Why the bytes are not the type the extension claims, or `null` when they are. */
-export async function verifyKnowledgeFileBytes(
-  type: KnowledgeFileType,
+/** Why PDF or text bytes are not the type the extension claims, or `null` when they are. */
+export function verifyKnowledgeFileBytes(
+  type: Exclude<KnowledgeFileType, 'docx'>,
   bytes: Uint8Array
-): Promise<KnowledgeFileProblem | null> {
-  if (type === 'docx') return checkDocxPackage(bytes);
+): 'content_mismatch' | null {
   const matches = type === 'pdf' ? hasPdfSignature(bytes) : isPlainUtf8Text(bytes);
   return matches ? null : 'content_mismatch';
 }

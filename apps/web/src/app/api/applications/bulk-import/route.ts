@@ -1,10 +1,13 @@
+import { performance } from 'node:perf_hooks';
 import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import { type OpenedFormData, openStagedFormData } from '@/lib/storage/upload-staging.server';
 import { type NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
+import { evaluationEventId, newEvaluationGeneration } from '@/lib/ats/evaluation-generation';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
 import { getAuthedSupabase, hasAtsAccess } from '../../jobs/_lib';
 import { inngest } from '@/lib/inngest/client';
 
@@ -14,6 +17,15 @@ const MAX_FILES = 50;
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.doc']);
 const APPLICATION_RESUMES_BUCKET = 'applications';
+/**
+ * Word files are read here only to find the applicant's name and email (parse-resume reads them
+ * again later), so each gets a short Worker deadline and the whole request a total budget of
+ * elapsed time from the start of the import loop (PDF parsing, storage uploads, inserts and event
+ * sends spend it too). Files read after it is spent, or that cannot be read, are imported with a
+ * placeholder identity.
+ */
+const DOCX_CONTACT_TIMEOUT_MS = 8_000;
+const DOCX_CONTACT_BUDGET_MS = 60_000;
 const FILENAME_NOISE_TOKENS = new Set([
   'resume',
   'cv',
@@ -60,7 +72,11 @@ function nameFromFilename(filename: string): string {
     .join(' ');
 }
 
-async function extractResumeText(buffer: Buffer, ext: string): Promise<string> {
+async function extractResumeText(
+  buffer: Buffer,
+  ext: string,
+  docxTimeoutMs: number
+): Promise<string> {
   if (ext === '.pdf') {
     const pdf = await getDocumentProxy(new Uint8Array(buffer));
     try {
@@ -76,19 +92,19 @@ async function extractResumeText(buffer: Buffer, ext: string): Promise<string> {
   }
 
   if (ext === '.docx' || ext === '.doc') {
-    const mammoth = await import('mammoth');
-    const result = await mammoth.extractRawText({ buffer });
-    return result.value
-      .replace(/\r\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .replace(/[ \t]+/g, ' ')
-      .trim();
+    // Untrusted Word XML is parsed only in a resource-limited Worker; a legacy .doc is not a
+    // ZIP and fails its package check. Any failure (unreadable or unavailable) just means no
+    // contact details.
+    if (docxTimeoutMs <= 0) return '';
+    const result = await extractDocxText(new Uint8Array(buffer), { timeoutMs: docxTimeoutMs });
+    return result.ok ? result.text : '';
   }
 
   return '';
 }
 
 export async function POST(request: NextRequest) {
+  let opened: OpenedFormData | null = null;
   try {
     const { supabase, user, role, hasAtsGrant, error: authError } = await getAuthedSupabase();
 
@@ -103,8 +119,10 @@ export async function POST(request: NextRequest) {
     const limited = await enforceRateLimit(RATE_LIMITS.bulkImports, user.id);
     if (limited) return limited;
 
-    const formData = await resolveStagedFormData(await request.formData());
-    const jobPostingId = formData.get('job_posting_id') as string | null;
+    // Staged files are downloaded one at a time inside the import loop, not all up front, so the
+    // request holds one résumé (plus the Word worker) at a time instead of up to 50.
+    opened = await openStagedFormData(await request.formData());
+    const jobPostingId = opened.fields.get('job_posting_id') as string | null;
 
     if (!jobPostingId) {
       return NextResponse.json(
@@ -128,13 +146,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Collect files from formData
-    const files: File[] = [];
-    for (const [key, value] of formData.entries()) {
-      if (key === 'files' && value instanceof File) {
-        files.push(value);
-      }
-    }
+    const files = opened.files.filter((file) => file.key === 'files');
 
     if (files.length === 0) {
       return NextResponse.json(
@@ -151,8 +163,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate each file before processing
+    // A staged file's size is known only once it is read; it is checked again then.
     for (const file of files) {
-      if (file.size > MAX_FILE_SIZE) {
+      if (file.size !== null && file.size > MAX_FILE_SIZE) {
         return NextResponse.json(
           { error: `File "${file.name}" exceeds 10MB limit` },
           { status: 400 },
@@ -168,11 +181,17 @@ export async function POST(request: NextRequest) {
     }
 
     const adminClient = createSupabaseAdminClient();
+    const docxBudgetEndsAt = performance.now() + DOCX_CONTACT_BUDGET_MS;
     const results: Array<{ applicationId: string; fileName: string; status: string }> = [];
     const errors: Array<{ fileName: string; error: string }> = [];
 
-    for (const file of files) {
+    for (const source of files) {
       try {
+        const file = await source.open();
+        if (file.size > MAX_FILE_SIZE) {
+          errors.push({ fileName: file.name, error: `File "${file.name}" exceeds 10MB limit` });
+          continue;
+        }
         const ext = getExtension(file.name);
         const storagePath = `${jobPostingId}/${crypto.randomUUID()}${ext}`;
 
@@ -184,7 +203,11 @@ export async function POST(request: NextRequest) {
         } = {};
 
         try {
-          const extractedText = await extractResumeText(buffer, ext);
+          const extractedText = await extractResumeText(
+            buffer,
+            ext,
+            Math.min(DOCX_CONTACT_TIMEOUT_MS, docxBudgetEndsAt - performance.now())
+          );
           if (extractedText.length > 0) {
             applicantIdentity = extractApplicantContactInfoFromResumeText(extractedText);
           }
@@ -205,7 +228,10 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        // Create application row
+        // Create application row, enqueued under a fresh generation (the fencing token of its
+        // parse and evaluation runs). If the event below is not sent, the row stays `queued` with
+        // that generation and can be retried once stale.
+        const generation = newEvaluationGeneration();
         const { data: application, error: insertError } = await adminClient
           .from('job_applications')
           .insert({
@@ -216,6 +242,7 @@ export async function POST(request: NextRequest) {
             resume_url: storagePath,
             status: 'pending',
             ai_evaluation_status: 'queued',
+            ai_evaluation_generation: generation,
           })
           .select('id')
           .single();
@@ -227,10 +254,12 @@ export async function POST(request: NextRequest) {
 
         // Fire Inngest event for parsing
         await inngest.send({
+          id: evaluationEventId('upload', generation),
           name: 'ats/resume.upload',
           data: {
             applicationId: application.id,
             filePath: storagePath,
+            generation,
           },
         });
 
@@ -241,7 +270,7 @@ export async function POST(request: NextRequest) {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error';
-        errors.push({ fileName: file.name, error: message });
+        errors.push({ fileName: source.name, error: message });
       }
     }
 
@@ -275,5 +304,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     console.error('Unexpected error in POST /api/applications/bulk-import:', err);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  } finally {
+    await opened?.close();
   }
 }

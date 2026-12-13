@@ -1,7 +1,6 @@
 import { inspect } from 'node:util';
 import { Document, Packer, Paragraph } from 'docx';
 import JSZip from 'jszip';
-import * as mammoth from 'mammoth';
 import type { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,12 +36,14 @@ vi.mock('@hr-portal/ai', async (importOriginal) => {
       mocks.chunkOverride.current ? mocks.chunkOverride.current() : actual.chunkDocument(...args),
   };
 });
-vi.mock('mammoth', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('mammoth')>();
-  return { ...actual, extractRawText: vi.fn(actual.extractRawText) };
+// The real Worker extraction unless a test overrides one call.
+vi.mock('@/lib/docx/extract-docx-text.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/docx/extract-docx-text.server')>();
+  return { ...actual, extractDocxText: vi.fn(actual.extractDocxText) };
 });
 
 import { POST, maxDuration } from '@/app/api/ai/sources/upload/route';
+import { extractDocxText } from '@/lib/docx/extract-docx-text.server';
 
 const SOURCE_ID = '55555555-5555-4555-8555-555555555555';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -316,9 +317,58 @@ describe('POST /api/ai/sources/upload', () => {
       );
     });
 
-    it('marks the source error when mammoth cannot read the package', async () => {
+    it('reads the .docx in the Worker before anything is stored', async () => {
       const admin = setupAdmin();
-      vi.mocked(mammoth.extractRawText).mockRejectedValueOnce(new Error(RAW_ERROR_TEXT));
+      const docx = await buildDocx(longPolicyParagraphs());
+
+      await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
+
+      expect(extractDocxText).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(extractDocxText).mock.invocationCallOrder[0]).toBeLessThan(
+        admin.upload.mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY
+      );
+    });
+
+    it('rejects a .docx the Worker cannot read with a 400 and stores nothing', async () => {
+      const admin = setupAdmin();
+      vi.mocked(extractDocxText).mockResolvedValueOnce({
+        ok: false,
+        kind: 'unreadable',
+        reason: 'extraction_failed',
+      });
+      const docx = await buildDocx(longPolicyParagraphs());
+
+      const response = await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
+      const body = (await response.json()) as { error: string };
+
+      expect(response.status).toBe(400);
+      expect(body.error).toMatch(/could not be read/);
+      expect(admin.upload).not.toHaveBeenCalled();
+      expect(admin.sourceInsert).not.toHaveBeenCalled();
+      expect(admin.insertedEmbeddings).toEqual([]);
+    });
+
+    it('answers 503 when Word files cannot be read right now, and stores nothing', async () => {
+      const admin = setupAdmin();
+      vi.mocked(extractDocxText).mockResolvedValueOnce({ ok: false, kind: 'unavailable' });
+      const docx = await buildDocx(longPolicyParagraphs());
+
+      const response = await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
+      const body = (await response.json()) as { error: string };
+
+      expect(response.status).toBe(503);
+      expect(body.error).toMatch(/cannot be read right now/);
+      expect(admin.upload).not.toHaveBeenCalled();
+      expect(admin.sourceInsert).not.toHaveBeenCalled();
+    });
+
+    it('marks the source error when the Worker had to cut the text at the cap', async () => {
+      const admin = setupAdmin();
+      vi.mocked(extractDocxText).mockResolvedValueOnce({
+        ok: true,
+        text: `${LEAVE_PHRASE}. `.repeat(10),
+        truncated: true,
+      });
       const docx = await buildDocx(longPolicyParagraphs());
 
       const response = await POST(uploadRequest(docx, 'leave-policy.docx', DOCX_MIME));
@@ -327,8 +377,8 @@ describe('POST /api/ai/sources/upload', () => {
       expect(response.status).toBe(201);
       expect(body.data.status).toBe('error');
       expect(admin.statusUpdates).toEqual(['error']);
-      expect(loggedReasons(errorSpy)).toEqual(['extraction_failed']);
-      expect(admin.insertedEmbeddings).toEqual([]);
+      expect(loggedReasons(errorSpy)).toEqual(['text_too_large']);
+      expect(mocks.embedTexts).not.toHaveBeenCalled();
     });
   });
 
@@ -437,7 +487,12 @@ describe('POST /api/ai/sources/upload', () => {
 
       expect(response.status).toBe(400);
       expect(body.error).toMatch(/too large once unpacked/);
-      expect(mammoth.extractRawText).not.toHaveBeenCalled();
+      // The Worker's package check refused it before mammoth ran.
+      await expect(vi.mocked(extractDocxText).mock.results[0]?.value).resolves.toEqual({
+        ok: false,
+        kind: 'unreadable',
+        reason: 'entry_too_large',
+      });
       expect(admin.upload).not.toHaveBeenCalled();
       expect(admin.sourceInsert).not.toHaveBeenCalled();
     });

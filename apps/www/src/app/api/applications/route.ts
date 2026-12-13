@@ -209,7 +209,9 @@ export async function POST(request: NextRequest) {
       resumeUrl = filePath;
     }
 
-    // Insert application
+    // Insert application. A résumé is enqueued under a fresh generation: the fencing token of its
+    // parse and evaluation runs (apps/web/src/lib/ats/evaluation-generation.ts, same event id format).
+    const generation = resumeUrl ? crypto.randomUUID() : null;
     const { data: insertedApp, error: insertError } = await supabase.from('job_applications').insert({
       full_name: parsed.data.full_name,
       email: parsed.data.email,
@@ -217,6 +219,7 @@ export async function POST(request: NextRequest) {
       job_posting_id: parsed.data.job_posting_id,
       cover_letter: parsed.data.cover_letter ?? null,
       ai_evaluation_status: resumeUrl ? 'queued' : 'idle',
+      ai_evaluation_generation: generation,
       cv_url: resumeUrl ?? '',
       resume_url: resumeUrl,
     })
@@ -229,7 +232,8 @@ export async function POST(request: NextRequest) {
     }
 
     // Trigger ATS AI evaluation if a resume was uploaded (non-blocking)
-    if (resumeUrl) {
+    // Set exactly when a résumé was stored.
+    if (generation) {
       const inngestEventKey = process.env.INNGEST_EVENT_KEY;
       const inngestBaseUrl = process.env.INNGEST_BASE_URL || 'https://inn.gs';
       if (inngestEventKey) {
@@ -237,10 +241,12 @@ export async function POST(request: NextRequest) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            id: `ats-resume-upload-${generation}`,
             name: 'ats/resume.upload',
             data: {
               applicationId: insertedApp.id,
               filePath: resumeUrl,
+              generation,
             },
           }),
         }).catch((err) => {
