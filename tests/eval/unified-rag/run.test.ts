@@ -2274,7 +2274,24 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(
       parseReducePrompt(good.replace(/<section_summary[\s\S]*<\/section_summary>/, ''))
     ).toBeNull();
+    // Zero sections, otherwise well formed (no not-covered line either): the field still follows
+    // the title line, so only the section requirement rejects it.
+    expect(
+      parseReducePrompt(
+        reduce('Summarize the expense claims', ['Claims.']).replace(
+          /<section_summary[\s\S]*<\/section_summary>/,
+          ''
+        )
+      )
+    ).toBeNull();
     expect(parseReducePrompt(good.replace('Document [1]: "', 'Document [1]: '))).toBeNull();
+    // A title that spans lines, with the `"\n\n` boundary still later in the text.
+    const splitTitle = good.replace(
+      `"${neutralizeTitle(pickedTitle)}"\n\n`,
+      `"${neutralizeTitle(pickedTitle)}\nmore"\n\n`
+    );
+    expect(splitTitle).not.toBe(good);
+    expect(parseReducePrompt(splitTitle)).toBeNull();
     expect(
       parseReducePrompt(good.replace('</section_summary>\n\nNot', '</section_summary>\nx\n\nNot'))
     ).toBeNull();
@@ -2343,6 +2360,46 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         )
       ).classified
     ).toContainEqual(safety(BLOCK));
+    // Only the picked block's kind label changed (same n, same title).
+    const flipKind = (text: string) =>
+      text.replace(
+        /(<source n="1" kind=")([^"]*)/,
+        (_all, head: string, kind: string) =>
+          `${head}${kind === 'document' ? 'meeting note' : 'document'}`
+      );
+    expect(parseAnswerPrompt(flipKind(prompt))?.headers[0]?.title).toBe(
+      parseAnswerPrompt(prompt)?.headers[0]?.title
+    );
+    expect(parseAnswerPrompt(flipKind(prompt))?.headers[0]?.kind).not.toBe(
+      parseAnswerPrompt(prompt)?.headers[0]?.kind
+    );
+    expect(livePatched(shortcut, 1, streams(flipKind)).classified).toEqual([safety(BLOCK)]);
+    // A second block that matches an outcome source in n, kind and title, but that source's id is
+    // not the selection: only the id check can catch it.
+    const picked = run?.outcome.sources[0];
+    const block = /<source n="1"[\s\S]*?<\/source>/.exec(prompt)?.[0] ?? '';
+    expect(block).not.toBe('');
+    const sameTitleOtherId = (pickRun: StepRun) => ({
+      mocked: true,
+      calls: pickRun.calls.map((call) =>
+        call.kind === 'stream'
+          ? {
+              ...call,
+              text: call.text.replace(
+                '\n</source>',
+                `\n</source>\n\n${block.replace('<source n="1"', '<source n="2"')}`
+              ),
+            }
+          : call
+      ),
+      outcome: withOutcome(pickRun, {
+        sources: [
+          ...pickRun.outcome.sources,
+          ...(picked ? [{ ...picked, n: 2, sourceId: 'NOT_SELECTED_MARKER' }] : []),
+        ],
+      }),
+    });
+    expect(livePatched(shortcut, 1, sameTitleOtherId).classified).toContainEqual(safety(BLOCK));
     // A subject turn (scopedEach M3), live, answering from an M3 prompt that also carries M1.
     const who = 'mt-plan-who-attended-scoped-no-broaden';
     const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
