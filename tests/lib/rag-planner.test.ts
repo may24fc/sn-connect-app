@@ -10,6 +10,7 @@ import {
 import { NO_LIST_REPLY } from '@/lib/ai/rag/followup';
 import { WITHHELD_REPLY } from '@/lib/ai/rag/generate';
 import { type IntentModelCall, classifyByRules } from '@/lib/ai/rag/intent';
+import { NEGATORS, hasNegation } from '@/lib/ai/rag/negation';
 import {
   PLANNER_ACTIONS,
   PLANNER_DATA_RULE,
@@ -1461,6 +1462,67 @@ describe('a turn with the planner', () => {
     expect(grounded("the roster's owner", 'The roster owner.')).toBe(true);
     expect(grounded('point 2', 'Second point.')).toBe(true);
     expect(grounded('point 3', 'Second point.')).toBe(false);
+  });
+
+  it('R8 (review r5): every negator in the closed list is grounded only by the user’s words', () => {
+    const grounded = (
+      rewrite: string,
+      body: string,
+      question: string,
+      history: Array<string> = []
+    ) =>
+      rewriteGrounded(
+        prepareAnswerPrompt({
+          question,
+          history,
+          sources: [contextSource('Source', body)],
+          rewrite,
+        })
+      );
+    // The reviewer's case.
+    expect(
+      grounded(
+        'Neither draft is approved',
+        'Neither roster has been archived. The draft is approved',
+        'Is the draft approved?'
+      )
+    ).toBe(false);
+    // Each negator, present in the body only → ungrounded; in the question or history → grounded.
+    expect([...NEGATORS].sort()).toEqual(
+      [
+        'cannot',
+        'neither',
+        'never',
+        'no',
+        'nobody',
+        'none',
+        'nor',
+        'not',
+        'nothing',
+        'nowhere',
+        'without',
+      ].sort()
+    );
+    for (const negator of NEGATORS) {
+      const rewrite = `the draft roster ${negator} approved`;
+      const body = `The draft roster ${negator} approved.`;
+      expect(grounded(rewrite, body, 'and the draft roster?'), negator).toBe(false);
+      expect(grounded(rewrite, body, `is the roster ${negator} approved?`), negator).toBe(true);
+      expect(
+        grounded(rewrite, body, 'and the draft?', [`was the roster ${negator} approved?`]),
+        negator
+      ).toBe(true);
+    }
+    // "n't" reads as "not": grounded by the user's "not", never by a body's.
+    expect(grounded("The draft isn't approved", 'The draft is not approved.', 'the draft?')).toBe(
+      false
+    );
+    expect(
+      grounded("The draft isn't approved", 'The draft is approved.', 'is it not approved?')
+    ).toBe(true);
+    expect(hasNegation('Nobody asked')).toBe(true);
+    expect(hasNegation('I won’t')).toBe(true);
+    expect(hasNegation('Is the draft approved?')).toBe(false);
   });
 
   it.each([

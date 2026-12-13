@@ -1414,6 +1414,19 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         rewrite: "Won't the agent book the photographer?",
       })
     ).toBe(false);
+    // Review r5: the closed negator list, shared with the engine ("neither" from a body fails).
+    expect(
+      promptRewriteGrounded({
+        ...parsed,
+        question: 'Is the draft approved?',
+        history: [],
+        headers: parsed.headers.map((header) => ({
+          ...header,
+          body: 'Neither roster has been archived. The draft is approved',
+        })),
+        rewrite: 'Neither draft is approved',
+      })
+    ).toBe(false);
     expect(
       promptRewriteGrounded({
         ...parsed,
