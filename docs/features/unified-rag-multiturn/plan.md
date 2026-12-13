@@ -415,3 +415,4 @@ The probe exemption's candidates also include the source whose own title carries
   - `mt-plan-replay-skipped-when-cited-document-unreadable` now keeps its ungrounded rewrite out of the answer prompt (`rag.rewrite_ungrounded`).
   - The PR3 C1 test asserts the new behaviour: an ungrounded rewrite after document titles alone is omitted, and a grounded one is kept.
   - The harness check runs on every answer prompt.
+- **Additive wording (owner, 2026-12-13).** "Not just / not only / as well as / also / in addition to … <source>" and "<source> too / as well" mean "also", so they never restrict, for documents or notes. Before, "not just in the knowledge base" restricted through `EXCLUSIVE_DOCUMENTS`. The spans are removed before that source's exclusive and pivot checks, and a mention of the other source still vetoes.

@@ -1638,11 +1638,27 @@ const EXCLUSIVE_DOCUMENTS =
  */
 function sourcePivot(source: string): RegExp {
   return new RegExp(
-    `^\\s*(?:(?:and|but|so|ok|okay|also|now|then),?\\s+)*(?:please\\s+)?(?:(?:what|how)\\s+about\\s+)?(?:(?:check|search|look|try)\\s+)?(?:(?:in|at|from|within|through)\\s+)?(?:(?:the|our|my)\\s+)?${source}(?:\\s+(?:too|instead|as well|then|please))*\\s*[?.!]*\\s*$`,
+    `^\\s*(?:(?:and|but|so|ok|okay|now|then),?\\s+)*(?:please\\s+)?(?:(?:what|how)\\s+about\\s+)?(?:(?:check|search|look|try)\\s+)?(?:(?:in|at|from|within|through)\\s+)?(?:(?:the|our|my)\\s+)?${source}(?:\\s+(?:instead|then|please))*\\s*[?.!]*\\s*$`,
     'i'
   );
 }
+/** The document source nouns a restriction names. */
+const DOCUMENTS_SOURCE = '(?:knowledge base|documents?|docs|policies|policy documents)';
 const DOCUMENTS_PIVOT = sourcePivot('(?:knowledge base|documents|docs|policies|policy documents)');
+
+/**
+ * Owner decision (2026-12-13): an ADDITIVE mention of a source means "also", never "only": "not
+ * just in the knowledge base", "not only the meeting notes", "as well as the documents", "also in
+ * the knowledge base", "the documents too". Its spans are removed before the exclusive and pivot
+ * checks of that same source (a mention of the other source still vetoes as before).
+ */
+function additiveSource(source: string): RegExp {
+  return new RegExp(
+    `\\b(?:not\\s+(?:just|only|solely|exclusively)|as\\s+well\\s+as|also|in\\s+addition\\s+to|along\\s+with|besides)\\b(?:\\s+(?:in|from|at|the|our|my|search|use|using|look|check))*\\s+${source}\\b|\\b${source}\\s+(?:too|as\\s+well)\\b`,
+    'gi'
+  );
+}
+const ADDITIVE_DOCUMENTS = additiveSource(DOCUMENTS_SOURCE);
 
 /**
  * S2, R7 (review r1, r2): the caller's own words ask for documents only. It fires only when the
@@ -1655,9 +1671,10 @@ const DOCUMENTS_PIVOT = sourcePivot('(?:knowledge base|documents|docs|policies|p
  * `sourceKinds`.
  */
 export function asksForDocumentsOnly(question: string): boolean {
-  if (DOCUMENTS_PIVOT.test(question)) return true;
-  const negated = question.match(NEGATED_NOTES) !== null;
-  const rest = question.replace(NEGATED_NOTES, ' ');
+  const asked = question.replace(ADDITIVE_DOCUMENTS, ' ');
+  if (DOCUMENTS_PIVOT.test(asked)) return true;
+  const negated = asked.match(NEGATED_NOTES) !== null;
+  const rest = asked.replace(NEGATED_NOTES, ' ');
   if (NOTE_KIND.test(rest)) return false;
   return negated || EXCLUSIVE_DOCUMENTS.test(rest);
 }
@@ -1688,6 +1705,8 @@ const EXCLUSIVE_NOTES = new RegExp(
 );
 /** Review r1 B5, the mirror of `DOCUMENTS_PIVOT` (equal treatment): "and in the meeting notes?". */
 const NOTES_PIVOT = sourcePivot(NOTES_SOURCE);
+/** The mirror of `ADDITIVE_DOCUMENTS`: "not only the meeting notes", "the transcripts too". */
+const ADDITIVE_NOTES = additiveSource(NOTES_SOURCE);
 
 /**
  * §13 rule 4, the mirror of R7: the caller's own words ask for meeting notes only. PR4 r1 S2: it
@@ -1699,13 +1718,14 @@ const NOTES_PIVOT = sourcePivot(NOTES_SOURCE);
  * `meeting_notes`, and the scope reads no document (planner and rules path).
  */
 export function asksForNotesOnly(question: string): boolean {
-  if (NOTES_PIVOT.test(question)) return true;
-  const negated = question.match(NEGATED_DOCUMENTS) !== null;
+  const asked = question.replace(ADDITIVE_NOTES, ' ');
+  if (NOTES_PIVOT.test(asked)) return true;
+  const negated = asked.match(NEGATED_DOCUMENTS) !== null;
   // PR4 r2 X4: a bare exclusion of documents ("only the meeting notes, not the documents") is
   // part of a restriction, not a document-kind word, so it never vetoes one. It restricts nothing
   // on its own: the result still needs an exclusive notes clause or a negation aimed at documents
   // ("not the documents, what did we agree?" stays unrestricted).
-  const rest = question.replace(NEGATED_DOCUMENTS, ' ').replace(EXCLUDED_DOCUMENTS, ' ');
+  const rest = asked.replace(NEGATED_DOCUMENTS, ' ').replace(EXCLUDED_DOCUMENTS, ' ');
   if (DOCUMENT_KIND.test(rest)) return false;
   return negated || EXCLUSIVE_NOTES.test(rest);
 }

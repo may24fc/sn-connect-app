@@ -846,7 +846,6 @@ describe('a turn with the planner', () => {
       'what about in the documents?',
       'check the knowledge base',
       'ok, and in the knowledge base please?',
-      'And the documents too?',
     ]) {
       expect(asksForDocumentsOnly(message), message).toBe(true);
       expect(requestedKinds(message), message).toBe('documents');
@@ -868,9 +867,41 @@ describe('a turn with the planner', () => {
       asksForDocumentsOnly('compare the policy in the knowledge base with what Alex Rivera said')
     ).toBe(false);
     expect(asksForDocumentsOnly('what did we agree about leave?')).toBe(false);
-    // The exclusive branch is unchanged (as before this rule: "just … the knowledge base").
-    expect(asksForDocumentsOnly('not just in the knowledge base')).toBe(true);
     expect(asksForDocumentsOnly('only from the knowledge base please')).toBe(true);
+  });
+
+  it('owner decision (2026-12-13): an additive source mention ("also") never restricts', () => {
+    // Additive: unrestricted, so the other source stays reachable.
+    for (const message of [
+      'not just in the knowledge base',
+      'not only in the documents, what did we agree?',
+      'check the meeting notes as well as the knowledge base',
+      'and also in the knowledge base?',
+      'And the documents too?',
+      'the policies as well',
+      'in addition to the knowledge base, what did the huddle say?',
+    ]) {
+      expect(asksForDocumentsOnly(message), message).toBe(false);
+      expect(requestedKinds(message), message).toBeNull();
+    }
+    for (const message of [
+      'not only the meeting notes',
+      'not just the transcripts, what does the policy say?',
+      'and the meeting notes too?',
+      'also in the meeting notes?',
+    ]) {
+      expect(asksForNotesOnly(message), message).toBe(false);
+      expect(requestedKinds(message), message).toBeNull();
+    }
+    // Exclusive wording still restricts.
+    expect(asksForDocumentsOnly('only in the knowledge base')).toBe(true);
+    expect(asksForDocumentsOnly('just the documents')).toBe(true);
+    expect(asksForNotesOnly('only the meeting notes')).toBe(true);
+    expect(asksForDocumentsOnly('and in the knowledge base?')).toBe(true);
+    expect(asksForNotesOnly('and in the meeting notes?')).toBe(true);
+    // An additive mention of the OTHER source still vetoes as before.
+    expect(asksForNotesOnly('only the meeting notes as well as the documents')).toBe(false);
+    expect(asksForDocumentsOnly('only the documents as well as the meeting notes')).toBe(false);
   });
 
   it('§13 rule 4 mirror (review r1 B5): a bare meeting-note pivot restricts to notes', () => {

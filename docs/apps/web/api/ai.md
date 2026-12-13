@@ -283,7 +283,9 @@ admits the plan:
   "documents only", "not the meeting notes") and name no note kind (meeting, note, transcript,
   huddle, call, minutes) except a negated one; or the whole message is a source pivot, the source
   phrase plus filler ("and in the knowledge base?", "what about in the documents?", "check the
-  knowledge base"). It removes meeting notes from the turn's scope before
+  knowledge base"). An additive mention means "also" and never restricts: "not just / not only /
+  as well as / also / in addition to … the knowledge base", "the documents too" (the same for
+  meeting notes). It removes meeting notes from the turn's scope before
   the planner input is built and before either execution path (planner plan or rules fallback), so
   no note title is offered and no note reaches any gate, quota or prompt. Anything else ("what does
   it say in the knowledge base, and what did Alex say yesterday?", or a comparison that names a
