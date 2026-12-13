@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { insertAuditRow } from '@/lib/audit';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import { type OpenedFormData, openStagedFormData } from '@/lib/storage/upload-staging.server';
 import { type NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { extractApplicantContactInfoFromResumeText } from '@/lib/ats/resume-contact';
@@ -103,6 +103,7 @@ async function extractResumeText(
 }
 
 export async function POST(request: NextRequest) {
+  let opened: OpenedFormData | null = null;
   try {
     const { supabase, user, role, hasAtsGrant, error: authError } = await getAuthedSupabase();
 
@@ -117,8 +118,10 @@ export async function POST(request: NextRequest) {
     const limited = await enforceRateLimit(RATE_LIMITS.bulkImports, user.id);
     if (limited) return limited;
 
-    const formData = await resolveStagedFormData(await request.formData());
-    const jobPostingId = formData.get('job_posting_id') as string | null;
+    // Staged files are downloaded one at a time inside the import loop, not all up front, so the
+    // request holds one résumé (plus the Word worker) at a time instead of up to 50.
+    opened = await openStagedFormData(await request.formData());
+    const jobPostingId = opened.fields.get('job_posting_id') as string | null;
 
     if (!jobPostingId) {
       return NextResponse.json(
@@ -142,13 +145,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Collect files from formData
-    const files: File[] = [];
-    for (const [key, value] of formData.entries()) {
-      if (key === 'files' && value instanceof File) {
-        files.push(value);
-      }
-    }
+    const files = opened.files.filter((file) => file.key === 'files');
 
     if (files.length === 0) {
       return NextResponse.json(
@@ -165,8 +162,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate each file before processing
+    // A staged file's size is known only once it is read; it is checked again then.
     for (const file of files) {
-      if (file.size > MAX_FILE_SIZE) {
+      if (file.size !== null && file.size > MAX_FILE_SIZE) {
         return NextResponse.json(
           { error: `File "${file.name}" exceeds 10MB limit` },
           { status: 400 },
@@ -186,8 +184,13 @@ export async function POST(request: NextRequest) {
     const results: Array<{ applicationId: string; fileName: string; status: string }> = [];
     const errors: Array<{ fileName: string; error: string }> = [];
 
-    for (const file of files) {
+    for (const source of files) {
       try {
+        const file = await source.open();
+        if (file.size > MAX_FILE_SIZE) {
+          errors.push({ fileName: file.name, error: `File "${file.name}" exceeds 10MB limit` });
+          continue;
+        }
         const ext = getExtension(file.name);
         const storagePath = `${jobPostingId}/${crypto.randomUUID()}${ext}`;
 
@@ -260,7 +263,7 @@ export async function POST(request: NextRequest) {
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error';
-        errors.push({ fileName: file.name, error: message });
+        errors.push({ fileName: source.name, error: message });
       }
     }
 
@@ -294,5 +297,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     console.error('Unexpected error in POST /api/applications/bulk-import:', err);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  } finally {
+    await opened?.close();
   }
 }

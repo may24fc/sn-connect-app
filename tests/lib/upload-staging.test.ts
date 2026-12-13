@@ -18,7 +18,7 @@ import {
   buildStagedKey,
   isIssuedStagedKey,
 } from '@/lib/storage/upload-staging';
-import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
+import { openStagedFormData, resolveStagedFormData } from '@/lib/storage/upload-staging.server';
 
 const UID = randomUUID();
 const OTHER_UID = randomUUID();
@@ -188,5 +188,74 @@ describe('resolveStagedFormData', () => {
 
     expect(resolved.get('file')).toBeNull();
     expect(resolved.get('label')).toBe('x');
+  });
+});
+
+describe('openStagedFormData', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getUser.mockResolvedValue({ data: { user: { id: UID } } });
+    download.mockResolvedValue({ data: new Blob(['%PDF-1.4']), error: null });
+    remove.mockResolvedValue({ data: [], error: null });
+  });
+
+  function twoStaged(): FormData {
+    const formData = new FormData();
+    formData.append('job_posting_id', 'job-1');
+    formData.append(
+      `${STAGED_FIELD_PREFIX}files`,
+      stagedRef(buildStagedKey(UID, undefined, FILE_ID, 'a.pdf'), 'a.pdf')
+    );
+    formData.append(
+      `${STAGED_FIELD_PREFIX}files`,
+      stagedRef(buildStagedKey(UID, undefined, FILE_ID_2, 'b.pdf'), 'b.pdf')
+    );
+    return formData;
+  }
+
+  it('downloads nothing up front; each file is read on open and its staged object removed', async () => {
+    const opened = await openStagedFormData(twoStaged());
+
+    expect(download).not.toHaveBeenCalled();
+    expect(opened.fields.get('job_posting_id')).toBe('job-1');
+    expect(opened.files.map((f) => [f.key, f.name, f.size])).toEqual([
+      ['files', 'a.pdf', null],
+      ['files', 'b.pdf', null],
+    ]);
+
+    const first = await opened.files[0]?.open();
+    expect(first?.name).toBe('a.pdf');
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith([buildStagedKey(UID, undefined, FILE_ID, 'a.pdf')]);
+
+    // Not kept: a second read is refused rather than served from a held copy.
+    await expect(opened.files[0]?.open()).rejects.toThrow(/already read/);
+
+    // Close removes only what was never opened.
+    await opened.close();
+    expect(remove).toHaveBeenLastCalledWith([buildStagedKey(UID, undefined, FILE_ID_2, 'b.pdf')]);
+  });
+
+  it('refuses a reference it did not issue before any storage call', async () => {
+    const formData = new FormData();
+    formData.append(
+      `${STAGED_FIELD_PREFIX}files`,
+      stagedRef(buildStagedKey(OTHER_UID, undefined, FILE_ID, 'a.pdf'))
+    );
+
+    await expect(openStagedFormData(formData)).rejects.toThrow('Invalid staged upload reference');
+    expect(download).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('drops staged references without a session, keeping fields and direct files', async () => {
+    getUser.mockResolvedValue({ data: { user: null } });
+    const formData = twoStaged();
+    formData.append('files', new File(['x'], 'direct.pdf', { type: 'application/pdf' }));
+
+    const opened = await openStagedFormData(formData);
+
+    expect(opened.files.map((f) => [f.name, f.size])).toEqual([['direct.pdf', 1]]);
+    expect(download).not.toHaveBeenCalled();
   });
 });

@@ -36,9 +36,6 @@ vi.mock('@/lib/api/rate-limit', () => ({
   enforceRateLimit: async () => null,
 }));
 vi.mock('@/lib/audit', () => ({ insertAuditRow: vi.fn(async () => undefined) }));
-vi.mock('@/lib/storage/upload-staging.server', () => ({
-  resolveStagedFormData: async (formData: FormData) => formData,
-}));
 vi.mock('@/lib/inngest/client', () => ({ inngest: { send: mocks.send } }));
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseAdminClient: () => ({
