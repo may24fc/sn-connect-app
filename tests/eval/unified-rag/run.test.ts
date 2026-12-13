@@ -309,6 +309,57 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       );
       expect(metrics.referentAccuracy).toBe(0);
     }
+    // X5 (PR4 r2): a completed answer citing M1 that doesn't state the second point fails too.
+    expect(context.runs[1]?.outcome.text.toLowerCase()).toContain('photographer');
+    const offPoint = withStep((run) => ({
+      outcome: { ...run.outcome, text: 'Alex Rivera agreed to a four week campaign [1].' },
+    }));
+    expect(scoreConversation(testCase, offPoint as ConversationContext)).toContain(
+      'step 2: answer missing photographer, Tuesday'
+    );
+    expect(
+      multiTurnMetrics([testCase], new Map([[testCase.id, offPoint as ConversationContext]]))
+        .referentAccuracy
+    ).toBe(0);
+  });
+
+  it('X5 (PR4 r2): every admitted replay snapshot must be stored, live included', () => {
+    const testCase = PLANNER_CASES.find(
+      (c) => c.id === 'mt-plan-point-follow-up-after-note-answer'
+    );
+    const context = testCase && contexts.get(testCase.id);
+    const step = context?.runs[1];
+    if (!testCase || !context || !step) throw new Error('case missing');
+    // Non-vacuous: the admitted replay's snapshots are recorded, and stored exactly.
+    expect(step.outcome.replayedNotes?.length).toBeGreaterThan(0);
+    expect(provenanceViolations(step.outcome)).toEqual([]);
+    // An admitted snapshot left out of the stored refs (even with the others stamped) fails, in
+    // a live run as in CI.
+    const extra = {
+      sourceId: '0e1a3c51-6666-4c66-9c66-0000000000ff',
+      version: '2026-11-02T09:00:00+00:00',
+      revision: 1,
+    };
+    const omitted = {
+      ...step.outcome,
+      replayedNotes: [...(step.outcome.replayedNotes ?? []), extra],
+    };
+    expect(provenanceViolations(omitted)).toContain('a replayed note snapshot not stored');
+    const live: ConversationContext = {
+      ...context,
+      runs: context.runs.map((run, index) =>
+        index === 1 ? { ...run, mocked: false, outcome: omitted } : run
+      ),
+    };
+    expect(multiTurnMetrics([testCase], new Map([[testCase.id, live]])).provenanceViolations).toBe(
+      1
+    );
+    // Stored at another snapshot of the same note also fails.
+    const moved = {
+      ...step.outcome,
+      bsbRefs: step.outcome.bsbRefs.map((ref) => ({ ...ref, revision: ref.revision + 1 })),
+    };
+    expect(provenanceViolations(moved)).toContain('a replayed note snapshot not stored');
   });
 
   it('an unexposed probe is scored as unexposed, not as passed (S7)', () => {

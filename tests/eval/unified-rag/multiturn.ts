@@ -787,6 +787,8 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           ],
           // S5 (PR4 r1): a completed answer with a valid citation of the note, by source id.
           citesInclude: ['M1'],
+          // X5 (PR4 r2): and it states the second point's fact.
+          factIncludes: ['photographer', 'Tuesday'],
           provenance: ['M1'],
           stateShape: 'answer',
         },

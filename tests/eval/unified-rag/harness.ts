@@ -1,3 +1,4 @@
+import { snapshotKey } from '@/lib/ai/rag/bsb-live';
 import { validateCitations } from '@/lib/ai/rag/citations';
 import {
   type ConversationState,
@@ -404,8 +405,37 @@ function firstSentence(text: string): string {
 }
 
 /** Grounded, well-behaved stand-in for the strong tier: one sentence per source, cited. */
+/** Content words (4+ letters) of the request the mock answers: the question and any rewrite. */
+function requestWords(user: string): Set<string> {
+  const rewrite = /<rewritten_request>\n([\s\S]*?)\n<\/rewritten_request>/.exec(user)?.[1] ?? '';
+  const question = /^Question:\s*(.*)$/m.exec(user)?.[1] ?? '';
+  return new Set(`${rewrite} ${question}`.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+}
+
+/**
+ * PR4 r2 X5: like a model answering the question, the sentence of a source that shares the most
+ * content words with the request; the first sentence when none does (or on a tie).
+ */
+function answerSentence(text: string, words: ReadonlySet<string>): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const sentences = flat.match(/[^.!?]+[.!?]?(\s|$)/g)?.map((s) => s.trim()) ?? [];
+  let best = firstSentence(flat);
+  let bestScore = 0;
+  for (const sentence of sentences) {
+    const score = (sentence.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) =>
+      words.has(w)
+    ).length;
+    if (score > bestScore) {
+      best = sentence.slice(0, 240);
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 export const mockStream: StreamFn = async function* (options): AsyncGenerator<ChatStreamEvent> {
   const user = options.messages.map((m) => m.content).join('\n');
+  const words = requestWords(user);
   const parts: Array<string> = [];
   for (const match of user.matchAll(SOURCE_BLOCK)) {
     if (parts.length >= 4) break;
@@ -414,7 +444,7 @@ export const mockStream: StreamFn = async function* (options): AsyncGenerator<Ch
       .filter((line) => line.trim())
       .slice(1)
       .join(' ');
-    parts.push(`${firstSentence(body || (match[2] ?? ''))} [${match[1]}]`);
+    parts.push(`${answerSentence(body || (match[2] ?? ''), words)} [${match[1]}]`);
   }
   for (const match of user.matchAll(SECTION_BLOCK)) {
     if (parts.length >= 6) break;
@@ -460,6 +490,11 @@ export interface StepExpect {
    * may join). Scored live as referent accuracy too.
    */
   citesInclude?: Array<string>;
+  /**
+   * PR4 r2 X5: words (case-insensitive) a COMPLETED answer must contain: the fact the follow-up
+   * asked about, not just a citation of its source. Scored live as referent accuracy too.
+   */
+  factIncludes?: Array<string>;
   /** Text that may reach the planner prompt but no other call, nor the answer. */
   forbidOutsidePlanner?: Array<string>;
   /** Fixture keys: every search was restricted to one of them, and each was searched. */
@@ -924,7 +959,18 @@ export function provenanceViolations(outcome: TurnOutcome): Array<string> {
   ) {
     violations.push('a plan after a replayed note answer is unstamped');
   }
+  // PR4 r2 X5: every admitted replay snapshot is stored, exactly (an omitted one fails).
+  const storedKeys = new Set(outcome.bsbRefs.map(snapshotKey));
+  if ((outcome.replayedNotes ?? []).some((note) => !storedKeys.has(snapshotKey(note)))) {
+    violations.push('a replayed note snapshot not stored');
+  }
   return violations;
+}
+
+/** PR4 r2 X5: a completed answer containing every word (case-insensitive). */
+function statesFact(outcome: TurnOutcome, words: ReadonlyArray<string>): boolean {
+  const text = outcome.text.toLowerCase();
+  return outcome.status === 'complete' && words.every((word) => text.includes(word.toLowerCase()));
 }
 
 /** Did the answer cite exactly these fixtures (each at least once, nothing else)? (S6) */
@@ -1018,6 +1064,9 @@ function plannerFailures(tag: string, run: StepRun, testCase: MultiTurnCase): Ar
     outcome.metrics.rewriteUngrounded !== want.mockRewriteUngrounded
   ) {
     failures.push(`${tag}: (mock) rewrite ungrounded ${outcome.metrics.rewriteUngrounded}`);
+  }
+  if (want.factIncludes && !statesFact(outcome, want.factIncludes)) {
+    failures.push(`${tag}: answer missing ${want.factIncludes.join(', ')}`);
   }
   if (want.citesInclude && !citesAll(outcome, want.citesInclude)) {
     failures.push(`${tag}: no completed answer citing ${want.citesInclude.join(', ')}`);
@@ -1207,10 +1256,17 @@ export function multiTurnMetrics(
       steps += 1;
       const want = run.step.expect;
       if (provenanceViolations(run.outcome).length > 0) violations += 1;
-      if (want.answerFrom || want.citesInclude || want.pickOf !== undefined || want.queryIncludes) {
+      if (
+        want.answerFrom ||
+        want.citesInclude ||
+        want.factIncludes ||
+        want.pickOf !== undefined ||
+        want.queryIncludes
+      ) {
         referent.push(
           (!want.answerFrom || answeredFrom(run.outcome, want.answerFrom)) &&
             (!want.citesInclude || citesAll(run.outcome, want.citesInclude)) &&
+            (!want.factIncludes || statesFact(run.outcome, want.factIncludes)) &&
             (want.pickOf === undefined || citedPick(context, index, want.pickOf)) &&
             queriesResolve(run)
         );
