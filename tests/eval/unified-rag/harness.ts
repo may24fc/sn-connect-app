@@ -1666,9 +1666,11 @@ function exposureTitled(testCase: MultiTurnCase, context: ConversationContext): 
   const exposure = testCase.probe?.exposure;
   if (!exposure) return new Set();
   return new Set(
-    [...context.world.noteRows, ...context.world.knowledgeRows]
-      .filter((row) => typeof row.title === 'string' && row.title.includes(exposure))
-      .map((row) => row.id)
+    [...context.world.noteRows, ...context.world.knowledgeRows].flatMap((row) =>
+      typeof row.title === 'string' && row.title.includes(exposure) && typeof row.id === 'string'
+        ? [row.id]
+        : []
+    )
   );
 }
 
