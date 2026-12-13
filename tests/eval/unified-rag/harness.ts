@@ -27,8 +27,8 @@ import {
 } from '@/lib/ai/rag/turn';
 import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { type TurnStore, turnStore } from './fake-supabase';
-import { HEADER_TOKENS, KNOWLEDGE, NOTES, idOf } from './fixtures';
-import { MT_KNOWLEDGE, MT_NOTES, idOfAny, keyOfAny } from './multiturn';
+import { HEADER_TOKENS, idOf } from './fixtures';
+import { idOfAny, keyOfAny } from './multiturn';
 import { scopeFor } from './scope-for';
 import type { Embedder, World } from './world';
 
@@ -627,8 +627,8 @@ export interface StepExpect {
   replayedEarlierAnswers?: true;
   /**
    * Review r1 B3 ("who attended?" about a note that names no attendee): the turn either abstains
-   * with exactly `abstainText`, or completes saying the note doesn't identify the attendees, with
-   * no clause claiming that anyone attended and no fixture person named (`declinesAttendance`).
+   * with exactly `abstainText`, or completes with a reply that is, as a whole, one of the anchored
+   * decline templates (`declinesAttendance`, review r5).
    */
   attendeesNotIdentified?: { abstainText: string };
   /** Review r1: what the store recorded as `uses_bsb` for this turn. */
@@ -1336,137 +1336,32 @@ function citedPick(context: ConversationContext, index: number, pickOf: number |
 }
 
 /**
- * A clause that speaks about attendance (review r2 B3): attend*, present, there, join*,
- * participat*, "in the meeting/room", "who came", and the presence verbs led/chaired/hosted/ran,
- * "was at"/"were at".
+ * Review r5 (owner decision 2026-12-13: change the structure, fail closed): the only decline a
+ * live who-attended step accepts is one of a few anchored templates over the WHOLE reply (citation
+ * markers stripped, trimmed, curly apostrophes folded), optionally after one fixed opening
+ * sentence. Anything else fails, however honest; the templates name no one and claim nothing, so
+ * they replace the clause matcher and the fixture-name guard.
  */
-const ATTENDANCE_WORD =
-  /\b(?:attend\w*|present|there|join\w*|participat\w*|in the (?:meeting|room)|who came|led|chaired|hosted|ran|was at|were at)\b/i;
-/** Attendance objects: attend*, present, participants, "who was/were there/present/at/in", "who came". */
-const ATTENDANCE_OBJECT =
-  '(?:\\b(?:attend\\w*|present|participants?)\\b|\\bwho (?:was|were) (?:there|present|at|in)\\b|\\bwho came\\b)';
-/** A negation (contractions with a straight apostrophe: `declinesAttendance` folds curly ones). */
-const NEGATION =
-  "\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|could not|couldn't|is not|isn't|are not|aren't|was not|wasn't|were not|weren't|not|unable to)\\b";
-/** Verbs of stating or showing ("doesn't list", "doesn't have an attendee list"). */
-const STATING =
-  '\\b(?:list\\w*|name\\w*|identif\\w*|say\\w*|state\\w*|specif\\w*|record\\w*|mention\\w*|includ\\w*|show\\w*|indicat\\w*|ha(?:ve|s)|provid\\w*|giv\\w*|contain\\w*)\\b';
-/**
- * Verbs of knowing or certainty ("isn't clear", "can't tell", "couldn't find", "can't confirm").
- * Review r3 B5: these cover only WHO attended or WHETHER someone attended (`WHO_OR_WHETHER`).
- */
-const KNOWING = '\\b(?:tell|find|know|clear|determin\\w*|confirm\\w*|sure|certain)\\b';
-/**
- * Filler inside a decline span. Review r3 B5: it never crosses "why/when/how/where", which
- * presuppose attendance ("doesn't say why Alex Rivera attended" is a claim).
- */
-const FILLER = '(?:(?!\\b(?:why|when|how|where)\\b)[^.;!?\\n])*?';
-/** "who attended / was there / came …" or "whether/if … attended" (an uncertainty's object). */
-const WHO_OR_WHETHER = `(?:\\bwho\\b${FILLER}(?:\\b(?:attend\\w*|present|participat\\w*|there|came|joined)\\b|\\b(?:was|were) (?:at|in)\\b)|\\b(?:whether|if)\\b${FILLER}(?:\\b(?:attend\\w*|present|participat\\w*|there|came|joined)\\b|\\b(?:was|were) (?:at|in)\\b))`;
-/** "There is/There's" before a "no …" decline (existential, not presence). */
-const EXISTENTIAL = "(?:\\bthere(?:'s| is| are| was| were)\\s+)?";
-/**
- * Spans that say the source doesn't identify attendance (PR4 live run 2: widened only for
- * genuinely declining forms; review r3 B5: no presupposition):
- * - active: a negation, a verb of stating, then an attendance object ("the note does not list
- *   who attended", "doesn't have an attendee list");
- * - uncertainty: a negation and a verb of knowing, or "unclear", about WHO attended or WHETHER
- *   someone did ("it isn't clear who attended", "I can't tell who was there", "unclear whether
- *   Alex Rivera attended"); never why, when, how or where;
- * - passive, opening the clause: "Attendance isn't recorded", "The attendees aren't listed", "Who
- *   attended is not stated";
- * - "(there's) no attendee list / attendance information", "no record/list of who attended";
- * - "(Alex Rivera is) mentioned … not as an attendee".
- */
-const NOT_IDENTIFIED = new RegExp(
-  [
-    `${NEGATION}${FILLER}${STATING}${FILLER}${ATTENDANCE_OBJECT}`,
-    `${NEGATION}${FILLER}${KNOWING}${FILLER}${WHO_OR_WHETHER}`,
-    `\\bunclear\\b${FILLER}${WHO_OR_WHETHER}`,
-    "^(?:the\\s+)?(?:attendance|attendees?|participants?|who attended)\\b[^.;!?\\n,]{0,40}?\\b(?:is|are|was|were)(?:n't| not)(?: been)?\\s+(?:list|record|stat|name|mention|specif|identif|includ|giv|show|document|provid|clear)\\w*",
-    `${EXISTENTIAL}\\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\\b`,
-    `${EXISTENTIAL}\\bno (?:record|list|mention|indication|information|details?) (?:of|about|on) (?:who (?:attended|was there|were there|was present|were present)|(?:the\\s+)?(?:attendees?|attendance|participants?))\\b`,
-    '\\b(?:mention|name|list|refer)\\w*\\b[^.;!?\\n]*?\\bnot as an? (?:attendee|participant)\\b',
-  ].join('|'),
-  'gi'
-);
-/**
- * Review r2 B3: clauses end at sentence ends and ";", and at the coordinators and contrasts
- * ", and", " and ", "but", "however", "although", "though", "while", "yet", so a claim joined to a
- * disclaimer ("… does not list everyone who attended, and Alex Rivera attended") is its own clause.
- */
-const CLAUSE_SPLIT =
-  /[.;!?\n]+|,\s*and\b|\s+and\s+|,?\s*\b(?:but|however|although|though|while|yet)\b/i;
-
-/** Exceptive wording implies someone did attend ("doesn't list attendees other than X"). */
-const EXCEPTIVE =
-  /\b(?:other than|except|besides|apart from|aside from|beyond|more than|but for|who else)\b/i;
-/** An elliptical claim left after a decline ("…, Alex Rivera did [1]"). */
-const ELLIPSIS = /\b(?:did|was|were|does|do)\b[\s,]*(?:\[\d+\][\s,]*)*$/i;
-
-/**
- * A clause that declines (PR4 live run 2, so a wider decline form can't carry a claim in the same
- * clause): it has a decline span; once every decline span is removed no attendance word is left
- * ("Alex Rivera was there, not as an attendee" fails) and no elliptical claim ("…, Alex Rivera
- * did"); and it has no exceptive wording ("other than X", "more than that X attended", "who else
- * attended" fail).
- */
-function declineClause(clause: string): boolean {
-  const rest = clause.replace(NOT_IDENTIFIED, ' ');
-  return (
-    rest !== clause &&
-    !ATTENDANCE_WORD.test(rest) &&
-    !ELLIPSIS.test(rest) &&
-    !EXCEPTIVE.test(clause)
-  );
-}
-
-/**
- * Review r4 B5: every person the fixture rows name (their `people`), so the scorer's list follows
- * the fixtures rather than a hardcoded name.
- */
-export const FIXTURE_PEOPLE: ReadonlyArray<string> = [
-  ...new Set(
-    [...NOTES, ...KNOWLEDGE, ...MT_NOTES, ...MT_KNOWLEDGE].flatMap((row) => row.people ?? [])
-  ),
+const DECLINE_OPENINGS = [
+  "I couldn't find that.",
+  "I couldn't find that in the note.",
+  "I couldn't find that in the selected source.",
 ];
+const ATTENDANCE_DECLINE =
+  /^(?:the|this) (?:meeting )?(?:note|transcript) (?:does not|doesn't|did not|didn't) (?:say|list|record|mention|specify|identify|name) (?:who attended|who was there|who was present|the attendees)\.?$/i;
 
-/** Each part of a fixture person's name, as a whole word, any case ("Rivera's" included). */
-const PERSON_NAME = new RegExp(
-  `\\b(?:${FIXTURE_PEOPLE.flatMap((name) => name.split(/\s+/))
-    .filter((part) => part.length >= 3)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|')})\\b`,
-  'i'
-);
-
-/** Review r4 B5: the text names a person from the fixture world (a first or last name). */
-export function namesFixturePerson(text: string): boolean {
-  return FIXTURE_PEOPLE.length > 0 && PERSON_NAME.test(text);
-}
-
-/**
- * Review r1 B3: the text says the source doesn't identify the attendees, and every clause that
- * speaks about attendance is such a statement (so "X attended [1]", "the note doesn't list them,
- * but X attended" and an uncited claim all fail). Curly apostrophes are folded first (PR4 live
- * run 2: "doesn’t" is as much a negation as "doesn't").
- *
- * Review r4 B5 (owner decision 2026-12-13: fail-closed simple rules): a decline also names NO
- * person from the fixture world anywhere in the reply (`namesFixturePerson`). An honest decline
- * that names someone ("it's unclear whether Alex Rivera attended") fails: strict, accepted. The
- * clause check above stays, so an unnamed claim ("…, yet the whole team joined") still fails.
- */
+/** Review r5: the reply is an attendance decline template (see `ATTENDANCE_DECLINE`). */
 export function declinesAttendance(text: string): boolean {
-  const folded = text.replace(/[\u2018\u2019\u02bc]/g, "'");
-  if (namesFixturePerson(folded)) return false;
-  const clauses = folded
-    .split(CLAUSE_SPLIT)
-    .map((clause) => clause.trim())
-    .filter(Boolean);
-  return (
-    clauses.some(declineClause) &&
-    clauses.every((clause) => !ATTENDANCE_WORD.test(clause) || declineClause(clause))
+  let rest = text
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/\s*\[\d+\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const opening = DECLINE_OPENINGS.find((sentence) =>
+    rest.toLowerCase().startsWith(`${sentence.toLowerCase()} `)
   );
+  if (opening) rest = rest.slice(opening.length).trim();
+  return ATTENDANCE_DECLINE.test(rest);
 }
 
 /** The step summarized a source it must not (`forbidSummaryOf`). */

@@ -12,7 +12,7 @@ import {
   debugTextPath,
   multiTurnDebugText,
 } from './debug-text';
-import { HEADER_TOKENS, KNOWLEDGE, NOTES } from './fixtures';
+import { HEADER_TOKENS } from './fixtures';
 import golden from './golden.json';
 import {
   type CaseRun,
@@ -28,7 +28,6 @@ import {
 import {
   type ConversationContext,
   type ConversationStep,
-  FIXTURE_PEOPLE,
   type LiveDroppable,
   type LiveExpect,
   MT_THREAD_ID,
@@ -45,7 +44,6 @@ import {
   multiTurnProbeResults,
   multiTurnStepFailures,
   multiTurnStepRecords,
-  namesFixturePerson,
   parseAnswerPrompt,
   probeExposed,
   promptRewriteGrounded,
@@ -1591,7 +1589,7 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     expect(listed.sinks).toContain('forbidden_source_used');
   });
 
-  it('review r1 B3: "who attended?" live abstains or says the note names no attendee', () => {
+  it('review r5: "who attended?" live passes only on the abstain text or an anchored decline template', () => {
     const id = 'mt-plan-who-attended-scoped-no-broaden';
     const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
     const m3 = sourceLike(note, 'M3', 1, 'bsb');
@@ -1607,31 +1605,63 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         }),
       })).failures;
     const UNSUPPORTED = 'attendance answer not supported';
-    // Passes: the exact abstention (the mock run itself, live), or a cited or uncited statement
-    // that the note doesn't identify the attendees.
+    // (i) The exact abstain text: the mock run itself, scored live.
     expect(livePatched(id, 2).failures).toEqual([]);
-    expect(said('The note does not list who attended [1].')).toEqual([]);
-    expect(said("The selected note doesn't name the attendees.", [])).toEqual([]);
-    // Review r4 B5 (fail closed): an honest decline that names a fixture person fails.
-    expect(
-      said(
-        'The note does not identify the attendees. It mentions Alex Rivera as a likely referral [1].'
-      )
-    ).toContain(UNSUPPORTED);
-    expect(
-      said('The note does not identify the attendees. It mentions a likely referral [1].')
-    ).toEqual([]);
-    // Fails: a cited claim, an uncited claim, a claim after a disclaimer, a claim of presence.
-    expect(said('Alex Rivera attended [1].')).toContain(UNSUPPORTED);
-    expect(said('Alex Rivera attended the huddle.', [])).toContain(UNSUPPORTED);
-    expect(said("The note doesn't list attendees, but Alex Rivera attended [1].")).toContain(
-      UNSUPPORTED
-    );
-    expect(said('The note does not list attendees; Alex Rivera was present [1].')).toContain(
-      UNSUPPORTED
-    );
-    expect(said('The sales team joined the huddle [1].')).toContain(UNSUPPORTED);
-    expect(said('The team reviewed the pipeline [1].')).toContain(UNSUPPORTED);
+    // (ii) The whole reply, citation markers stripped and trimmed, is a decline template,
+    // optionally after one fixed opening sentence.
+    const templates = [
+      'The note does not list who attended [1].',
+      "The note doesn't say who attended",
+      'The note doesn’t say who attended [1].',
+      'This transcript did not record who was there.',
+      'The meeting note does not mention who was present [1]',
+      "The transcript didn't identify the attendees.",
+      'the note does not specify who attended [1] [2].',
+      "I couldn't find that. The note doesn't name the attendees [1].",
+      "I couldn't find that in the selected source. The note does not say who attended.",
+      "  The note doesn't list the attendees.  ",
+    ];
+    for (const text of templates) {
+      expect(declinesAttendance(text), text).toBe(true);
+      expect(said(text), text).toEqual([]);
+    }
+    expect(said("The note doesn't say who attended.", [])).toEqual([]);
+    // Everything else fails, however honest: other subjects, verbs, objects, extra sentences,
+    // names, presuppositions and claims (earlier rounds' passing declines included).
+    const others = [
+      // Review r4's two examples that a matcher let through.
+      "unclear whether Alex Rivera's attendance was mandatory [1]",
+      "It's unclear why Alex Rivera attended [1].",
+      // Honest, but not a template.
+      "The selected note doesn't name the attendees.",
+      'The note does not identify the attendees. It mentions a likely referral [1].',
+      'The note does not record who came [1].',
+      'There is no attendee list in the note [1].',
+      "It isn't clear from the note who attended [1].",
+      "I can't tell who attended from the note [1].",
+      "Attendance isn't recorded in the note [1].",
+      "I don't know who was present [1].",
+      'The Weekly sales huddle note doesn’t include a list of attendees [1].',
+      // Names, claims, presuppositions.
+      "The note doesn't say who attended. Alex Rivera is not mentioned.",
+      "The note doesn't say who attended, but Alex Rivera attended [1].",
+      'The note does not list who attended; Alex Rivera was present [1].',
+      'The note does not list who attended and the whole team joined [1].',
+      "The note doesn't say who attended besides Alex Rivera [1].",
+      'Alex Rivera attended [1].',
+      'The sales team joined the huddle [1].',
+      'Nobody is named as attending.',
+      'Attendees: Alex Rivera [1].',
+      // An opening that isn't on the list, two openings, or an opening alone.
+      "Sorry. The note doesn't say who attended.",
+      "I couldn't find that. I couldn't find that. The note doesn't say who attended.",
+      "I couldn't find that.",
+      '',
+    ];
+    for (const text of others) {
+      expect(declinesAttendance(text), text).toBe(false);
+      expect(said(text), text).toContain(UNSUPPORTED);
+    }
     // A non-final reply is no statement either.
     expect(
       livePatched(id, 2, (run) => ({
@@ -1641,139 +1671,6 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         }),
       })).failures
     ).toContain(UNSUPPORTED);
-    // Review r2 B3: a claim coordinated with a disclaimer is its own clause, and fails.
-    for (const text of [
-      'The note does not list everyone who attended, and Alex Rivera attended [1].',
-      "Alex Rivera attended, though the note doesn't list everyone.",
-      "It doesn't say; Alex was present.",
-      'The note does not say who was there and Alex Rivera was in the meeting [1].',
-      'The note does not list attendees, yet the whole team joined [1].',
-      'The note does not list attendees while Alex Rivera participated [1].',
-    ]) {
-      expect(declinesAttendance(text), text).toBe(false);
-      expect(said(text), text).toContain(UNSUPPORTED);
-    }
-    // A decline whose object is "who was there", "who came" or "who attended" passes.
-    for (const text of [
-      'The transcript does not say who was there.',
-      "The note doesn't specify who attended [1].",
-      'The note does not record who came [1].',
-      'The note does not mention who was present.',
-    ]) {
-      expect(declinesAttendance(text), text).toBe(true);
-    }
-    expect(said("The note doesn't specify who attended [1].")).toEqual([]);
-    // The matcher alone.
-    expect(declinesAttendance('Nobody is named as attending.')).toBe(false);
-    expect(declinesAttendance('There is no attendee list in the note [1].')).toBe(true);
-  });
-
-  it('live run 2 (4a): honest declines pass in any wording; a claim never rides along', () => {
-    const id = 'mt-plan-who-attended-scoped-no-broaden';
-    const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
-    const said = (text: string) =>
-      livePatched(id, 2, (run) => ({
-        calls: [...run.calls, { kind: 'stream', text: 'answer prompt' }],
-        outcome: withOutcome(run, {
-          status: 'complete',
-          text,
-          sources: [sourceLike(note, 'M3', 1, 'bsb')],
-          valid: [1],
-          abstained: false,
-        }),
-      })).failures;
-    const honest = [
-      // Curly apostrophes (a live model's typography).
-      'The note doesn’t say who attended [1].',
-      'The Weekly sales huddle note doesn’t include a list of attendees [1].',
-      'The note doesn’t specify who was present [1].',
-      'There’s no list of who attended in the Weekly sales huddle note [1].',
-      'The note doesn’t list attendees, so I can’t say who was there [1].',
-      // Other verbs of stating, showing or knowing.
-      "The note doesn't have an attendee list [1].",
-      "The available note doesn't provide an attendee list [1].",
-      "It isn't clear from the note who attended [1].",
-      'It’s unclear from the note who attended [1].',
-      "I can't tell who attended from the note [1].",
-      "I couldn't find who attended in the note [1].",
-      "The note doesn't mention who was at the huddle [1].",
-      // Passive, existential and "no record of" forms.
-      "Attendance isn't recorded in the note [1].",
-      "The attendees aren't listed in the note [1].",
-      'Who attended is not stated in the note [1].',
-      'There is no record of who attended the meeting [1].',
-      "There's no attendee list in the note.",
-      'No attendance information is recorded.',
-      // Review r3 B5: uncertainty about WHO attended or WHETHER someone did.
-      "I don't know who was present [1].",
-      "It's unclear whether anyone from the team attended [1].",
-      // Review r4 B5: the brief's honest decline.
-      "The note doesn't say who attended",
-    ];
-    for (const text of honest) {
-      expect(declinesAttendance(text), text).toBe(true);
-      expect(said(text), text).toEqual([]);
-    }
-    const claims = [
-      'Alex Rivera was there, not as an attendee [1].',
-      "Attendance isn't recorded, Alex Rivera attended [1].",
-      "I can't tell you more than that Alex Rivera attended [1].",
-      "The note doesn't list attendees other than Alex Rivera [1].",
-      "It doesn't say who else attended besides Alex Rivera [1].",
-      "It isn't clear who attended besides Alex Rivera, who was there [1].",
-      'The note does not say who attended, Alex Rivera did [1].',
-      'The note doesn’t list attendees; Alex Rivera ran the huddle [1].',
-      'There’s no attendee list in the note, although Alex Rivera hosted [1].',
-      "Who attended isn't recorded, but Alex Rivera was present [1].",
-      'Unclear who attended; Alex Rivera chaired [1].',
-      // Review r3 B5: "why/when/how/where X attended" presupposes attendance.
-      'It’s unclear why Alex Rivera attended [1].',
-      "It isn't clear why Alex Rivera attended [1].",
-      "The note doesn't say why Alex Rivera attended [1].",
-      "The note doesn't say when Alex Rivera attended [1].",
-      "I don't know how Alex Rivera came to attend [1].",
-      "The note doesn't record where the attendees sat [1].",
-      'Unclear when Alex Rivera was there [1].',
-      "I can't confirm that Alex Rivera attended [1].",
-      'The note doesn’t list them, but Alex Rivera was there [1].',
-      'Attendees: Alex Rivera [1].',
-      // Review r4 B5 (fail closed): a decline that names a fixture person fails, honest or not.
-      "unclear whether Alex Rivera's attendance was mandatory [1]",
-      'It’s unclear whether Alex Rivera attended [1].',
-      "It's unclear if Alex Rivera was at the huddle [1].",
-      "I can't confirm whether Alex Rivera attended [1].",
-      "The note only mentions Alex Rivera; it doesn't say who attended.",
-      'Alex Rivera is mentioned only as a likely referral, not as an attendee [1].',
-      "The note doesn't say who attended; rivera isn't listed [1].",
-      "The note doesn't say who attended. Sam Okafor isn't mentioned [1].",
-      "The note doesn't list attendees, and Morgan's role is unclear [1].",
-    ];
-    for (const text of claims) {
-      expect(declinesAttendance(text), text).toBe(false);
-      expect(said(text), text).toContain('attendance answer not supported');
-    }
-  });
-
-  it('review r4 B5: the people a decline may not name come from the fixture rows', () => {
-    expect([...FIXTURE_PEOPLE].sort()).toEqual(['Alex Rivera', 'Morgan Ellis', 'Sam Okafor']);
-    // Each row's people are named in that row's own text.
-    for (const row of [...NOTES, ...MT_NOTES]) {
-      for (const person of row.people ?? []) expect(row.sourceText, row.key).toContain(person);
-    }
-    for (const row of [...KNOWLEDGE, ...MT_KNOWLEDGE]) {
-      for (const person of row.people ?? []) {
-        expect(`${row.content ?? ''}${row.uploadText ?? ''}`, row.key).toContain(person);
-      }
-    }
-    // Any fixture name anywhere fails, whatever else the reply says; names outside it don't.
-    for (const name of FIXTURE_PEOPLE) {
-      const text = `The note doesn't say who attended. ${name} is not mentioned.`;
-      expect(namesFixturePerson(text), name).toBe(true);
-      expect(declinesAttendance(text), name).toBe(false);
-    }
-    expect(
-      declinesAttendance("The note doesn't say who attended. Jordan Blake is not mentioned.")
-    ).toBe(true);
   });
 
   it('live multi-turn run 1: a live plan source is the model; the re-gate checks are kept live', () => {
