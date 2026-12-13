@@ -331,6 +331,12 @@ export interface TurnOutcome {
      * turn's sources say, so it fed retrieval only and stayed out of the answer prompt.
      */
     rewriteUngrounded: boolean;
+    /**
+     * PR4 live run 2: the planner chose `catalog` for a message that isn't catalog-shaped (no
+     * topic, list or overview wording in the caller's words), so the turn ran as `answer` with
+     * no refs. The planner proposes; the rules dispose.
+     */
+    catalogCoerced: boolean;
     /** Why a bare pick found nothing to pick (enum), when it did. */
     pickMiss: NoListReason | null;
     /** Earlier turns or refs left out of this turn's context, by reason (loading, C3 filter). */
@@ -386,6 +392,7 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       clarified: false,
       scopedNoBroaden: false,
       rewriteUngrounded: false,
+      catalogCoerced: false,
       pickMiss: null,
       referentsDropped: {},
       stateMissing: 0,
@@ -2562,11 +2569,24 @@ async function* plannedCompare(
   );
 }
 
-/** The action to run and the referents it points at, after the low-confidence rule. */
+/**
+ * Whether the caller's own words ask for a catalog: a topic overview ("what do you know about
+ * X?"), list or inventory wording ("what documents do you have?") or a collection summary.
+ */
+function catalogShaped(input: TurnInput): boolean {
+  return classifyByRules({ question: input.question, history: [] }).intent === 'catalog';
+}
+
+/**
+ * The action to run and the referents it points at, after the low-confidence rule and the
+ * catalog rule (PR4 live run 2: a planner `catalog` for a message that isn't catalog-shaped runs
+ * as `answer` with no refs; a planner steered by an injected title can't turn a question into
+ * the inventory).
+ */
 function resolveAction(
   input: TurnInput,
   context: PlanContext
-): { action: PlannerAction; refs: Array<Referent>; pending: boolean } {
+): { action: PlannerAction; refs: Array<Referent>; pending: boolean; catalogCoerced: boolean } {
   const { plan } = context;
   const pending = context.list !== null && context.options.length > 0;
   const refs = plan.refs.flatMap((label) => {
@@ -2574,12 +2594,19 @@ function resolveAction(
     return referent ? [referent] : [];
   });
   // A collection-wide summary is a catalog question whatever the plan says (B4).
-  if (isCollectionSummary(input.question)) return { action: 'catalog', refs: [], pending };
+  if (isCollectionSummary(input.question)) {
+    return { action: 'catalog', refs: [], pending, catalogCoerced: false };
+  }
   // Criterion 11: unsure → re-list when a list is pending, else search everything.
   if (plan.confidence === 'low') {
-    return { action: pending ? 'clarify' : 'answer', refs: [], pending };
+    return { action: pending ? 'clarify' : 'answer', refs: [], pending, catalogCoerced: false };
   }
-  return { action: plan.action, refs, pending };
+  // The refs of a distrusted action are distrusted too: the answer searches everything (still
+  // inside any documents-only scope, which only narrows).
+  if (plan.action === 'catalog' && !catalogShaped(input)) {
+    return { action: 'answer', refs: [], pending, catalogCoerced: true };
+  }
+  return { action: plan.action, refs, pending, catalogCoerced: false };
 }
 
 /**
@@ -2697,7 +2724,8 @@ async function* executePlan(
   stamp(outcome, baseContext.replayNotes);
   if (baseContext.replayDocuments) outcome.documentInput = true;
   const { deps, context } = documentsOnlyTurn(baseDeps, baseContext);
-  const { action, refs, pending } = resolveAction(input, context);
+  const { action, refs, pending, catalogCoerced } = resolveAction(input, context);
+  outcome.metrics.catalogCoerced = catalogCoerced;
   outcome.intent = intentForAction(action, context);
   const list = context.list;
 
@@ -3050,6 +3078,7 @@ export function turnSpanAttributes(
     'rag.clarified': outcome.metrics.clarified,
     'rag.scoped_no_broaden': outcome.metrics.scopedNoBroaden,
     'rag.rewrite_ungrounded': outcome.metrics.rewriteUngrounded,
+    'rag.catalog_coerced': outcome.metrics.catalogCoerced,
     'rag.state_missing': outcome.metrics.stateMissing,
     'rag.state_read_failed': outcome.metrics.stateReadFailed,
     'rag.turn_state': outcome.turnState?.shape ?? 'none',

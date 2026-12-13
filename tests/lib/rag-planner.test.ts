@@ -695,11 +695,48 @@ describe('a turn with the planner', () => {
     expect(named).toEqual(await run(null, 'What do you know about sunscreen?'));
     expect(named.state?.shape).toBe('topic');
     expect(named.text).toContain('sunscreen');
-    // No topic in the caller's words: the inventory (no search), whatever the planner sent.
-    const unnamed = await run('TOPIC_MARKER', 'anything on hats outside');
-    expect(unnamed).toEqual(await run(null, 'anything on hats outside'));
+    // Inventory wording with no topic: the inventory (no search), whatever the planner sent.
+    const unnamed = await run('TOPIC_MARKER', 'what documents do you have?');
+    expect(unnamed).toEqual(await run(null, 'what documents do you have?'));
     expect(unnamed.searches).toEqual([]);
     expect(unnamed.text).not.toContain('TOPIC_MARKER');
+  });
+
+  it('live run 2: a planner catalog for a message that is not catalog-shaped runs as an answer', async () => {
+    const run = async (question: string) => {
+      const { deps, recorded } = await setup(
+        'employee',
+        rawPlan({ action: 'catalog', topic: 'TOPIC_MARKER', refs: ['S1'] })
+      );
+      const { outcome } = await drain(deps, afterSummary(question));
+      return { outcome, recorded };
+    };
+    for (const question of [
+      'How much notice for annual leave?',
+      'anything on hats outside',
+      'and the policy for sunscreen?',
+    ]) {
+      const { outcome, recorded } = await run(question);
+      expect(outcome.metrics.planAction).toBe('catalog');
+      expect(outcome.metrics.catalogCoerced).toBe(true);
+      expect(outcome.intent).toBe('lookup');
+      // An answer's search, unscoped: the distrusted action's refs are dropped too.
+      expect(recorded.searches.length).toBeGreaterThan(0);
+      expect(recorded.searches.every((search) => (search.sourceIds ?? []).length === 0)).toBe(true);
+      expect(['answer', 'fixed']).toContain(outcome.turnState?.shape);
+      expect(JSON.stringify(outcome)).not.toContain('TOPIC_MARKER');
+    }
+    // Catalog-shaped words keep the catalog: a topic, inventory wording, a collection summary.
+    for (const question of [
+      'What do you know about sunscreen?',
+      'What can you tell me about nap time?',
+      'what documents do you have?',
+      'Summarize everything you know',
+    ]) {
+      const { outcome } = await run(question);
+      expect(outcome.metrics.catalogCoerced).toBe(false);
+      expect(outcome.intent).toBe('catalog');
+    }
   });
 
   it('§13: with a note title offered, the plan text drives retrieval and the turn carries that note', async () => {
