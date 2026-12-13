@@ -337,6 +337,16 @@ export interface TurnOutcome {
      * no refs. The planner proposes; the rules dispose.
      */
     catalogCoerced: boolean;
+    /**
+     * Review r3 B3: the step the server actually ran (the first step entered; a pick that runs a
+     * summary stays `pick`, a lookup that abstains stays `answer`), apart from `intent`.
+     */
+    executedAction: ExecutedAction | null;
+    /**
+     * Review r3 B4: the source kinds of the plan the server ran (after the caller's restriction
+     * and a catalog coercion); null when no plan ran.
+     */
+    admittedKinds: SourceKindFilter | null;
     /** Why a bare pick found nothing to pick (enum), when it did. */
     pickMiss: NoListReason | null;
     /** Earlier turns or refs left out of this turn's context, by reason (loading, C3 filter). */
@@ -350,6 +360,22 @@ export interface TurnOutcome {
   };
   usage: { inputTokens: number; outputTokens: number };
   model: string | null;
+}
+
+/** Review r3 B3: the step a turn ran (`metrics.executedAction`). */
+export type ExecutedAction =
+  | 'answer'
+  | 'pick'
+  | 'summarize'
+  | 'compare'
+  | 'catalog'
+  | 'clarify'
+  | 'fixed'
+  | 'delegated';
+
+/** Records the step a turn runs; the first step entered wins (a pick's summary stays a pick). */
+function ran(outcome: TurnOutcome, action: ExecutedAction): void {
+  outcome.metrics.executedAction ??= action;
 }
 
 function emptyOutcome(intent: IntentResult): TurnOutcome {
@@ -393,6 +419,8 @@ function emptyOutcome(intent: IntentResult): TurnOutcome {
       scopedNoBroaden: false,
       rewriteUngrounded: false,
       catalogCoerced: false,
+      executedAction: null,
+      admittedKinds: null,
       pickMiss: null,
       referentsDropped: {},
       stateMissing: 0,
@@ -434,6 +462,7 @@ export function toStreamSources(sources: ReadonlyArray<ContextSource>): Array<St
  * persist redacts the turn. Nothing note-derived is streamed.
  */
 function fixed(outcome: TurnOutcome, text: string): Generator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'fixed');
   if (provenanceConflict(outcome.provenanceRefs, outcome.bsbRefs)) {
     outcome.metrics.provenanceConflict = true;
     return emitFixed({ ...outcome, turnState: FIXED_TURN_STATE }, WITHHELD_REPLY);
@@ -1001,6 +1030,7 @@ async function* summarizeTurn(
   throwIfAborted(input.signal);
   if (resolution.type === 'not_found') return null;
   if (resolution.type === 'ambiguous') {
+    ran(outcome, 'clarify');
     // B1/S5: note titles shown here passed the live gate and record their refs.
     outcome.bsbRefs = resolution.options.flatMap((option) => (option.ref ? [option.ref] : []));
     drawsOn(outcome, resolution.options);
@@ -1029,6 +1059,7 @@ async function* summarizeTarget(
   request: string,
   origin?: string
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'summarize');
   yield {
     type: 'status',
     phase: target.kind === 'bsb' ? 'checking' : 'reading',
@@ -1069,6 +1100,7 @@ async function* catalogTurn(
   outcome: TurnOutcome,
   topic: string | undefined
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'catalog');
   yield { type: 'status', phase: 'searching', label: 'Checking what is available' };
   if (topic) return yield* topicCatalogTurn(deps, input, outcome, topic);
   throwIfAborted(input.signal);
@@ -1169,6 +1201,7 @@ async function* lookupTurn(
   intent: IntentResult,
   outcome: TurnOutcome
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'answer');
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
   const retrieved = yield* retrieveFor(deps, input, intent, outcome);
   // Abstain before the gate when retrieval is weak, so it costs no Drive checks or BSB limit;
@@ -1479,6 +1512,7 @@ async function* runPick(
   list: OptionList,
   followUp?: string
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'pick');
   const request = followUp ? `${list.request} (follow-up: ${followUp.trim()})` : list.request;
   if (list.pending === 'summarize') {
     outcome.intent = 'summarize';
@@ -1529,16 +1563,27 @@ class PlannerText {
   readonly #subqueries: ReadonlyArray<string>;
   readonly #provenance: ReadonlyArray<NoteSnapshotRef>;
   readonly #documentInput: boolean;
+  readonly #fromPlanner: boolean;
 
   constructor(
     plan: Pick<Plan, 'standaloneQuery' | 'subqueries'>,
     provenance: ReadonlyArray<NoteSnapshotRef>,
-    documentInput: boolean
+    documentInput: boolean,
+    fromPlanner = true
   ) {
     this.#standaloneQuery = plan.standaloneQuery;
     this.#subqueries = [...plan.subqueries];
     this.#provenance = [...provenance];
     this.#documentInput = documentInput;
+    this.#fromPlanner = fromPlanner;
+  }
+
+  /**
+   * Review r3 B1: the caller's own words standing in for a rejected plan's text (a coerced
+   * catalog): no planner text, no provenance, no rewrite block.
+   */
+  static callerOnly(question: string): PlannerText {
+    return new PlannerText({ standaloneQuery: question.trim(), subqueries: [] }, [], false, false);
   }
 
   /** How many distinct subqueries there are (a count, no text: compare side counting, S1). */
@@ -1555,14 +1600,16 @@ class PlannerText {
     standaloneQuery: string;
     subqueries: ReadonlyArray<string>;
     noteDerived: boolean;
+    fromPlanner: boolean;
   } {
-    outcome.metrics.plannerTextUsed = true;
+    if (this.#fromPlanner) outcome.metrics.plannerTextUsed = true;
     stamp(outcome, this.#provenance);
     if (this.#documentInput) outcome.documentInput = true;
     return {
       standaloneQuery: this.#standaloneQuery,
       subqueries: this.#subqueries,
       noteDerived: this.#provenance.length > 0,
+      fromPlanner: this.#fromPlanner,
     };
   }
 }
@@ -2254,6 +2301,7 @@ async function* clarifyTurn(
   outcome: TurnOutcome,
   context: PlanContext & { list: OptionList }
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'clarify');
   const { list } = context;
   const options = await regateOptionsForDisplay(deps, input, outcome, context);
   if (options.length === 0) return yield* fixed(outcome, NO_LIST_REPLY);
@@ -2510,10 +2558,11 @@ async function* plannedLookup(
   refs: ReadonlyArray<Referent>,
   outOfScope: boolean
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'answer');
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
   // §13 rule 3, M1: the planner's rewrite is the query; reading it records its provenance, even
   // if R8 later keeps it out of the answer prompt.
-  const { standaloneQuery: query, noteDerived } = context.text.read(outcome);
+  const { standaloneQuery: query, noteDerived, fromPlanner } = context.text.read(outcome);
   const ids = new Set(refs.map((ref) => ref.sourceId.toLowerCase()));
   // S1: text written after meeting-note input is sent once, never retried.
   const embedding = await deps.embed(
@@ -2560,7 +2609,7 @@ async function* plannedLookup(
     input,
     outcome,
     sources,
-    answerMessages(input, outcome, { ...context, rewrite: query }, sources),
+    answerMessages(input, outcome, { ...context, rewrite: fromPlanner ? query : null }, sources),
     null,
     WITHHELD_REPLY,
     subjectState('answer', [])
@@ -2612,6 +2661,7 @@ async function* plannedCompare(
   context: PlanContext,
   refs: ReadonlyArray<Referent>
 ): AsyncGenerator<StreamEvent, TurnOutcome> {
+  ran(outcome, 'compare');
   yield { type: 'status', phase: 'searching', label: 'Searching documents' };
   // §13 rule 3, M1: every side's query is the planner's rewrite or one of its subqueries; reading
   // them records their provenance.
@@ -2668,15 +2718,33 @@ function catalogShaped(input: TurnInput): boolean {
 }
 
 /**
- * The action to run and the referents it points at, after the low-confidence rule and the
- * catalog rule (PR4 live run 2: a planner `catalog` for a message that isn't catalog-shaped runs
- * as `answer` with no refs; a planner steered by an injected title can't turn a question into
- * the inventory).
+ * PR4 live run 2, review r3 B1: a planner `catalog` for a message that isn't catalog-shaped is
+ * rejected before ANY of the planner's scope applies: the turn runs as `answer` with no refs, only
+ * the caller-derived kinds (`requestedKinds` of their words, else any) and the caller's own words
+ * as the query; nothing of the rejected plan (refs, `sourceKinds`, rewrite) steers it. A planner
+ * steered by an injected title can't turn a question into the inventory, or steer its search.
  */
+function coerceCatalog(input: TurnInput, context: PlanContext): PlanContext | null {
+  const { plan } = context;
+  if (plan.action !== 'catalog' || plan.confidence === 'low') return null;
+  if (isCollectionSummary(input.question) || catalogShaped(input)) return null;
+  return {
+    ...context,
+    plan: {
+      ...plan,
+      action: 'answer',
+      refs: [],
+      sourceKinds: requestedKinds(input.question) ?? 'any',
+    },
+    text: PlannerText.callerOnly(input.question),
+  };
+}
+
+/** The action to run and the referents it points at, after the low-confidence rule. */
 function resolveAction(
   input: TurnInput,
   context: PlanContext
-): { action: PlannerAction; refs: Array<Referent>; pending: boolean; catalogCoerced: boolean } {
+): { action: PlannerAction; refs: Array<Referent>; pending: boolean } {
   const { plan } = context;
   const pending = context.list !== null && context.options.length > 0;
   const refs = plan.refs.flatMap((label) => {
@@ -2684,19 +2752,12 @@ function resolveAction(
     return referent ? [referent] : [];
   });
   // A collection-wide summary is a catalog question whatever the plan says (B4).
-  if (isCollectionSummary(input.question)) {
-    return { action: 'catalog', refs: [], pending, catalogCoerced: false };
-  }
+  if (isCollectionSummary(input.question)) return { action: 'catalog', refs: [], pending };
   // Criterion 11: unsure → re-list when a list is pending, else search everything.
   if (plan.confidence === 'low') {
-    return { action: pending ? 'clarify' : 'answer', refs: [], pending, catalogCoerced: false };
+    return { action: pending ? 'clarify' : 'answer', refs: [], pending };
   }
-  // The refs of a distrusted action are distrusted too: the answer searches everything (still
-  // inside any documents-only scope, which only narrows).
-  if (plan.action === 'catalog' && !catalogShaped(input)) {
-    return { action: 'answer', refs: [], pending, catalogCoerced: true };
-  }
-  return { action: plan.action, refs, pending, catalogCoerced: false };
+  return { action: plan.action, refs, pending };
 }
 
 /**
@@ -2813,9 +2874,13 @@ async function* executePlan(
   // replayed answer that drew on documents makes this turn a document-input turn.
   stamp(outcome, baseContext.replayNotes);
   if (baseContext.replayDocuments) outcome.documentInput = true;
-  const { deps, context } = documentsOnlyTurn(baseDeps, baseContext);
-  const { action, refs, pending, catalogCoerced } = resolveAction(input, context);
-  outcome.metrics.catalogCoerced = catalogCoerced;
+  // Review r3 B1: a rejected catalog is replaced before any planner scope applies.
+  const coerced = coerceCatalog(input, baseContext);
+  const planned = coerced ?? baseContext;
+  outcome.metrics.catalogCoerced = coerced !== null;
+  outcome.metrics.admittedKinds = planned.plan.sourceKinds;
+  const { deps, context } = documentsOnlyTurn(baseDeps, planned);
+  const { action, refs, pending } = resolveAction(input, context);
   outcome.intent = intentForAction(action, context);
   const list = context.list;
 
@@ -2827,6 +2892,7 @@ async function* executePlan(
       // pointer), so it stays structure-only: the delegated turn gets the caller's message and
       // none of the planner's text. A plan made after a replayed note answer never gets here
       // (B2: `decideIntent` routes it by the caller's words instead).
+      ran(outcome, 'delegated');
       return { ...outcome, status: 'delegated' };
     case 'catalog':
       return yield* catalogTurn(deps, input, outcome, plannedTopic(input));
@@ -3087,6 +3153,7 @@ async function* runTurn(
         // first, and reply out of scope only when nothing meets the evidence line (D5).
         break;
       case 'performance':
+        ran(outcome, 'delegated');
         return { ...outcome, status: 'delegated' };
       case 'catalog':
         return yield* catalogTurn(turnDeps, input, outcome, intent.subqueries[0]);
@@ -3169,6 +3236,8 @@ export function turnSpanAttributes(
     'rag.scoped_no_broaden': outcome.metrics.scopedNoBroaden,
     'rag.rewrite_ungrounded': outcome.metrics.rewriteUngrounded,
     'rag.catalog_coerced': outcome.metrics.catalogCoerced,
+    'rag.executed_action': outcome.metrics.executedAction ?? 'none',
+    'rag.admitted_kinds': outcome.metrics.admittedKinds ?? 'none',
     'rag.state_missing': outcome.metrics.stateMissing,
     'rag.state_read_failed': outcome.metrics.stateReadFailed,
     'rag.turn_state': outcome.turnState?.shape ?? 'none',

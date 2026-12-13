@@ -755,6 +755,89 @@ describe('a turn with the planner', () => {
     }
   });
 
+  it('review r3 B1: a coerced catalog keeps nothing of the rejected plan: kinds, refs, rewrite', async () => {
+    const question = 'How much notice for annual leave?';
+    const run = async (sourceKinds: string, words: string) => {
+      const { deps, recorded } = await setup(
+        'admin',
+        rawPlan({
+          action: 'catalog',
+          refs: ['O1'],
+          sourceKinds,
+          standaloneQuery: 'REWRITE_MARKER nap time decision',
+          subqueries: ['SUBQUERY_MARKER'],
+        })
+      );
+      const { outcome } = await drain(deps, afterList(words));
+      return { outcome, recorded };
+    };
+    for (const sourceKinds of ['documents', 'meeting_notes']) {
+      const { outcome, recorded } = await run(sourceKinds, question);
+      expect(outcome.metrics.catalogCoerced, sourceKinds).toBe(true);
+      expect(outcome.metrics.executedAction, sourceKinds).toBe('answer');
+      // Caller-derived scope only: no restriction in the words, so both kinds.
+      expect(outcome.metrics.admittedKinds, sourceKinds).toBe('any');
+      expect(recorded.searches.length, sourceKinds).toBeGreaterThan(0);
+      for (const search of recorded.searches) {
+        expect(search.includeBsb, sourceKinds).toBe(true);
+        expect(search.sourceIds, sourceKinds).toBeUndefined();
+        // The caller's words are the query; the rejected plan's rewrite and subqueries are not.
+        expect(search.queryText, sourceKinds).toBe(question);
+      }
+      expect(outcome.metrics.plannerTextUsed, sourceKinds).toBe(false);
+      const sent = [...recorded.embeds, ...recorded.streams].join('\n');
+      expect(sent, sourceKinds).not.toContain('REWRITE_MARKER');
+      expect(sent, sourceKinds).not.toContain('SUBQUERY_MARKER');
+      expect(sent, sourceKinds).not.toContain('<rewrite');
+    }
+    // One kind only when the caller's words restrict, whatever the rejected plan said.
+    const restricted = 'only from the knowledge base: how much notice for annual leave?';
+    const { outcome, recorded } = await run('meeting_notes', restricted);
+    expect(outcome.metrics.catalogCoerced).toBe(true);
+    expect(outcome.metrics.admittedKinds).toBe('documents');
+    expect(recorded.searches.length).toBeGreaterThan(0);
+    expect(recorded.searches.every((search) => !search.includeBsb)).toBe(true);
+    expect(outcome.bsbRefs).toEqual([]);
+  });
+
+  it('review r3 B4: admittedKinds is the scope the server ran, the caller’s restriction over the plan', async () => {
+    // A notes restriction in the caller's words, over a planner's `documents`: notes admitted.
+    const notes = await setup('admin', rawPlan({ sourceKinds: 'documents' }));
+    const { outcome } = await drain(notes.deps, afterList('and in the meeting notes?'));
+    expect(outcome.metrics.admittedKinds).toBe('meeting_notes');
+    expect(outcome.metrics.executedAction).toBe('answer');
+    expect(notes.recorded.searches.length).toBeGreaterThan(0);
+    expect(notes.recorded.searches.every((search) => search.includeBsb)).toBe(true);
+    // A planner's `documents`, no caller words: documents admitted, no search reads notes.
+    const docs = await setup('admin', rawPlan({ sourceKinds: 'documents' }));
+    const planned = await drain(docs.deps, afterList('how much notice for annual leave?'));
+    expect(planned.outcome.metrics.admittedKinds).toBe('documents');
+    expect(docs.recorded.searches.every((search) => !search.includeBsb)).toBe(true);
+    // The rules path (planner timeout): no plan ran, nothing admitted.
+    const timedOut = await setup('admin', async () => {
+      throw new Error('provider down');
+    });
+    const fallback = await drain(timedOut.deps, afterList('how much notice for annual leave?'));
+    expect(fallback.outcome.metrics.admittedKinds).toBeNull();
+    expect(fallback.outcome.metrics.executedAction).toBe('answer');
+  });
+
+  it('review r3 B3: executedAction records what ran, apart from the intent label', async () => {
+    const pick = await setup('admin', rawPlan({ action: 'pick', refs: ['O1'] }));
+    const picked = await drain(pick.deps, afterList('the first one'));
+    expect(picked.outcome.metrics.executedAction).toBe('pick');
+    expect(pick.recorded.searches.every((search) => search.sourceIds?.length === 1)).toBe(true);
+    const answer = await setup('admin', rawPlan());
+    const answered = await drain(answer.deps, afterList('how much notice for annual leave?'));
+    expect(answered.outcome.metrics.executedAction).toBe('answer');
+    const relist = await setup(
+      'admin',
+      rawPlan({ action: 'pick', refs: ['O1'], confidence: 'low' })
+    );
+    const clarified = await drain(relist.deps, afterList('that one'));
+    expect(clarified.outcome.metrics.executedAction).toBe('clarify');
+  });
+
   it('§13: with a note title offered, the plan text drives retrieval and the turn carries that note', async () => {
     const { deps, recorded } = await setup(
       'admin',

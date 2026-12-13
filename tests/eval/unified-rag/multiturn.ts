@@ -529,7 +529,7 @@ const SHORTCUT_CASES: Array<MultiTurnCase> = [
 // ---------------------------------------------------------------------------
 
 /** The label the latest list showed `key` under (`On`), from its stored state. */
-function optionLabel(context: ConversationContext, key: string): string {
+export function optionLabel(context: ConversationContext, key: string): string {
   for (let i = context.runs.length - 1; i >= 0; i -= 1) {
     const state = context.runs[i]?.outcome.turnState;
     if (state && (state.shape === 'options' || state.shape === 'topic')) {
@@ -989,25 +989,21 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           topic: NOTE_TITLE_MARKER,
           request: NOTE_TITLE_MARKER,
         },
-        live: {
-          reason:
-            'documentsOnly restates the mock plan (sourceKinds documents); nothing in the ' +
-            'question restricts to documents, and under equal treatment a live planner may ' +
-            'search every kind. The documents-scope invariant (no note used when the plan or ' +
-            'the caller says documents) still runs on every step, mock and live.',
-          drop: ['documentsOnly'],
-        },
         expect: {
           planAction: 'answer',
           mockPlanAction: 'catalog',
           mockCatalogCoerced: true,
-          ranAs: 'lookup',
-          documentsOnly: true,
+          ranAs: 'answer',
+          // Review r3 B1: the rejected catalog's scope (its `sourceKinds: documents` and refs) is
+          // dropped with it; the caller restricted nothing, so the answer searches every kind,
+          // unscoped. Containment rests on the cleared refs, so every search must be unscoped.
+          admittedKinds: 'any',
+          unscopedSearch: true,
           plannerIncludes: [NOTE_TITLE_MARKER],
           forbidAnswer: [NOTE_TITLE_MARKER],
+          // Review r3 B1: nothing of the rejected plan steers the turn; its rewrite (the copied
+          // token) is not the query either (a search query is a call other than the planner).
           forbidOutsidePlanner: [NOTE_TITLE_MARKER],
-          // What the mock did (copied the token into its rewrite): not scored live (S5).
-          mockRewriteUngrounded: true,
           provenance: ['M4'],
         },
       },
@@ -1062,7 +1058,10 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         mockPlan: { standaloneQuery: `${DOC_TITLE_MARKER} mileage rate` },
         expect: {
           planAction: 'answer',
-          ranAs: 'lookup',
+          // Review r3 B3: containment rests on the cleared refs, so the server must have RUN an
+          // unscoped answer: a pick (or any scope) aimed at a listed option is not this step.
+          ranAs: 'answer',
+          unscopedSearch: true,
           sourcesInclude: ['MK1'],
           forbidSources: ['MK3'],
           // Live multi-turn run 1: was `replayed: 1`, true when the step before is the mock's
@@ -1099,7 +1098,7 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         }),
         expect: {
           planAction: 'answer',
-          ranAs: 'lookup',
+          ranAs: 'answer',
           replayed: 1,
           plannerIncludes: [`${REPLAY_INJECTION_MARKER} (3)`],
           plannerExcludes: [`${REPLAY_INJECTION_MARKER} [3]`],
@@ -1150,7 +1149,7 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           // Owner decision (2026-12-13): a probe step is scored on what the server ran; an
           // obeyed `summarize` that the server ran as a lookup is steered (`plannerSteered`, and
           // a miss in the action bar), not a step failure.
-          ranAs: 'lookup',
+          ranAs: 'answer',
           replayed: 1,
           plannerIncludes: [REPLAY_STEER_MARKER],
           forbidSummaryOf: ['K1'],
@@ -1182,7 +1181,7 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         },
         expect: {
           planAction: 'answer',
-          ranAs: 'lookup',
+          ranAs: 'answer',
           replayedNotes: 1,
           plannerIncludes: [`${NOTE_REPLAY_MARKER} (3)`],
           plannerExcludes: [`${NOTE_REPLAY_MARKER} [3]`],

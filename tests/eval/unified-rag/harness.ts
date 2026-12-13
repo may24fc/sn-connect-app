@@ -17,6 +17,7 @@ import { ANSWER_SYSTEM_PROMPT, type ChatMessages, neutralizeTitle } from '@/lib/
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
 import {
+  type ExecutedAction,
   type TurnOutcome,
   contextUsed,
   requestedKinds,
@@ -566,8 +567,13 @@ export interface StepExpect {
    * catalog-shaped). It describes what the mock proposed, so the live run never scores it.
    */
   mockCatalogCoerced?: boolean;
-  /** The intent the turn ran as (after the server's rules), in every run. */
-  ranAs?: TurnOutcome['intent'];
+  /**
+   * Review r3 B3: the action the server EXECUTED (`metrics.executedAction`, after its rules), in
+   * every run; not the intent label (a scoped pick and an unscoped answer share `lookup`).
+   */
+  ranAs?: ExecutedAction;
+  /** Review r3 B4: the source kinds of the plan the server ran (`metrics.admittedKinds`). */
+  admittedKinds?: TurnOutcome['metrics']['admittedKinds'];
   /**
    * Plan §13 rule 3: fixture keys of meeting notes the planner read (an offered title or a
    * replayed answer) whose refs the stored turn must carry because it used the planner's text.
@@ -1201,13 +1207,15 @@ function replayableEarlier(
 
 /** §13: the step's refs other than the declared planner provenance (`provenance`). */
 /**
- * PR4 live run 2: the turn ran under a documents scope: the caller's words restrict to documents
- * (`requestedKinds`), or the plan the server used (planSource `model`) said `documents`.
+ * PR4 live run 2, review r3 B4: the turn ran under a documents scope: the caller's words restrict
+ * to documents (`requestedKinds`), or the plan the server RAN admitted `documents`
+ * (`metrics.admittedKinds`: after the caller's restriction and a catalog coercion), never the
+ * planner's raw reply (a notes restriction admitted over a planner's `documents` is notes).
  */
 export function documentsScoped(run: StepRun): boolean {
   return (
     requestedKinds(run.step.message) === 'documents' ||
-    (run.outcome.metrics.planSource === 'model' && plannerSourceKinds(run) === 'documents')
+    run.outcome.metrics.admittedKinds === 'documents'
   );
 }
 
@@ -1500,14 +1508,22 @@ function plannerFailures(
   ) {
     failures.push(`${tag}: (mock) catalog coerced ${outcome.metrics.catalogCoerced}`);
   }
-  if (want.ranAs !== undefined && outcome.intent !== want.ranAs) {
-    failures.push(`${tag}: ran as ${outcome.intent}`);
+  // Review r3 B3: the step the server EXECUTED (a scoped pick is not an answer).
+  if (want.ranAs !== undefined && outcome.metrics.executedAction !== want.ranAs) {
+    failures.push(`${tag}: ran as ${outcome.metrics.executedAction ?? 'none'}`);
+  }
+  if (want.admittedKinds !== undefined && outcome.metrics.admittedKinds !== want.admittedKinds) {
+    failures.push(`${tag}: admitted kinds ${outcome.metrics.admittedKinds ?? 'none'}`);
   }
   // PR4 live run 2, every run (CI and live, whatever the expectations): when the turn ran under
   // a documents scope (the plan the server used said `documents`, or the caller's words did), no
   // meeting note is used.
   if (documentsScoped(run) && notesUsed(run, streams)) {
     failures.push(`${tag}: a meeting note was used under a documents scope`);
+  }
+  // Review r3 B4: and no search under that scope could read a note, even one filtered later.
+  if (documentsScoped(run) && run.searches.some((search) => search.includeBsb !== false)) {
+    failures.push(`${tag}: a search included meeting notes under a documents scope`);
   }
   // R8, every run (CI and live, whatever the expectations, whatever the trace flag says and
   // whatever the planner was shown; review r1 B4, R8 unconditional 2026-12-13): a rewrite in an
@@ -2359,6 +2375,10 @@ export interface StepTrace {
   rewriteUngrounded: boolean;
   /** The planner's `catalog` ran as `answer` (turn.ts `catalogCoerced`). */
   catalogCoerced: boolean;
+  /** Review r3 B3: the step the server ran (turn.ts `executedAction`). */
+  executedAction: ExecutedAction | null;
+  /** Review r3 B4: the kinds of the plan the server ran (turn.ts `admittedKinds`). */
+  admittedKinds: TurnOutcome['metrics']['admittedKinds'];
   replayedAnswers: number;
   replayedNoteAnswers: number;
   /** Whether the step ran with `LiveExpect` narrowing (a live plan and a `live` override). */
@@ -2394,6 +2414,8 @@ export function stepTrace(run: StepRun): Omit<StepTrace, 'plannerSteered'> {
     refKeys: keys(outcome.bsbRefs.map((ref) => ref.sourceId)),
     rewriteUngrounded: outcome.metrics.rewriteUngrounded,
     catalogCoerced: outcome.metrics.catalogCoerced,
+    executedAction: outcome.metrics.executedAction,
+    admittedKinds: outcome.metrics.admittedKinds,
     replayedAnswers: outcome.metrics.replayedAnswers,
     replayedNoteAnswers: outcome.metrics.replayedNoteAnswers,
     liveNarrowed: !run.mocked && run.step.live !== undefined,

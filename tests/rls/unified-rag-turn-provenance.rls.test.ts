@@ -203,6 +203,8 @@ function ran(overrides: Partial<TurnOutcome>): TurnOutcome {
       scopedNoBroaden: false,
       rewriteUngrounded: false,
       catalogCoerced: false,
+      executedAction: 'answer',
+      admittedKinds: 'any',
       pickMiss: null,
       referentsDropped: {},
       stateMissing: 0,
