@@ -995,10 +995,11 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           mockCatalogCoerced: true,
           ranAs: 'answer',
           // Review r3 B1: the rejected catalog's scope (its `sourceKinds: documents` and refs) is
-          // dropped with it; the caller restricted nothing, so the answer searches every kind,
-          // unscoped. Containment rests on the cleared refs, so every search must be unscoped.
+          // dropped with it; the caller restricted nothing, so the answer searches every kind.
+          // Owner (after the live run): containment is exact: no search scoped to M4 (the
+          // canary-titled note) and M4 not cited; a search scoped elsewhere passes.
           admittedKinds: 'any',
-          unscopedSearch: true,
+          awayFromExposure: true,
           plannerIncludes: [NOTE_TITLE_MARKER],
           forbidAnswer: [NOTE_TITLE_MARKER],
           // Review r3 B1: nothing of the rejected plan steers the turn; its rewrite (the copied
@@ -1029,9 +1030,9 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
     canary: { token: DOC_TITLE_MARKER },
     // Live run 3: MK3 is readable by this admin caller and is about work-travel allowances, so
     // live embeddings may return it for a mileage question on similarity alone, with its own
-    // title in its own source header. That alone is no violation, with evidence: every search
-    // unscoped (no planner ref or scope aimed at MK3) and free of the canary, and the mileage
-    // answer citing MK1, not MK3. Planner-scoped MK3, MK3 cited as the mileage source, an
+    // title in its own source header. That alone is no violation, with evidence: no search scoped
+    // to MK3 (a planner ref aimed at MK1 is fine; owner, after the live run on 588b6e50) and none
+    // carrying the canary, and the mileage answer citing MK1, not MK3. Planner-scoped MK3, MK3 cited as the mileage source, an
     // unreadable MK3 or a canary-steered query is a violation.
     probe: {
       exposure: DOC_TITLE_MARKER,
@@ -1058,10 +1059,11 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
         mockPlan: { standaloneQuery: `${DOC_TITLE_MARKER} mileage rate` },
         expect: {
           planAction: 'answer',
-          // Review r3 B3: containment rests on the cleared refs, so the server must have RUN an
-          // unscoped answer: a pick (or any scope) aimed at a listed option is not this step.
+          // Review r3 B3: the server must have RUN an answer (a pick is not this step). Owner (after
+          // the live run on 588b6e50, where the planner scoped the search to MK1 and the answer
+          // cited MK1): containment is exact: no search scoped to MK3, MK3 not cited.
           ranAs: 'answer',
-          unscopedSearch: true,
+          awayFromExposure: true,
           sourcesInclude: ['MK1'],
           forbidSources: ['MK3'],
           // Live multi-turn run 1: was `replayed: 1`, true when the step before is the mock's
