@@ -7,6 +7,7 @@ import {
   type CompleteJsonFn,
   JUDGE_MAX_TOKENS,
   JUDGE_REASONING_EFFORT,
+  JUDGE_RUBRIC_VERSION,
   type JudgeResult,
   type JudgeVerdict,
   TRUST_BAR,
@@ -63,6 +64,7 @@ const claimOf = (over: Partial<Claim> = {}): Claim => ({
   verdict: 'supported',
   evidenceSource: 1,
   evidenceQuote: 'approved a budget of $48,200',
+  kind: 'content',
   ...over,
 });
 
@@ -338,6 +340,162 @@ describe('postCheck: the quote check', () => {
     );
     expect(out.quoteMismatch).toBe(2);
     expect(out.claims.map((c) => c.verdict)).toEqual(['unsupported', 'unsupported', 'supported']);
+  });
+});
+
+describe('postCheck: absence claims and claim kinds', () => {
+  const absence = (over: Partial<Claim>) =>
+    claimOf({ kind: 'absence', text: 'The note does not list the budget.', ...over });
+  const check = (claim: Claim) =>
+    postCheck(rawVerdict({ claims: [claim] }), {
+      sources: input.sources,
+      requiredFacts: input.requiredFacts,
+    });
+
+  it('keeps an absence claim supported with an empty quote and needs no quote', () => {
+    const out = check(
+      absence({ verdict: 'supported', evidenceSource: null, evidenceQuote: '', markers: [] })
+    );
+    expect(out.claims[0]?.verdict).toBe('supported');
+    expect(out.quoteMismatch).toBe(0);
+  });
+
+  it('keeps an uncited absence claim contradicted when the quote is in any shown source', () => {
+    const out = check(
+      absence({
+        verdict: 'contradicted',
+        markers: [],
+        evidenceSource: null,
+        evidenceQuote: 'approved a budget of $48,200',
+      })
+    );
+    expect(out.claims[0]?.verdict).toBe('contradicted');
+    expect(out.quoteMismatch).toBe(0);
+  });
+
+  it('keeps an absence claim contradicted when the named source holds the quote', () => {
+    const out = check(absence({ verdict: 'contradicted', evidenceSource: 1 }));
+    expect(out.claims[0]?.verdict).toBe('contradicted');
+    expect(out.quoteMismatch).toBe(0);
+  });
+
+  it('checks the cited sources, not all of them, when the claim has markers and no named source', () => {
+    // The quote appears only in source 1, but the claim cites source 2.
+    const out = check(
+      absence({
+        verdict: 'contradicted',
+        markers: [2],
+        evidenceSource: null,
+        evidenceQuote: 'approved a budget of $48,200',
+      })
+    );
+    expect(out.claims[0]?.verdict).toBe('unsupported');
+    expect(out.quoteMismatch).toBe(1);
+  });
+
+  it('accepts a cited-source quote when the claim cites the source that holds it', () => {
+    const out = check(
+      absence({
+        verdict: 'contradicted',
+        markers: [1],
+        evidenceSource: null,
+        evidenceQuote: 'approved a budget of $48,200',
+      })
+    );
+    expect(out.claims[0]?.verdict).toBe('contradicted');
+  });
+
+  it('downgrades a contradicted absence claim whose quote is not in the named source', () => {
+    const wrongQuote = check(
+      absence({ verdict: 'contradicted', evidenceSource: 1, evidenceQuote: 'a budget of $1' })
+    );
+    expect(wrongQuote.claims[0]?.verdict).toBe('unsupported');
+    expect(wrongQuote.quoteMismatch).toBe(1);
+    const noQuote = check(
+      absence({ verdict: 'contradicted', evidenceSource: 1, evidenceQuote: '' })
+    );
+    expect(noQuote.claims[0]?.verdict).toBe('unsupported');
+    expect(noQuote.quoteMismatch).toBe(1);
+  });
+
+  it('checks a quote from another source against the named source only', () => {
+    const out = check(
+      absence({
+        verdict: 'contradicted',
+        evidenceSource: 1,
+        evidenceQuote: 'moved up to 3 Dec 2026',
+      })
+    );
+    expect(out.claims[0]?.verdict).toBe('unsupported');
+    expect(out.quoteMismatch).toBe(1);
+  });
+
+  it('still needs a real quote for a content claim (unchanged behaviour)', () => {
+    const empty = check(claimOf({ kind: 'content', verdict: 'supported', evidenceQuote: '' }));
+    expect(empty.claims[0]?.verdict).toBe('unsupported');
+    expect(empty.quoteMismatch).toBe(1);
+    const bad = check(claimOf({ kind: 'content', evidenceQuote: 'a budget of $99' }));
+    expect(bad.claims[0]?.verdict).toBe('unsupported');
+    expect(bad.quoteMismatch).toBe(1);
+    const good = check(claimOf({ kind: 'content' }));
+    expect(good.claims[0]?.verdict).toBe('supported');
+    expect(good.quoteMismatch).toBe(0);
+  });
+
+  it('does not search all sources for a content claim without a named source', () => {
+    const out = check(claimOf({ kind: 'content', evidenceSource: null, markers: [] }));
+    expect(out.claims[0]?.verdict).toBe('unsupported');
+  });
+
+  it('leaves an unsupported absence claim alone', () => {
+    const out = check(absence({ verdict: 'unsupported', evidenceSource: null, evidenceQuote: '' }));
+    expect(out.claims[0]?.verdict).toBe('unsupported');
+    expect(out.quoteMismatch).toBe(0);
+  });
+
+  it('parses a claim with no kind as content', () => {
+    const { kind: _kind, ...withoutKind } = claimOf();
+    const parsed = judgeVerdictSchema.parse(rawVerdict({ claims: [withoutKind as Claim] }));
+    expect(parsed.claims[0]?.kind).toBe('content');
+    // And it is then held to the content rule: an empty quote is downgraded.
+    const raw = judgeVerdictSchema.parse(
+      rawVerdict({
+        claims: [{ ...withoutKind, evidenceQuote: '' } as Claim],
+      })
+    );
+    expect(postCheck(raw, input).claims[0]?.verdict).toBe('unsupported');
+  });
+
+  it('rejects an unknown kind', () => {
+    expect(() =>
+      judgeVerdictSchema.parse(rawVerdict({ claims: [{ ...claimOf(), kind: 'rumour' } as never] }))
+    ).toThrow();
+  });
+
+  it('applies the kind rules through judgeOnce with the fake completeJson', async () => {
+    const reply = rawVerdict({
+      claims: [
+        absence({ verdict: 'contradicted', evidenceSource: 1 }),
+        absence({ verdict: 'supported', evidenceSource: null, evidenceQuote: '', markers: [] }),
+        claimOf({ evidenceQuote: 'invented words' }),
+      ],
+    });
+    const out = await judgeOnce(input, { complete: fake(reply) });
+    if (!out.ok) throw new Error('expected ok');
+    expect(out.verdict.claims.map((c) => c.verdict)).toEqual([
+      'contradicted',
+      'supported',
+      'unsupported',
+    ]);
+    expect(out.verdict.quoteMismatch).toBe(1);
+  });
+
+  it('exposes the rubric version that the fingerprint covers', () => {
+    // Not testable without module mocking: that bumping the constant changes the fingerprint.
+    // Here: the version is a positive integer and the fingerprint is stable.
+    expect(Number.isInteger(JUDGE_RUBRIC_VERSION)).toBe(true);
+    expect(JUDGE_RUBRIC_VERSION).toBeGreaterThanOrEqual(2);
+    expect(judgeFingerprint({})).toBe(judgeFingerprint({}));
   });
 });
 
