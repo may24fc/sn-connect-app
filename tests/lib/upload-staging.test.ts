@@ -162,6 +162,22 @@ describe('resolveStagedFormData', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it('does not put the caller-supplied file name in the error when a download fails', async () => {
+    download.mockResolvedValue({ data: null, error: { message: 'object not found' } });
+    const formData = new FormData();
+    formData.append(
+      `${STAGED_FIELD_PREFIX}file`,
+      stagedRef(`${UID}/${FILE_ID}-a.pdf`, 'payroll-q4-private.pdf')
+    );
+
+    const failure = await resolveStagedFormData(formData).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Staged upload could not be read');
+    expect((failure as Error).message).not.toContain('payroll-q4-private');
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
   it('drops staged references when there is no session so the route returns 401', async () => {
     getUser.mockResolvedValue({ data: { user: null } });
     const formData = new FormData();
