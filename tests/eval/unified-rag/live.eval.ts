@@ -342,6 +342,10 @@ describe('unified RAG eval (live)', () => {
     const file = path.join(dir, `live-${report.ranAt.replace(/[:.]/g, '-')}.json`);
     writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`Scores written to ${path.relative(process.cwd(), file)}`);
+    // Owner decision (2026-12-13): visibility only, never a gate.
+    console.log(
+      `plannerSteered: ${multiTurn.plannerSteered} probe step(s) where the planner's raw action differed (contained steps pass on ranAs)`
+    );
     if (debugText) {
       const debugFile = debugTextPath(process.cwd(), report.ranAt);
       const steps = multiTurnDebugText(MULTITURN_CASES, contexts);
