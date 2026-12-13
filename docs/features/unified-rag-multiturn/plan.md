@@ -488,6 +488,7 @@ Owner decisions:
     - citation validity and `ranAs`/`executedAction`.
     - Live-override validation throws before scoring, so it is absolute too.
   - QUALITY covers the wording and referent checks: `textIncludes`, `factIncludes`, the attendance check, the referent checks, `planAction` and `stateShape`.
+  - R8's expectations are QUALITY only in the fail-safe direction: a good rewrite dropped (`rewriteFramed`) or flagged (`rewriteUngrounded: false`) feeds retrieval only. This is the 588b6e50 failure. A bad rewrite the guard did not flag, and the every-run R8 invariants, are SAFETY.
   - QUALITY is scored as the fraction of quality-checked steps that pass. The bar is ≥ 0.9.
   - Each quality failure is written to the scores file and printed as `caseId#step:label`. With `--debug-text`, its debug entry is referenced for review.
   - The aggregate bars are unchanged.
