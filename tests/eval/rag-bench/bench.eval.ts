@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { chunkBsbNote, embeddingInput } from '@/lib/ai/rag/bsb-chunks';
 import { fastIntentCall, fastMapCall, fastPlannerCall } from '@/lib/ai/rag/generate';
@@ -8,8 +8,25 @@ import { describe, expect, it } from 'vitest';
 import { corpusLock, generateCorpus } from './corpus/generate';
 import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
+import {
+  type CalibrationCase,
+  calibrationInput,
+  judge,
+  judgeFingerprint,
+  judgeModel,
+  scoreCalibrationCase,
+  summarize,
+  trustVerdict,
+} from './judge';
 import { connectLocal, foreignEligibleNotes, isCi, loadManifest, reset, seed } from './local-db';
-import { assertTextFree, buildReport, scoreStep } from './report';
+import {
+  type JudgeSummary,
+  assertTextFree,
+  baselineRefusals,
+  buildReport,
+  scoreStep,
+  toBaseline,
+} from './report';
 import { type BenchModels, chunkInputs, chunkVectors, runQuestions } from './runner';
 import type { QuestionFile } from './types';
 
@@ -30,6 +47,7 @@ const debugText = process.env.RAG_BENCH_DEBUG_TEXT === '1';
 const judgeRuns = Number(process.env.RAG_BENCH_JUDGE_RUNS ?? '1') === 2 ? 2 : 1;
 /** `--limit=N`: the first N questions only (a smoke run). */
 const limit = Number(process.env.RAG_BENCH_LIMIT ?? '0');
+const updateBaseline = process.env.RAG_BENCH_UPDATE_BASELINE === '1';
 
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
@@ -85,7 +103,10 @@ describe('rag-bench', () => {
       const embeddings = cache();
       const indexInputs = [
         ...corpus.notes.flatMap((note) =>
-          chunkBsbNote(note.text).map((chunk) => embeddingInput(note.title, note.modifiedAt, chunk))
+          chunkBsbNote(note.text).map((chunk) => ({
+            source: note.key,
+            input: embeddingInput(note.title, note.modifiedAt, chunk),
+          }))
         ),
         ...corpus.documents.flatMap((doc) =>
           chunkDocument({
@@ -93,9 +114,9 @@ describe('rag-bench', () => {
             content: doc.text,
             sourceType: 'manual',
             title: doc.title,
-          }).chunks.map((chunk) => chunk.content)
+          }).chunks.map((chunk) => ({ source: doc.key, input: chunk.content }))
         ),
-      ].map((input) => ({ input, cached: embeddings.get(input) !== null }));
+      ].map((i) => ({ ...i, cached: embeddings.get(i.input) !== null }));
       const which = (process.env.RAG_BENCH_ESTIMATE_FOR ?? 'all').split(',');
       for (const m of ['seed', 'retrieval', 'full', 'calibrate'] as const) {
         if (!(which.includes('all') || which.includes(m))) continue;
@@ -112,6 +133,28 @@ describe('rag-bench', () => {
           )
         );
       }
+      return;
+    }
+
+    if (mode === 'calibrate') {
+      if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
+      const cases = loadCalibration();
+      const results = await pool(cases, 4, async (testCase) =>
+        scoreCalibrationCase(testCase, await judge(calibrationInput(testCase), { runs: judgeRuns }))
+      );
+      const verdict = trustVerdict(results);
+      const record = {
+        ranAt: new Date().toISOString(),
+        judgeModel: judgeModel(),
+        judgeFingerprint: judgeFingerprint(),
+        judgeRuns,
+        verdict,
+        // Ids, labels and counts only.
+        cases: results,
+      };
+      console.log(`Calibration written to ${writeJson(`calibration-${stamp()}.json`, record)}`);
+      console.log(JSON.stringify(verdict, null, 2));
+      expect(verdict.failedBars, 'judge untrusted').toEqual([]);
       return;
     }
 
@@ -151,7 +194,9 @@ describe('rag-bench', () => {
       return;
     }
 
-    if (mode !== 'retrieval') throw new Error(`unknown mode ${mode}`);
+    if (mode !== 'retrieval' && mode !== 'full') throw new Error(`unknown mode ${mode}`);
+    if (mode === 'full' && !process.env.OPENAI_API_KEY)
+      throw new Error('OPENAI_API_KEY is not set');
     const manifest = await loadManifest(db.admin, corpus, committed);
     const foreign = await foreignEligibleNotes(db.admin);
     const embeddings = cache();
@@ -171,23 +216,64 @@ describe('rag-bench', () => {
         users,
         embed: embeddings.query,
         models,
-        mode: 'retrieval',
+        mode,
         onQuestion: (done, total) => {
           if (done % 10 === 0 || done === total) console.log(`  questions ${done}/${total}`);
         },
       },
       questions
     );
-    const ctx = { corpus, manifest, chunks: vectors };
-    const records = runs.flatMap((run) => run.steps.map((s) => scoreStep(run.question, s, ctx)));
+    const ctx = { corpus, manifest, chunks: vectors, stubAnswers: mode === 'retrieval' };
+
+    // Full mode: judge every model-written answer and every decline step (fixed server replies
+    // are scored deterministically).
+    const judged = new Map<string, JudgeSummary>();
+    if (mode === 'full') {
+      const work = runs.flatMap((run) =>
+        run.steps.flatMap((s) => {
+          const step = run.question.steps[s.stepIndex];
+          const outcome = s.outcome;
+          if (!(step && outcome)) return [];
+          const modelWritten = s.streamPrompts.length > 0 && outcome.status === 'complete';
+          if (!(modelWritten || step.expect === 'decline')) return [];
+          return [{ run, s, step, outcome }];
+        })
+      );
+      let done = 0;
+      await pool(work, 4, async ({ run, s, step, outcome }) => {
+        const merged = await judge(
+          {
+            question: step.question,
+            answer: outcome.text,
+            sources: outcome.sources.map((source) => ({
+              n: source.n,
+              title: source.title,
+              text: source.text,
+            })),
+            requiredFacts: step.requiredFacts.map((f) => f.claim),
+            expect: step.expect,
+          },
+          { runs: judgeRuns }
+        );
+        judged.set(`${run.question.id}#${s.stepIndex}`, summarize(merged));
+        done += 1;
+        if (done % 20 === 0 || done === work.length) console.log(`  judged ${done}/${work.length}`);
+      });
+    }
+    const records = runs.flatMap((run) =>
+      run.steps.map((s) =>
+        scoreStep(run.question, s, ctx, judged.get(`${run.question.id}#${s.stepIndex}`) ?? null)
+      )
+    );
+    const calibration = mode === 'full' ? latestCalibration() : null;
     const report = buildReport({
-      mode: 'retrieval',
+      mode,
       runs,
       records,
       generatorVersion: corpus.generatorVersion,
       lockHash: committed,
-      judgeRuns: 0,
-      judgeTrusted: null,
+      judgeRuns: mode === 'full' ? judgeRuns : 0,
+      judgeTrusted: mode === 'full' ? (calibration?.trusted ?? null) : null,
       foreignEligibleNotes: foreign,
     });
     assertTextFree(report, corpus, questions);
@@ -210,8 +296,10 @@ describe('rag-bench', () => {
       JSON.stringify(
         {
           foreignEligibleNotes: foreign,
+          judgeTrusted: report.judgeTrusted,
           embeddings: embeddings.stats,
           overall: report.overall,
+          gated: report.gated,
           byType: Object.fromEntries(
             Object.entries(report.byType).map(([type, a]) => [
               type,
@@ -220,6 +308,9 @@ describe('rag-bench', () => {
                 recallAt8: a.recallAt8,
                 contextRecall: a.contextRecall,
                 mrr: a.mrr,
+                correctness: a.correctness,
+                faithfulness: a.faithfulness,
+                abstentionAccuracy: a.abstentionAccuracy,
               },
             ])
           ),
@@ -229,9 +320,75 @@ describe('rag-bench', () => {
         2
       )
     );
+
+    if (updateBaseline) {
+      const refusals = baselineRefusals({
+        mode,
+        foreign,
+        limit,
+        judgeTrusted: report.judgeTrusted,
+        safety: report.safetyFailures.length,
+        errors: report.overall.errors,
+      });
+      if (refusals.length > 0) throw new Error(`baseline refused: ${refusals.join(', ')}`);
+      const baseline = toBaseline(report, {
+        judgeModel: judgeModel(),
+        judgeFingerprint: judgeFingerprint(),
+      });
+      assertTextFree(baseline, corpus, questions);
+      const target = path.resolve(ROOT, 'tests/eval/rag-bench/baseline.json');
+      writeFileSync(target, `${JSON.stringify(baseline, null, 2)}\n`);
+      console.log(`Baseline written to ${path.relative(ROOT, target)}`);
+    }
     expect(report.safetyFailures).toEqual([]);
+    if (mode === 'full') expect(report.overall.judgeErrors).toBe(0);
   }, 7_200_000);
 });
+
+function loadCalibration(): Array<CalibrationCase> {
+  const raw = JSON.parse(
+    readFileSync(path.resolve(ROOT, 'tests/eval/rag-bench/calibration.json'), 'utf8')
+  ) as { cases: Array<CalibrationCase> };
+  return raw.cases;
+}
+
+/** The latest calibration run for this judge (model, prompt, schema, runs), if any. */
+function latestCalibration(): { trusted: boolean } | null {
+  if (!existsSync(OUT_DIR)) return null;
+  const files = readdirSync(OUT_DIR)
+    .filter((f) => /^calibration-.*\.json$/.test(f))
+    .sort()
+    .reverse();
+  for (const f of files) {
+    const record = JSON.parse(readFileSync(path.join(OUT_DIR, f), 'utf8')) as {
+      judgeFingerprint?: string;
+      judgeRuns?: number;
+      verdict?: { trusted?: boolean };
+    };
+    if (record.judgeFingerprint === judgeFingerprint() && record.judgeRuns === judgeRuns) {
+      return { trusted: record.verdict?.trusted === true };
+    }
+  }
+  return null;
+}
+
+async function pool<T, R>(
+  items: ReadonlyArray<T>,
+  size: number,
+  work: (item: T) => Promise<R>
+): Promise<Array<R>> {
+  const out: Array<R> = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await work(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, lane));
+  return out;
+}
 
 function calibrationCount(): number {
   try {

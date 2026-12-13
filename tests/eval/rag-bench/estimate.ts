@@ -79,8 +79,11 @@ export interface EstimateInput {
   mode: EstimateMode;
   corpus: Corpus;
   questions: ReadonlyArray<BenchQuestion>;
-  /** Index embedding inputs (every note chunk and document chunk), with whether each is cached. */
-  indexInputs: ReadonlyArray<{ input: string; cached: boolean }>;
+  /**
+   * Index embedding inputs (every note chunk and document chunk): whether each is cached and the
+   * source (note or document key) it belongs to.
+   */
+  indexInputs: ReadonlyArray<{ input: string; cached: boolean; source: string }>;
   calibrationCases: number;
   judgeRuns: number;
 }
@@ -103,15 +106,14 @@ export function estimate(input: EstimateInput): Estimate {
   if (input.mode === 'seed') {
     const missing = input.indexInputs.filter((i) => !i.cached);
     const tokens = Math.ceil(missing.reduce((sum, i) => sum + i.input.length, 0) / 4);
-    lines.push(
-      line(
-        'index embeddings (uncached chunks)',
-        'embedding',
-        Math.ceil(missing.length / EMBED_BATCH),
-        tokens,
-        0
-      )
+    // `indexBsbSource` embeds one note at a time: batches are per source.
+    const perSource = new Map<string, number>();
+    for (const i of missing) perSource.set(i.source, (perSource.get(i.source) ?? 0) + 1);
+    const requests = [...perSource.values()].reduce(
+      (sum, n) => sum + Math.ceil(n / EMBED_BATCH),
+      0
     );
+    lines.push(line('index embeddings (uncached chunks)', 'embedding', requests, tokens, 0));
   }
   if (input.mode === 'retrieval' || input.mode === 'full') {
     const queries = steps.length * QUERY_EMBEDS_PER_STEP;

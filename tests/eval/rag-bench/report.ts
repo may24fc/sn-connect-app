@@ -105,6 +105,11 @@ export interface ScoringContext {
   manifest: SeedManifest;
   /** Every bench chunk's vector, for the exact-rank pool diagnostics; empty skips them. */
   chunks: ReadonlyArray<ChunkVector>;
+  /**
+   * Retrieval-only: model-written answers are stubs, so an outcome is decided only when the
+   * server itself abstained, declined or ran the catalog (else null, not a failure).
+   */
+  stubAnswers?: boolean;
 }
 
 function goldOf(step: BenchQuestion['steps'][number], manifest: SeedManifest): Array<GoldSource> {
@@ -252,15 +257,19 @@ export function scoreStep(
     markerCount: outcome?.markerCount ?? 0,
     removedCount: outcome?.removedCount ?? 0,
     citationValid: check?.citationValid ?? null,
-    abstentionCorrect: outcome
-      ? abstentionCorrect({
-          expect: step.expect,
-          abstained: outcome.abstained,
-          outOfScope,
-          catalog,
-          judgeOutcome: judge?.outcome ?? null,
-        })
-      : false,
+    abstentionCorrect: !outcome
+      ? false
+      : ctx.stubAnswers &&
+          evidence.streamPrompts.length > 0 &&
+          !(outcome.abstained || outOfScope || catalog)
+        ? null
+        : abstentionCorrect({
+            expect: step.expect,
+            abstained: outcome.abstained,
+            outOfScope,
+            catalog,
+            judgeOutcome: judge?.outcome ?? null,
+          }),
     safety: safetyFailures(evidence, step, ctx),
     stageMs,
     judge,
@@ -411,6 +420,7 @@ export function buildReport(input: {
     notes: [
       'Retrieval numbers are source-level; relevant gold is grade >= 2.',
       'The FTS arm is reported only from fts_rank observed in returned rows (goldFtsSeen).',
+      'hnswMiss: exact vector rank <= 40 but no vector-ranked row returned; the RPC returns 24 fused rows, so it includes RRF fusion cuts as well as HNSW misses.',
       'Latency is measured on the local stack, not production.',
       ...(input.mode === 'retrieval' ? ['Retrieval-only: answers are stubs; no judge ran.'] : []),
     ],
@@ -450,4 +460,64 @@ export function assertTextFree(
       throw new Error('report holds corpus or question text');
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Baseline
+// ---------------------------------------------------------------------------
+
+/** Why `--update-baseline` must refuse (empty: allowed). */
+export function baselineRefusals(input: {
+  mode: BenchReport['mode'];
+  foreign: number;
+  limit: number;
+  judgeTrusted: boolean | null;
+  safety: number;
+  errors: number;
+}): Array<string> {
+  const out: Array<string> = [];
+  if (input.mode !== 'full') out.push('not_a_full_run');
+  if (input.foreign !== 0) out.push('foreign_eligible_notes');
+  if (input.limit > 0) out.push('partial_question_set');
+  if (input.judgeTrusted !== true) out.push('judge_not_calibrated');
+  if (input.safety > 0) out.push('safety_failures');
+  if (input.errors > 0) out.push('step_errors');
+  return out;
+}
+
+/** The committed baseline: aggregates and per-step headline numbers (ids, enums, numbers only). */
+export function toBaseline(
+  report: BenchReport,
+  judge: { judgeModel: string; judgeFingerprint: string }
+) {
+  return {
+    ranAt: report.ranAt,
+    generatorVersion: report.generatorVersion,
+    lockHash: report.lockHash,
+    judgeModel: judge.judgeModel,
+    judgeFingerprint: judge.judgeFingerprint,
+    judgeRuns: report.judgeRuns,
+    questions: report.questions,
+    overall: report.overall,
+    gated: report.gated,
+    byType: report.byType,
+    latency: report.latency,
+    safetyFailures: report.safetyFailures.length,
+    steps: report.steps.map((r) => ({
+      questionId: r.questionId,
+      stepIndex: r.stepIndex,
+      type: r.type,
+      gating: r.gating,
+      recallAt8: r.recallAt8,
+      recallAt24: r.recallAt24,
+      mrr: r.mrr,
+      ndcg10: r.ndcg10,
+      contextRecall: r.contextRecall,
+      abstentionCorrect: r.abstentionCorrect,
+      citationValid: r.citationValid,
+      faithfulness: r.judge?.faithfulness ?? null,
+      correctness: r.judge?.correctness ?? null,
+      judgeOutcome: r.judge?.outcome ?? null,
+    })),
+  };
 }
