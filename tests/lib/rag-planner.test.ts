@@ -38,6 +38,7 @@ import {
   asksForDocumentsOnly,
   asksForNotesOnly,
   contextUsed,
+  inflectionBase,
   mergeProvenance,
   notesRead,
   requestedKinds,
@@ -1528,6 +1529,44 @@ describe('a turn with the planner', () => {
     expect(hasNegation('Is the draft approved?')).toBe(false);
   });
 
+  it('R8 (review r6 B3): one deterministic base per -ing/-ed word', () => {
+    expect(
+      [
+        'booking',
+        'opened',
+        'stored',
+        'striped',
+        'hoped',
+        'planned',
+        'stripped',
+        'played',
+        'showed',
+        'thing',
+        'freed',
+        'padded',
+        'cleaned',
+        'news',
+        'book',
+      ].map(inflectionBase)
+    ).toEqual([
+      'book',
+      'opene',
+      'store',
+      'stripe',
+      'hope',
+      'plan',
+      'strip',
+      'play',
+      'show',
+      null,
+      null,
+      null,
+      'clean',
+      null,
+      null,
+    ]);
+  });
+
   it('R8 (owner, after the live run): a rewrite’s -ing/-ed word is grounded by its exact base, one way', () => {
     const grounded = (
       rewrite: string,
@@ -1559,10 +1598,21 @@ describe('a turn with the planner', () => {
     expect(grounded('the thing', 'The th.')).toBe(false);
     expect(grounded('the string', 'The str.')).toBe(false);
     expect(grounded('bring it', 'Br it.')).toBe(false);
-    // The stripped stem itself needs 4+ letters ("freed" → "fre"), and so does every base
-    // ("padded" → "pad").
+    // The one base needs 4+ letters: "freed" → "fre", "padded" → "pad".
     expect(grounded('the freed slot', 'A free slot.')).toBe(false);
     expect(grounded('the padded seat', 'A pad seat.')).toBe(false);
+    // Review r6 B3: exactly ONE candidate base. Doubled final consonant → undone; else a
+    // consonant-vowel-consonant stem → stem + "e" only; else the stem.
+    expect(grounded('the striped awning', 'Strip the awning.')).toBe(false);
+    expect(grounded('the stripped awning', 'Strip the awning.')).toBe(true);
+    expect(grounded('the striped awning', 'A stripe on the awning.')).toBe(true);
+    expect(grounded('they hoped for rain', 'They hope for rain.')).toBe(true);
+    // Only that base: never the bare stem where the rule says "e" or undoubling.
+    expect(grounded('the stored records', 'Stor the records.')).toBe(false);
+    expect(grounded('the planned campaign', 'Plann the campaign.')).toBe(false);
+    expect(grounded('the booking', 'Booke it.')).toBe(false);
+    // Fail closed, accepted: "opened" → "opene", so "open" does not ground it.
+    expect(grounded('the opened file', 'Open the file.')).toBe(false);
     // One way only: a body's "booking" never grounds a rewrite's "book"; "-s" never folds.
     expect(grounded('book the van', 'Booking the van.')).toBe(false);
     expect(grounded('plan it', 'Planned it.')).toBe(false);
