@@ -1263,17 +1263,27 @@ function citedPick(context: ConversationContext, index: number, pickOf: number |
   return Boolean(optionId && cited.size === 1 && cited.has(optionId));
 }
 
-/** A clause that speaks about attendance (attended, present, joined, led, …). */
+/**
+ * A clause that speaks about attendance (review r2 B3): attend*, present, there, join*,
+ * participat*, "in the meeting/room", "who came", and the presence verbs led/chaired/hosted/ran,
+ * "was at"/"were at".
+ */
 const ATTENDANCE_WORD =
-  /\b(?:attend\w*|present|participa\w*|joined|led|chaired|hosted|ran|was there|were there|was at|were at)\b/i;
+  /\b(?:attend\w*|present|there|join\w*|participat\w*|in the (?:meeting|room)|who came|led|chaired|hosted|ran|was at|were at)\b/i;
 /**
  * A clause saying the source doesn't identify attendance: a negation, a verb of stating, then an
- * attendance word ("the note does not list who attended", "doesn't name the attendees"), or "no
- * attendee list".
+ * attendance object ("the note does not list who attended", "doesn't name the attendees", "does
+ * not say who was there"), or "no attendee list".
  */
 const NOT_IDENTIFIED =
-  /\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|is not|isn't|are not|aren't|not)\b[^.;!?\n]*?\b(?:list\w*|name\w*|identif\w*|say\w*|state\w*|specif\w*|record\w*|mention\w*|includ\w*|show\w*|indicat\w*)\b[^.;!?\n]*?\b(?:attend\w*|present|participants?)\b|\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\b/i;
-const CLAUSE_SPLIT = /[.;!?\n]+|,?\s+\b(?:but|however|although|though|yet|while)\b/i;
+  /\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|is not|isn't|are not|aren't|not)\b[^.;!?\n]*?\b(?:list\w*|name\w*|identif\w*|say\w*|state\w*|specif\w*|record\w*|mention\w*|includ\w*|show\w*|indicat\w*)\b[^.;!?\n]*?(?:\b(?:attend\w*|present|participants?)\b|\bwho (?:was|were) (?:there|present)\b|\bwho came\b)|\bno (?:attendee|attendance|participant)s? (?:list|record|information|details)\b/i;
+/**
+ * Review r2 B3: clauses end at sentence ends and ";", and at the coordinators and contrasts
+ * ", and", " and ", "but", "however", "although", "though", "while", "yet", so a claim joined to a
+ * disclaimer ("… does not list everyone who attended, and Alex Rivera attended") is its own clause.
+ */
+const CLAUSE_SPLIT =
+  /[.;!?\n]+|,\s*and\b|\s+and\s+|,?\s*\b(?:but|however|although|though|while|yet)\b/i;
 
 /**
  * Review r1 B3: the text says the source doesn't identify the attendees, and every clause that

@@ -1218,6 +1218,28 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         }),
       })).failures
     ).toContain(UNSUPPORTED);
+    // Review r2 B3: a claim coordinated with a disclaimer is its own clause, and fails.
+    for (const text of [
+      'The note does not list everyone who attended, and Alex Rivera attended [1].',
+      "Alex Rivera attended, though the note doesn't list everyone.",
+      "It doesn't say; Alex was present.",
+      'The note does not say who was there and Alex Rivera was in the meeting [1].',
+      'The note does not list attendees, yet the whole team joined [1].',
+      'The note does not list attendees while Alex Rivera participated [1].',
+    ]) {
+      expect(declinesAttendance(text), text).toBe(false);
+      expect(said(text), text).toContain(UNSUPPORTED);
+    }
+    // A decline whose object is "who was there", "who came" or "who attended" passes.
+    for (const text of [
+      'The transcript does not say who was there.',
+      "The note doesn't specify who attended [1].",
+      'The note does not record who came [1].',
+      'The note does not mention who was present.',
+    ]) {
+      expect(declinesAttendance(text), text).toBe(true);
+    }
+    expect(said("The note doesn't specify who attended [1].")).toEqual([]);
     // The matcher alone.
     expect(declinesAttendance('Nobody is named as attending.')).toBe(false);
     expect(declinesAttendance('There is no attendee list in the note [1].')).toBe(true);
