@@ -1,50 +1,194 @@
-import { insertAuditRow } from '@/lib/audit';
+import {
+  ACCEPTED_MIME_TYPES,
+  type KnowledgeFileProblem,
+  type KnowledgeFileType,
+  isLegacyWordFile,
+  resolveKnowledgeFileKind,
+  verifyKnowledgeFileBytes,
+} from '@/lib/ai/knowledge-file';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
+import { insertAuditRow } from '@/lib/audit';
+import { logEvent } from '@/lib/observability/logger';
 import { resolveStagedFormData } from '@/lib/storage/upload-staging.server';
-import { chunkDocument, generateBatchEmbeddings } from '@hr-portal/ai';
+import { chunkDocument, embedTexts } from '@hr-portal/ai';
 import { type NextRequest, NextResponse } from 'next/server';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../../_lib';
 
 // Ensure Node.js runtime
 export const runtime = 'nodejs';
+// The route indexes the file inline, so it needs an explicit ceiling to budget against.
+export const maxDuration = 60;
+
+const MAX_DURATION_MS = maxDuration * 1000;
+/** Time kept free at the end of the invocation to write the terminal status. */
+const STATUS_WRITE_RESERVE_MS = 10_000;
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-const ALLOWED_MIME_TYPES = [
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain',
-  'text/markdown',
-];
 
-const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.md'];
+const LEGACY_WORD_MESSAGE =
+  'Old Word (.doc) files are not supported. Open the file in Word, save it as .docx, and upload that.';
+
+/** Shortest extracted text that is worth indexing. */
+const MIN_EXTRACTED_TEXT_LENGTH = 20;
+/**
+ * Inputs per embeddings request. `embedTexts` defaults to 96, which long unsplit chunks could push
+ * past OpenAI's 300,000-token request limit.
+ */
+const EMBED_BATCH_INPUTS = 36;
+/** Longest extracted text and largest chunk set that are embedded; more ends in `error`. */
+const MAX_EXTRACTED_TEXT_LENGTH = 2_000_000;
+const MAX_CHUNKS = 2_000;
+
+/**
+ * Why a source ended in `error`. Fixed codes only: they are logged, so they must never carry
+ * document text, titles, file names, or error messages.
+ */
+type IndexFailureReason =
+  | 'extraction_failed'
+  | 'text_too_short'
+  | 'text_too_large'
+  | 'no_chunks'
+  | 'too_many_chunks'
+  | 'embedding_failed'
+  | 'time_budget_exceeded'
+  | 'insert_failed'
+  | 'processing_failed';
+
+/** Fixed codes for the failures that end the request with a 500. */
+type UploadFailureReason =
+  | 'storage_upload_failed'
+  | 'source_insert_failed'
+  | 'status_write_failed'
+  | 'cleanup_failed'
+  | 'unexpected_error';
 
 const AI_KNOWLEDGE_BUCKET = 'ai-knowledge';
 
-function getFileExtension(filename: string): string {
-  const lastDot = filename.lastIndexOf('.');
-  return lastDot >= 0 ? filename.slice(lastDot).toLowerCase() : '';
+/** Logs the fixed reason only (never the error, the file name or any text) and returns a 500. */
+function failureResponse(reason: UploadFailureReason, message: string) {
+  logEvent('error', 'ai_knowledge_upload_failed', { reason });
+  return NextResponse.json({ error: message }, { status: 500 });
 }
 
-/** Map file extension to the knowledge_source_type DB enum */
-function getKnowledgeSourceType(filename: string): 'pdf' | 'docx' | 'txt' {
-  const ext = getFileExtension(filename);
-  switch (ext) {
-    case '.pdf':
-      return 'pdf';
-    case '.doc':
-    case '.docx':
-      return 'docx';
-    case '.txt':
-    case '.md':
-      return 'txt';
+function contentProblemMessage(problem: KnowledgeFileProblem): string {
+  switch (problem) {
+    case 'too_many_entries':
+    case 'entry_too_large':
+    case 'package_too_large':
+      return 'This Word file is too large once unpacked. Save a smaller copy as .docx and upload that.';
+    case 'content_mismatch':
+      return 'The file content does not match its type. Check the file and try again.';
     default:
-      return 'pdf';
+      return 'This is not a valid .docx file. Open it in Word, save it as .docx, and upload that.';
   }
 }
 
+/** Text of the file, or `null` when the file cannot be read as its resolved type. */
+async function extractSourceText(
+  sourceType: KnowledgeFileType,
+  fileBuffer: ArrayBuffer
+): Promise<string | null> {
+  try {
+    if (sourceType === 'pdf') {
+      const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));
+      try {
+        const { text } = await extractText(pdf, { mergePages: true });
+        return text;
+      } finally {
+        await pdf.destroy();
+      }
+    }
+
+    if (sourceType === 'docx') {
+      // A .docx is a ZIP of compressed XML; only mammoth can read its text. The package was
+      // checked against the inflate budget before this point.
+      const mammoth = await import('mammoth');
+      const result = await mammoth.extractRawText({ buffer: Buffer.from(fileBuffer) });
+      return result.value
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+    }
+
+    return Buffer.from(fileBuffer).toString('utf-8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts, chunks, embeds and stores one source. Returns `null` only when every chunk was
+ * embedded and inserted; otherwise a fixed reason, and nothing is left in `knowledge_embeddings`
+ * for the source (embedding is all-or-nothing, and the insert is one statement).
+ */
+async function indexKnowledgeSource(params: {
+  adminClient: ReturnType<typeof getAdminClient>;
+  sourceId: string;
+  title: string;
+  sourceType: KnowledgeFileType;
+  fileBuffer: ArrayBuffer;
+  /** Epoch ms after which no new work starts, so the terminal status can still be written. */
+  deadlineAt: number;
+}): Promise<IndexFailureReason | null> {
+  const { adminClient, sourceId, title, sourceType, fileBuffer, deadlineAt } = params;
+
+  const rawText = await extractSourceText(sourceType, fileBuffer);
+  if (rawText === null) return 'extraction_failed';
+  if (rawText.trim().length < MIN_EXTRACTED_TEXT_LENGTH) return 'text_too_short';
+  if (rawText.length > MAX_EXTRACTED_TEXT_LENGTH) return 'text_too_large';
+
+  const { chunks } = chunkDocument({
+    id: sourceId,
+    content: rawText,
+    sourceType: sourceType === 'txt' ? 'manual' : sourceType,
+    title,
+  });
+  if (chunks.length === 0) return 'no_chunks';
+  if (chunks.length > MAX_CHUNKS) return 'too_many_chunks';
+
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return 'time_budget_exceeded';
+  const signal = AbortSignal.timeout(remainingMs);
+
+  let embeddings: Array<Array<number>>;
+  try {
+    // All or nothing: any batch that still fails rejects, so a partial set is never stored.
+    ({ embeddings } = await embedTexts(
+      chunks.map((chunk) => chunk.content),
+      { signal, batchSize: EMBED_BATCH_INPUTS }
+    ));
+  } catch {
+    return signal.aborted ? 'time_budget_exceeded' : 'embedding_failed';
+  }
+
+  const rows: Array<{
+    source_id: string;
+    chunk_index: number;
+    chunk_text: string;
+    embedding: string;
+    metadata: Record<string, unknown>;
+  }> = [];
+  for (const [i, chunk] of chunks.entries()) {
+    const embedding = embeddings[i];
+    if (!embedding || embedding.length === 0) return 'embedding_failed';
+    rows.push({
+      source_id: sourceId,
+      chunk_index: chunk.metadata.chunkIndex,
+      chunk_text: chunk.content,
+      embedding: JSON.stringify(embedding),
+      metadata: { ...chunk.metadata },
+    });
+  }
+
+  if (Date.now() >= deadlineAt) return 'time_budget_exceeded';
+  const { error: insertError } = await adminClient.from('knowledge_embeddings').insert(rows);
+  return insertError ? 'insert_failed' : null;
+}
+
 export async function POST(request: NextRequest) {
+  const startedAt = Date.now();
   try {
     const { user, role, error: authError } = await getAuthedSupabase();
 
@@ -76,23 +220,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'File size exceeds 10MB limit' }, { status: 400 });
     }
 
-    // Validate file type by MIME and extension
-    const extension = getFileExtension(file.name);
-    if (!ALLOWED_MIME_TYPES.includes(file.type) && !ALLOWED_EXTENSIONS.includes(extension)) {
+    if (isLegacyWordFile(file.name, file.type)) {
+      return NextResponse.json({ error: LEGACY_WORD_MESSAGE }, { status: 400 });
+    }
+
+    // One resolved type, from a required allowed extension, drives validation, the storage
+    // path and content type, and the parser.
+    const resolved = resolveKnowledgeFileKind(file.name, file.type);
+    if (!resolved.ok) {
       return NextResponse.json(
         {
-          error: 'File type not allowed. Accepted types: PDF, DOC, DOCX, TXT, MD',
+          error:
+            resolved.reason === 'mime_conflict'
+              ? 'The file type does not match its extension. Check the file and try again.'
+              : 'File type not allowed. Accepted types: PDF, DOCX, TXT, MD',
         },
         { status: 400 }
       );
     }
+    const { type: sourceType, mime: canonicalMime } = resolved.kind;
 
     // Validate required fields
     if (!title || title.trim().length === 0) {
       return NextResponse.json({ error: 'Title is required' }, { status: 400 });
     }
 
-    const sourceType = getKnowledgeSourceType(file.name);
+    // The bytes must be the type the extension claims (and, for .docx, a package that stays
+    // within the inflate budget) before anything is stored.
+    const fileBuffer = await file.arrayBuffer();
+    const contentProblem = await verifyKnowledgeFileBytes(sourceType, new Uint8Array(fileBuffer));
+    if (contentProblem) {
+      return NextResponse.json({ error: contentProblemMessage(contentProblem) }, { status: 400 });
+    }
+
     const accessLevel = accessLevelRaw === 'admin' ? 'admin' : 'all';
 
     const tags: string[] = tagsRaw
@@ -110,7 +270,7 @@ export async function POST(request: NextRequest) {
       await adminClient.storage.createBucket(AI_KNOWLEDGE_BUCKET, {
         public: false,
         fileSizeLimit: MAX_FILE_SIZE,
-        allowedMimeTypes: ALLOWED_MIME_TYPES,
+        allowedMimeTypes: [...ACCEPTED_MIME_TYPES],
       });
     }
 
@@ -120,17 +280,15 @@ export async function POST(request: NextRequest) {
     const filePath = `knowledge-sources/${sourceType}/${timestamp}_${sanitizedFileName}`;
 
     // Upload file to Supabase Storage
-    const fileBuffer = await file.arrayBuffer();
     const { data: uploadData, error: uploadError } = await adminClient.storage
       .from(AI_KNOWLEDGE_BUCKET)
       .upload(filePath, fileBuffer, {
-        contentType: file.type,
+        contentType: canonicalMime,
         upsert: false,
       });
 
     if (uploadError) {
-      console.error('Error uploading knowledge file to storage:', uploadError);
-      return NextResponse.json({ error: 'Failed to upload file' }, { status: 500 });
+      return failureResponse('storage_upload_failed', 'Failed to upload file');
     }
 
     // Create knowledge_sources record
@@ -145,7 +303,7 @@ export async function POST(request: NextRequest) {
         description: description?.trim() || null,
         file_name: file.name,
         file_size: file.size,
-        mime_type: file.type,
+        mime_type: canonicalMime,
         tags,
         processing_status: 'pending',
         access_level: accessLevel,
@@ -156,98 +314,10 @@ export async function POST(request: NextRequest) {
     if (sourceError || !sourceData) {
       // Rollback: delete uploaded file
       await adminClient.storage.from(AI_KNOWLEDGE_BUCKET).remove([filePath]);
-      console.error('Error creating knowledge source record:', sourceError);
-      return NextResponse.json(
-        { error: 'Failed to create knowledge source record' },
-        { status: 500 }
-      );
+      return failureResponse('source_insert_failed', 'Failed to create knowledge source record');
     }
 
-    // ── Extract text & generate embeddings inline ──
-    // Fire-and-forget: runs after response is sent on serverful, inline on serverless
-    const embedTask = (async () => {
-      try {
-        const buf = Buffer.from(fileBuffer);
-        let rawText = '';
-
-        if (sourceType === 'pdf') {
-          const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));
-          const { text } = await extractText(pdf, { mergePages: true });
-          rawText = text;
-          await pdf.destroy();
-        } else if (sourceType === 'docx') {
-          // Strip XML tags for basic DOCX support
-          rawText = buf.toString('utf-8')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-            .replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ')
-            .replace(/\s+/g, ' ').trim();
-        } else {
-          // txt / md
-          rawText = buf.toString('utf-8');
-        }
-
-        if (!rawText || rawText.trim().length < 20) {
-          console.warn('Extracted text too short or empty for source:', sourceData.id);
-          return;
-        }
-
-        const { chunks } = chunkDocument({
-          id: sourceData.id,
-          content: rawText,
-          sourceType: sourceType === 'txt' ? 'manual' : sourceType as 'pdf' | 'docx',
-          title: title.trim(),
-        });
-
-        if (chunks.length === 0) return;
-
-        const batchResult = await generateBatchEmbeddings(chunks.map((c) => c.content));
-
-        const rowsWithNullable = chunks.map((chunk, i) => {
-          const result = batchResult.results[i];
-          if (!result || result.embedding.length === 0) return null;
-          return {
-            source_id: sourceData.id,
-            chunk_index: chunk.metadata.chunkIndex,
-            chunk_text: chunk.content,
-            embedding: JSON.stringify(result.embedding),
-            metadata: { ...chunk.metadata },
-          };
-        });
-
-        const rows = rowsWithNullable.filter(
-          (r): r is NonNullable<typeof r> => r !== null
-        );
-
-        if (rows.length > 0) {
-          const { error: embedInsertError } = await adminClient
-            .from('knowledge_embeddings')
-            .insert(rows);
-
-          if (embedInsertError) {
-            console.error('Failed to insert embeddings:', embedInsertError);
-            return;
-          }
-        }
-
-        // Update status to ready
-        await adminClient
-          .from('knowledge_sources')
-          .update({ processing_status: 'ready' })
-          .eq('id', sourceData.id);
-      } catch (embedError) {
-        console.error('Embedding generation failed for source', sourceData.id, embedError);
-        await adminClient
-          .from('knowledge_sources')
-          .update({ processing_status: 'error' })
-          .eq('id', sourceData.id);
-      }
-    })();
-
-    // On serverless (Vercel), we await to prevent early termination
-    await embedTask;
-
-    // Log to audit_logs
+    // Audit at creation, so an invocation cut off while indexing still leaves its record.
     await insertAuditRow(adminClient, {
       table_name: 'knowledge_sources',
       record_id: sourceData.id,
@@ -262,14 +332,57 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    // Re-fetch to get the final processing_status (updated by embed task above)
-    const { data: finalData } = await adminClient
-      .from('knowledge_sources')
-      .select('*')
-      .eq('id', sourceData.id)
-      .single();
+    // ── Extract text & generate embeddings inline ──
+    // A source leaves `pending` exactly once: `ready` only when every chunk is stored,
+    // `error` for every other outcome. Logs carry fixed reason codes only.
+    let failure: IndexFailureReason | null;
+    try {
+      failure = await indexKnowledgeSource({
+        adminClient,
+        sourceId: sourceData.id,
+        title: title.trim(),
+        sourceType,
+        fileBuffer,
+        deadlineAt: startedAt + MAX_DURATION_MS - STATUS_WRITE_RESERVE_MS,
+      });
+    } catch {
+      failure = 'processing_failed';
+    }
+    if (failure) {
+      logEvent('error', 'ai_knowledge_index_failed', { reason: failure });
+    }
 
-    const src = finalData ?? sourceData;
+    const writeStatus = async (status: 'ready' | 'error') => {
+      try {
+        const { data, error } = await adminClient
+          .from('knowledge_sources')
+          .update({ processing_status: status })
+          .eq('id', sourceData.id)
+          .select('*')
+          .single();
+        return error || !data ? null : data;
+      } catch {
+        return null;
+      }
+    };
+
+    const src = await writeStatus(failure ? 'error' : 'ready');
+    if (!src) {
+      // Retrieval does not look at `processing_status`, so chunks left behind would stay
+      // searchable under a source that never became ready: remove them, then try `error`.
+      const cleanedUp = await adminClient
+        .from('knowledge_embeddings')
+        .delete()
+        .eq('source_id', sourceData.id)
+        .then(
+          ({ error }) => !error,
+          () => false
+        );
+      // Not cleaned up: the chunks may still be searchable. Say so in the log, keep the 500.
+      if (!cleanedUp) logEvent('error', 'ai_knowledge_upload_failed', { reason: 'cleanup_failed' });
+      if (!failure) await writeStatus('error');
+      return failureResponse('status_write_failed', 'Failed to finalize knowledge source');
+    }
 
     // Transform to KnowledgeSource shape for frontend
     const fileTypeMap: Record<string, string> = { pdf: 'pdf', docx: 'docx', txt: 'txt' };
@@ -290,8 +403,7 @@ export async function POST(request: NextRequest) {
     };
 
     return NextResponse.json({ data: response }, { status: 201 });
-  } catch (error) {
-    console.error('Unexpected error in POST /api/ai/sources/upload:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  } catch {
+    return failureResponse('unexpected_error', 'Internal server error');
   }
 }

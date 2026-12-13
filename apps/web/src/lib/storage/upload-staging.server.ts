@@ -86,7 +86,7 @@ export async function resolveStagedFormData(formData: FormData): Promise<FormDat
         const { reference } = item;
         const { data, error } = await storage.download(reference.path);
         if (error || !data) {
-          throw new Error(`Staged upload "${reference.name}" could not be read`);
+          throw new Error('Staged upload could not be read');
         }
 
         return [

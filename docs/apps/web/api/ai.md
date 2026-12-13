@@ -376,7 +376,7 @@ Soft-delete the source and clean up associated `knowledge_embeddings` records (h
 
 ## POST /api/ai/sources/upload (Admin)
 
-Upload a file to use as a knowledge source.
+Upload a file to use as a knowledge source. Rate limited per user (`knowledge upload`, 50/hour).
 
 ### Request
 
@@ -385,37 +385,61 @@ Upload a file to use as a knowledge source.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `file` | `File` | Yes | Document file |
+| `title` | `string` | Yes | Source title |
+| `description` | `string` | No | Free-text description |
+| `tags` | `string` | No | Comma-separated tags |
+| `access_level` | `'all' \| 'admin'` | No | Defaults to `all` |
 
 ### Constraints
 
 | Constraint | Value |
 |------------|-------|
-| Max size | **10 MB** |
-| Allowed MIME | `application/pdf`, `application/msword`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `text/plain`, `text/markdown` |
+| Max size | **10 MB** (compressed upload) |
+| Accepted types | PDF (`.pdf`), Word (`.docx`), plain text (`.txt`), Markdown (`.md`) |
+| Not accepted | Legacy binary Word (`.doc`, or MIME `application/msword` without a `.docx` name): `400` with "Old Word (.doc) files are not supported. Open the file in Word, save it as .docx, and upload that." Nothing is stored. |
+
+The file type comes from the extension only (an extension is required). A declared MIME type that contradicts it is a `400`; an empty or `application/octet-stream` type is accepted. The bytes are then checked before anything is stored, and a mismatch is a `400`: a PDF must start with `%PDF-`; `.txt`/`.md` must be valid UTF-8 with no NUL or binary control bytes; a `.docx` must be a ZIP with `[Content_Types].xml` and `word/document.xml`.
+
+A `.docx` is also checked against an inflate budget before it is read: at most 1,000 entries, 20 MiB inflated per entry and 50 MiB in total. The check inflates each entry as a stream, discards the output, counts the bytes that actually come out (sizes declared in the ZIP headers are not trusted) and stops once a budget is exceeded; the overshoot is bounded by the output of one input block (about 16.5 MiB). A package over budget is a `400` ("too large once unpacked"). The check bounds inflated bytes only, not the cost of parsing the package afterwards.
 
 ### Storage
 
-Files are stored in the `ai-knowledge` bucket as: `{userId}_{timestamp}_{filename}`
+The original file is kept in the private `ai-knowledge` bucket at `knowledge-sources/{pdf|docx|txt}/{timestamp}_{sanitized file name}`, with the canonical MIME type for its extension; the path is saved in `knowledge_sources.file_path`.
 
-### Embedding Pipeline
+### Indexing
 
-After upload, the `generate-embeddings` Supabase Edge Function is triggered via a fire-and-forget fetch:
+The route indexes the file inline, before it responds, within a 60 s `maxDuration`. The audit row (`upload_knowledge_source`) is written as soon as the source row exists, so an invocation cut off while indexing still has it.
 
-1. Extracts text content from the uploaded file
-2. Chunks text into segments
-3. Generates embeddings via OpenAI `text-embedding-3-small`
-4. Stores chunks + embeddings in `knowledge_embeddings` table (pgvector)
+1. Extracts the text: PDF with `unpdf`, `.docx` with `mammoth` (raw text), `.txt`/`.md` as UTF-8. Extracted text over 2,000,000 characters, or more than 2,000 chunks, ends in `error`.
+2. Chunks the text and embeds every chunk (OpenAI `text-embedding-3-small`, at most 36 inputs per request). Embedding stops 10 s before the 60 s ceiling so the terminal status can still be written.
+3. Inserts all chunks into `knowledge_embeddings` (pgvector) in one statement.
+
+`processing_status` ends as `ready` only when every chunk was embedded and stored. Every other outcome sets it to `error` and stores no chunks for that source: text that cannot be read, extracted text shorter than 20 characters or over the caps, no chunks, any chunk that failed to embed (no partial coverage), the time budget spent, or a failed insert. The `201` is returned only after the terminal status write is confirmed, and it carries the row that write returned. If that write fails, the route tries to delete the source's chunks (retrieval does not look at `processing_status`, so they would otherwise stay searchable), tries to write `error`, and returns `500` "Failed to finalize knowledge source". If the delete itself fails, the chunks may remain searchable: this is logged as `cleanup_failed` and the response is still `500`.
+
+Failures are logged as `ai_knowledge_index_failed` or `ai_knowledge_upload_failed` with one fixed `reason` only (`extraction_failed`, `text_too_short`, `text_too_large`, `no_chunks`, `too_many_chunks`, `embedding_failed`, `time_budget_exceeded`, `insert_failed`, `processing_failed`, `storage_upload_failed`, `source_insert_failed`, `status_write_failed`, `cleanup_failed`, `unexpected_error`); file names, document text, record ids and error messages are never logged. An indexing failure still returns `201` with `status: "error"`.
+
+Uploading the same file again creates a new source; the earlier source and its chunks remain until an admin deletes them.
 
 ### Response
+
+`201`:
 
 ```json
 {
   "data": {
     "id": "source-uuid",
-    "title": "uploaded-file.pdf",
-    "source_type": "policy",
-    "file_path": "ai-knowledge/user_123_file.pdf",
-    "is_active": true
+    "fileName": "leave-policy.docx",
+    "fileType": "docx",
+    "uploadedAt": "2026-12-13T00:00:00.000Z",
+    "uploadedBy": "user-uuid",
+    "status": "ready",
+    "accessLevel": "all",
+    "title": "Leave policy",
+    "description": null,
+    "sourceType": "docx",
+    "filePath": "knowledge-sources/docx/1765600000000_leave-policy.docx",
+    "tags": [],
+    "isActive": true
   }
 }
 ```

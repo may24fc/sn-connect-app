@@ -61,7 +61,7 @@ The Knowledge Base panel shows all sources with:
 | Format | Extension |
 |--------|-----------|
 | PDF | `.pdf` |
-| Word | `.doc`, `.docx` |
+| Word | `.docx` (legacy `.doc` files must be saved as `.docx` first) |
 | Plain text | `.txt` |
 | Markdown | `.md` |
 
@@ -72,11 +72,8 @@ The Knowledge Base panel shows all sources with:
 ### What Happens After Upload
 
 1. The file is stored in the `ai-knowledge` storage bucket
-2. A Supabase Edge Function (`generate-embeddings`) processes the file:
-   - Splits the content into chunks
-   - Generates vector embeddings using OpenAI `text-embedding-3-small`
-   - Stores embeddings in the database for fast similarity search
-3. The source becomes available to the AI immediately after processing
+2. The server reads the text (Word files with `mammoth`), splits it into chunks and generates vector embeddings with OpenAI `text-embedding-3-small`
+3. The source becomes **ready** only when every chunk was embedded and stored; otherwise it is marked **error** and none of its chunks are kept (for example, a file with no readable text). Upload it again after fixing the file
 
 ### Upload Progress
 
