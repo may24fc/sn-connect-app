@@ -318,7 +318,7 @@ Verdict: proceed with changes. This section overrides the earlier sections where
 
 **C5 (PR3) — replay scope.** Knowledge-only earlier answers are replayed to the **planner only** in the first version (to resolve "the second point" into a retrieval query). The answer prompt gets the raw question, earlier questions, this turn's sources and the data-framed rewrite. Answer-prompt replay is added later only if the live run shows a referent gap. Reason: citation validation checks number membership only (`citations.ts:126-138`), and mocked CI can't catch a fact carried over from an earlier answer.
 
-*Note (PR3 review r2, R8):* after a replay, the data-framed rewrite reaches the answer prompt only if it is grounded: every content word (case-folded, function words ignored) appears in the caller's current or earlier questions, or in the text or titles of the sources in that answer prompt. Otherwise it feeds retrieval only and the trace sets `rag.rewrite_ungrounded`. The rewrite can then select (resolve "the second point") but never add a fact or a replay-only token.
+*Note (PR3 review r2, R8):* after a replay, the data-framed rewrite reaches the answer prompt only if it is grounded: every content word (case-folded, function words ignored) appears in the caller's current or earlier questions, or in the text or titles of the sources in that answer prompt. Otherwise it feeds retrieval only and the trace sets `rag.rewrite_ungrounded`. The rewrite can then select (resolve "the second point") but never add a fact or a replay-only token. Titles no longer ground (§13 addendum: PR4 live run 3).
 
 ## 13. Revision 2026-12-13: equal treatment of documents and meeting notes
 
@@ -374,3 +374,6 @@ These rules tighten rules 2–4; they replace them where they differ.
 - **Notes-only with an explicit exclusion (X4).** A bare exclusion of documents ("only the meeting notes, not the documents") never vetoes a notes-only request. It restricts nothing on its own; documents-only mirrors this ("only the documents, not the meeting notes").
 - **Eval (X5).** The second-point case requires an answer that states the second point's fact, not only a citation. The outcome records the admitted replay snapshots apart from the stamp (`replayedNotes`, ids and snapshots only), and every run, live included, checks that each one was stored exactly.
 
+### §13 addendum: PR4 live run 3 (2026-12-13)
+
+**R8 titles.** Titles no longer ground a rewrite; only the questions and the rendered source text do. Run 3 showed the gap: a planner that copies a canary from a readable document's title, followed by retrieval of that document, would have made the rewrite "grounded" by that title. It would then have been promoted from the data-framed `title` attribute into `<rewritten_request>`. Guard: `tests/lib/rag-planner.test.ts` "R8 (live run 3)". The R8 gate is unchanged: it applies after a replay or a note title (`replayOffered`). A rewrite after an offer of document titles alone, with no replay, is still not checked.

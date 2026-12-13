@@ -2310,15 +2310,18 @@ function contentWords(text: string): Set<string> {
  * its rendered form (`prepareAnswerPrompt`: the capped, neutralized rewrite; neutralized,
  * truncated titles; neutralized bodies; the questions as shown), the same strings
  * `renderAnswerPrompt` concatenates. Every content word of the rewrite (case-folded, function
- * words ignored) must be in the shown questions, or in a shown source title or text. Nothing is
+ * words ignored) must be in the shown questions, or in a shown source's text. Nothing is
  * transformed after this check.
+ *
+ * Titles never ground (live run 3): a title can carry an instruction (C1), and the planner reads
+ * the titles of the items it was shown; a rewrite that copied title words would otherwise count as
+ * grounded the moment that document is retrieved, and ride into `<rewritten_request>` (the user's
+ * resolved request) instead of staying in the data-framed `title` attribute.
  */
 export function rewriteGrounded(prepared: PreparedAnswerPrompt): boolean {
   if (!prepared.rewrite) return true;
   const asked = contentWords([prepared.question, ...prepared.history].join('\n'));
-  const available = contentWords(
-    prepared.sources.map((source) => `${source.title}\n${source.text}`).join('\n')
-  );
+  const available = contentWords(prepared.sources.map((source) => source.text).join('\n'));
   return [...contentWords(prepared.rewrite)].every(
     (word) => asked.has(word) || available.has(word)
   );

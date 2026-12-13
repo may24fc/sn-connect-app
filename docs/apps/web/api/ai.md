@@ -268,12 +268,14 @@ admits the plan:
   rewrite (at most 500 characters) also reaches the answer prompt, inside a data-framed
   `<rewritten_request>` block, never as the question. After an earlier answer was replayed to the
   planner, or any meeting-note title was offered, it does so only if it is grounded: every content word (case-folded, function words
-  ignored) must appear in the caller's current or earlier questions, or in the text or titles of
-  the sources in this answer prompt. A rewrite can then pick out what the caller meant ("the second
-  point" → partner leave) but adds no fact or token of its own. The check reads the prompt's
-  rendered strings (the capped, neutralized rewrite; titles neutralized and cut to 200 characters;
-  neutralized source text; the questions as shown), prepared once and then only concatenated, so
-  a word past a title's cut or one that exists only before neutralization grounds nothing. An
+  ignored) must appear in the caller's current or earlier questions, or in the text of the
+  sources in this answer prompt. Titles never ground a rewrite (live run 3): a title can carry an
+  instruction the planner read, and it stays in its data-framed `title` attribute instead of being
+  promoted into `<rewritten_request>`. A rewrite can then pick out what the caller meant ("the
+  second point" → partner leave) but adds no fact or token of its own. The check reads the prompt's
+  rendered strings (the capped, neutralized rewrite; neutralized source text; the questions as
+  shown), prepared once and then only concatenated, so a word that exists only before
+  neutralization grounds nothing. An
   ungrounded rewrite feeds
   retrieval only, and the span records `rag.rewrite_ungrounded = true` (no text).
 - An explicit documents-only request is decided by rules on the caller's message, before anything
