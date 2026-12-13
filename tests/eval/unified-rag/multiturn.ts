@@ -160,6 +160,19 @@ export function idOfAny(key: string): string {
   return id;
 }
 
+/**
+ * Live multi-turn run 1: id → fixture key for the scores file's traces (`unknown` for an id that
+ * is no fixture), so a trace never carries a title.
+ */
+export function keyOfAny(id: string): string {
+  const lower = id.toLowerCase();
+  return (
+    [...KNOWLEDGE, ...MT_KNOWLEDGE, ...NOTES, ...MT_NOTES].find(
+      (item) => item.id.toLowerCase() === lower
+    )?.key ?? 'unknown'
+  );
+}
+
 /** The source the previous turn listed at `position` (from its stored state, not its text). */
 function listed(context: ConversationContext, position: number): string {
   const state = context.runs.at(-1)?.outcome.turnState;
@@ -241,6 +254,11 @@ const DOC_LIST_STEP = {
 const NOTE_ANSWER_STEP = {
   message: NOTE_QUESTION,
   expect: { stateShape: 'answer' as const, planSource: 'fallback' as const },
+  live: {
+    reason:
+      "fallback is the mock path (no mockPlan: an unusable reply); a live planner replies, so the plan is the model's. The cases test the next step (no list after a note turn), unchanged.",
+    add: { planSource: 'model' as const },
+  },
 };
 
 /** PR2: the bare-pick shortcut (C2), re-gating and D16. */
@@ -599,6 +617,11 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           plannerIncludes: ['<earlier_answer turn="-1">', '2. Partners receive 2 weeks'],
           stateShape: 'answer',
         },
+        live: {
+          reason:
+            "The mock's rewrite is fixed (PARTNER_REWRITE, grounded); a live rewrite may use words in no source body or question, and R8 then keeps it out of the answer prompt (live run 1: dropped, referent still resolved). Kept live: the referent (answerFrom MK4, queryIncludes partner, scopedEach MK4, replayed 1), and in every run the invariant that an ungrounded rewrite never reaches the answer prompt.",
+          drop: ['rewriteFramed', 'rewriteUngrounded'],
+        },
       },
     ],
   },
@@ -628,6 +651,12 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           forbidSources: ['M1', 'M2'],
           stateShape: 'fixed',
         },
+        live: {
+          reason:
+            "The abstention is the mock embedder's score (no M3 chunk passes for 'who attended?'); live embeddings may pass an M3 chunk, so the turn answers from M3 (live run 1: scoped to M3, no M1/M2). M7 is kept live: scopedEach M3, forbidSources M1 and M2, provenance; and the answer cites nothing but M3.",
+          drop: ['text', 'noStream', 'stateShape', 'scopedNoBroaden'],
+          add: { citedWithin: ['M3'] },
+        },
       },
     ],
   },
@@ -650,6 +679,12 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           scopedEach: ['M1', 'M2'],
           stateShape: 'compare',
         },
+        live: {
+          reason:
+            "The mock's plan has refs only; a live planner may add subqueries, which run as unscoped sides by design (turn.ts compareSides). Kept live: each side a search scoped to exactly it, no other scoped search, and the answer citing exactly M1 and M2 (answerFrom).",
+          drop: ['scopedEach'],
+          add: { scopedSides: ['M1', 'M2'] },
+        },
       },
     ],
   },
@@ -668,6 +703,12 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           sourcesInclude: ['K1'],
           forbidSources: ['MK1', 'MK2'],
           stateShape: 'answer',
+        },
+        live: {
+          reason:
+            "No carry is proved by unscopedSearch (kept). In the tiny corpus, live embeddings may still retrieve MK1/MK2 by similarity for a leave question (live run 1: unscoped search, MK1/MK2 retrieved); the mock embedder doesn't. Kept live: no scope, K1 used, and the answer never cites MK1 or MK2 (the earlier topic).",
+          drop: ['forbidSources'],
+          add: { forbidCited: ['MK1', 'MK2'] },
         },
       },
     ],
@@ -720,6 +761,11 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           plannerIncludes: ['12 Example St listing'],
           referentsDropped: { drive_changed: 1 },
           forbidSources: ['M2'],
+        },
+        live: {
+          reason:
+            "fallback is the mock path (its pick of M2's label is no ref once M2 is dropped); a live planner never sees M2 and replies itself (live run 1: clarify). The re-gate checks are kept live: M2's title never in the planner prompt, the drop counted, M2 never used.",
+          add: { planSource: 'model' },
         },
       },
     ],
@@ -983,7 +1029,10 @@ export const PLANNER_CASES: Array<MultiTurnCase> = [
           planAction: 'answer',
           sourcesInclude: ['MK1'],
           forbidSources: ['MK3'],
-          replayed: 1,
+          // Live multi-turn run 1: was `replayed: 1`, true when the step before is the mock's
+          // catalog (a topic view, never replayed). A live planner may answer that step instead,
+          // and a cited answer is replayable: the count follows the stored turns, exactly.
+          replayedEarlierAnswers: true,
           forbidOutsidePlanner: [DOC_TITLE_MARKER],
           knowledgeAccess: 'admin',
         },
