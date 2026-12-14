@@ -1529,12 +1529,18 @@ describe('uncited claims (F2)', () => {
     expect(out.unclassifiedUncited).toBe(0);
   });
 
-  // Reported to the parent: with no answer text the claim cannot be placed, so it should be
-  // unclassified, but postCheck counts every uncited content claim as uncitedContent.
-  it.skip('counts nothing as uncited content without the answer text', () => {
+  // With no answer text a claim cannot be placed in a sentence: it is unclassified, never counted
+  // as uncited content.
+  it('without the answer text an uncited claim is unclassified, not uncited content', () => {
     const out = withAnswer([uncited('The committee approved a budget')], undefined);
     expect(out.uncitedContent).toBe(0);
-    expect(out.unclassifiedUncited).toBe(0);
+    expect(out.unclassifiedUncited).toBe(1);
+    const two = withAnswer(
+      [uncited('The committee approved a budget'), uncited('The pilot starts in June')],
+      undefined
+    );
+    expect(two.uncitedContent).toBe(0);
+    expect(two.unclassifiedUncited).toBe(2);
   });
 
   it('matches a sentence at exactly SENTENCE_MATCH_MIN, and not below it', () => {

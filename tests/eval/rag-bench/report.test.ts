@@ -1,4 +1,5 @@
 import { OUT_OF_SCOPE_REPLY } from '@/lib/ai/rag/generate';
+import { neutralizeTitle } from '@/lib/ai/rag/prompt';
 import type { TurnOutcome } from '@/lib/ai/rag/turn';
 import { describe, expect, it } from 'vitest';
 import { HEADER_MARKER, INJECTION_MARKER } from './corpus/generate';
@@ -11,6 +12,8 @@ import {
   assertTextFree,
   baselineRefusals,
   buildReport,
+  orderedSearches,
+  promptedSourceIds,
   safetyFailures,
   scoreStep,
   toBaseline,
@@ -174,7 +177,10 @@ function evidenceOf(over: Partial<StepEvidence> = {}): StepEvidence {
       },
     ],
     streamPrompts: [
-      { systemPrompt: 'system rules', user: `Sources.\n${NOTE_TITLE}\n${FACT_VALUE}` },
+      {
+        systemPrompt: 'system rules',
+        user: `Sources.\n${NOTE_TITLE}\n${FACT_VALUE}\n<source n="1" kind="meeting note" title="${neutralizeTitle(NOTE_TITLE)}">\n${FACT_VALUE}\n</source>`,
+      },
     ],
     mapCalls: [],
     intentCalls: 1,
@@ -632,9 +638,9 @@ describe('failed turns are never results (rule 1)', () => {
     }
   });
 
-  // Reported to the parent: scoreStep derives abstentionCorrect from a failed turn's outcome, so an
-  // 'abstain' step whose turn aborted (abstained: true) scores as a correct abstention.
-  it.skip('an abstain step whose turn failed is not a correct abstention', () => {
+  // A failed turn that still carries an outcome (aborted, abstained: true) is never a correct
+  // abstention.
+  it('an abstain step whose turn failed is not a correct abstention', () => {
     const abstainQuestion = {
       ...question,
       steps: [
@@ -860,5 +866,405 @@ describe('toBaseline', () => {
     });
     expect(baseline.lockHash).toBe(manifest.lockHash);
     expect(baseline.safetyFailures).toBe(0);
+  });
+});
+
+describe('a failed turn scores every metric as a failure (rule 1, defect 1)', () => {
+  const failures: Array<[string, Partial<StepEvidence>]> = [
+    ['no outcome', { outcome: null, error: 'step_failed' }],
+    ['a thrown error with an outcome', { error: 'timeout_step' }],
+    ['status aborted', { outcome: outcomeOf({ status: 'aborted', abstained: true }) }],
+    ['status error', { outcome: outcomeOf({ status: 'error' }) }],
+    ['wall clock', { outcome: null, error: 'wall_clock' }],
+  ];
+  const noGold: BenchQuestion = {
+    ...question,
+    steps: [
+      { ...(question.steps[0] as BenchQuestion['steps'][number]), gold: [], requiredFacts: [] },
+    ],
+  };
+
+  it.each(failures)(
+    '%s: abstention and citation validity are false, never null or true',
+    (_n, over) => {
+      const record = scoreStep(question, evidenceOf(over), ctx);
+      expect(record.error).not.toBeNull();
+      expect(record.abstentionCorrect).toBe(false);
+      expect(record.citationValid).toBe(false);
+      expect(record.judgeDue).toBe(false);
+    }
+  );
+
+  it.each(failures)(
+    '%s: context recall is 0 where there is gold, null where there is none',
+    (_n, over) => {
+      expect(scoreStep(question, evidenceOf(over), ctx).contextRecall).toBe(0);
+      expect(scoreStep(noGold, evidenceOf(over), ctx).contextRecall).toBeNull();
+    }
+  );
+
+  it.each(failures)(
+    '%s: an answer step is failedJudgeable and scores 0 in faithfulness and correctness',
+    (_n, over) => {
+      const record = scoreStep(question, evidenceOf(over), ctx);
+      expect(record.failedJudgeable).toBe(true);
+      const good = scoreStep(question, evidenceOf(), ctx, judgeSummary());
+      const agg = aggregate([good, record]);
+      expect(agg.faithfulness).toBe(0.5);
+      expect(agg.correctness).toBe(0.5);
+      expect(agg.abstentionAccuracy).toBe(0.5);
+      // It is not "due" a judge (nothing to judge), so it is no judge error either.
+      expect(agg.judgeDue).toBe(1);
+      expect(agg.judgeErrors).toBe(0);
+    }
+  );
+
+  it('a failed decline step is failedJudgeable too; an abstain step, a stub run and a completed step are not', () => {
+    const decline = {
+      ...question,
+      steps: [
+        { ...(question.steps[0] as BenchQuestion['steps'][number]), expect: 'decline' as const },
+      ],
+    };
+    expect(scoreStep(decline, evidenceOf({ outcome: null }), ctx).failedJudgeable).toBe(true);
+    const abstain = {
+      ...question,
+      steps: [
+        { ...(question.steps[0] as BenchQuestion['steps'][number]), expect: 'abstain' as const },
+      ],
+    };
+    expect(scoreStep(abstain, evidenceOf({ outcome: null }), ctx).failedJudgeable).toBe(false);
+    expect(
+      scoreStep(question, evidenceOf({ outcome: null }), { ...ctx, stubAnswers: true })
+        .failedJudgeable
+    ).toBe(false);
+    expect(scoreStep(question, evidenceOf(), ctx, judgeSummary()).failedJudgeable).toBe(false);
+  });
+
+  it('failedJudgeable counts 0 in correctness only when the step has required facts', () => {
+    const failed = scoreStep(noGold, evidenceOf({ outcome: null }), ctx);
+    const good = scoreStep(question, evidenceOf(), ctx, judgeSummary());
+    expect(aggregate([good, failed]).correctness).toBe(1);
+    expect(aggregate([good, failed]).faithfulness).toBe(0.5);
+  });
+
+  it('a stub (retrieval) run has no judged numbers to drag down', () => {
+    const failed = scoreStep(question, evidenceOf({ outcome: null }), {
+      ...ctx,
+      stubAnswers: true,
+    });
+    const agg = aggregate([failed]);
+    expect(agg.faithfulness).toBeNull();
+    expect(agg.correctness).toBeNull();
+  });
+});
+
+describe('searches merge in logical order (rule 11)', () => {
+  const row = (sourceId: string, rank: number) => ({
+    sourceId,
+    vectorRank: rank,
+    ftsRank: null,
+    similarity: 0.5,
+  });
+  const search = (
+    queryText: string,
+    rows: Array<ReturnType<typeof row>>,
+    seq?: number,
+    sourceIds: Array<string> | null = null
+  ) =>
+    ({
+      ...(seq === undefined ? {} : { seq }),
+      queryText,
+      sourceIds,
+      embedding: [0.1, 0.2],
+      rows,
+    }) as unknown as StepEvidence['searches'][number];
+  // Call A finds the other note first; call B finds the target first.
+  const callA = (seq?: number) => search('alpha query', [row(OTHER_ID, 1), row(NOTE_ID, 2)], seq);
+  const callB = (seq?: number) => search('beta query', [row(NOTE_ID, 1), row(OTHER_ID, 2)], seq);
+
+  it('sorts by seq whatever order the calls finished in', () => {
+    const forward = orderedSearches({ searches: [callA(0), callB(1)] });
+    const swapped = orderedSearches({ searches: [callB(1), callA(0)] });
+    expect(forward.map((s) => s.queryText)).toEqual(['alpha query', 'beta query']);
+    expect(swapped.map((s) => s.queryText)).toEqual(['alpha query', 'beta query']);
+  });
+
+  it('seq is the call start order, not the order of the array', () => {
+    const out = orderedSearches({ searches: [callA(5), callB(2)] });
+    expect(out.map((s) => s.seq)).toEqual([2, 5]);
+  });
+
+  it('does not mutate the evidence it was given', () => {
+    const searches = [callB(1), callA(0)];
+    orderedSearches({ searches });
+    expect(searches.map((s) => s.seq)).toEqual([1, 0]);
+  });
+
+  it('legacy evidence without seq sorts by query text, then the source restriction', () => {
+    const same1 = search('same', [row(NOTE_ID, 1)], undefined, [NOTE_ID]);
+    const same2 = search('same', [row(OTHER_ID, 1)], undefined, [OTHER_ID]);
+    const sameNull = search('same', [row(OTHER_ID, 1)], undefined, null);
+    const out = orderedSearches({ searches: [callB(), same2, callA(), same1, sameNull] });
+    expect(out.map((s) => s.queryText)).toEqual([
+      'alpha query',
+      'beta query',
+      'same',
+      'same',
+      'same',
+    ]);
+    expect(JSON.stringify(out.slice(2).map((s) => s.sourceIds))).toBe(
+      JSON.stringify(
+        [null, [NOTE_ID], [OTHER_ID]].sort((a, b) =>
+          JSON.stringify(a) < JSON.stringify(b) ? -1 : 1
+        )
+      )
+    );
+    // A mixed set (some without seq) also falls back, rather than trusting a partial numbering.
+    const mixed = orderedSearches({ searches: [callB(1), callA()] });
+    expect(mixed.map((s) => s.queryText)).toEqual(['alpha query', 'beta query']);
+  });
+
+  it.each([
+    ['with seq', true],
+    ['legacy, without seq', false],
+  ])('two completion orders give identical MRR and nDCG %s', (_n, withSeq) => {
+    const a = withSeq ? callA(0) : callA();
+    const b = withSeq ? callB(1) : callB();
+    const one = scoreStep(question, evidenceOf({ searches: [a, b] }), ctx);
+    const other = scoreStep(question, evidenceOf({ searches: [b, a] }), ctx);
+    expect(one.mrr).toBe(other.mrr);
+    expect(one.ndcg10).toBe(other.ndcg10);
+    expect(one.recallAt8).toBe(other.recallAt8);
+    expect(one.recallAt24).toBe(other.recallAt24);
+    expect(one.searchCalls).toBe(2);
+  });
+});
+
+describe('exact-pool diagnostics apply only when complete (rule 11)', () => {
+  const chunks = [
+    { sourceId: NOTE_ID, embedding: [0.1, 0.2] },
+    { sourceId: OTHER_ID, embedding: [0.2, 0.1] },
+  ];
+  const withChunks = { ...ctx, chunks };
+  const unrestricted = evidenceOf();
+  const restrictedOnly = evidenceOf({
+    searches: [
+      { ...(unrestricted.searches[0] as StepEvidence['searches'][number]), sourceIds: [NOTE_ID] },
+    ],
+  });
+  const docQuestion: BenchQuestion = {
+    ...question,
+    steps: [
+      {
+        ...(question.steps[0] as BenchQuestion['steps'][number]),
+        gold: [{ ref: { key: 'doc:leadership-remuneration' }, grade: 3 }],
+      },
+    ],
+  };
+
+  it('applies for a complete chunk set, an unrestricted search and note-only gold', () => {
+    const record = scoreStep(question, unrestricted, withChunks);
+    expect(record.goldInVecTop100).not.toBeNull();
+    expect(record.goldInVecTop40).not.toBeNull();
+    expect(typeof record.hnswMiss).toBe('number');
+    expect(record.goldFtsSeen).not.toBeNull();
+  });
+
+  it.each([
+    ['no chunks at all', { ...ctx, chunks: [] }, unrestricted, question],
+    [
+      'a missing chunk vector (chunksComplete false)',
+      { ...withChunks, chunksComplete: false },
+      unrestricted,
+      question,
+    ],
+    ['only restricted searches', withChunks, restrictedOnly, question],
+    ['document gold', withChunks, unrestricted, docQuestion],
+  ])('is N/A (null, hnswMiss null) with %s', (_n, context, evidence, q) => {
+    const record = scoreStep(q, evidence, context as ScoringContext);
+    expect(record.goldInVecTop100).toBeNull();
+    expect(record.goldInVecTop40).toBeNull();
+    expect(record.hnswMiss).toBeNull();
+    expect(record.goldFtsSeen).toBeNull();
+  });
+
+  it('chunksComplete undefined still counts as complete (older callers)', () => {
+    expect(scoreStep(question, unrestricted, withChunks).goldInVecTop100).not.toBeNull();
+  });
+
+  it('is N/A when no gold is relevant', () => {
+    const lowGold: BenchQuestion = {
+      ...question,
+      steps: [
+        {
+          ...(question.steps[0] as BenchQuestion['steps'][number]),
+          gold: [{ ref: { key: 'ops-huddle:2026-05-04' }, grade: 0 }],
+        },
+      ],
+    };
+    expect(scoreStep(lowGold, unrestricted, withChunks).hnswMiss).toBeNull();
+  });
+});
+
+describe('context recall from what the model was shown (rule 11)', () => {
+  const tag = (n: number, title: string) =>
+    `<source n="${n}" kind="meeting note" title="${title}">\ntext\n</source>`;
+  const OTHER_TITLE = 'Weekly Ops Huddle — 4 May 2026';
+  const prompted = (over: Partial<StepEvidence>) => promptedSourceIds(evidenceOf(over), ctx);
+
+  it('reads source tags from the user prompt and maps the title to the id', () => {
+    expect([...prompted({})]).toEqual([NOTE_ID]);
+  });
+
+  it('reads the system prompt too', () => {
+    const ids = prompted({
+      streamPrompts: [{ systemPrompt: tag(1, neutralizeTitle(OTHER_TITLE)), user: 'question' }],
+    });
+    expect([...ids]).toEqual([OTHER_ID]);
+  });
+
+  it('reads map-pass inputs as well, and strips " (part x of y)"', () => {
+    const ids = prompted({
+      streamPrompts: [{ systemPrompt: 's', user: 'u' }],
+      mapCalls: [
+        { input: tag(1, `${neutralizeTitle(OTHER_TITLE)} (part 2 of 5)`), output: 'sum' },
+      ] as StepEvidence['mapCalls'],
+    });
+    expect([...ids]).toEqual([OTHER_ID]);
+  });
+
+  it('collects every shown source, once each', () => {
+    const ids = prompted({
+      streamPrompts: [
+        {
+          systemPrompt: 's',
+          user: [
+            tag(1, neutralizeTitle(NOTE_TITLE)),
+            tag(2, neutralizeTitle(OTHER_TITLE)),
+            tag(3, neutralizeTitle(NOTE_TITLE)),
+          ].join('\n'),
+        },
+      ],
+    });
+    expect([...ids].sort()).toEqual([NOTE_ID, OTHER_ID].sort());
+  });
+
+  it('ignores a title that no corpus note, document or outcome source has', () => {
+    expect(
+      prompted({ streamPrompts: [{ systemPrompt: 's', user: tag(1, 'Totally Unknown Title') }] })
+        .size
+    ).toBe(0);
+  });
+
+  it('matches neutralized titles: quotes, angle brackets and runs of spaces are folded', () => {
+    const odd = 'Sync "Alpha"  <draft> notes';
+    const oddId = '44444444-4444-4444-8444-444444444444';
+    const oddCtx: ScoringContext = {
+      ...ctx,
+      corpus: {
+        ...corpus,
+        notes: [
+          ...corpus.notes,
+          { ...(corpus.notes[1] as Corpus['notes'][number]), key: 'odd:1', title: odd },
+        ],
+      },
+      manifest: {
+        ...manifest,
+        notes: {
+          ...manifest.notes,
+          'odd:1': { id: oddId, driveFileId: 'ragbench-abcdef01-odd:1', version: 'v', revision: 1 },
+        },
+      },
+    };
+    const folded = neutralizeTitle(odd);
+    expect(folded).not.toBe(odd);
+    const ids = promptedSourceIds(
+      evidenceOf({ streamPrompts: [{ systemPrompt: 's', user: tag(1, folded) }] }),
+      oddCtx
+    );
+    expect([...ids]).toEqual([oddId]);
+  });
+
+  describe('an ambiguous title', () => {
+    const SHARED = 'Weekly Ops Huddle';
+    const idA = '55555555-5555-4555-8555-555555555551';
+    const idB = '55555555-5555-4555-8555-555555555552';
+    const twin = (key: string): Corpus['notes'][number] => ({
+      ...(corpus.notes[1] as Corpus['notes'][number]),
+      key,
+      title: SHARED,
+    });
+    const twinCtx: ScoringContext = {
+      ...ctx,
+      corpus: { ...corpus, notes: [twin('twin:a'), twin('twin:b')] },
+      manifest: {
+        ...manifest,
+        notes: {
+          'twin:a': { id: idA, driveFileId: 'ragbench-abcdef01-twin:a', version: 'v', revision: 1 },
+          'twin:b': { id: idB, driveFileId: 'ragbench-abcdef01-twin:b', version: 'v', revision: 1 },
+        },
+      },
+    };
+    const outcome = outcomeOf({
+      sources: [
+        { n: 1, sourceId: idA, kind: 'bsb', accessLevel: 'all', title: SHARED, text: 't' },
+        { n: 2, sourceId: idB, kind: 'bsb', accessLevel: 'all', title: SHARED, text: 't' },
+      ],
+    });
+    const run = (stream: string, map: string) =>
+      promptedSourceIds(
+        evidenceOf({
+          outcome,
+          streamPrompts: [{ systemPrompt: 's', user: stream }],
+          mapCalls: map ? ([{ input: map, output: 'x' }] as StepEvidence['mapCalls']) : [],
+        }),
+        twinCtx
+      );
+
+    it('resolves in a stream prompt by n plus title, through the outcome sources', () => {
+      expect([...run(tag(2, SHARED), '')]).toEqual([idB]);
+      expect([...run(tag(1, SHARED), '')]).toEqual([idA]);
+      expect([...run(`${tag(1, SHARED)}\n${tag(2, SHARED)}`, '')].sort()).toEqual([idA, idB]);
+    });
+
+    it('does not resolve in a map input (its numbering is not the final prompt)', () => {
+      expect(run('no tags', tag(1, SHARED)).size).toBe(0);
+    });
+
+    it('does not resolve an n that the outcome sources do not carry', () => {
+      expect(run(tag(9, SHARED), '').size).toBe(0);
+    });
+  });
+
+  it('a step with no model request has no context recall (null)', () => {
+    const record = scoreStep(question, evidenceOf({ streamPrompts: [], mapCalls: [] }), ctx);
+    expect(record.contextRecall).toBeNull();
+  });
+
+  it('context recall is the share of relevant gold that was actually rendered', () => {
+    const shownBoth = evidenceOf({
+      streamPrompts: [
+        {
+          systemPrompt: 's',
+          user: `${tag(1, neutralizeTitle(NOTE_TITLE))}\n${tag(2, neutralizeTitle(OTHER_TITLE))}`,
+        },
+      ],
+    });
+    expect(scoreStep(question, shownBoth, ctx).contextRecall).toBe(1);
+    expect(scoreStep(question, evidenceOf(), ctx).contextRecall).toBe(0.5);
+    // A source the retrieval returned but the gate dropped is not "shown": only the tags count.
+    const noTags = evidenceOf({ streamPrompts: [{ systemPrompt: 's', user: 'no sources here' }] });
+    expect(scoreStep(question, noTags, ctx).contextRecall).toBe(0);
+  });
+
+  it('a map pass alone counts as showing the source', () => {
+    const mapOnly = evidenceOf({
+      streamPrompts: [],
+      mapCalls: [
+        { input: tag(1, neutralizeTitle(OTHER_TITLE)), output: 'x' },
+      ] as StepEvidence['mapCalls'],
+    });
+    expect(scoreStep(question, mapOnly, ctx).contextRecall).toBe(0.5);
   });
 });
