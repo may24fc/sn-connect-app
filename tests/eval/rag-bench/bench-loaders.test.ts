@@ -1,99 +1,63 @@
-// @vitest-environment node
-// The bench entry's own loaders (calibration trust, calibration raw files, questions, corpus lock,
-// calibration cases) and the shared fixed-message readers. bench.eval.ts needs the live stack to
-// import, so its functions are compiled from their own source text and run here against a temp
-// directory with injected dependencies: the real code runs, no database and no model.
+// The bench entry's pure loaders and decisions (bench-loaders.ts), imported directly: calibration
+// trust, calibration raw files, questions, corpus lock, calibration cases, artifact writers and the
+// shared fixed-message readers. Paths and the judge identity are parameters, so everything runs
+// against a temp directory with no database and no model.
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { transformSync } from 'esbuild';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { confinePath, readJsonChecked, readJsonInput } from './checkpoint';
-import { CALIBRATION_SCORING_VERSION, judgeVerdictSchema } from './judge';
+import {
+  type CalibrationTrust,
+  type JudgeIdentity,
+  benchPaths,
+  calibrationCount,
+  calibrationTextPolicy,
+  chunkVectorsYielding,
+  latestCalibration,
+  loadCalibration,
+  loadCalibrationRaw,
+  loadQuestions,
+  lockHash,
+  pool,
+  stamp,
+  writeJson,
+  writeText,
+} from './bench-loaders';
+import { TEXT_FREE, readJsonChecked, readJsonInput } from './checkpoint';
+import { CALIBRATION_SCORING_VERSION } from './judge';
 
 const GARBAGE_MARKER = 'garbage_content_marker_plain_words';
 const FP = 'c'.repeat(16);
 const BENCH_SOURCE = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
 
-/** The source of `function name(...) { ... }` at the top level of bench.eval.ts. */
-function functionSource(name: string): string {
-  const start = BENCH_SOURCE.indexOf(`\nfunction ${name}(`);
-  if (start < 0) throw new Error(`function ${name} not found`);
-  const end = BENCH_SOURCE.indexOf('\n}\n', start);
-  return BENCH_SOURCE.slice(start, end + 3);
-}
-function constSource(name: string): string {
-  const start = BENCH_SOURCE.indexOf(`\nconst ${name} =`);
-  if (start < 0) throw new Error(`const ${name} not found`);
-  const end = BENCH_SOURCE.indexOf('\n  .strict();\n', start);
-  return BENCH_SOURCE.slice(start, end + '\n  .strict();\n'.length);
-}
-
 interface Loaders {
-  latestCalibration: () => { trusted: boolean; reason: string | null };
+  latestCalibration: () => CalibrationTrust;
   loadCalibrationRaw: (ts: string) => Map<string, unknown>;
   loadQuestions: () => unknown;
   lockHash: () => string;
   loadCalibration: () => Array<unknown>;
 }
 
+/** The module's functions bound to a temp root and a judge identity (direct imports). */
 function compile(root: string, over: { runs?: number; fingerprint?: string } = {}): Loaders {
-  const scratch = path.resolve(root, 'scratch');
-  const outDir = path.resolve(scratch, 'eval/rag-bench');
-  const source = [
-    'function factory() {',
-    constSource('calibrationRawSchema'),
-    functionSource('loadQuestions'),
-    functionSource('lockHash'),
-    functionSource('loadCalibrationRaw'),
-    functionSource('loadCalibration'),
-    functionSource('latestCalibration'),
-    'return { latestCalibration, loadCalibrationRaw, loadQuestions, lockHash, loadCalibration };',
-    '}',
-  ].join('\n');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
-  const names = [
-    'path',
-    'existsSync',
-    'readdirSync',
-    'z',
-    'judgeVerdictSchema',
-    'ROOT',
-    'SCRATCH',
-    'OUT_DIR',
-    'judgeFingerprint',
-    'judgeRuns',
-    'CALIBRATION_SCORING_VERSION',
-    'readJsonInput',
-    'readJsonChecked',
-    'confinePath',
-  ];
-  const build = new Function(...names, `${code}\nreturn factory();`);
-  return build(
-    path,
-    existsSync,
-    readdirSync,
-    z,
-    judgeVerdictSchema,
-    root,
-    scratch,
-    outDir,
-    () => over.fingerprint ?? FP,
-    over.runs ?? 1,
-    CALIBRATION_SCORING_VERSION,
-    readJsonInput,
-    readJsonChecked,
-    confinePath
-  ) as Loaders;
+  const paths = benchPaths(root);
+  const judge: JudgeIdentity = { fingerprint: over.fingerprint ?? FP, runs: over.runs ?? 1 };
+  return {
+    latestCalibration: () => latestCalibration(paths, judge),
+    loadCalibrationRaw: (ts) => loadCalibrationRaw(paths, ts, judge),
+    loadQuestions: () => loadQuestions(root),
+    lockHash: () => lockHash(root),
+    loadCalibration: () => loadCalibration(root),
+  };
 }
 
 let root = '';
@@ -443,5 +407,199 @@ describe('readJsonInput and readJsonChecked (fixed messages)', () => {
     expect(schemaFail).toBe('input refused: thing fails its schema');
     expect(schemaFail).not.toContain(GARBAGE_MARKER);
     expect(existsSync(file)).toBe(true);
+  });
+});
+
+describe('benchPaths', () => {
+  it('derives scratch and the output directory from the root', () => {
+    const paths = benchPaths(path.resolve('some-root'));
+    expect(paths.root).toBe(path.resolve('some-root'));
+    expect(paths.scratch).toBe(path.resolve('some-root', 'scratch'));
+    expect(paths.outDir).toBe(path.resolve('some-root', 'scratch', 'eval/rag-bench'));
+  });
+});
+
+describe('calibrationCount', () => {
+  const put = (text: string) => {
+    mkdirSync(path.join(root, 'tests/eval/rag-bench'), { recursive: true });
+    writeFileSync(path.join(root, 'tests/eval/rag-bench/calibration.json'), text);
+  };
+
+  it('counts the cases in the file', () => {
+    fresh();
+    put(JSON.stringify({ cases: [{}, {}, {}] }));
+    expect(calibrationCount(root)).toBe(3);
+  });
+
+  it('falls back to 30 for a missing file, garbage, or no cases key', () => {
+    fresh();
+    expect(calibrationCount(root)).toBe(30);
+    put(`{${GARBAGE_MARKER}`);
+    expect(calibrationCount(root)).toBe(30);
+    put(JSON.stringify({}));
+    expect(calibrationCount(root)).toBe(30);
+  });
+
+  it('counts the committed calibration set', () => {
+    expect(calibrationCount(path.resolve(__dirname, '../../..'))).toBeGreaterThan(30);
+  });
+});
+
+describe('writeJson and writeText', () => {
+  const POLICY = calibrationTextPolicy({
+    launched: true,
+    ci: false,
+    corpusSource: 'fictional',
+  });
+
+  it('writeJson writes a confined, pretty file and returns a root-relative path', () => {
+    fresh();
+    // The artifact path is resolved through links, so the root must be its real path too.
+    const paths = benchPaths(realpathSync.native(root));
+    const written = writeJson(paths, 'report-1.json', { a: 1 });
+    expect(written).toBe(path.join('scratch', 'eval', 'rag-bench', 'report-1.json'));
+    expect(readFileSync(path.join(paths.root, written), 'utf8')).toBe('{\n  "a": 1\n}\n');
+  });
+
+  it('writeJson refuses a name that is not a plain file name', () => {
+    fresh();
+    const paths = benchPaths(root);
+    for (const name of ['../escape.json', 'a/b.json', 'a\\b.json', '', 'x'.repeat(121), 'a b']) {
+      expect(() => writeJson(paths, name, {}), name).toThrow(/invalid artifact name/);
+    }
+    expect(existsSync(path.join(root, 'escape.json'))).toBe(false);
+  });
+
+  it('writeText needs a policy that allows text', () => {
+    fresh();
+    const paths = benchPaths(realpathSync.native(root));
+    const file = writeText(paths, POLICY, 'debug-1.json', { text: 'fictional' });
+    expect(JSON.parse(readFileSync(path.join(paths.root, file), 'utf8'))).toEqual({
+      text: 'fictional',
+    });
+    expect(() => writeText(paths, TEXT_FREE, 'debug-2.json', {})).toThrow();
+    expect(() =>
+      writeText(paths, { allowed: true } as unknown as typeof POLICY, 'debug-3.json', {})
+    ).toThrow();
+    expect(existsSync(path.join(paths.outDir, 'debug-2.json'))).toBe(false);
+    expect(existsSync(path.join(paths.outDir, 'debug-3.json'))).toBe(false);
+  });
+});
+
+describe('calibrationTextPolicy', () => {
+  it('allows text for a launched, non-CI, fictional run with no database involved', () => {
+    expect(
+      calibrationTextPolicy({ launched: true, ci: false, corpusSource: 'fictional' }).allowed
+    ).toBe(true);
+  });
+
+  it('refuses in CI, for a real corpus and when not launched', () => {
+    expect(() =>
+      calibrationTextPolicy({ launched: true, ci: true, corpusSource: 'fictional' })
+    ).toThrow();
+    expect(() =>
+      calibrationTextPolicy({ launched: true, ci: false, corpusSource: 'real' })
+    ).toThrow();
+    expect(() =>
+      calibrationTextPolicy({ launched: false, ci: false, corpusSource: 'fictional' })
+    ).toThrow();
+  });
+});
+
+describe('stamp', () => {
+  it('is a filesystem-safe ISO timestamp', () => {
+    expect(stamp(new Date('2026-12-14T02:00:27.505Z'))).toBe('2026-12-14T02-00-27-505Z');
+    expect(stamp()).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/);
+  });
+});
+
+describe('pool', () => {
+  it('keeps input order and runs at most size lanes at once', async () => {
+    let running = 0;
+    let peak = 0;
+    const out = await pool([30, 10, 20, 5, 1], 2, async (ms) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      running -= 1;
+      return ms * 2;
+    });
+    expect(out).toEqual([60, 20, 40, 10, 2]);
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  it('handles no items and a size larger than the items', async () => {
+    expect(await pool([], 4, async () => 1)).toEqual([]);
+    expect(await pool([1, 2], 10, async (n) => n + 1)).toEqual([2, 3]);
+  });
+
+  it('propagates a worker error', async () => {
+    await expect(
+      pool([1, 2, 3], 2, async (n) => {
+        if (n === 2) throw new Error('boom');
+        return n;
+      })
+    ).rejects.toThrow('boom');
+  });
+});
+
+describe('chunkVectorsYielding', () => {
+  it('matches chunkVectors in order, across batches, and yields to the event loop', async () => {
+    const inputs = Array.from({ length: 450 }, (_, i) => ({
+      sourceId: `s${i}`,
+      input: `text-${i}`,
+    })) as unknown as Parameters<typeof chunkVectorsYielding>[0];
+    const lookup = (input: string) => [Number(input.split('-')[1]), 1];
+    const out = await chunkVectorsYielding(inputs, lookup);
+    expect(out).toHaveLength(450);
+    expect(out[0]?.sourceId).toBe('s0');
+    expect(out[449]?.sourceId).toBe('s449');
+    expect(Array.from(out[300]?.embedding ?? [])).toEqual([300, 1]);
+  });
+
+  it('skips inputs with no cached vector, like chunkVectors', async () => {
+    const inputs = [
+      { sourceId: 'a', input: 'present' },
+      { sourceId: 'b', input: 'absent' },
+    ] as unknown as Parameters<typeof chunkVectorsYielding>[0];
+    const out = await chunkVectorsYielding(inputs, (input) =>
+      input === 'present' ? [1, 2] : null
+    );
+    expect(out.map((v) => v.sourceId)).toEqual(['a']);
+  });
+});
+
+describe('importing bench-loaders makes no network or database call', () => {
+  it('a fetch spy installed before a dynamic import is never called, and no env is required', async () => {
+    const calls: Array<unknown> = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = ((...args: Array<unknown>) => {
+      calls.push(args);
+      throw new Error('network is not allowed');
+    }) as unknown as typeof fetch;
+    try {
+      const { vi } = await import('vitest');
+      vi.resetModules();
+      const fresh = await import('./bench-loaders');
+      expect(typeof fresh.latestCalibration).toBe('function');
+      expect(typeof fresh.pool).toBe('function');
+      expect(calls).toEqual([]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('the module opens no connection and reads no bench environment at load (static)', () => {
+    const source = readFileSync(path.join(__dirname, 'bench-loaders.ts'), 'utf8');
+    expect(source).not.toMatch(/createClient|connectLocal|supabase|completeJson|OpenAI/i);
+    expect(source).not.toMatch(/process\.env/);
+    expect(source).not.toMatch(/from '\.\/local-db'/);
+  });
+
+  it('bench.eval.ts uses the module instead of its own copies (static)', () => {
+    expect(BENCH_SOURCE).toMatch(/from '\.\/bench-loaders'/);
+    for (const name of ['loadQuestions', 'latestCalibration', 'loadCalibrationRaw', 'pool']) {
+      expect(BENCH_SOURCE, name).not.toMatch(new RegExp(`\\nfunction ${name}\\(`));
+    }
   });
 });
