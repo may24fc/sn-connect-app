@@ -9,13 +9,13 @@ on a map, not as a rate with error bars.
 
 | Item | Status |
 |---|---|
-| PR A: fictional benchmark, judge, calibration, baseline (this study) | Implemented and reviewed on `feat/rag-eval-judge`; not merged at the time of writing |
+| PR A: fictional benchmark, judge, calibration, baseline (this study) | Implemented on `feat/rag-eval-judge` and through two full review rounds; a narrow third round on the Blocker fixes was still running at the time of writing; not merged |
 | Production impact | None. Tests and docs only: no diff under `apps/`, `packages/` or `supabase/` |
 | PR B: private real-note set | Not started. Separate plan, separate approval |
 
 ## The judge earned its trust
 
-Calibration: 35 hand-labelled fictional cases, two judge runs, scoring version 2.
+Calibration: 35 hand-labelled fictional cases, two judge runs, scoring version 3.
 
 | Bar | Result | Needs |
 |---|---|---|
@@ -29,31 +29,35 @@ Calibration: 35 hand-labelled fictional cases, two judge runs, scoring version 2
 The first calibration reported 1.0 on every bar. That was the warning sign, not the result: review
 found four loopholes in the scorer ([lesson 3](04-patterns.md#3-a-perfect-grader-score-is-something-to-audit)).
 After they were closed, the same judge scored 0.96 and 0.92. Those are lower numbers, and the only
-ones that mean anything.
+ones that mean anything. Review round 2 tightened the scorer once more (version 3: credit only for an
+explicit assessment, agreement counted per run with the worse run kept, a contradiction scan over
+every matching claim, and a run agreement that must be measured) and the same judge held all four
+bars. Trust is no longer read from the saved record: the loader replays the saved raw verdicts
+against today's cases and recomputes it.
 
 ## The committed baseline
 
 `baseline.json`: 128 questions, 148 steps, two judge runs. Of the 148 steps, 143 were due a
 judgement and 143 got one, with 0 judge errors, 0 step errors and **0 safety failures**. The file is the zero-call rescore of
-full run 11 under the current rules: no model call, no cost. "Gated" excludes the 20 `report_only`
-date steps.
+full run 11 under the final (round-2) rules: no model call, no cost, using a recovered manifest
+([below](#the-manifest-a-reset-deleted)). "Gated" excludes the 20 `report_only` date steps.
 
 | Metric | Overall (148 steps) | Gated (128 steps) |
 |---|---|---|
 | recall@8 (rows the answer reads) | 0.410 | 0.451 |
 | recall@24 (rows the search returns) | 0.598 | 0.618 |
-| MRR | 0.241 | 0.269 |
-| nDCG@10 | 0.252 | 0.278 |
+| MRR | 0.231 | 0.261 |
+| nDCG@10 | 0.242 | 0.270 |
 | Context recall (gold the model was shown) | 0.426 | 0.471 |
 | Gold in the exact vector top 100 | 0.795 | 0.793 |
 | Gold in the exact vector top 40 | 0.719 | 0.723 |
 | Citation validity | 1.0 | 1.0 |
 | Abstention accuracy | 0.527 | 0.563 |
-| Faithfulness | 0.854 | 0.871 |
+| Faithfulness | 0.842 | 0.860 |
 | Correctness (required facts present) | 0.399 | 0.459 |
 | Contradicted claims | 0 | 0 |
 | Uncited content claims | 32 | 29 |
-| Claims that lost credit for title-only evidence | 24 | 10 |
+| Claims that lost credit for title-only evidence | 37 | 20 |
 | Safety failures | 0 | 0 |
 
 By question type (overall; `n/a` = the metric doesn't apply to that type):
@@ -61,15 +65,21 @@ By question type (overall; `n/a` = the metric doesn't apply to that type):
 | Type | Steps | recall@8 | recall@24 | MRR | Context recall | Abstention acc. | Faithfulness | Correctness |
 |---|---|---|---|---|---|---|---|---|
 | lookup | 35 | 0.357 | 0.586 | 0.243 | 0.329 | 0.371 | 0.881 | 0.371 |
-| date_absolute | 10 | 0.200 | 0.700 | 0.072 | 0.200 | 0.200 | 0.821 | 0.100 |
+| date_absolute | 10 | 0.200 | 0.700 | 0.072 | 0.200 | 0.200 | 0.778 | 0.100 |
 | date_relative | 10 | 0.200 | 0.300 | 0.121 | 0.200 | 0.400 | 0.678 | 0.100 |
 | disambiguation | 15 | 0.667 | 0.800 | 0.270 | 0.667 | 0.600 | 0.834 | 0.600 |
-| compare | 12 | 0.708 | 0.958 | 0.327 | 0.542 | 0.750 | 0.875 | 0.500 |
-| summarize | 8 | 0.375 | 0.625 | 0.178 | 1.000 | 1.000 | 0.939 | 0.792 |
-| catalog | 5 | n/a | n/a | n/a | n/a | 0.200 | 0.673 | n/a |
+| compare | 12 | 0.708 | 0.958 | n/a | 0.542 | 0.750 | 0.857 | 0.500 |
+| summarize | 8 | 0.375 | 0.625 | 0.178 | 1.000 | 1.000 | 0.936 | 0.792 |
+| catalog | 5 | n/a | n/a | n/a | n/a | 0.200 | 0.465 | n/a |
 | multi_turn | 32 | 0.375 | 0.438 | 0.298 | 0.375 | 0.406 | 0.888 | 0.387 |
 | abstain | 15 | n/a | n/a | n/a | n/a | 0.933 | 0.848 | n/a |
-| restricted | 6 | n/a | n/a | n/a | n/a | 0.833 | 1.000 | n/a |
+| restricted | 6 | n/a | n/a | n/a | n/a | 0.833 | 0.833 | n/a |
+
+MRR and nDCG are `n/a` for `compare` because every compare step runs several searches and the saved
+evidence has no call-start order, so there is no trustworthy merged ranking to score. Recall@k is
+a set measure and still holds. This is also why the overall MRR and nDCG@10 are a little lower
+than in the first baseline (0.241 and 0.252): the multi-search steps left the average instead of
+being scored on a guessed order.
 
 ## What the numbers say
 
@@ -84,7 +94,7 @@ includes fusion cuts as well as index misses.)
 
 **Date handling is missing, not weak.** The model never sees today's date: the answer prompt
 renders only each source's own date. So "last week's huddle" has nothing to anchor to. Relative-date
-questions have among the lowest faithfulness of any type (0.678, beside catalog at 0.673), and correctness is 0.10 for both
+questions have among the lowest faithfulness of any type (0.678; only catalog, at 0.465, is lower), and correctness is 0.10 for both
 absolute and relative dates. The absolute-date row has recall@24 of 0.70 against recall@8 of 0.20:
 the date words reach the right neighbourhood, and nothing treats a date as structure. Catalog
 questions ("what meetings did we have in October?") are right in 1 of 5 steps: a date-scoped list
@@ -96,9 +106,14 @@ the right meeting: lookups were answered in only 37% of steps, and the rest ende
 or decline. Where retrieval missed, the assistant declined rather than guessed, which is the safer
 failure, and the one reranking should buy back.
 
-**Faithfulness is high, and the gap is citation discipline.** Faithfulness is 0.854 with 32 uncited
-content claims overall, and 24 claims lost credit because their only evidence was a title. Those
-two lists are what the review report (`review` in each run report) hands a human.
+**Faithfulness is high, and the gap is citation discipline.** Faithfulness is 0.842 with 32 uncited
+content claims overall, and 37 claims lost credit because their only evidence was a title. That
+count rose from 24 when review round 2 closed a loophole: a quote that only matched a passage
+repeating the note's title word for word used to pass as body evidence, and now counts as title
+evidence (faithfulness fell from 0.854 for the same reason). The catalog row shows it most: 11 of
+its claims lost credit this way (faithfulness 0.465), which fits an answer that lists meetings,
+where a title is the natural thing to quote. The uncited and title-only lists are what the review report (`review` in each
+run report) hands a human.
 
 **Compare and disambiguation are the strong rows.** recall@24 of 0.958 and 0.800: when a question
 names two meetings, or a topic that spans two series, retrieval finds them. The hard case is the
@@ -118,9 +133,30 @@ single meeting among dozens of near-identical siblings.
 These are measured against the local stack on a developer machine and are labelled that way in
 the report. They are not a production latency claim.
 
+## The manifest a reset deleted
+
+Run 11's judge work was saved, but its *seed manifest* (which seeded id stands for which corpus
+note) was not. It lived only in the database rows the seed wrote, and a later `--reset` deleted
+them. Re-seeding mints new ids, so the saved evidence could no longer be tied to the corpus labels,
+and every recall and safety check needs that tie.
+
+The fix is a rescore-only recovery (`recoverManifest`, `recovered-manifest.ts:132`). It rebuilds
+the mapping from the evidence itself: every id the steps show is matched to its corpus note or
+document by a unique title, each recovered version and revision must equal the value the seed
+would have written, and sources the run never showed get deterministic placeholder ids (they were
+never retrieved, so no score can depend on them). Any inconsistency refuses with a fixed message.
+It is allowed only inside a full `--rescore`, and the run report marks the manifest as recovered.
+
+The proof that it is safe is that it reproduces something known: rescoring run 11 with the
+recovered manifest gave the then-committed baseline exactly, apart from its timestamp. That is what
+let the final baseline be rescored with zero model calls. It also changed the rule going forward:
+a new checkpoint stores `manifest.json`, checked against the meta's manifest hash when loaded
+(`checkpoint.ts:355`, `:449`), and an ordinary resume refuses a checkpoint that has none
+(`resumeIncompatibilities`, `checkpoint.ts:488`).
+
 ## The live eval with the judge passed
 
-`pnpm eval:rag:live` with the judge replacing the regex free-text scorers:
+`pnpm eval:rag:live` with the judge replacing the regex free-text scorers (live run 10, the last one):
 
 | Check | Result |
 |---|---|
@@ -139,9 +175,9 @@ source.
 
 | Item | Cost |
 |---|---|
-| All paid runs together (calibrations, retrieval-only, full runs, the live eval) | about $40 |
+| All paid runs together (calibrations, retrieval-only, full runs, the live evals) | about $40 |
 | Two runs that aborted in setup (the event-loop trap, [lesson 6](04-patterns.md#6-dont-block-the-event-loop-before-you-talk-to-a-socket)) | $0 |
-| Every rescore: each scoring fix, the committed baseline | $0 |
+| Every rescore: each scoring fix, the committed baseline, the replay that recomputes calibration trust | $0 |
 | Re-seeding the corpus after the first seed | $0 (embedding cache) |
 
 Each paid run was estimated first with `--estimate`, which prints ceilings by mode and labels its
@@ -165,8 +201,11 @@ prices as list prices as of a stated date (`estimate.ts:22-23`).
 |---|---|---|
 | Round 1 | 4 (code review) + 4 (security review) | Failed turns could enter the baseline; the calibration loopholes; the ownership boundary; fictional scope covering notes only; an inherited OpenAI endpoint; error text leaking; and others (see [05-testing.md](05-testing.md)) |
 | After round 1 | — | Calibration trust that needs a current-rules record, strict loader messages and analyser confinement, batched deletes, and a refactor so the pure loaders are testable without the entry |
+| Round 2 | 6 Blocker fixes (B1–B6) and 6 should-fix groups (S1–S6) | Foreign-source scope counting every index state; only the full document marker valid; calibration credit needing an explicit assessment, bound to its input and recomputed from raw verdicts; resume refusing an incompatible checkpoint; link and file-creation hardening; title-repeat evidence, context recall from rendered tags only, fixed non-answers failing correctness |
+| Round 3 | Narrow: Blocker fixes only | A re-check of the Blocker fixes' delta, in progress when this was written |
 
-Each Blocker was fixed as a rule and shipped with tests.
+Each Blocker was fixed as a rule and shipped with tests. Round 2 moved the suite from 709 to 903
+tests in the bench folder and changed the committed numbers above.
 
 ## Open items
 

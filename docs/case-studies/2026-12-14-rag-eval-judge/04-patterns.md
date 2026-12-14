@@ -3,7 +3,7 @@
 Each pattern has two parts. **In general** links to the shared
 [pattern catalog](../patterns/README.md), which explains each pattern once for every study.
 **In this feature** ties it to this feature's code. The second half of the file, "Lessons from
-building the bench", holds eleven lessons that are specific to evaluating a model with a model.
+building the bench", holds twelve lessons that are specific to evaluating a model with a model.
 They are not catalog patterns yet; where one builds on a catalog page, it links it.
 
 ---
@@ -119,7 +119,7 @@ See the catalog: [Split PRs by risk class](../patterns/split-prs-by-risk-class.m
 
 ## Lessons from building the bench
 
-Eleven lessons from the run log and the review rounds. The fixtures and examples are fictional.
+Twelve lessons from the run log and the review rounds. The fixtures and examples are fictional.
 
 ### 1. A statement that the source doesn't say X is a factual claim, checked both ways
 
@@ -132,7 +132,7 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   the information, and *contradicted* when any shown source does, in which case the judge must quote
   that passage. `not_factual` is limited to non-assertive text.
   The rule rests on an asymmetry: a present fact can always be quoted, and a missing one never can.
-  So the quote requirement sits on the side that can meet it (`judge.ts:165-183`), and
+  So the quote requirement sits on the side that can meet it (`judge.ts:199-221`), and
   `postCheck` checks the quote of a contradicted absence claim against every shown source.
 - **Takeaway:** if grading a statement "unverifiable" makes it free, a model will find that statement.
   Ask what evidence each verdict *could* produce, and demand that evidence on the side that can.
@@ -142,7 +142,7 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
 
 - **What happened:** early calibration runs disagreed with the labels. The cheap fix is to edit the
   label (or mark the awkward claim `not_factual`, which the scorer drops from the count: see
-  `judge.ts:582`). One of the disagreements: "approved X for A and B" was rated supported against a
+  `judge.ts:634`). One of the disagreements: "approved X for A and B" was rated supported against a
   source that named A only.
 - **What fixed it:** read the source and decide who is wrong. Here the *judge* was: the rubric now
   says a claim joining items is partial when a source states only one of them (`1cd90d50`). The key,
@@ -162,11 +162,14 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   - the "no contradiction called supported" bar was checked only on the merged verdict, so a slip in
     one of two runs was hidden;
   - required-fact verdicts were never scored at all.
-- **What fixed it:** scoring version 2 (`judge.ts:597-613`): matching is one-to-one, best overlap
-  first; an omitted label is a miss whatever it says; the contradiction bar holds on every run;
-  and a fact-agreement bar of 0.90 joins the other three. Re-run under the strict
-  scoring, the judge gave **0.961 claim agreement and 0.921 fact agreement**: believable numbers,
-  and a bar the judge now has to clear for real.
+- **What fixed it:** scoring version 2: matching is one-to-one, best overlap first; an omitted
+  label is a miss whatever it says; the contradiction bar holds on every run; and a fact-agreement
+  bar of 0.90 joins the other three. Re-run under the strict scoring, the judge gave **0.961 claim
+  agreement and 0.921 fact agreement**: believable numbers, and a bar the judge now has to clear
+  for real. Review round 2 closed the next layer (version 3, `judge.ts:649-676`): credit needs an
+  explicit assessment, agreement is counted per run with the worse run kept, the contradiction scan
+  covers every matching claim, and a two-run trust needs a *measured* run agreement. The same
+  judge held every bar under version 3.
 - **Takeaway:** a score of 1.0 means "the test can't fail" more often than "the system is perfect".
   Ask what each loophole would have let through, then write the test that shows it.
   See `judge.test.ts:1584-1741`.
@@ -178,9 +181,11 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   scoring fix needed another paid run.
 - **What fixed it:** the raw verdict of every run is saved (`CalibrationRawRun`; `judgeDebugEntry`),
   and `rescoreJudgement` / `rescoreCalibrationCase` recompute a summary from it
-  (`checkpoint.ts:493-513`, `judge.ts:634`). Every scoring fix in this PR was applied by a
+  (`checkpoint.ts:585-610`, `judge.ts:694`). Every scoring fix in this PR was applied by a
   **zero-call rescore** of finished runs. The committed baseline is the rescore of run 11 under the
-  current rules: 128 questions and 143 judgements reused, $0.
+  final rules: 128 questions and 143 judgements reused, $0. Round 2 made the rescore stricter, not
+  looser: a stored verdict is reused only if its input provably is the one that was judged, and
+  calibration trust is recomputed from the saved raw verdicts rather than read from a stored flag.
 - **Takeaway:** put the expensive, nondeterministic step behind a cache of its *raw* output, and keep
   everything derived from it pure. Then "change the rule, re-run" is free, and you can compare two
   rules on identical judge output. The trust rule follows from this: a scoring version is stored
@@ -194,9 +199,9 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   the same way, "text only for fictional data" counted foreign *notes* but not foreign knowledge
   *documents*, though both are retrievable and both can sit in an answer.
 - **What fixed it:** the rule moved to the thing being protected. `seed` and `reset` accept only a
-  `LocalWriteClient` that `connectLocal` issued (`local-db.ts:132-142`). Every text writer demands a
-  `TextPolicy` that only `resolveTextPolicy` can issue (`checkpoint.ts:91-133`), and that policy
-  counts documents as well as notes (`foreignEligibleDocuments`, `local-db.ts:593`).
+  `LocalWriteClient` that `connectLocal` issued (`local-db.ts:126-136`). Every text writer demands a
+  `TextPolicy` that only `resolveTextPolicy` can issue (`checkpoint.ts:97-148`), and that policy
+  counts documents as well as notes (`foreignEligibleDocuments`, `local-db.ts:627`).
 - **Takeaway:** put the check where the effect happens, so it covers every path to it, including
   ones added later. If a type can't be forged, a code review has less to look for.
 
@@ -207,11 +212,11 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   minute on a loaded machine. During that time the local gateway closed the idle keep-alive socket;
   the next request (sign-in) reused it. The error looked like a network fault, one layer away from
   the cause. It was reproduced with a deliberately blocked loop of 75 seconds.
-- **What fixed it:** `chunkVectorsYielding` (`bench-loaders.ts:213-228`) loads 200 vectors at a time
+- **What fixed it:** `chunkVectorsYielding` (`bench-loaders.ts:296-311`) loads 200 vectors at a time
   and yields to the event loop between batches, so timers and sockets get to run.
 - **Takeaway:** a long synchronous loop is an outage for every socket in the process. When a
   transport error shows up right after heavy CPU work, suspect the loop, and reproduce by blocking
-  it on purpose. Test: `bench-loaders.test.ts:565`.
+  it on purpose. Test: `bench-loaders.test.ts:678`.
 
 ### 7. Every model call needs a deadline
 
@@ -221,7 +226,7 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   step, 100 minutes for the run, with a write reserve so partial results can always be written.
   `withDeadline` releases the caller *even if the call ignores its abort signal*
   (`deadline.ts:49-68`). A judge call that times out is retried once; a second timeout is an
-  unjudged step (`judge.ts:338`). Each finished question and judgement is appended to a checkpoint
+  unjudged step (`judge.ts:380`). Each finished question and judgement is appended to a checkpoint
   and `--resume` continues, so a late failure now costs only the missing work.
 - **Takeaway:** a hang is a failure mode as real as an exception, and it is silent. Give every
   external call a limit that does not depend on the callee behaving, and make the work resumable,
@@ -238,9 +243,11 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   the title (`quote.ts:115-120`), with closed lists of grammar words and neutral listing words and
   month names folded to three letters. Relational words ("closest", "latest", "after") are
   deliberately not neutral. Otherwise the claim loses credit and counts in `titleOnlyEvidence`
-  (`judge.ts:185-203`). In an offline analysis of an earlier run (59 claims backed only by a title
-  quote), the narrowed rule credited 14. In the committed baseline, 24 claims still lost credit this
-  way (10 of them on gated questions).
+  (`judge.ts:223-241`). In an offline analysis of an earlier run (59 claims backed only by a title
+  quote), the narrowed rule credited 14. In the committed baseline, 37 claims lost credit this
+  way (20 of them on gated questions). That is up from 24 because round 2 closed a further gap: a
+  quote that only matched a passage repeating the title word for word used to count as body
+  evidence (`quoteOnlyRepeatsTitle`, `judge.ts:150`).
 - **Takeaway:** a check that always passes isn't a check. Ask what a *different* kind of evidence
   would look like, and say in code what a title can and can't prove. Tests:
   `judge.test.ts:1314-1463`.
@@ -253,10 +260,10 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   list judge errors, so a baseline with unjudged steps could reach disk.
 - **What fixed it:** the metric returns `null` for "undecided" (`metrics.ts:302-317`), and the
   aggregate decides what undecided costs: a due step with no successful judgement scores 0 in
-  faithfulness, correctness and abstention accuracy (`report.ts:443-457`), is counted in
-  `abstentionUnjudged`, and refuses the baseline (`report.ts:676-691`). A *failed turn* is a result
+  faithfulness, correctness and abstention accuracy (`report.ts:478-492`), is counted in
+  `abstentionUnjudged`, and refuses the baseline (`report.ts:716-731`). A *failed turn* is a result
   of the same kind: context recall 0 where there is gold, citation-invalid, never reused on resume
-  (`checkpoint.ts:470-486`).
+  (`checkpoint.ts:559-575`).
 - **Takeaway:** every metric needs a stated meaning for "missing". If missing can mean "pass", the
   worst-performing run is the one that looks best. Tests: `report.test.ts:528-590`.
 
@@ -277,7 +284,24 @@ Eleven lessons from the run log and the review rounds. The fixtures and examples
   *and* by exact marker, to protect other worktrees' rows. Both lists ride in the URL, and the local
   gateway answered HTTP 414. The reset failed, and a failed reset leaves the benchmark's rows in a
   database that other worktrees' tests also read.
-- **What fixed it:** `DELETE_BATCH = 25`, about 2 KB per request (`local-db.ts:340-366`).
+- **What fixed it:** `DELETE_BATCH = 25`, about 2 KB per request (`local-db.ts:377-403`).
 - **Takeaway:** an API that takes a filter in the URL has a length limit, and a safety feature that
   lengthens the filter (here, the exact marker) can be what hits it. A cleanup that fails halfway
   is a hazard of its own, so test the cleanup path at full scale, not on a handful of rows.
+
+### 12. Save the key that makes evidence readable
+
+- **What happened:** a finished run's evidence names sources by seeded id, and the mapping from
+  those ids to the corpus labels (the seed manifest) lived only in the database rows the seed
+  wrote. A later `--reset` deleted the rows, and re-seeding mints new ids. The run's judge work was
+  intact, but nothing could say which id was which meeting, so recall and the safety checks could
+  not be recomputed.
+- **What fixed it:** a rescore-only recovery (`recoverManifest`, `recovered-manifest.ts:132`)
+  rebuilds the mapping from the evidence: ids map to corpus sources by unique title, versions and
+  revisions must equal what the seed would have written, unseen sources get deterministic
+  placeholder ids, and any inconsistency refuses. It earned trust by reproducing a known result:
+  rescoring run 11 with it gave the then-committed baseline exactly, apart from the timestamp. From
+  then on a new checkpoint stores `manifest.json` (`checkpoint.ts:355`).
+- **Takeaway:** when evidence refers to things by an id minted at run time, store the id-to-meaning
+  table with the evidence. A recovery path is acceptable only if it refuses on any doubt and can be
+  checked against a result you already trust.

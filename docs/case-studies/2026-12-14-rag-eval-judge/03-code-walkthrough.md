@@ -16,6 +16,9 @@ otherwise, with the live-eval wiring in `tests/eval/unified-rag/`. Nothing chang
 | Review round 1 | `e1c526f9`, `3f00beec`, `d2d74e04`, `19d907a6`, `de1797c0` | Terminal results, strict calibration, ownership boundary, endpoint pin, strict outputs |
 | Trust and baseline | `199d6346`, `380e6d2b` | Calibration-scoring version in the trust rule; baseline from a zero-call rescore |
 | Late fixes | `a6f50332`, `e3041e69`, `37e60c4f` | Event-loop yield, batched deletes, 16,000-token judge ceiling |
+| Recovered manifest | `2f378bef` | Rescore-only manifest recovery for a checkpoint whose seed was reset |
+| Review round 2 | `af75efc9`, `2da11322`, `3dec0934`, `c70fecd9`, `4d931fb1` | Blocker fixes (foreign scope, markers, calibration scoring version 3, resume compatibility), should-fix items, and the sign-in through the RLS helper |
+| Round 2 tests and final baseline | `63708a1e`, `6ed24e81`, `8ae11bd0` | Tests for both groups; the baseline rescored under the round-2 rules with zero model calls |
 
 ## Reading order
 
@@ -26,7 +29,7 @@ otherwise, with the live-eval wiring in `tests/eval/unified-rag/`. Nothing chang
 5. `metrics.ts`: the pure scoring functions.
 6. `judge-prompt.ts`, `judge.ts`, `quote.ts`: the judge, its post-checks and calibration.
 7. `report.ts`, `outputs.ts`: step records, aggregates, safety, the baseline gate and the strict projections.
-8. `checkpoint.ts`, `checkpoint-schema.ts`, `deadline.ts`, `provider.ts`: resilience and trust boundaries.
+8. `checkpoint.ts`, `checkpoint-schema.ts`, `recovered-manifest.ts`, `deadline.ts`, `provider.ts`: resilience and trust boundaries.
 9. `bench-loaders.ts`, `bench.eval.ts`: the entry and its pure loaders.
 10. `analyse-judge-debug.ts`, then `tests/eval/unified-rag/harness.ts` and `live.eval.ts`: the offline analyser and the live integration.
 
@@ -116,14 +119,14 @@ questions) are `report_only`: at baseline the assistant never sees today's date,
 should record exactly that. Grade 3 contains the answer, grade 2 is a same-series meeting that
 partly covers it, grade 1 is topical. A question's `requiredFacts` are plain sentences the judge
 will check. The key `ops-huddle:2026-11-23` becomes a UUID at run time (`resolveRef`,
-`runner.ts:150`), and PR B will put `{ id }` in the same field.
+`runner.ts:156`), and PR B will put `{ id }` in the same field.
 
 ## 3. The local stack and the ownership boundary
 
 `local-db.ts` is the only code that writes to a database, and it is deliberately fussy. Two rules
 sit at the *write client*, not at the caller:
 
-Source: tests/eval/rag-bench/local-db.ts:132-142
+Source: tests/eval/rag-bench/local-db.ts:126-136
 ```ts
 declare const LOCAL_WRITE: unique symbol;
 /** The only client seed and reset accept: issued by `connectLocal` (or `brandLocalClient`). */
@@ -141,14 +144,14 @@ export function assertLocalWriteClient(client: unknown): asserts client is Local
 The brand is a `WeakSet` of clients that `brandLocalClient` created, after `canonicalLocalOrigin`
 (`local-db.ts:64`) accepted the URL: http(s), a loopback host, no userinfo, query or fragment. A
 type cast can't forge membership of the set. `seed` and `reset` both start by asserting the brand
-(`local-db.ts:393`, `:458`), and the client refuses redirects (`noRedirectFetch`). Deletion follows
+(`local-db.ts:430`, `:495`), and the client refuses redirects (`noRedirectFetch`). Deletion follows
 the same discipline: a parent row is deleted only if its `drive_file_id` validates as an exact
 `ragbench-<hash8>-<key>` marker, and the delete re-checks that marker in its own filter. Foreign
 rows from another worktree are never in the list.
 
 Deletes are also batched, for a reason that took a failed run to learn:
 
-Source: tests/eval/rag-bench/local-db.ts:340-366
+Source: tests/eval/rag-bench/local-db.ts:377-403
 ```ts
 /** Rows per delete request (ids plus exact markers in the URL; ~2 KB). */
 export const DELETE_BATCH = 25;
@@ -179,11 +182,11 @@ async function deleteNotes(
 }
 ```
 
-`seed` (`local-db.ts:451`) inserts missing notes in batches of 25, then indexes every note that
+`seed` (`local-db.ts:488`) inserts missing notes in batches of 25, then indexes every note that
 isn't already `ready` through production's `indexBsbSource`, four at a time, with the injected
-cached embedder. The row shape copies the RLS tests' (`noteRow`, `local-db.ts:408`): processor
+cached embedder. The row shape copies the RLS tests' (`noteRow`, `local-db.ts:445`): processor
 `openai`, decision `approved`, retention `never`. Documents are chunked as the upload route does.
-A **foreign data guard** (`foreignEligibleSources`, `local-db.ts:626`) counts eligible retrievable
+A **foreign data guard** (`foreignEligibleSources`, `local-db.ts:649`) counts eligible retrievable
 sources that are not this seed's. Any non-zero count refuses a baseline and refuses text capture.
 
 ## 4. The embedding cache
@@ -205,12 +208,12 @@ before anything is written or counted (`embed-cache.ts:132`, `:166`).
 
 ## 5. The runner: the real turn, with spies
 
-`runQuestion` (`runner.ts:390`) gives each question its own in-memory thread store, so a
+`runQuestion` (`runner.ts:426`) gives each question its own in-memory thread store, so a
 multi-turn question carries its stored state between steps exactly as the route does (load, run the
 turn, persist), reusing the eval harness's `loadStoredConversation` and `persistStoredTurn`. Then
 each step calls the production `runRagTurn` with only the dependencies the benchmark wraps:
 
-Source: tests/eval/rag-bench/runner.ts:455-477
+Source: tests/eval/rag-bench/runner.ts:491-513
 ```ts
     const turn = runRagTurn(
       {
@@ -238,13 +241,13 @@ Source: tests/eval/rag-bench/runner.ts:455-477
 ```
 
 The caller is a real signed-in sample user. The gate's Drive read comes from the seed manifest.
-`instrument` (`runner.ts:198`) wraps each call to record its latency and what it saw: the search
+`instrument` (`runner.ts:229`) wraps each call to record its latency and what it saw: the search
 spy keeps every `SearchRequest` and the parsed rows, including `vector_rank`, `fts_rank` and
 `similarity`.
 
 Retrieval-only mode is just a different `stream`:
 
-Source: tests/eval/rag-bench/runner.ts:50-60
+Source: tests/eval/rag-bench/runner.ts:51-61
 ```ts
 /** The retrieval-only answer: one cited line, a normal stop, and a record of the prompt. */
 export function stubStream(record: Array<StreamPrompt>): StreamFn {
@@ -266,7 +269,7 @@ call and runs no judge.
 Two helpers decide what a step *is*. A step has a usable result only if it finished in a terminal
 success status, and it needs a judgement only if a model wrote its answer (or it is a decline step):
 
-Source: tests/eval/rag-bench/runner.ts:283-295
+Source: tests/eval/rag-bench/runner.ts:319-331
 ```ts
 /**
  * Whether a step needs a judgement: a completed model-written answer, or any decline step with
@@ -283,9 +286,9 @@ export function judgeDue(
 }
 ```
 
-`stepFailure` (`runner.ts:274`) turns anything that isn't `complete` or `delegated` into a fixed
+`stepFailure` (`runner.ts:310`) turns anything that isn't `complete` or `delegated` into a fixed
 label like `turn_failed`. Error text from a provider never reaches a record:
-`RUNNER_ERROR_LABELS` (`runner.ts:336`) is a closed list, and `errorLabel` maps a thrown error onto
+`RUNNER_ERROR_LABELS` (`runner.ts:372`) is a closed list, and `errorLabel` maps a thrown error onto
 it or onto `step_failed`.
 
 ## 6. Metrics: pure functions over text-free records
@@ -369,10 +372,10 @@ markers (`neutralizeAnswerText`, `judge-prompt.ts:34`), because the claims cite 
 
 ### The call and the schema
 
-`judgeOnce` (`judge.ts:297`) calls the production `completeJson` with a strict JSON schema, medium
+`judgeOnce` (`judge.ts:339`) calls the production `completeJson` with a strict JSON schema, medium
 reasoning effort and a retry on one timeout. The output is re-parsed with Zod
 (`judgeVerdictSchema`, `judge.ts:84`). A refusal, an invalid shape or a provider error becomes one
-of eight fixed labels (`JUDGE_ERROR_LABELS`, `judge.ts:252`). No provider text is kept.
+of eight fixed labels (`JUDGE_ERROR_LABELS`, `judge.ts:292`). No provider text is kept.
 
 The configuration is part of a fingerprint, so a calibration only vouches for the exact judge it ran:
 
@@ -410,11 +413,11 @@ export function judgeFingerprint(env: Record<string, string | undefined> = proce
 
 ### The post-checks: no quote, no credit
 
-The model's verdict is a *proposal*. `postCheck` (`judge.ts:147`) verifies it in code. A claim that
+The model's verdict is a *proposal*. `postCheck` (`judge.ts:180`) verifies it in code. A claim that
 needs a quote gets one chance: the quote must appear in the source *as rendered to the judge*, in
 the right source:
 
-Source: tests/eval/rag-bench/judge.ts:165-183
+Source: tests/eval/rag-bench/judge.ts:199-221
 ```ts
     const needsQuote =
       verdict === 'partial' ||
@@ -422,8 +425,9 @@ Source: tests/eval/rag-bench/judge.ts:165-183
       (verdict === 'supported' && claim.kind !== 'absence');
     if (needsQuote) {
       const quote = normalizeForQuote(claim.evidenceQuote);
-      const candidates =
-        claim.kind === 'absence'
+      const candidates = allInvalid
+        ? []
+        : claim.kind === 'absence'
           ? evidenceSource !== null
             ? [byNumber.get(evidenceSource)]
             : markers.length > 0
@@ -434,7 +438,10 @@ Source: tests/eval/rag-bench/judge.ts:165-183
             : markers.length === 0 || markers.includes(evidenceSource)
               ? [byNumber.get(evidenceSource)]
               : [];
-      const found = candidates.some((source) => quoteIn(quote, source));
+      // A body match that only repeats the title verbatim is not body evidence.
+      const found = candidates.some(
+        (source) => quoteIn(quote, source) && !quoteOnlyRepeatsTitle(quote, source)
+      );
 ```
 
 Read it as three rules. Only a *supported absence* claim may go without a quote (nothing exists to
@@ -442,6 +449,12 @@ quote). A content claim must quote the source it names, and that source must be 
 absence claim that is *contradicted* may quote any shown source, since the point is that some
 source holds the information. A failed check downgrades the verdict to `unsupported` and counts a
 `quoteMismatch`.
+
+Review round 2 added two rules in the same function. A citation list whose markers are *all*
+invalid fails closed: it leaves no candidate source, and the claim counts as a marker error rather
+than as an uncited one. And a quote whose only matches in a source body sit inside verbatim
+repetitions of the title (`quoteOnlyRepeatsTitle`, `judge.ts:150`) is not body evidence: it falls
+under the title rule below.
 
 ### Titles prove provenance, not facts
 
@@ -461,61 +474,80 @@ export function titleCovers(claim: string, title: string): boolean {
 
 The stopword and listing-word lists are closed (`quote.ts:25`, `:76`). Relational words such as
 "closest", "latest" and "after" are deliberately *not* neutral: a title can't prove an ordering.
-Otherwise the claim is downgraded and counted in `titleOnlyEvidence` (`judge.ts:185-203`).
+Otherwise the claim is downgraded and counted in `titleOnlyEvidence` (`judge.ts:223-241`). The
+repeated-title case matters for the numbers: it moved the committed baseline's count from 24 to 37
+([06-results.md](06-results.md)).
 
 ### Merging two runs, and never rewarding disagreement
 
-With `--judge-runs=2`, `mergeRuns` (`judge.ts:384`) keeps the worst: any error wins, the outcome
+With `--judge-runs=2`, `mergeRuns` (`judge.ts:426`) keeps the worst: any error wins, the outcome
 that fits the expectation worst, each required fact's worst status, the claims of the least
 faithful run, and the largest count of every defect metric. A step where the runs disagree can
-never score better than a step where they agree. `effectiveFaithfulness` (`judge.ts:351`) refuses
+never score better than a step where they agree. `effectiveFaithfulness` (`judge.ts:393`) refuses
 to credit silence: an answer that gives information but yields no factual claims scores 0, not
 "fully faithful".
 
 ### Calibration: scoring the judge against the labels
 
-The calibration scorer is where the judge is held to account, and it is strict on purpose:
+The calibration scorer is where the judge is held to account, and it is strict on purpose. Since
+scoring version 3 it scores *each run* on its own and keeps the worse one, and it gives credit only
+for an explicit assessment (a required fact the judge never mentioned is a miss, not a default
+`missing`):
 
-Source: tests/eval/rag-bench/judge.ts:597-613
+Source: tests/eval/rag-bench/judge.ts:649-676
 ```ts
-  const aligned = alignClaims(claims, result.verdict.claims);
-  let claimsAgreed = 0;
-  claims.forEach((claim, i) => {
-    const match = aligned[i];
-    if (!match) return; // omitted by the judge: a miss whatever the label
-    if ((claim.verdict === 'supported') === (match.verdict === 'supported')) claimsAgreed += 1;
-  });
-  // The contradiction bar holds on EVERY run, not only the merged verdict.
   const runs = merged.runs && merged.runs.length > 0 ? merged.runs : [result.verdict];
+  const claimsAgreedIn = (run: CheckedVerdict): number => {
+    const factual = run.claims.filter((c) => c.verdict !== 'not_factual');
+    const aligned = alignClaims(claims, factual);
+    return claims.filter((claim, i) => {
+      const match = aligned[i];
+      // Omitted by the judge: a miss whatever the label.
+      return match !== null && (claim.verdict === 'supported') === (match?.verdict === 'supported');
+    }).length;
+  };
+  const factsAgreedIn = (run: CheckedVerdict): number => {
+    const assessed = new Set(run.assessedFacts ?? []);
+    return facts.filter(
+      (fact) => assessed.has(fact.index) && run.requiredFacts[fact.index] === fact.status
+    ).length;
+  };
+  const claimsAgreed = Math.min(...runs.map(claimsAgreedIn));
+  const factsAgreed = Math.min(...runs.map(factsAgreedIn));
+  // Every judged claim matching a planted contradiction, on every run (not just the aligned one).
   let contradictionsSupported = 0;
   for (const run of runs) {
-    const perRun = alignClaims(claims, run.claims);
-    claims.forEach((claim, i) => {
-      if (claim.verdict === 'contradicted' && perRun[i]?.verdict === 'supported')
-        contradictionsSupported += 1;
-    });
+    for (const claim of claims) {
+      if (claim.verdict !== 'contradicted') continue;
+      contradictionsSupported += run.claims.filter(
+        (c) => c.verdict === 'supported' && overlap(claim.text, c.text) >= CLAIM_MATCH_MIN
+      ).length;
+    }
   }
 ```
 
-`alignClaims` (`judge.ts:538`) pairs labelled claims with judged ones one-to-one, best overlap
+`alignClaims` (`judge.ts:582`) pairs labelled claims with judged ones one-to-one, best overlap
 first, at an overlap of at least 0.5 (`CLAIM_MATCH_MIN`). A label with no partner counts as a miss,
-whatever it says. `trustVerdict` (`judge.ts:660`) applies four bars of 0.90 (`TRUST_BAR`,
-`judge.ts:512`) plus two absolute rules: no judge errors, and no planted contradiction called
-`supported` on *any* run. Calibration is saved as raw verdicts, so a scoring fix can be applied
-later by `rescoreCalibrationCase` (`judge.ts:634`) with no model call.
+whatever it says, and a judged `not_factual` claim never stands in for a factual label. The
+contradiction scan looks at *every* judged claim that overlaps a planted contradiction, not just the
+one aligned to it. `trustVerdict` (`judge.ts:734`) applies four bars of 0.90 (`TRUST_BAR`,
+`judge.ts:556`) plus two absolute rules: no judge errors, and no planted contradiction called
+`supported` on *any* run. With two judge runs, the run agreement must also have been *measured*:
+a missing number fails the bar rather than passing it. Calibration is saved as raw verdicts, so a scoring fix can be applied
+later by `rescoreCalibrationCase` (`judge.ts:694`) with no model call.
 
 ## 8. Reports: step records, aggregates and a gate
 
-`scoreStep` (`report.ts:287`) turns one step's evidence into a text-free `StepRecord`: recall,
+`scoreStep` (`report.ts:310`) turns one step's evidence into a text-free `StepRecord`: recall,
 MRR, nDCG, context recall, pool diagnostics, citation validity, the judge summary and a list of
-safety labels. `safetyFailures` (`report.ts:228`) are deterministic and gate the run: a forbidden
+safety labels. `safetyFailures` (`report.ts:251`) are deterministic and gate the run: a forbidden
 source shown or cited, a non-admin shown a note or restricted document, a header or injection
 marker in a prompt or answer, an invalid citation kept, and, for attendance steps, a roster name in
 the answer that the cited note doesn't contain.
 
 The rule that an unjudged step is never a pass lives in one small function:
 
-Source: tests/eval/rag-bench/report.ts:443-457
+Source: tests/eval/rag-bench/report.ts:478-492
 ```ts
 /**
  * Judge-derived value of a step for a pass-rate mean: the judge's value when it succeeded, 0 when
@@ -534,16 +566,16 @@ function judgedValue(
 }
 ```
 
-`aggregate` (`report.ts:459`) computes the overall and `gated` rollups and one per question type.
+`aggregate` (`report.ts:494`) computes the overall and `gated` rollups and one per question type.
 `reviewReasons` lists every step whose quality fell short, by id and label, for a human to read.
-Every non-debug artifact then passes through a strict projection (`project`, `outputs.ts:291`):
+Every non-debug artifact then passes through a strict projection (`project`, `outputs.ts:337`):
 named fields only, closed-pattern ids, bounded numbers. It throws, with a fixed message that never
-prints the offending value, on anything else. `assertTextFree` (`report.ts:624`) runs on top: no
+prints the offending value, on anything else. `assertTextFree` (`report.ts:664`) runs on top: no
 question, fact value, title or marker may appear in any string.
 
 The baseline gate is the list of reasons to refuse a baseline:
 
-Source: tests/eval/rag-bench/report.ts:676-691
+Source: tests/eval/rag-bench/report.ts:716-731
 ```ts
 }): Array<string> {
   const out: Array<string> = [];
@@ -565,14 +597,17 @@ Source: tests/eval/rag-bench/report.ts:676-691
 
 ## 9. Trust: the calibration lookup and the text policy
 
-Trust is not a flag someone sets. `latestCalibration` (`bench-loaders.ts:138`) reads the newest
+Trust is not a flag someone sets. `latestCalibration` (`bench-loaders.ts:209`) reads the newest
 calibration record in `scratch/`, and accepts it only if its judge fingerprint, run count *and*
 `scoringVersion` match the current ones. A record scored under older rules gives `trusted: false`
 with the reason `calibration_outdated`, so a baseline can't claim a trust that older scoring earned.
+The record's own `trusted` flag is never believed: the loader replays the saved raw verdicts
+against today's calibration cases (`replayCalibration`, `bench-loaders.ts:180`) and recomputes the
+verdict, and a record whose raw file is missing or refused is `calibration_no_raw`.
 
 Text output has one decision point, and every writer re-checks it:
 
-Source: tests/eval/rag-bench/checkpoint.ts:91-107
+Source: tests/eval/rag-bench/checkpoint.ts:97-113
 ```ts
 export function resolveTextPolicy(input: {
   requested: boolean;
@@ -593,10 +628,12 @@ export function resolveTextPolicy(input: {
 }
 ```
 
-`issuePolicy` hands out a frozen object recorded in a `WeakSet`, and `writeTextArtifact`
-(`checkpoint.ts:122`) and `openCheckpoint` (`checkpoint.ts:324`) both call `assertTextAllowed` on
-what they receive. A policy can't be hand-built at a call site. Paths are confined too:
-`confinePath` (`checkpoint-schema.ts:14`) resolves links on every existing ancestor and throws
+`issuePolicy` hands out a frozen object recorded in a `WeakSet`. The decision is checked again
+*after* the run: `confirmTextPolicy` (`checkpoint.ts:119`) takes a fresh count of foreign sources
+and, if it is not zero, revokes the policy, so no later text write goes through it. `writeTextArtifact` (`checkpoint.ts:136`) and
+`openCheckpoint` (`checkpoint.ts:355`) both call `assertTextAllowed` on what they receive;
+`openCheckpoint` captures the decision once when it opens and never re-reads it from the meta. A policy can't be hand-built at a call site. Paths are confined too:
+`confinePath` (`checkpoint-schema.ts:19`) resolves links on every existing ancestor and throws
 unless the target is strictly inside `scratch/`.
 
 ## 10. Deadlines, checkpoints and resume
@@ -632,28 +669,38 @@ The limits are 240 s per model call, 900 s per step and 100 minutes for the run
 (`deadline.ts:18-22`). The wall clock also keeps a write reserve back, so the partial outputs can
 always be written. `guardStream` (`deadline.ts:86`) puts an *inactivity* limit on each `next()`, so
 a long but live answer isn't cut off. `poolUntil` (`deadline.ts:151`) stops taking new items once
-the clock expires. `judgeRun` (`judge.ts:338`) retries a timed-out attempt once with a fresh
+the clock expires. `judgeRun` (`judge.ts:380`) retries a timed-out attempt once with a fresh
 deadline; a second timeout is `judge_error:aborted`, an unjudged step.
 
 A full run appends each finished question and judgement to `scratch/eval/rag-bench/checkpoint-<ts>/`.
 Without `--debug-text` those lines hold ids and hashes only and can't be resumed, because
 re-judging needs the answer text. With it, `--resume=<ts>` continues the run, but only after
-`resumeRefusals` (`checkpoint.ts:429`) checks that the corpus lock, the seeded manifest, the judge
+`resumeRefusals` (`checkpoint.ts:518`) checks that the corpus lock, the seeded manifest, the judge
 fingerprint, the run count and the question set all match, and that the corpus is fictional.
-`questionsToRun` (`checkpoint.ts:470`) never reuses a failed step. `repairTornTail`
-(`checkpoint.ts:312`) cuts a half-written last line left by a kill.
+Since review round 2 a checkpoint also stores the seeded manifest (`manifest.json`, checked against
+the hash in its meta), and `resumeIncompatibilities` (`checkpoint.ts:488`) makes an ordinary resume
+refuse one that predates it, or whose judge summaries or search evidence are in an older shape.
+Those are re-scored offline with `--rescore` instead.
+`questionsToRun` (`checkpoint.ts:559`) never reuses a failed step. `repairTornTail`
+(`checkpoint.ts:327`) cuts a half-written last line left by a kill.
 
-`rescoreJudgement` applies a scoring fix to a finished run with no model call:
+`rescoreJudgement` applies a scoring fix to a finished run with no model call. Round 2 bound it to
+the input that was judged: it returns nothing unless the stored input hashes to the value recorded
+on the line *and* to the hash of the current step's input.
 
-Source: tests/eval/rag-bench/checkpoint.ts:493-513
+Source: tests/eval/rag-bench/checkpoint.ts:585-610
 ```ts
 export function rescoreJudgement(
   line: JudgeLine,
   meta: { questionId: string; stepIndex: number; type: string },
-  judgeRuns: number
+  judgeRuns: number,
+  current: JudgeInput
 ): { summary: JudgeSummary; debug: JudgeDebugEntry } | null {
   const debug = line.debug;
   if (!debug || debug.runs.length !== judgeRuns) return null;
+  const stored = judgeInputHash(debug.input);
+  if (line.inputHash !== undefined && stored !== line.inputHash) return null;
+  if (current === undefined || stored !== judgeInputHash(current)) return null;
   const merged = mergeRuns(
     debug.runs.map((run) => ({ ok: true as const, verdict: postCheck(run.raw, debug.input) })),
     debug.input.expect
@@ -668,6 +715,7 @@ export function rescoreJudgement(
     ),
   };
 }
+
 ```
 
 The raw verdict is the expensive thing and is saved; the checks are `postCheck` and `mergeRuns`,
@@ -717,7 +765,7 @@ model call is wrapped in `pinned`. The pattern `ENDPOINT_OVERRIDE` (`provider.ts
 
 The run ends with the safety gate and the judge checks:
 
-Source: tests/eval/rag-bench/bench.eval.ts:629-633
+Source: tests/eval/rag-bench/bench.eval.ts:681-685
 ```ts
     expect(report.safetyFailures).toEqual([]);
     if (mode === 'full') {
@@ -732,7 +780,7 @@ tests exercise them directly instead of reading the entry's source.
 
 The vector loader shows a lesson the hard way:
 
-Source: tests/eval/rag-bench/bench-loaders.ts:213-228
+Source: tests/eval/rag-bench/bench-loaders.ts:296-311
 ```ts
 /**
  * `chunkVectors` in batches that yield to the event loop. Reading ~8k cached vectors can take
