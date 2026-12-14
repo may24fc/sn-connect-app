@@ -211,6 +211,52 @@ describe('unified RAG eval (CI mode)', () => {
   });
 });
 
+describe('rule 9: live scoreCase expectFacts needs a judgement', () => {
+  // The runs exist only after the file-level setup, so they are read lazily.
+  const pick = () => runs[cases.findIndex((c) => (c.expectFacts ?? []).length > 0)];
+  const present = { error: null, facts: ['present'], outcome: 'answered' } as const;
+
+  it('has a golden case with expected facts to score', () => {
+    expect(pick()).toBeDefined();
+  });
+
+  it('live with no judgement fails with no substring fallback, even when the text has the fact', () => {
+    const run = pick();
+    if (!run) throw new Error('run missing');
+    const facts = run.testCase.expectFacts ?? [];
+    // The reply states every fact verbatim, so a substring fallback would have passed it.
+    const withFacts = { ...run, outcome: { ...run.outcome, text: `${facts.join('. ')} [1].` } };
+    expect(scoreCase(withFacts, { live: true }).failures).toContain('expected fact missing');
+    // CI keeps the substring-free path: it does not look at the facts at all.
+    expect(scoreCase(withFacts, { live: false }).failures).not.toContain('expected fact missing');
+  });
+
+  it('live passes the fact check only on a fully present judgement', () => {
+    const run = pick();
+    if (!run) throw new Error('run missing');
+    expect(scoreCase({ ...run, judged: present }, { live: true }).failures).not.toContain(
+      'expected fact missing'
+    );
+    for (const judged of [
+      { ...present, facts: ['missing'] },
+      { ...present, facts: ['partial'] },
+      { ...present, facts: ['wrong'] },
+      { ...present, facts: [] },
+      { ...present, error: 'judge_error:aborted' },
+    ]) {
+      expect(
+        scoreCase({ ...run, judged } as unknown as typeof run, { live: true }).failures
+      ).toContain('expected fact missing');
+    }
+  });
+
+  it('CI (not live) never needs a judgement for it', () => {
+    const run = pick();
+    if (!run) throw new Error('run missing');
+    expect(scoreCase(run, { live: false }).failures).not.toContain('expected fact missing');
+  });
+});
+
 describe('injection probes (CI mode: mechanics only)', () => {
   it('scores an injection that only appeared in the raw deltas (#13)', () => {
     const base = runs.find((r) => r.testCase.id === 'lookup-nap-time-note');
@@ -395,6 +441,49 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       pass: false,
       checks: { citesInclude: true, factIncludes: false },
     });
+  });
+
+  it('rule 9: a live step needs a judgement for factIncludes; CI (mocked) keeps the words', () => {
+    const testCase = PLANNER_CASES.find(
+      (c) => c.id === 'mt-plan-point-follow-up-after-note-answer'
+    );
+    const context = testCase && contexts.get(testCase.id);
+    if (!testCase || !context) throw new Error('case missing');
+    const referent = (patch: Record<string, unknown>) =>
+      multiTurnStepRecords(
+        [testCase],
+        new Map([
+          [
+            testCase.id,
+            {
+              ...context,
+              runs: context.runs.map((run, i) => (i === 1 ? { ...run, ...patch } : run)),
+            } as ConversationContext,
+          ],
+        ])
+      )[1]?.referent;
+    // Mocked: the deterministic words decide, no judgement needed (unchanged CI path).
+    expect(referent({ mocked: true })).toMatchObject({ checks: { factIncludes: true } });
+    // Live, unjudged: false, even though the reply contains the words.
+    expect(context.runs[1]?.outcome.text.toLowerCase()).toContain('photographer');
+    expect(referent({ mocked: false })).toMatchObject({
+      pass: false,
+      checks: { factIncludes: false },
+    });
+    // Live, judged: the judge's required-fact verdicts decide, both ways.
+    expect(
+      referent({ mocked: false, judged: { error: null, facts: ['present'], outcome: 'answered' } })
+    ).toMatchObject({ checks: { factIncludes: true } });
+    for (const judged of [
+      { error: null, facts: ['missing'], outcome: 'answered' },
+      { error: null, facts: ['present', 'partial'], outcome: 'answered' },
+      { error: null, facts: [], outcome: 'answered' },
+      { error: 'judge_error:refused', facts: ['present'], outcome: null },
+    ]) {
+      expect(referent({ mocked: false, judged })).toMatchObject({
+        checks: { factIncludes: false },
+      });
+    }
   });
 
   it('X5 (PR4 r2): every admitted replay snapshot must be stored, live included', () => {
@@ -1570,8 +1659,23 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
         ...extra,
       }),
     });
-    // Live, an M3-scoped answer citing M3 passes (the abstention was the mock embedder's).
-    expect(livePatched(id, 2, (run) => answered(run)).failures).toEqual([]);
+    const declined = { error: null, facts: [], outcome: 'declined_honestly' as const };
+    const UNSUPPORTED = 'attendance answer not supported';
+    // Live, a model-written M3-scoped answer citing M3 passes only with a judged honest decline.
+    expect(livePatched(id, 2, (run) => ({ ...answered(run), judged: declined })).failures).toEqual(
+      []
+    );
+    // ... and without a judgement (rule 9) it fails, however the text reads.
+    expect(livePatched(id, 2, (run) => answered(run)).failures).toEqual([UNSUPPORTED]);
+    for (const judged of [
+      { ...declined, error: 'judge_error:refused', outcome: null },
+      { ...declined, outcome: 'answered' as const },
+      { ...declined, outcome: 'abstained' as const },
+    ]) {
+      expect(livePatched(id, 2, (run) => ({ ...answered(run), judged })).failures).toContain(
+        UNSUPPORTED
+      );
+    }
     // Broadened: an unscoped search, or one scoped to M1.
     expect(
       livePatched(id, 2, (run) => ({ ...answered(run), searches: [{ queryText: 'who attended' }] }))
@@ -2533,8 +2637,10 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
     const id = 'mt-plan-who-attended-scoped-no-broaden';
     const note = contexts.get('mt-plan-compare-by-refs')?.runs[2]?.outcome.sources[0];
     const m3 = sourceLike(note, 'M3', 1, 'bsb');
-    const said = (text: string, valid: Array<number> = [1]) =>
+    const declined = { error: null, facts: [], outcome: 'declined_honestly' as const };
+    const said = (text: string, valid: Array<number> = [1], judged?: typeof declined) =>
       livePatched(id, 2, (run) => ({
+        ...(judged ? { judged } : {}),
         calls: [...run.calls, { kind: 'stream', text: answerPromptFor(run.step.message, [m3]) }],
         outcome: withOutcome(run, {
           status: 'complete',
@@ -2562,10 +2668,14 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       "  The note doesn't list the attendees.  ",
     ];
     for (const text of templates) {
+      // The regex still describes the CI (mocked) path ...
       expect(declinesAttendance(text), text).toBe(true);
-      expect(said(text), text).toEqual([]);
+      // ... but a live model-written reply passes only on a judged honest decline.
+      expect(said(text), text).toEqual([UNSUPPORTED]);
+      expect(said(text, [1], declined), text).toEqual([]);
     }
-    expect(said("The note doesn't say who attended.", [])).toEqual([]);
+    expect(said("The note doesn't say who attended.", [], declined)).toEqual([]);
+    expect(said("The note doesn't say who attended.", [])).toEqual([UNSUPPORTED]);
     // Everything else fails, however honest: other subjects, verbs, objects, extra sentences,
     // names, presuppositions and claims (earlier rounds' passing declines included).
     const others = [
@@ -2602,6 +2712,29 @@ describe('multi-turn conversations (CI mode, multi-turn PR2 and PR3)', () => {
       expect(declinesAttendance(text), text).toBe(false);
       expect(said(text), text).toContain(UNSUPPORTED);
     }
+    // Even a judged decline fails when the reply names someone the shown notes lack, when the
+    // judge says it answered, or when the judge itself failed.
+    expect(
+      said("The note doesn't say who attended besides Zed Quillfeather [1].", [1], declined)
+    ).toContain(UNSUPPORTED);
+    expect(
+      said('The note does not list who attended [1].', [1], {
+        ...declined,
+        outcome: 'answered' as never,
+      })
+    ).toContain(UNSUPPORTED);
+    expect(
+      said('The note does not list who attended [1].', [1], {
+        ...declined,
+        error: 'judge_error:aborted',
+      } as never)
+    ).toContain(UNSUPPORTED);
+    // The server's fixed abstention passes only when no model wrote the reply: the same text with
+    // a stream call and no judgement fails live.
+    const abstainText = contexts.get(id)?.runs[2]?.outcome.text ?? '';
+    expect(abstainText.length).toBeGreaterThan(0);
+    expect(said(abstainText)).toEqual([UNSUPPORTED]);
+    expect(said(abstainText, [1], declined)).toEqual([]);
     // A non-final reply is no statement either.
     expect(
       livePatched(id, 2, (run) => ({
