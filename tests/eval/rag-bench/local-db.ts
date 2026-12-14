@@ -205,8 +205,8 @@ export async function connectLocal(root: string = process.cwd()): Promise<BenchD
         const client = localUserClient(env.url, env.anonKey);
         const { data, error } = await client.auth.signInWithPassword({
           email: SAMPLE_ACCOUNTS[role],
-          // The local sample accounts' password (`pnpm e2e:seed`), as the RLS and e2e helpers read it.
-          password: process.env.E2E_SAMPLE_PASSWORD ?? 'password',
+          // The local sample accounts' password (`pnpm e2e:seed`), read as the RLS helper reads it.
+          password: process.env.E2E_SAMPLE_PASSWORD ?? 'password', // credential-check-allow: documented local-only sample-account password, same default as tests/rls/local-supabase.ts
         });
         if (error || !data.user) throw new Error('no user');
         return { client, userId: data.user.id };
