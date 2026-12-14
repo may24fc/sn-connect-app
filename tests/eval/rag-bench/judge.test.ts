@@ -2063,8 +2063,9 @@ describe('calibration scoring (rule 2)', () => {
       // The resume path replays EVERY case through the integrity checks (exact coverage, run count,
       // input hash); it no longer re-scores whatever the raw file happens to hold.
       expect(source).toMatch(
-        /replayCalibration\(\s*cases,\s*loadCalibrationRawCases\(PATHS, resumeTs, judgeIdentity\(\)\)\s*\)/
+        /const raw = readCalibrationRaw\(PATHS, resumeTs, judgeIdentity\(\)\);/
       );
+      expect(source).toMatch(/replayCalibration\(cases, raw\.cases\)/);
     });
   });
 });

@@ -18,10 +18,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type BenchPaths,
+  assertResumedRawDigest,
   baselinePath,
   calibrationInputHash,
   calibrationRawDigest,
+  debugTextEntries,
   latestCalibration,
+  readCalibrationRaw,
   writeBaseline,
   writeJson,
 } from './bench-loaders';
@@ -36,6 +39,7 @@ import {
   incompatibleResumeMessage,
   manifestHash,
   openCheckpoint,
+  readJsonInputDigested,
   resolveTextPolicy,
   resumeIncompatibilities,
   stepSourceIds,
@@ -329,6 +333,8 @@ function calibrationRoot(opts: { hashes?: 'all' | 'one_missing' } = {}): BenchPa
   return paths;
 }
 
+const JUDGE = { fingerprint: FP, runs: 1 } as const;
+
 const putRecord = (paths: BenchPaths, rawSha256: string) =>
   writeFileSync(
     path.join(paths.outDir, 'calibration-2026-12-14T09-00-00-000Z.json'),
@@ -346,12 +352,14 @@ describe('F2: calibration trust needs a hashed, digest-verified raw file', () =>
   it('calibrationRawDigest is the sha256 of the raw file bytes', () => {
     const paths = calibrationRoot();
     const bytes = readFileSync(path.join(paths.outDir, `calibration-raw-${TS}.json`));
-    expect(calibrationRawDigest(paths, TS)).toBe(createHash('sha256').update(bytes).digest('hex'));
+    expect(calibrationRawDigest(paths, TS, JUDGE)).toBe(
+      createHash('sha256').update(bytes).digest('hex')
+    );
   });
 
   it('a hashed raw whose digest matches is trusted, and names its raw file and digest', () => {
     const paths = calibrationRoot();
-    const digest = calibrationRawDigest(paths, TS);
+    const digest = calibrationRawDigest(paths, TS, JUDGE);
     putRecord(paths, digest);
     expect(latestCalibration(paths, { fingerprint: FP, runs: 1 })).toEqual({
       trusted: true,
@@ -363,7 +371,7 @@ describe('F2: calibration trust needs a hashed, digest-verified raw file', () =>
 
   it('a raw with ANY case lacking its input hash is diagnostic only: calibration_legacy_raw', () => {
     const paths = calibrationRoot({ hashes: 'one_missing' });
-    const digest = calibrationRawDigest(paths, TS);
+    const digest = calibrationRawDigest(paths, TS, JUDGE);
     putRecord(paths, digest);
     expect(latestCalibration(paths, { fingerprint: FP, runs: 1 })).toEqual({
       trusted: false,
@@ -375,7 +383,7 @@ describe('F2: calibration trust needs a hashed, digest-verified raw file', () =>
 
   it('a raw file whose bytes changed after the record is calibration_raw_digest_mismatch', () => {
     const paths = calibrationRoot();
-    putRecord(paths, calibrationRawDigest(paths, TS));
+    putRecord(paths, calibrationRawDigest(paths, TS, JUDGE));
     const file = path.join(paths.outDir, `calibration-raw-${TS}.json`);
     writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
     const trust = latestCalibration(paths, { fingerprint: FP, runs: 1 });
@@ -418,7 +426,10 @@ describe('F2: calibration trust needs a hashed, digest-verified raw file', () =>
   });
 
   it('the bench records the digest and copies the raw file and digest into the baseline (static)', () => {
-    expect(BENCH_SOURCE).toMatch(/rawSha256: calibrationRawDigest\(PATHS, resumeTs \|\| ts\)/);
+    expect(BENCH_SOURCE).toMatch(
+      /rawSha256 = calibrationRawDigest\(PATHS, ts, judgeIdentity\(\)\);/
+    );
+    expect(BENCH_SOURCE).toMatch(/rawSha256 = raw\.sha256;/);
     expect(BENCH_SOURCE).toMatch(/calibrationRawTs: calibration\?\.rawTs \?\? null/);
     expect(BENCH_SOURCE).toMatch(/calibrationRawSha256: calibration\?\.rawSha256 \?\? null/);
     expect(BENCH_SOURCE).toMatch(/inputHash: calibrationInputHash\(testCase\)/);
@@ -638,5 +649,179 @@ describe('F4: the baseline is written only at its fixed path, atomically', () =>
   it('the bench writes the baseline only through writeBaseline (static)', () => {
     expect(BENCH_SOURCE).toMatch(/writeBaseline\(ROOT, projectedBaseline\)/);
     expect(BENCH_SOURCE).not.toMatch(/writeFileSync/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// G-pass: debug text in every mode, one bounded raw read, resume digest, repo-root confinement
+// ---------------------------------------------------------------------------
+
+describe('G1: every debug-text write is preceded by the per-step manifest check', () => {
+  it('debugTextEntries returns the entries when every step is seeded', () => {
+    const entries = debugTextEntries([{ steps: [step()] }], manifest());
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.questionId).toBe('q1');
+  });
+
+  it.each([
+    ['a retrieved row', { rows: [FOREIGN] }],
+    ['a search restriction', { restrict: [FOREIGN] }],
+    ['an answer source', { sources: [FOREIGN] }],
+    ['a citation', { citations: [FOREIGN] }],
+    ['a BSB ref', { refs: [FOREIGN] }],
+  ])('one foreign id in %s refuses ALL entries (nothing to write)', (_what, ids) => {
+    const runs = [{ steps: [step()] }, { steps: [step(), step(ids)] }];
+    expect(() => debugTextEntries(runs, manifest())).toThrow(ForeignSourceInStep);
+  });
+
+  it('no manifest refuses', () => {
+    expect(() => debugTextEntries([{ steps: [step()] }], null)).toThrow(ForeignSourceInStep);
+  });
+
+  it('a refusal before the write leaves the output directory empty', () => {
+    const root = tmp();
+    const paths: BenchPaths = {
+      root,
+      scratch: path.join(root, 'scratch'),
+      outDir: path.join(root, 'scratch/eval/rag-bench'),
+    };
+    const write = () => {
+      const debug = debugTextEntries([{ steps: [step({ rows: [FOREIGN] })] }], manifest());
+      writeTextArtifact(textPolicy(), paths.outDir, `debug-${TS}.json`, debug);
+    };
+    expect(write).toThrow(ForeignSourceInStep);
+    expect(existsSync(paths.outDir) ? readdirSync(paths.outDir) : []).toEqual([]);
+  });
+
+  it('the bench checks each question in every mode (not only via the checkpoint), and aborts (static)', () => {
+    const hook = BENCH_SOURCE.slice(BENCH_SOURCE.indexOf('onQuestionRun: (run) => {'));
+    const check = hook.indexOf('if (debugText) assertStepSourcesSeeded(run.steps, manifest);');
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(hook.indexOf('checkpoint?.appendQuestion('));
+    expect(check).toBeLessThan(hook.indexOf('aborted = true;'));
+  });
+
+  it('the final debug files are built by debugTextEntries before either text write (static)', () => {
+    const entries = BENCH_SOURCE.indexOf('const debug = debugTextEntries(runs, manifest);');
+    expect(entries).toBeGreaterThan(0);
+    expect(entries).toBeLessThan(BENCH_SOURCE.indexOf('`debug-${outTs}.json`'));
+    expect(entries).toBeLessThan(BENCH_SOURCE.indexOf('`judge-debug-${outTs}.json`'));
+  });
+});
+
+describe('G2: a calibration raw file is read once, bounded, and hashed from the parsed bytes', () => {
+  it('readJsonInputDigested parses and hashes the same bytes', () => {
+    const dir = tmp();
+    const file = path.join(dir, 'x.json');
+    writeFileSync(file, '{"a":1}\n');
+    expect(readJsonInputDigested(file, 'x file')).toEqual({
+      value: { a: 1 },
+      sha256: createHash('sha256').update('{"a":1}\n').digest('hex'),
+    });
+  });
+
+  it('readJsonInputDigested refuses a file over the size limit with a fixed message', () => {
+    const dir = tmp();
+    const file = path.join(dir, 'x.json');
+    writeFileSync(file, '{"a":1}');
+    expect(() => readJsonInputDigested(file, 'x file', 3)).toThrow(
+      'input refused: x file is missing, unreadable or too large'
+    );
+  });
+
+  it('readCalibrationRaw returns the cases and the digest of exactly that file', () => {
+    const paths = calibrationRoot();
+    const bytes = readFileSync(path.join(paths.outDir, `calibration-raw-${TS}.json`));
+    const raw = readCalibrationRaw(paths, TS, JUDGE);
+    expect(raw.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+    expect(raw.cases.size).toBe(CASES.length);
+  });
+
+  it('no digest is produced for a raw file that fails its schema', () => {
+    const paths = calibrationRoot();
+    writeFileSync(path.join(paths.outDir, `calibration-raw-${TS}.json`), '{"cases":"x"}');
+    expect(() => calibrationRawDigest(paths, TS, JUDGE)).toThrow(
+      'input refused: calibration raw file fails its schema'
+    );
+  });
+
+  it('a raw file that cannot be read within bounds makes trust calibration_no_raw', () => {
+    const paths = calibrationRoot();
+    putRecord(paths, HASH64);
+    writeFileSync(path.join(paths.outDir, `calibration-raw-${TS}.json`), 'not json');
+    expect(latestCalibration(paths, JUDGE).reason).toBe('calibration_no_raw');
+  });
+
+  it('no calibration digest reads a file outside the bounded loader (static)', () => {
+    const loaders = readFileSync(path.join(__dirname, 'bench-loaders.ts'), 'utf8');
+    expect(loaders).not.toMatch(/createHash/);
+    expect(loaders).toMatch(/readJsonInputDigested\(file, 'calibration raw file'\)/);
+  });
+});
+
+describe("G3: --calibrate --resume verifies the earlier record's digest before recording", () => {
+  it('passes with no record, a matching record, a digest-less record or another raw file', () => {
+    const paths = calibrationRoot();
+    const digest = calibrationRawDigest(paths, TS, JUDGE);
+    expect(() => assertResumedRawDigest(paths, TS, digest)).not.toThrow();
+    putRecord(paths, digest);
+    writeFileSync(
+      path.join(paths.outDir, 'calibration-2026-12-14T10-00-00-000Z.json'),
+      JSON.stringify({ rawTs: TS })
+    );
+    writeFileSync(
+      path.join(paths.outDir, 'calibration-2026-12-14T11-00-00-000Z.json'),
+      JSON.stringify({ rawTs: '2026-12-01T00-00-00-000Z', rawSha256: HASH64 })
+    );
+    expect(() => assertResumedRawDigest(paths, TS, digest)).not.toThrow();
+  });
+
+  it('refuses when the raw file changed since a record stored its digest', () => {
+    const paths = calibrationRoot();
+    putRecord(paths, calibrationRawDigest(paths, TS, JUDGE));
+    const file = path.join(paths.outDir, `calibration-raw-${TS}.json`);
+    writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
+    const before = readdirSync(paths.outDir).sort();
+    expect(() =>
+      assertResumedRawDigest(paths, TS, readCalibrationRaw(paths, TS, JUDGE).sha256)
+    ).toThrow('input refused: calibration_raw_digest_mismatch');
+    expect(readdirSync(paths.outDir).sort()).toEqual(before);
+  });
+
+  it('the resume path reads the raw once, checks the prior digest, then replays (static)', () => {
+    const resume = BENCH_SOURCE.slice(BENCH_SOURCE.indexOf('if (resumeTs) {'));
+    const read = resume.indexOf(
+      'const raw = readCalibrationRaw(PATHS, resumeTs, judgeIdentity());'
+    );
+    const check = resume.indexOf('assertResumedRawDigest(PATHS, resumeTs, raw.sha256);');
+    const replay = resume.indexOf('replayCalibration(cases, raw.cases)');
+    expect(read).toBeGreaterThan(0);
+    expect(check).toBeGreaterThan(read);
+    expect(replay).toBeGreaterThan(check);
+    expect(BENCH_SOURCE).not.toMatch(/loadCalibrationRawCases/);
+  });
+});
+
+describe('G4: the baseline writer is confined from the repo root', () => {
+  for (const at of ['tests', 'tests/eval'])
+    it(`refuses a link at ${at} above the baseline directory`, (ctx) => {
+      const root = tmp();
+      const outside = tmp('ragbench-out-');
+      mkdirSync(path.join(outside, 'eval/rag-bench'), { recursive: true });
+      mkdirSync(path.join(outside, 'rag-bench'), { recursive: true });
+      mkdirSync(path.dirname(path.join(root, at)), { recursive: true });
+      if (!junction(outside, path.join(root, at), ctx.skip)) return;
+      expect(() => writeBaseline(root, {})).toThrow('path refused: a link in the path');
+      expect(readdirSync(path.join(outside, 'eval/rag-bench'))).toEqual([]);
+      expect(readdirSync(path.join(outside, 'rag-bench'))).toEqual([]);
+    });
+
+  it('refuses when the repo root itself is a link', (ctx) => {
+    const real = tmp();
+    mkdirSync(path.join(real, 'tests/eval/rag-bench'), { recursive: true });
+    const link = path.join(tmp(), 'root-link');
+    if (!junction(real, link, ctx.skip)) return;
+    expect(() => writeBaseline(link, {})).toThrow('path refused: a link in the path');
+    expect(readdirSync(path.join(real, 'tests/eval/rag-bench'))).toEqual([]);
   });
 });
