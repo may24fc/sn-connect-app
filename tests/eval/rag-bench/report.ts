@@ -479,6 +479,10 @@ export function baselineRefusals(input: {
   errors: number;
   /** Steps whose judge failed (unjudged); omitted by older callers, treated as 0. */
   judgeErrors?: number;
+  /** Steps due a judgement that have none (never judged, e.g. stopped by the wall clock). */
+  unjudged?: number;
+  /** The wall-clock guard stopped the run before every question or judgement started. */
+  partial?: boolean;
 }): Array<string> {
   const out: Array<string> = [];
   if (input.mode !== 'full') out.push('not_a_full_run');
@@ -488,6 +492,8 @@ export function baselineRefusals(input: {
   if (input.safety > 0) out.push('safety_failures');
   if (input.errors > 0) out.push('step_errors');
   if ((input.judgeErrors ?? 0) > 0) out.push('judge_errors');
+  if ((input.unjudged ?? 0) > 0) out.push('unjudged_steps');
+  if (input.partial === true) out.push('partial_run');
   return out;
 }
 

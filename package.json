@@ -37,6 +37,7 @@
     "test:rls": "vitest run --config vitest.rls.config.ts",
     "eval:rag:live": "node scripts/ai/eval-rag-live.mjs",
     "eval:rag:bench": "node scripts/ai/eval-rag-bench.mjs",
+    "eval:rag:bench:analyse": "tsx tests/eval/rag-bench/analyse-judge-debug.ts",
     "test:www": "pnpm --filter @sn-group/www test",
     "e2e:seed": "node scripts/accounts/setup-sample-accounts.mjs",
     "e2e:affected": "node scripts/e2e/affected-specs.mjs",

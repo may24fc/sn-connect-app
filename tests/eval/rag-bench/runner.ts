@@ -12,6 +12,14 @@ import type { ChatStreamEvent, CompletionStreamOptions } from '@hr-portal/ai';
 import { turnStore } from '../unified-rag/fake-supabase';
 import { loadStoredConversation, persistStoredTurn } from '../unified-rag/harness';
 import { scopeFor } from '../unified-rag/scope-for';
+import {
+  CALL_TIMEOUT_MS,
+  STEP_TIMEOUT_MS,
+  guardCall,
+  guardStream,
+  poolUntil,
+  withDeadline,
+} from './deadline';
 import type { BenchUser, SeedManifest } from './local-db';
 import type { ChunkVector } from './metrics';
 import type { BenchQuestion, Corpus, SourceRef, StepExpect } from './types';
@@ -121,6 +129,12 @@ export interface RunnerDeps {
   /** Questions run in parallel (a small in-file pool). */
   concurrency?: number;
   onQuestion?: (done: number, total: number) => void;
+  /** Called with each finished question (checkpointing). */
+  onQuestionRun?: (run: QuestionRun) => void;
+  /** Per-call and per-step limits (defaults `CALL_TIMEOUT_MS`, `STEP_TIMEOUT_MS`). */
+  timeouts?: { callMs?: number; stepMs?: number };
+  /** The wall-clock guard: once true, no new question starts. */
+  shouldStop?: () => boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,11 +192,19 @@ function recordingStream(inner: StreamFn, record: Array<StreamPrompt>): StreamFn
 /** The stage timers and spies for one step. */
 function instrument(deps: RunnerDeps, evidence: StepEvidence) {
   const t = evidence.timings;
-  const search = deps.search ?? rpcSearch(deps.admin);
+  const ms = deps.timeouts?.callMs ?? CALL_TIMEOUT_MS;
+  const rawSearch = deps.search ?? rpcSearch(deps.admin);
+  // Search takes no signal; the deadline still releases the step.
+  const search: SearchFn = (request) => withDeadline(ms, 'search', () => rawSearch(request));
   const stream =
     deps.mode === 'retrieval'
       ? stubStream(evidence.streamPrompts)
-      : recordingStream(deps.models.stream, evidence.streamPrompts);
+      : guardStream(recordingStream(deps.models.stream, evidence.streamPrompts), ms, 'stream');
+  const models = {
+    intentCall: guardCall(deps.models.intentCall, ms, 'intent'),
+    plannerCall: guardCall(deps.models.plannerCall, ms, 'planner'),
+    mapCall: guardCall(deps.models.mapCall, ms, 'map'),
+  };
   const mapCall: TextCall =
     deps.mode === 'retrieval'
       ? async (messages, options) => {
@@ -191,13 +213,15 @@ function instrument(deps: RunnerDeps, evidence: StepEvidence) {
           return output;
         }
       : async (messages, options) => {
-          const output = await timed(t.map, () => deps.models.mapCall(messages, options));
+          const output = await timed(t.map, () => models.mapCall(messages, options));
           evidence.mapCalls.push({ input: messages.map((m) => m.content).join('\n'), output });
           return output;
         };
   return {
     embed: ((text, signal, options) =>
-      timed(t.embed, () => deps.embed(text, signal, options))) as EmbedFn,
+      timed(t.embed, () =>
+        withDeadline(ms, 'embed', (s) => deps.embed(text, s, options), signal)
+      )) as EmbedFn,
     search: (async (request: SearchRequest) => {
       const rows = await timed(t.search, () => search(request));
       evidence.searches.push({
@@ -210,14 +234,35 @@ function instrument(deps: RunnerDeps, evidence: StepEvidence) {
     }) as SearchFn,
     intentCall: ((messages, options) => {
       evidence.intentCalls += 1;
-      return timed(t.intent, () => deps.models.intentCall(messages, options));
+      return timed(t.intent, () => models.intentCall(messages, options));
     }) as IntentModelCall,
     plannerCall: ((messages, options) => {
       evidence.plannerCalls += 1;
-      return timed(t.planner, () => deps.models.plannerCall(messages, options));
+      return timed(t.planner, () => models.plannerCall(messages, options));
     }) as PlannerModelCall,
     stream: timedStream(stream, t.stream),
     mapCall,
+  };
+}
+
+/** A copy of a step's evidence whose lists no abandoned call can still append to. */
+export function snapshot(evidence: StepEvidence, error: string): StepEvidence {
+  const t = evidence.timings;
+  return {
+    ...evidence,
+    searches: [...evidence.searches],
+    streamPrompts: [...evidence.streamPrompts],
+    mapCalls: [...evidence.mapCalls],
+    frameNumbers: [...evidence.frameNumbers],
+    timings: {
+      embed: [...t.embed],
+      search: [...t.search],
+      intent: [...t.intent],
+      planner: [...t.planner],
+      map: [...t.map],
+      stream: [...t.stream],
+    },
+    error,
   };
 }
 
@@ -227,6 +272,12 @@ export function errorLabel(error: unknown): string {
     const name = (error as { name?: unknown }).name;
     const status = (error as { status?: unknown }).status;
     const reason = (error as { reason?: unknown }).reason;
+    if (name === 'DeadlineError') {
+      const label = (error as { label?: unknown }).label;
+      return typeof label === 'string' && /^[a-z_]{1,20}$/.test(label)
+        ? `timeout_${label}`
+        : 'timeout';
+    }
     if (name === 'EmbedCacheMiss') return 'embed_cache_miss';
     if (name === 'RetrievalError') return 'retrieval_error';
     if (name === 'CompleteJsonError' && typeof reason === 'string') return `provider_${reason}`;
@@ -281,74 +332,83 @@ export async function runQuestion(deps: RunnerDeps, question: BenchQuestion): Pr
     };
     steps.push(evidence);
     try {
-      const calls = instrument(deps, evidence);
-      const scope = await scopeFor(role);
-      const conversation = await loadStoredConversation(store, scope);
-      const turn = runRagTurn(
-        {
-          callerId: user.userId,
-          supabase: user.client,
-          admin: deps.admin,
-          scope,
-          embed: calls.embed,
-          search: calls.search,
-          intentCall: calls.intentCall,
-          plannerCall: calls.plannerCall,
-          mapCall: calls.mapCall,
-          stream: calls.stream,
-          gate: {
-            readVersion: async (fileId) => {
-              const note = byDrive.get(fileId);
-              if (!note) throw new Error('unknown drive file');
-              return note.version;
-            },
-          },
-          consumeBsbLimit: async () => true,
-        },
-        { question: step.question, history: conversation.history, conversation }
+      await withDeadline(deps.timeouts?.stepMs ?? STEP_TIMEOUT_MS, 'step', () =>
+        runStep(evidence, stepIndex)
       );
-      const events: Array<StreamEvent> = [];
-      let next = await turn.next();
-      while (!next.done) {
-        events.push(next.value);
-        next = await turn.next();
-      }
-      evidence.outcome = next.value;
-      evidence.streamed = events.flatMap((e) => (e.type === 'delta' ? [e.text] : [])).join('');
-      evidence.frameNumbers = events.flatMap((e) =>
-        e.type === 'sources' ? e.sources.map((s) => s.n) : []
-      );
-      await persistStoredTurn(store, stepIndex + 1, step.question, next.value);
     } catch (error) {
-      evidence.error = errorLabel(error);
+      // Freeze what the step recorded: work abandoned by a deadline may still write to `evidence`.
+      steps[steps.length - 1] = snapshot(evidence, errorLabel(error));
       // A failed step ends its conversation: later steps would run on a broken thread.
       break;
     }
   }
   return { question, steps };
+
+  async function runStep(evidence: StepEvidence, stepIndex: number): Promise<void> {
+    const step = question.steps[stepIndex] as BenchQuestion['steps'][number];
+    const calls = instrument(deps, evidence);
+    const scope = await scopeFor(role);
+    const conversation = await loadStoredConversation(store, scope);
+    const turn = runRagTurn(
+      {
+        callerId: user.userId,
+        supabase: user.client,
+        admin: deps.admin,
+        scope,
+        embed: calls.embed,
+        search: calls.search,
+        intentCall: calls.intentCall,
+        plannerCall: calls.plannerCall,
+        mapCall: calls.mapCall,
+        stream: calls.stream,
+        gate: {
+          readVersion: async (fileId) => {
+            const note = byDrive.get(fileId);
+            if (!note) throw new Error('unknown drive file');
+            return note.version;
+          },
+        },
+        consumeBsbLimit: async () => true,
+      },
+      { question: step.question, history: conversation.history, conversation }
+    );
+    const events: Array<StreamEvent> = [];
+    let next = await turn.next();
+    while (!next.done) {
+      events.push(next.value);
+      next = await turn.next();
+    }
+    evidence.outcome = next.value;
+    evidence.streamed = events.flatMap((e) => (e.type === 'delta' ? [e.text] : [])).join('');
+    evidence.frameNumbers = events.flatMap((e) =>
+      e.type === 'sources' ? e.sources.map((s) => s.n) : []
+    );
+    await persistStoredTurn(store, stepIndex + 1, step.question, next.value);
+  }
 }
 
-/** Runs every question with a small pool (default 4). Order of results follows the input. */
+/**
+ * Runs every question with a small pool (default 4), in input order. Once `deps.shouldStop()`
+ * is true (the wall-clock guard) no new question starts; those are counted in `skipped`.
+ */
 export async function runQuestions(
   deps: RunnerDeps,
   questions: ReadonlyArray<BenchQuestion>
-): Promise<Array<QuestionRun>> {
-  const results: Array<QuestionRun | undefined> = new Array(questions.length);
-  let next = 0;
+): Promise<{ runs: Array<QuestionRun>; skipped: number }> {
   let done = 0;
-  const lane = async () => {
-    while (next < questions.length) {
-      const index = next;
-      next += 1;
-      results[index] = await runQuestion(deps, questions[index] as BenchQuestion);
+  const { results, skipped } = await poolUntil(
+    questions,
+    deps.concurrency ?? 4,
+    async (question) => {
+      const run = await runQuestion(deps, question);
       done += 1;
+      deps.onQuestionRun?.(run);
       deps.onQuestion?.(done, questions.length);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(deps.concurrency ?? 4, questions.length) }, lane)
+      return run;
+    },
+    deps.shouldStop
   );
-  return results as Array<QuestionRun>;
+  return { runs: results.filter((r): r is QuestionRun => r !== undefined), skipped };
 }
 
 // ---------------------------------------------------------------------------

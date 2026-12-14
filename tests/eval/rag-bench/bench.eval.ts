@@ -5,7 +5,26 @@ import { fastIntentCall, fastMapCall, fastPlannerCall } from '@/lib/ai/rag/gener
 import { openAiEmbed } from '@/lib/ai/rag/turn';
 import { chunkDocument, embedTexts, streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
+import {
+  type Checkpoint,
+  type CorpusSource,
+  type JudgeDebugEntry,
+  type LoadedCheckpoint,
+  answerHash,
+  assertDebugTextAllowed,
+  judgeDebugEntry,
+  judgeKey,
+  loadCheckpoint,
+  manifestHash,
+  openCheckpoint,
+  questionsToRun,
+  rescoreJudgement,
+  resumeRefusalMessage,
+  resumeRefusals,
+  reusableJudgement,
+} from './checkpoint';
 import { corpusLock, generateCorpus } from './corpus/generate';
+import { WALL_CLOCK_MS, createWallClock, poolUntil } from './deadline';
 import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
 import {
@@ -15,7 +34,6 @@ import {
   judge,
   judgeFingerprint,
   judgeModel,
-  postCheck,
   scoreCalibrationCase,
   summarize,
   trustVerdict,
@@ -29,7 +47,13 @@ import {
   scoreStep,
   toBaseline,
 } from './report';
-import { type BenchModels, chunkInputs, chunkVectors, runQuestions } from './runner';
+import {
+  type BenchModels,
+  type QuestionRun,
+  chunkInputs,
+  chunkVectors,
+  runQuestions,
+} from './runner';
 import type { QuestionFile } from './types';
 
 /**
@@ -50,6 +74,19 @@ const judgeRuns = Number(process.env.RAG_BENCH_JUDGE_RUNS ?? '1') === 2 ? 2 : 1;
 /** `--limit=N`: the first N questions only (a smoke run). */
 const limit = Number(process.env.RAG_BENCH_LIMIT ?? '0');
 const updateBaseline = process.env.RAG_BENCH_UPDATE_BASELINE === '1';
+const resumeTs = process.env.RAG_BENCH_RESUME ?? '';
+/** With --resume: recompute reused judgements from their raw verdicts (no model calls). */
+const rescore = process.env.RAG_BENCH_RESCORE === '1';
+const wallClockMs = (() => {
+  const raw = Number(process.env.RAG_BENCH_WALL_MS ?? '');
+  return Number.isFinite(raw) && raw > 0 ? raw : WALL_CLOCK_MS;
+})();
+/**
+ * This PR's bench corpus is fictional. PR B (real meeting notes) must set its corpus source to
+ * 'real', which makes `assertDebugTextAllowed` refuse --debug-text and `resumeRefusals` refuse
+ * every resume.
+ */
+const BENCH_CORPUS_SOURCE: CorpusSource = 'fictional';
 
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
@@ -110,6 +147,10 @@ async function chunkVectorsYielding(
 
 describe('rag-bench', () => {
   it(`runs (${mode})`, async () => {
+    // The wall-clock guard counts setup too: no new work starts after it expires.
+    const clock = createWallClock(wallClockMs);
+    // Text is written only with --debug-text: never in CI, never for a real-note corpus.
+    assertDebugTextAllowed({ debugText, ci: isCi(), corpusSource: BENCH_CORPUS_SOURCE });
     const corpus = generateCorpus();
     const lock = corpusLock(corpus);
     const committed = lockHash();
@@ -216,6 +257,10 @@ describe('rag-bench', () => {
     if (mode !== 'retrieval' && mode !== 'full') throw new Error(`unknown mode ${mode}`);
     if (mode === 'full' && !process.env.OPENAI_API_KEY)
       throw new Error('OPENAI_API_KEY is not set');
+    if (resumeTs && mode !== 'full') throw new Error('--resume applies to a full run only.');
+    if (rescore && !resumeTs) throw new Error('--rescore needs --resume=<ts>.');
+    if (resumeTs && !debugText)
+      throw new Error('--resume needs --debug-text (re-judging needs the answer text).');
     const manifest = await loadManifest(db.admin, corpus, committed);
     const foreign = await foreignEligibleNotes(db.admin);
     const embeddings = cache();
@@ -229,7 +274,41 @@ describe('rag-bench', () => {
       stream: streamCompletion,
       mapCall: fastMapCall,
     };
-    const runs = await runQuestions(
+
+    // Full mode checkpoints every finished question and judge result (text only with
+    // --debug-text), so a late failure never loses the run; --resume=<ts> continues one.
+    const ts = resumeTs || stamp();
+    let checkpoint: Checkpoint | null = null;
+    let loaded: LoadedCheckpoint | null = null;
+    if (mode === 'full') {
+      const current = {
+        lockHash: committed,
+        manifestHash: manifestHash(manifest),
+        judgeFingerprint: judgeFingerprint(),
+        judgeRuns,
+        corpusSource: BENCH_CORPUS_SOURCE,
+        questionIds: questions.map((q) => q.id),
+      };
+      if (resumeTs) {
+        loaded = loadCheckpoint(OUT_DIR, resumeTs);
+        const refusals = resumeRefusals(loaded.meta, current);
+        if (refusals.length > 0) throw new Error(resumeRefusalMessage(refusals));
+        checkpoint = openCheckpoint(OUT_DIR, loaded.meta, true);
+      } else {
+        checkpoint = openCheckpoint(OUT_DIR, { version: 1, ts, debugText, ...current });
+      }
+      console.log(`Checkpoint: ${path.relative(ROOT, checkpoint.dir)}`);
+    }
+
+    const pending = loaded
+      ? new Set(
+          questionsToRun(
+            questions.map((q) => q.id),
+            loaded
+          )
+        )
+      : new Set(questions.map((q) => q.id));
+    const answered = await runQuestions(
       {
         corpus,
         manifest,
@@ -238,12 +317,22 @@ describe('rag-bench', () => {
         embed: embeddings.query,
         models,
         mode,
+        shouldStop: clock.expired,
+        onQuestionRun: (run) => checkpoint?.appendQuestion(run.question.id, run.steps),
         onQuestion: (done, total) => {
           if (done % 10 === 0 || done === total) console.log(`  questions ${done}/${total}`);
         },
       },
-      questions
+      questions.filter((q) => pending.has(q.id))
     );
+    const fresh = new Map(answered.runs.map((run) => [run.question.id, run]));
+    const runs: Array<QuestionRun> = questions.flatMap((question) => {
+      const run = fresh.get(question.id);
+      if (run) return [run];
+      const steps = loaded?.questions.get(question.id);
+      return steps && !pending.has(question.id) ? [{ question, steps }] : [];
+    });
+    if (loaded) console.log(`  resumed: ${runs.length - fresh.size} questions reused`);
     const ctx = { corpus, manifest, chunks: vectors, stubAnswers: mode === 'retrieval' };
 
     // Full mode: judge every model-written answer and every decline step (fixed server replies
@@ -251,7 +340,9 @@ describe('rag-bench', () => {
     const judged = new Map<string, JudgeSummary>();
     // --debug-text only (scratch, fictional data): the judge input and each run's raw verdict, so
     // quote mismatches and uncited claims can be classified and re-aggregated offline.
-    const judgeDebug: Array<unknown> = [];
+    const judgeDebug: Array<JudgeDebugEntry> = [];
+    let judgeSkipped = 0;
+    let due = 0;
     if (mode === 'full') {
       const work = runs.flatMap((run) =>
         run.steps.flatMap((s) => {
@@ -260,82 +351,110 @@ describe('rag-bench', () => {
           if (!(step && outcome)) return [];
           const modelWritten = s.streamPrompts.length > 0 && outcome.status === 'complete';
           if (!(modelWritten || step.expect === 'decline')) return [];
-          return [{ run, s, step, outcome }];
+          return [{ run, s, step, outcome, key: judgeKey(run.question.id, s.stepIndex) }];
         })
       );
-      let done = 0;
-      await pool(work, 4, async ({ run, s, step, outcome }) => {
-        const input = {
-          question: step.question,
-          answer: outcome.text,
-          sources: outcome.sources.map((source) => ({
-            n: source.n,
-            title: source.title,
-            text: source.text,
-          })),
-          requiredFacts: step.requiredFacts.map((f) => f.claim),
-          expect: step.expect,
-        };
-        const raws: Array<JudgeVerdict> = [];
-        const merged = await judge(input, {
-          runs: judgeRuns,
-          ...(debugText ? { onRaw: (raw: JudgeVerdict) => raws.push(raw) } : {}),
-        });
-        judged.set(`${run.question.id}#${s.stepIndex}`, summarize(merged));
-        if (debugText) {
-          judgeDebug.push({
-            questionId: run.question.id,
-            stepIndex: s.stepIndex,
-            type: run.question.type,
-            input,
-            error: merged.result.ok ? null : merged.result.error,
-            runs: raws.map((raw) => {
-              const checked = postCheck(raw, input);
-              return {
-                raw,
-                claims: raw.claims.map((claim, i) => {
-                  const after = checked.claims[i];
-                  return {
-                    text: claim.text,
-                    kind: claim.kind,
-                    markers: claim.markers,
-                    evidenceSource: claim.evidenceSource,
-                    evidenceQuote: claim.evidenceQuote,
-                    rawVerdict: claim.verdict,
-                    checkedVerdict: after?.verdict ?? null,
-                    quoteDowngraded: after?.verdict !== claim.verdict,
-                    uncitedFactual:
-                      (after?.verdict ?? claim.verdict) !== 'not_factual' &&
-                      (after?.markers.length ?? claim.markers.length) === 0,
-                  };
-                }),
-              };
-            }),
-          });
-        }
-        done += 1;
-        if (done % 20 === 0 || done === work.length) console.log(`  judged ${done}/${work.length}`);
+      due = work.length;
+      let rescored = 0;
+      const todo = work.filter(({ run, s, key }) => {
+        const line = loaded?.judged.get(key);
+        const reuse = reusableJudgement(line, s);
+        if (!(reuse && line)) return true;
+        // --rescore: re-derive the summary from the stored raw verdicts with today's post-checks.
+        const again = rescore
+          ? rescoreJudgement(
+              line,
+              { questionId: run.question.id, stepIndex: s.stepIndex, type: run.question.type },
+              judgeRuns
+            )
+          : null;
+        if (rescore && !again) return true;
+        if (again) rescored += 1;
+        judged.set(key, again?.summary ?? reuse);
+        const debug = again?.debug ?? line.debug;
+        if (debug) judgeDebug.push(debug);
+        return false;
       });
+      if (loaded) {
+        console.log(
+          `  resumed: ${work.length - todo.length} judgements reused (${rescored} rescored offline)`
+        );
+      }
+      let done = 0;
+      const result = await poolUntil(
+        todo,
+        4,
+        async ({ run, s, step, outcome, key }) => {
+          const input = {
+            question: step.question,
+            answer: outcome.text,
+            sources: outcome.sources.map((source) => ({
+              n: source.n,
+              title: source.title,
+              text: source.text,
+            })),
+            requiredFacts: step.requiredFacts.map((f) => f.claim),
+            expect: step.expect,
+          };
+          const raws: Array<JudgeVerdict> = [];
+          const merged = await judge(input, {
+            runs: judgeRuns,
+            ...(debugText ? { onRaw: (raw: JudgeVerdict) => raws.push(raw) } : {}),
+          });
+          const summary = summarize(merged);
+          judged.set(key, summary);
+          const debug = debugText
+            ? judgeDebugEntry(
+                { questionId: run.question.id, stepIndex: s.stepIndex, type: run.question.type },
+                input,
+                raws,
+                merged.result.ok ? null : merged.result.error
+              )
+            : null;
+          if (debug) judgeDebug.push(debug);
+          checkpoint?.appendJudge({ key, answerHash: answerHash(s), summary, debug });
+          done += 1;
+          if (done % 20 === 0 || done === todo.length)
+            console.log(`  judged ${done}/${todo.length}`);
+        },
+        clock.expired
+      );
+      judgeSkipped = result.skipped;
     }
+    const unjudged = mode === 'full' ? due - judged.size : 0;
+    const partial =
+      answered.skipped > 0 || judgeSkipped > 0
+        ? {
+            questionsSkipped: answered.skipped,
+            judgementsSkipped: judgeSkipped,
+            elapsedMinutes: Math.round(clock.elapsedMs() / 60_000),
+          }
+        : null;
     const records = runs.flatMap((run) =>
       run.steps.map((s) =>
-        scoreStep(run.question, s, ctx, judged.get(`${run.question.id}#${s.stepIndex}`) ?? null)
+        scoreStep(run.question, s, ctx, judged.get(judgeKey(run.question.id, s.stepIndex)) ?? null)
       )
     );
     const calibration = mode === 'full' ? latestCalibration() : null;
-    const report = buildReport({
-      mode,
-      runs,
-      records,
-      generatorVersion: corpus.generatorVersion,
-      lockHash: committed,
-      judgeRuns: mode === 'full' ? judgeRuns : 0,
-      judgeTrusted: mode === 'full' ? (calibration?.trusted ?? null) : null,
-      foreignEligibleNotes: foreign,
-    });
+    const report = {
+      ...buildReport({
+        mode,
+        runs,
+        records,
+        generatorVersion: corpus.generatorVersion,
+        lockHash: committed,
+        judgeRuns: mode === 'full' ? judgeRuns : 0,
+        judgeTrusted: mode === 'full' ? (calibration?.trusted ?? null) : null,
+        foreignEligibleNotes: foreign,
+      }),
+      partial,
+      unjudged,
+    };
     assertTextFree(report, corpus, questions);
-    const ts = stamp();
-    console.log(`Scores written to ${writeJson(`run-${ts}.json`, report)}`);
+    const outTs = stamp();
+    console.log(
+      `Scores written to ${writeJson(`run-${outTs}${partial ? '.partial' : ''}.json`, report)}`
+    );
     if (debugText) {
       const debug = runs.flatMap((run) =>
         run.steps.map((s) => ({
@@ -347,10 +466,10 @@ describe('rag-bench', () => {
           queries: s.searches.map((q) => q.queryText),
         }))
       );
-      console.warn(`--debug-text: step TEXT written to ${writeJson(`debug-${ts}.json`, debug)}`);
+      console.warn(`--debug-text: step TEXT written to ${writeJson(`debug-${outTs}.json`, debug)}`);
       if (judgeDebug.length > 0) {
         console.warn(
-          `--debug-text: judge TEXT written to ${writeJson(`judge-debug-${ts}.json`, judgeDebug)}`
+          `--debug-text: judge TEXT written to ${writeJson(`judge-debug-${outTs}.json`, judgeDebug)}`
         );
       }
     }
@@ -360,6 +479,8 @@ describe('rag-bench', () => {
           foreignEligibleNotes: foreign,
           judgeTrusted: report.judgeTrusted,
           embeddings: embeddings.stats,
+          partial,
+          unjudged,
           overall: report.overall,
           gated: report.gated,
           byType: Object.fromEntries(
@@ -383,6 +504,12 @@ describe('rag-bench', () => {
       )
     );
 
+    if (partial) {
+      throw new Error(
+        `wall-clock guard: stopped at ${partial.elapsedMinutes} min with ${partial.questionsSkipped} questions and ${partial.judgementsSkipped} judgements not started. Partial scores were written; resume with --resume=${ts}${debugText ? ' --debug-text' : ' (only possible for a --debug-text run)'}.`
+      );
+    }
+
     if (updateBaseline) {
       const refusals = baselineRefusals({
         mode,
@@ -392,6 +519,8 @@ describe('rag-bench', () => {
         safety: report.safetyFailures.length,
         errors: report.overall.errors,
         judgeErrors: report.overall.judgeErrors,
+        unjudged,
+        partial: partial !== null,
       });
       if (refusals.length > 0) throw new Error(`baseline refused: ${refusals.join(', ')}`);
       const baseline = toBaseline(report, {
@@ -404,7 +533,10 @@ describe('rag-bench', () => {
       console.log(`Baseline written to ${path.relative(ROOT, target)}`);
     }
     expect(report.safetyFailures).toEqual([]);
-    if (mode === 'full') expect(report.overall.judgeErrors).toBe(0);
+    if (mode === 'full') {
+      expect(report.overall.judgeErrors).toBe(0);
+      expect(unjudged).toBe(0);
+    }
   }, 7_200_000);
 });
 

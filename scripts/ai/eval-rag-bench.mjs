@@ -5,10 +5,15 @@
 //   --retrieval-only           real embed, search, intent and planner; stub answers; no judge
 //   (default)                  full turn + judge          --calibrate   judge on calibration.json
 //   --judge-runs=2  --offline  --debug-text  --update-baseline  --limit=N
+//   --resume=<ts>              continue a full run from scratch/eval/rag-bench/checkpoint-<ts>/
+//                              (only a --debug-text checkpoint; same lock, seed, judge and questions)
+//   --rescore                  with --resume: recompute reused judgements from their stored raw
+//                              verdicts with the current post-checks (no model calls for them)
 // Spends OpenAI credit in every mode but --estimate and --reset. Reads OPENAI_API_KEY from the
 // shell or apps/web/.env.local. Writes scores only, to scratch/eval/rag-bench/ (and the committed
 // baseline with --update-baseline). `--debug-text` (refused in CI) also writes step text from the
-// fictional corpus to a separate scratch file.
+// fictional corpus to a separate scratch file. Full runs checkpoint as they go and stop starting
+// new work after 100 minutes (RAG_BENCH_WALL_MS overrides), writing partial scores.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -47,6 +52,19 @@ if (judgeRuns !== '1' && judgeRuns !== '2') {
   console.error('--judge-runs must be 1 or 2.');
   process.exit(1);
 }
+const resume = value('--resume') ?? '';
+if (resume && !/^[0-9TZ-]{10,40}$/.test(resume)) {
+  console.error('--resume takes the checkpoint timestamp, e.g. --resume=2026-12-14T08-00-00-000Z.');
+  process.exit(1);
+}
+if (resume && (mode !== 'full' || !debugText)) {
+  console.error('--resume continues a full run and needs --debug-text (re-judging needs text).');
+  process.exit(1);
+}
+if (has('--rescore') && !resume) {
+  console.error('--rescore needs --resume=<ts>.');
+  process.exit(1);
+}
 const limit = value('--limit') ?? '0';
 if (!/^\d+$/.test(limit)) {
   console.error('--limit must be a whole number.');
@@ -63,6 +81,8 @@ const env = {
   RAG_BENCH_UPDATE_BASELINE: has('--update-baseline') ? '1' : '0',
   RAG_BENCH_LIMIT: limit,
   RAG_BENCH_ESTIMATE_FOR: value('--for') ?? 'all',
+  RAG_BENCH_RESUME: resume,
+  RAG_BENCH_RESCORE: has('--rescore') ? '1' : '0',
 };
 if (debugText)
   console.warn('WARNING: --debug-text writes step text (fictional corpus) under scratch/.');

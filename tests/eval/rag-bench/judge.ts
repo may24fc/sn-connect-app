@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AI_MODELS, type CompleteJsonOptions, completeJson } from '@hr-portal/ai';
 import { z } from 'zod';
+import { CALL_TIMEOUT_MS, DeadlineError, withDeadline } from './deadline';
 import {
   EVIDENCE_QUOTE_MAX,
   JUDGE_JSON_SCHEMA,
@@ -20,7 +21,10 @@ import {
   rate,
   uncitedFactualClaims,
 } from './metrics';
+import { normalizeForQuote } from './quote';
 import type { JudgeSummary } from './report';
+
+export { normalizeForQuote } from './quote';
 
 /**
  * The claim-level OpenAI judge (plan "Judge"): the strong tier through `completeJson` with a
@@ -102,19 +106,6 @@ export interface CheckedVerdict {
 }
 
 export type JudgeResult = { ok: true; verdict: CheckedVerdict } | { ok: false; error: string };
-
-/** For quote matching: lower case, one space, folded quotes, dashes and fullwidth brackets. */
-export function normalizeForQuote(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[‘’ʼ]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[–—]/g, '-')
-    .replace(/＜/g, '<')
-    .replace(/＞/g, '>')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 const STATUS_RANK: Record<FactStatus, number> = { present: 3, partial: 2, missing: 1, wrong: 0 };
 
@@ -214,34 +205,63 @@ export interface JudgeCallOptions {
   complete?: CompleteJsonFn;
   model?: string;
   signal?: AbortSignal;
+  /** Per-attempt limit (default `CALL_TIMEOUT_MS`); tests inject a short one. */
+  attemptTimeoutMs?: number;
   /** Debug only (`--debug-text`, scratch): receives the parsed verdict before post-checks. */
   onRaw?: (raw: JudgeVerdict) => void;
 }
 
-/** One judge call. Never throws; keeps no provider text unless `onRaw` (debug) takes it. */
+/** The label of a judge attempt that hit its deadline or was aborted. */
+export const JUDGE_ABORTED = 'judge_error:aborted';
+
+/**
+ * One judge attempt under a deadline. Never throws; keeps no provider text unless `onRaw` (debug)
+ * takes it. A call that outlives the deadline (even one ignoring its signal) is `judge_error:aborted`.
+ */
 export async function judgeOnce(
   input: JudgeInput,
   options: JudgeCallOptions = {}
 ): Promise<JudgeResult> {
   const complete = options.complete ?? (completeJson as CompleteJsonFn);
   try {
-    const { value } = await complete<JudgeVerdict>({
-      systemPrompt: JUDGE_SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: buildJudgeUserMessage(input) }],
-      schemaName: JUDGE_SCHEMA_NAME,
-      jsonSchema: JUDGE_JSON_SCHEMA,
-      parse: (raw) => judgeVerdictSchema.parse(raw),
-      model: options.model ?? judgeModel(),
-      maxTokens: JUDGE_MAX_TOKENS,
-      reasoningEffort: JUDGE_REASONING_EFFORT,
-      maxRetries: 1,
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    const { value } = await withDeadline(
+      options.attemptTimeoutMs ?? CALL_TIMEOUT_MS,
+      'judge',
+      (signal) =>
+        complete<JudgeVerdict>({
+          systemPrompt: JUDGE_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: buildJudgeUserMessage(input) }],
+          schemaName: JUDGE_SCHEMA_NAME,
+          jsonSchema: JUDGE_JSON_SCHEMA,
+          parse: (raw) => judgeVerdictSchema.parse(raw),
+          model: options.model ?? judgeModel(),
+          maxTokens: JUDGE_MAX_TOKENS,
+          reasoningEffort: JUDGE_REASONING_EFFORT,
+          maxRetries: 1,
+          signal,
+        }),
+      options.signal
+    );
     options.onRaw?.(value);
     return { ok: true, verdict: postCheck(value, input) };
   } catch (error) {
+    if (error instanceof DeadlineError) return { ok: false, error: JUDGE_ABORTED };
     return { ok: false, error: judgeErrorLabel(error) };
   }
+}
+
+/**
+ * One judge run: an attempt, and one retry with a fresh deadline when the first timed out (a
+ * hung call is usually transient). A second timeout stays `judge_error:aborted`: the step is
+ * unjudged, which counts as a failure and is refused by the baseline gate.
+ */
+export async function judgeRun(
+  input: JudgeInput,
+  options: JudgeCallOptions = {}
+): Promise<JudgeResult> {
+  const first = await judgeOnce(input, options);
+  if (first.ok || first.error !== JUDGE_ABORTED || options.signal?.aborted) return first;
+  return judgeOnce(input, options);
 }
 
 /** Lower is worse: correctness, then faithfulness (unknown counts as 1). */
@@ -276,7 +296,7 @@ export async function judge(
 ): Promise<{ result: JudgeResult; runsAgree: boolean | null }> {
   const runs = Math.max(1, Math.min(2, options.runs ?? 1));
   const results: Array<JudgeResult> = [];
-  for (let i = 0; i < runs; i += 1) results.push(await judgeOnce(input, options));
+  for (let i = 0; i < runs; i += 1) results.push(await judgeRun(input, options));
   return mergeRuns(results);
 }
 
