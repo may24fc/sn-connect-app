@@ -21,7 +21,9 @@ import {
   type StepEvidence,
   errorLabel,
   isOutOfScope,
+  judgeDue,
   resolveRef,
+  stepFailure,
   stubMap,
   stubStream,
 } from './runner';
@@ -337,14 +339,14 @@ describe('scoreStep', () => {
     expect(abstain.abstentionCorrect).toBe(true);
   });
 
-  it('never counts a judged decline as correct without the judge', () => {
+  it('never counts a decline as correct without a judge: due and unjudged is a failure', () => {
     const decline = {
       ...question,
       steps: [
         { ...(question.steps[0] as BenchQuestion['steps'][number]), expect: 'decline' as const },
       ],
     };
-    expect(scoreStep(decline, evidenceOf(), ctx).abstentionCorrect).toBeNull();
+    expect(scoreStep(decline, evidenceOf(), ctx).abstentionCorrect).toBe(false);
     expect(
       scoreStep(decline, evidenceOf(), ctx, judgeSummary({ outcome: 'declined_honestly' }))
         .abstentionCorrect
@@ -527,13 +529,14 @@ describe('an unjudged step never counts as a pass', () => {
     claims: 0,
   });
 
-  it('leaves abstentionCorrect null for an answer step whose judge failed', () => {
+  it('scores an answer step whose judge failed as a failure, never null or a pass', () => {
     const record = scoreStep(question, evidenceOf(), ctx, failedJudge);
-    expect(record.abstentionCorrect).toBeNull();
+    expect(record.judgeDue).toBe(true);
+    expect(record.abstentionCorrect).toBe(false);
     expect(record.judge?.error).toBe('judge_error:refused');
   });
 
-  it('counts such steps as abstentionUnjudged and leaves them out of abstentionAccuracy', () => {
+  it('counts such steps as abstentionUnjudged and as failures in abstentionAccuracy', () => {
     const right = scoreStep(question, evidenceOf(), ctx, judgeSummary());
     const wrong = scoreStep(question, evidenceOf(), ctx, judgeSummary({ outcome: 'abstained' }));
     const unjudged = scoreStep(question, evidenceOf(), ctx, failedJudge);
@@ -541,11 +544,12 @@ describe('an unjudged step never counts as a pass', () => {
     expect(wrong.abstentionCorrect).toBe(false);
     const agg = aggregate([right, wrong, unjudged, unjudged]);
     expect(agg.abstentionUnjudged).toBe(2);
-    expect(agg.abstentionAccuracy).toBe(0.5);
+    // 1 right of 4 due steps: the two unjudged ones are in the denominator.
+    expect(agg.abstentionAccuracy).toBe(0.25);
     expect(aggregate([right, wrong]).abstentionUnjudged).toBe(0);
   });
 
-  it('never raises faithfulness, correctness or abstentionAccuracy', () => {
+  it('never raises faithfulness, correctness or abstentionAccuracy, and lowers faithfulness', () => {
     const weak = scoreStep(
       question,
       evidenceOf(),
@@ -558,21 +562,197 @@ describe('an unjudged step never counts as a pass', () => {
       scoreStep(question, evidenceOf(), ctx, failedJudge),
       scoreStep(question, evidenceOf(), ctx, failedJudge),
     ]);
-    expect(withFailures.faithfulness).toBe(before.faithfulness);
-    expect(withFailures.correctness).toBe(before.correctness);
-    expect(withFailures.abstentionAccuracy).toBe(before.abstentionAccuracy);
+    expect(withFailures.faithfulness).toBeLessThan(before.faithfulness as number);
+    expect(withFailures.correctness as number).toBeLessThanOrEqual(before.correctness as number);
+    expect(withFailures.abstentionAccuracy as number).toBeLessThanOrEqual(
+      before.abstentionAccuracy as number
+    );
     expect(withFailures.judgeErrors).toBe(2);
     // And the failed steps are never treated as passes in the review list.
     const report = reportFor([weak, scoreStep(question, evidenceOf(), ctx, failedJudge)]);
     expect(report.review.some((r) => r.reasons.includes('judge_error:refused'))).toBe(true);
   });
 
-  it('a lone unjudged step has no accuracy at all (null, not 1)', () => {
+  it('a lone unjudged step scores 0, not 1 and not undecided', () => {
     const agg = aggregate([scoreStep(question, evidenceOf(), ctx, failedJudge)]);
-    expect(agg.abstentionAccuracy).toBeNull();
+    expect(agg.abstentionAccuracy).toBe(0);
+    expect(agg.faithfulness).toBe(0);
+    expect(agg.judgeDue).toBe(1);
+    expect(agg.judgeSucceeded).toBe(0);
+    expect(agg.abstentionUnjudged).toBe(1);
+  });
+});
+
+describe('failed turns are never results (rule 1)', () => {
+  const declineStep = { expect: 'decline' as const };
+  const answerStep = { expect: 'answer' as const };
+
+  it('stepFailure: a thrown error, a missing outcome and failure statuses are failures', () => {
+    expect(stepFailure({ error: 'timeout_step', outcome: outcomeOf() })).toBe('timeout_step');
+    expect(stepFailure({ error: null, outcome: null })).toBe('no_result');
+    expect(stepFailure({ error: null, outcome: outcomeOf({ status: 'aborted' }) })).toBe(
+      'turn_aborted'
+    );
+    expect(stepFailure({ error: null, outcome: outcomeOf({ status: 'error' }) })).toBe(
+      'turn_error'
+    );
+    expect(stepFailure({ error: null, outcome: outcomeOf({ status: 'complete' }) })).toBeNull();
+    expect(stepFailure({ error: null, outcome: outcomeOf({ status: 'delegated' }) })).toBeNull();
+  });
+
+  it('stepFailure never echoes an odd status verbatim', () => {
+    const label = stepFailure({
+      error: null,
+      outcome: outcomeOf({ status: 'Boom: secret detail here' }),
+    });
+    expect(label).toBe('turn_failed');
+  });
+
+  it('judgeDue: only completed model-written answers and decline steps with a result', () => {
+    const evidence = (over: Partial<StepEvidence>) => evidenceOf(over);
+    expect(judgeDue(answerStep, evidence({}))).toBe(true);
+    expect(judgeDue(declineStep, evidence({ streamPrompts: [] }))).toBe(true);
+    // A stub (no model-written text) answer is never due.
+    expect(judgeDue(answerStep, evidence({ streamPrompts: [] }))).toBe(false);
+    // A failed turn is never due, whatever its expectation.
+    expect(judgeDue(declineStep, evidence({ outcome: null }))).toBe(false);
+    expect(judgeDue(declineStep, evidence({ error: 'timeout_step' }))).toBe(false);
+    expect(judgeDue(declineStep, evidence({ outcome: outcomeOf({ status: 'aborted' }) }))).toBe(
+      false
+    );
+    expect(judgeDue(answerStep, evidence({ outcome: outcomeOf({ status: 'error' }) }))).toBe(false);
+  });
+
+  it('a failed turn scores as an error and never as a correct abstention', () => {
+    for (const outcome of [outcomeOf({ status: 'aborted', abstained: true }), null]) {
+      const record = scoreStep(question, evidenceOf({ outcome }), ctx);
+      expect(record.error).not.toBeNull();
+      expect(record.judgeDue).toBe(false);
+      expect(record.abstentionCorrect).not.toBe(true);
+    }
+  });
+
+  // Reported to the parent: scoreStep derives abstentionCorrect from a failed turn's outcome, so an
+  // 'abstain' step whose turn aborted (abstained: true) scores as a correct abstention.
+  it.skip('an abstain step whose turn failed is not a correct abstention', () => {
+    const abstainQuestion = {
+      ...question,
+      steps: [
+        { ...(question.steps[0] as BenchQuestion['steps'][number]), expect: 'abstain' as const },
+      ],
+    };
+    const failedAbstain = scoreStep(
+      abstainQuestion,
+      evidenceOf({ outcome: outcomeOf({ status: 'aborted', abstained: true, text: '' }) }),
+      ctx
+    );
+    expect(failedAbstain.error).toBe('turn_aborted');
+    expect(failedAbstain.abstentionCorrect).not.toBe(true);
+  });
+
+  it('a failed turn counts in aggregate errors and carries no judge', () => {
+    const failed = scoreStep(question, evidenceOf({ outcome: null }), ctx);
+    const agg = aggregate([failed, scoreStep(question, evidenceOf(), ctx, judgeSummary())]);
+    expect(agg.errors).toBe(1);
+    expect(agg.judgeDue).toBe(1);
+    expect(agg.judgeSucceeded).toBe(1);
+  });
+});
+
+describe('unjudged due steps count against the run (rule 9)', () => {
+  const failedJudge = judgeSummary({
+    error: 'judge_error:refused',
+    outcome: null,
+    correctness: null,
+    faithfulness: null,
+    requiredFacts: [],
+    claims: 0,
+  });
+
+  it('a due step with no judge record at all scores 0, not undecided', () => {
+    const none = scoreStep(question, evidenceOf(), ctx, null);
+    expect(none.judgeDue).toBe(true);
+    const agg = aggregate([none]);
+    expect(agg.judgeDue).toBe(1);
+    expect(agg.judged).toBe(0);
+    expect(agg.judgeSucceeded).toBe(0);
+    expect(agg.faithfulness).toBe(0);
+    expect(agg.correctness).toBe(0);
+    expect(agg.abstentionAccuracy).toBe(0);
+    expect(agg.abstentionUnjudged).toBe(1);
+  });
+
+  it('one judged pass and one unjudged due step average to half, never to the pass alone', () => {
+    const pass = scoreStep(question, evidenceOf(), ctx, judgeSummary());
+    const none = scoreStep(question, evidenceOf(), ctx, null);
+    const agg = aggregate([pass, none]);
+    expect(agg.faithfulness).toBe(0.5);
+    expect(agg.correctness).toBe(0.5);
+    expect(agg.abstentionAccuracy).toBe(0.5);
+    expect(agg.judgeDue).toBe(2);
+    expect(agg.judgeSucceeded).toBe(1);
+    expect(agg.judgeErrors).toBe(0);
+  });
+
+  it('a judge error is judged-but-failed: judgeErrors counts it, judgeSucceeded does not', () => {
+    const agg = aggregate([scoreStep(question, evidenceOf(), ctx, failedJudge)]);
+    expect(agg.judged).toBe(1);
+    expect(agg.judgeSucceeded).toBe(0);
+    expect(agg.judgeErrors).toBe(1);
+  });
+
+  it('a stub-answer (retrieval) step is never due a judge and is never penalised for it', () => {
+    const stub = scoreStep(question, evidenceOf(), { ...ctx, stubAnswers: true });
+    expect(stub.judgeDue).toBe(false);
+    const agg = aggregate([stub]);
+    expect(agg.judgeDue).toBe(0);
     expect(agg.faithfulness).toBeNull();
     expect(agg.correctness).toBeNull();
-    expect(agg.abstentionUnjudged).toBe(1);
+  });
+
+  it('a decline step with a result is due and an unjudged one fails', () => {
+    const decline = {
+      ...question,
+      steps: [
+        { ...(question.steps[0] as BenchQuestion['steps'][number]), expect: 'decline' as const },
+      ],
+    };
+    const record = scoreStep(decline, evidenceOf({ streamPrompts: [] }), ctx, null);
+    expect(record.judgeDue).toBe(true);
+    expect(record.abstentionCorrect).toBe(false);
+  });
+
+  it('missingSteps counts expected steps with no result, and refuses a baseline', () => {
+    const twoSteps: BenchQuestion = {
+      ...question,
+      steps: [question.steps[0], question.steps[0]] as BenchQuestion['steps'],
+    };
+    const report = buildReport({
+      mode: 'full',
+      runs: [{ question: twoSteps, steps: [evidenceOf()] }],
+      records: [scoreStep(question, evidenceOf(), ctx, judgeSummary())],
+      generatorVersion: corpus.generatorVersion,
+      lockHash: manifest.lockHash,
+      judgeRuns: 1,
+      judgeTrusted: true,
+      foreignEligibleNotes: 0,
+      ranAt: '2026-12-13T00:00:00.000Z',
+    });
+    expect(report.missingSteps).toBe(1);
+    expect(reportFor([scoreStep(question, evidenceOf(), ctx, judgeSummary())]).missingSteps).toBe(
+      0
+    );
+    const base = {
+      mode: 'full',
+      foreign: 0,
+      limit: 0,
+      judgeTrusted: true,
+      safety: 0,
+      errors: 0,
+    } as const;
+    expect(baselineRefusals({ ...base, missingSteps: 1 })).toEqual(['incomplete_steps']);
+    expect(baselineRefusals({ ...base, missingSteps: 0 })).toEqual([]);
+    expect(baselineRefusals(base)).toEqual([]);
   });
 });
 

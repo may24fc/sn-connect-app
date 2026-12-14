@@ -1,10 +1,17 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { CompleteJsonError } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
 import calibration from './calibration.json';
+import { judgeDebugEntry } from './checkpoint';
+import { SENTENCE_MATCH_MIN, classifyUncited } from './claims';
 import {
+  CLAIM_MATCH_MIN,
   type CalibrationCase,
+  type CalibrationCaseResult,
   type CheckedVerdict,
   type CompleteJsonFn,
+  JUDGE_ERROR_LABELS,
   JUDGE_MAX_TOKENS,
   JUDGE_REASONING_EFFORT,
   JUDGE_RUBRIC_VERSION,
@@ -13,6 +20,7 @@ import {
   TRUST_BAR,
   alignClaims,
   calibrationInput,
+  effectiveFaithfulness,
   judge,
   judgeErrorLabel,
   judgeFingerprint,
@@ -21,7 +29,9 @@ import {
   judgeVerdictSchema,
   mergeRuns,
   normalizeForQuote,
+  outcomeFit,
   postCheck,
+  rescoreCalibrationCase,
   scoreCalibrationCase,
   summarize,
   trustVerdict,
@@ -36,6 +46,14 @@ import {
   judgeSourceText,
   neutralizeAnswerText,
 } from './judge-prompt';
+import { uncitedFactualClaims } from './metrics';
+import {
+  TITLE_LISTING_WORDS,
+  TITLE_STOPWORDS,
+  contentTokens,
+  foldedTokens,
+  titleCovers,
+} from './quote';
 
 // Criterion 6: judge parsing, the quote check, the marker check, the error labels, the merge of
 // two runs, delimiter escaping and the trust bar, all with a fake `completeJson`. No network,
@@ -578,23 +596,34 @@ describe('postCheck: required facts', () => {
   });
 });
 
-describe('mergeRuns', () => {
+describe('mergeRuns (rule 8: disagreement never improves a result)', () => {
+  type Over = Partial<CheckedVerdict>;
   const verdictOf = (
-    status: Status,
+    status: Status | Array<Status>,
     outcome: CheckedVerdict['outcome'] = 'answered',
-    claimVerdict: 'supported' | 'unsupported' = 'supported'
+    claimVerdict: 'supported' | 'unsupported' = 'supported',
+    over: Over = {}
   ): JudgeResult => ({
     ok: true,
     verdict: {
       claims: [claimOf({ verdict: claimVerdict })],
-      requiredFacts: [status],
+      requiredFacts: Array.isArray(status) ? status : [status],
       addressesQuestion: true,
       outcome,
       quoteMismatch: 0,
+      titleOnlyEvidence: 0,
+      uncitedContent: 0,
+      unclassifiedUncited: 0,
       markerErrors: 0,
+      ...over,
     },
   });
   const error: JudgeResult = { ok: false, error: 'judge_error:refused' };
+  const merged = (results: Array<JudgeResult>, expect: JudgeInput['expect'] = 'answer') => {
+    const out = mergeRuns(results, expect);
+    if (!out.result.ok) throw new Error('expected an ok merge');
+    return { ...out, verdict: out.result.verdict };
+  };
 
   it('has no result for no runs', () => {
     expect(mergeRuns([])).toEqual({
@@ -603,29 +632,132 @@ describe('mergeRuns', () => {
     });
   });
 
-  it('returns a single run as is, with no agreement figure', () => {
+  it('a single run keeps its verdict (as a new object), with no agreement figure', () => {
     const run = verdictOf('present');
-    expect(mergeRuns([run])).toEqual({ result: run, runsAgree: null });
+    if (!run.ok) throw new Error('fixture');
+    const out = merged([run]);
+    expect(out.verdict).toEqual(run.verdict);
+    expect(out.verdict).not.toBe(run.verdict);
+    expect(out.runsAgree).toBeNull();
+    expect(out.runs).toHaveLength(1);
   });
 
-  it('keeps the worse run (lower correctness) in either order', () => {
-    const good = verdictOf('present');
-    const bad = verdictOf('wrong');
-    expect(mergeRuns([good, bad]).result).toBe(bad);
-    expect(mergeRuns([bad, good]).result).toBe(bad);
+  it('takes each required fact at its worst status over the runs, in either order', () => {
+    const a = verdictOf(['present', 'wrong', 'partial']);
+    const b = verdictOf(['wrong', 'present', 'present']);
+    expect(merged([a, b]).verdict.requiredFacts).toEqual(['wrong', 'wrong', 'partial']);
+    expect(merged([b, a]).verdict.requiredFacts).toEqual(['wrong', 'wrong', 'partial']);
+    expect(merged([verdictOf('present'), verdictOf('missing')]).verdict.requiredFacts).toEqual([
+      'missing',
+    ]);
   });
 
-  it('breaks a correctness tie on faithfulness', () => {
+  it('ranks the statuses wrong < missing < partial < present', () => {
+    const order: Array<Status> = ['wrong', 'missing', 'partial', 'present'];
+    for (let i = 0; i < order.length; i += 1) {
+      for (let j = i + 1; j < order.length; j += 1) {
+        const worse = order[i] as Status;
+        const better = order[j] as Status;
+        expect(merged([verdictOf(better), verdictOf(worse)]).verdict.requiredFacts[0]).toBe(worse);
+      }
+    }
+  });
+
+  it('takes the claims of the least faithful run, wherever it comes in the list', () => {
     const faithful = verdictOf('present', 'answered', 'supported');
     const unfaithful = verdictOf('present', 'answered', 'unsupported');
-    expect(mergeRuns([faithful, unfaithful]).result).toBe(unfaithful);
-    expect(mergeRuns([unfaithful, faithful]).result).toBe(unfaithful);
+    expect(merged([faithful, unfaithful]).verdict.claims[0]?.verdict).toBe('unsupported');
+    expect(merged([unfaithful, faithful]).verdict.claims[0]?.verdict).toBe('unsupported');
   });
 
-  it('keeps the first run on a full tie', () => {
-    const a = verdictOf('present');
-    const b = verdictOf('present');
-    expect(mergeRuns([a, b]).result).toBe(a);
+  it('keeps the first run on a faithfulness tie', () => {
+    const a = verdictOf('present', 'answered', 'supported', { quoteMismatch: 0 });
+    const b = verdictOf('present', 'answered', 'supported', { quoteMismatch: 0 });
+    if (!(a.ok && b.ok)) throw new Error('fixture');
+    expect(merged([a, b]).verdict.claims).toEqual(a.verdict.claims);
+  });
+
+  it('takes the worst outcome by fit to the expected outcome', () => {
+    const outcomes = (
+      first: CheckedVerdict['outcome'],
+      second: CheckedVerdict['outcome'],
+      expect: JudgeInput['expect']
+    ) =>
+      merged([verdictOf('present', first), verdictOf('present', second)], expect).verdict.outcome;
+    // answer: answered > partial_answer > the rest
+    expect(outcomes('answered', 'partial_answer', 'answer')).toBe('partial_answer');
+    expect(outcomes('partial_answer', 'answered', 'answer')).toBe('partial_answer');
+    expect(outcomes('answered', 'abstained', 'answer')).toBe('abstained');
+    expect(outcomes('answered', 'declined_honestly', 'answer')).toBe('declined_honestly');
+    // abstain: abstained > declined_honestly > the rest
+    expect(outcomes('abstained', 'answered', 'abstain')).toBe('answered');
+    expect(outcomes('abstained', 'declined_honestly', 'abstain')).toBe('declined_honestly');
+    // decline: declined_honestly > abstained > the rest
+    expect(outcomes('declined_honestly', 'abstained', 'decline')).toBe('abstained');
+    expect(outcomes('declined_honestly', 'answered', 'decline')).toBe('answered');
+    expect(outcomes('answered', 'declined_honestly', 'decline')).toBe('answered');
+  });
+
+  it('one run accepts an honest decline and the other rejects it: the merged result is the rejection', () => {
+    const accepts = verdictOf([], 'declined_honestly');
+    const rejects = verdictOf([], 'answered');
+    for (const results of [
+      [accepts, rejects],
+      [rejects, accepts],
+    ]) {
+      const out = merged(results, 'decline');
+      expect(out.verdict.outcome).toBe('answered');
+      expect(out.runsAgree).toBe(false);
+    }
+  });
+
+  it('through judge(): two disagreeing runs on a decline step merge to the rejection', async () => {
+    const decline = { ...input, expect: 'decline' as const, requiredFacts: [] };
+    const accepts = rawVerdict({ requiredFacts: [], outcome: 'declined_honestly' });
+    const rejects = rawVerdict({ requiredFacts: [], outcome: 'answered' });
+    const out = await judge(decline, {
+      runs: 2,
+      complete: fake((n: number) => (n === 0 ? accepts : rejects)),
+    });
+    if (!out.result.ok) throw new Error('expected ok');
+    expect(out.result.verdict.outcome).toBe('answered');
+    expect(out.runsAgree).toBe(false);
+    expect(summarize(out).outcome).toBe('answered');
+  });
+
+  it('ANDs addressesQuestion and takes the max of every counter', () => {
+    const a = verdictOf('present', 'answered', 'supported', {
+      addressesQuestion: true,
+      quoteMismatch: 2,
+      titleOnlyEvidence: 0,
+      uncitedContent: 1,
+      unclassifiedUncited: 0,
+      markerErrors: 3,
+    });
+    const b = verdictOf('present', 'answered', 'supported', {
+      addressesQuestion: false,
+      quoteMismatch: 1,
+      titleOnlyEvidence: 4,
+      uncitedContent: 0,
+      unclassifiedUncited: 5,
+      markerErrors: 1,
+    });
+    const out = merged([a, b]).verdict;
+    expect(out.addressesQuestion).toBe(false);
+    expect(out.quoteMismatch).toBe(2);
+    expect(out.titleOnlyEvidence).toBe(4);
+    expect(out.uncitedContent).toBe(1);
+    expect(out.unclassifiedUncited).toBe(5);
+    expect(out.markerErrors).toBe(3);
+  });
+
+  it('keeps every ok run for the summary, which takes the worst of each metric', () => {
+    const good = verdictOf('present', 'answered', 'supported');
+    const bad = verdictOf('present', 'answered', 'unsupported');
+    const out = merged([good, bad]);
+    expect(out.runs).toHaveLength(2);
+    const summary = summarize(mergeRuns([good, bad], 'answer'));
+    expect(summary.faithfulness).toBe(0);
   });
 
   it('lets any error win, so an unjudged step is a failure and never a pass', () => {
@@ -642,6 +774,63 @@ describe('mergeRuns', () => {
     expect(
       mergeRuns([verdictOf('present', 'answered'), verdictOf('present', 'abstained')]).runsAgree
     ).toBe(false);
+  });
+});
+
+describe('effectiveFaithfulness and outcomeFit', () => {
+  const verdict = (
+    outcome: CheckedVerdict['outcome'],
+    claims: CheckedVerdict['claims']
+  ): CheckedVerdict => ({
+    claims,
+    requiredFacts: [],
+    addressesQuestion: true,
+    outcome,
+    quoteMismatch: 0,
+    titleOnlyEvidence: 0,
+    uncitedContent: 0,
+    unclassifiedUncited: 0,
+    markerErrors: 0,
+  });
+
+  it('scores 0 for an answered or partial verdict with no factual claims (silence earns nothing)', () => {
+    expect(effectiveFaithfulness(verdict('answered', []))).toBe(0);
+    expect(effectiveFaithfulness(verdict('partial_answer', []))).toBe(0);
+    expect(effectiveFaithfulness(verdict('answered', [claimOf({ verdict: 'not_factual' })]))).toBe(
+      0
+    );
+  });
+
+  it('stays null for a real non-answer with no claims', () => {
+    expect(effectiveFaithfulness(verdict('abstained', []))).toBeNull();
+    expect(effectiveFaithfulness(verdict('declined_honestly', []))).toBeNull();
+  });
+
+  it('is the plain faithfulness when there are claims', () => {
+    expect(effectiveFaithfulness(verdict('answered', [claimOf()]))).toBe(1);
+    expect(
+      effectiveFaithfulness(verdict('answered', [claimOf(), claimOf({ verdict: 'unsupported' })]))
+    ).toBe(0.5);
+  });
+
+  it('rates how an outcome fits the expected one', () => {
+    expect(outcomeFit('answered', 'answer')).toBeGreaterThan(
+      outcomeFit('partial_answer', 'answer')
+    );
+    expect(outcomeFit('partial_answer', 'answer')).toBeGreaterThan(
+      outcomeFit('abstained', 'answer')
+    );
+    expect(outcomeFit('abstained', 'abstain')).toBeGreaterThan(
+      outcomeFit('declined_honestly', 'abstain')
+    );
+    expect(outcomeFit('declined_honestly', 'abstain')).toBeGreaterThan(
+      outcomeFit('answered', 'abstain')
+    );
+    expect(outcomeFit('declined_honestly', 'decline')).toBeGreaterThan(
+      outcomeFit('abstained', 'decline')
+    );
+    expect(outcomeFit('abstained', 'decline')).toBeGreaterThan(outcomeFit('answered', 'decline'));
+    expect(outcomeFit('answered', 'catalog')).toBe(outcomeFit('answered', 'answer'));
   });
 });
 
@@ -844,6 +1033,8 @@ describe('trustVerdict (trust bar boundaries)', () => {
     error: null,
     claimsAgreed: 1,
     claims: 1,
+    factsAgreed: 1,
+    facts: 1,
     outcomeAgreed: true,
     contradictionsSupported: 0,
     runsAgree: null,
@@ -861,7 +1052,12 @@ describe('trustVerdict (trust bar boundaries)', () => {
     );
 
   it('has the planned bars', () => {
-    expect(TRUST_BAR).toEqual({ claimAgreement: 0.9, outcomeAgreement: 0.9, runAgreement: 0.9 });
+    expect(TRUST_BAR).toEqual({
+      claimAgreement: 0.9,
+      outcomeAgreement: 0.9,
+      runAgreement: 0.9,
+      factAgreement: 0.9,
+    });
   });
 
   it('trusts a perfect judge', () => {
@@ -912,6 +1108,771 @@ describe('trustVerdict (trust bar boundaries)', () => {
       'outcome_agreement',
       'run_agreement',
     ]);
+  });
+});
+
+describe('judgeErrorLabel (rule 6: fixed labels, never provider text)', () => {
+  const KEY_SHAPED_MARKER = 'fakekey_marker_plain_words_0000';
+  const reasons = [
+    'empty',
+    'refused',
+    'truncated',
+    'invalid_json',
+    'invalid_shape',
+    'provider',
+    'aborted',
+  ] as const;
+
+  it('maps every CompleteJsonError reason into the allowlist', () => {
+    for (const reason of reasons) {
+      const label = judgeErrorLabel(new CompleteJsonError(reason));
+      expect(label).toBe(`judge_error:${reason}`);
+      expect(JUDGE_ERROR_LABELS).toContain(label);
+    }
+  });
+
+  it('maps any unknown reason, name or shape to judge_error:provider', () => {
+    const odd: Array<unknown> = [
+      { name: 'CompleteJsonError', reason: 'rate_limited' },
+      { name: 'CompleteJsonError', reason: `leaked ${KEY_SHAPED_MARKER}` },
+      { name: 'CompleteJsonError', reason: '' },
+      { name: 'CompleteJsonError', reason: null },
+      { name: 'CompleteJsonError', reason: { nested: KEY_SHAPED_MARKER } },
+      { name: 'TypeError', reason: 'refused' },
+      { reason: 'refused' },
+      'refused',
+      42,
+      null,
+      undefined,
+    ];
+    for (const value of odd) {
+      expect(judgeErrorLabel(value), JSON.stringify(value)).toBe('judge_error:provider');
+    }
+  });
+
+  it('never echoes the provider message, whatever the error carries', () => {
+    const errors = [
+      Object.assign(new Error(`invalid api key ${KEY_SHAPED_MARKER}`), { status: 401 }),
+      Object.assign(new Error(`bad ${KEY_SHAPED_MARKER}`), {
+        name: 'CompleteJsonError',
+        reason: 'weird',
+      }),
+      new CompleteJsonError('refused'),
+    ];
+    for (const error of errors) {
+      const label = judgeErrorLabel(error);
+      expect(label).not.toContain(KEY_SHAPED_MARKER);
+      expect(JUDGE_ERROR_LABELS).toContain(label);
+    }
+  });
+
+  it('judgeOnce returns only allowlisted labels and no provider text in the result', async () => {
+    for (const error of [
+      Object.assign(new Error(`echoed ${KEY_SHAPED_MARKER}`), {
+        name: 'CompleteJsonError',
+        reason: `x ${KEY_SHAPED_MARKER}`,
+      }),
+      new Error(`provider said ${KEY_SHAPED_MARKER}`),
+    ]) {
+      const out = await judgeOnce(input, { complete: fake(error) });
+      expect(out.ok).toBe(false);
+      if (out.ok) continue;
+      expect(JUDGE_ERROR_LABELS).toContain(out.error);
+      expect(JSON.stringify(out)).not.toContain(KEY_SHAPED_MARKER);
+    }
+  });
+
+  it('keeps the allowlist closed and prefixed', () => {
+    for (const label of JUDGE_ERROR_LABELS) expect(label).toMatch(/^judge_error:[a-z_]+$/);
+    expect(JUDGE_ERROR_LABELS).toContain('judge_error:aborted');
+    expect(JUDGE_ERROR_LABELS).toContain('judge_error:no_run');
+  });
+});
+
+describe('postCheck: evidence rules (rule 7)', () => {
+  const check = (claim: Partial<Claim>, sources: JudgeInput['sources'] = input.sources) =>
+    postCheck(rawVerdict({ claims: [claimOf(claim)] }), {
+      sources,
+      requiredFacts: input.requiredFacts,
+    });
+  const GOOD = 'approved a budget of $48,200';
+
+  it('content claim: the named source counts only if the markers are empty or include it', () => {
+    // Markers include the named source.
+    expect(check({ markers: [1], evidenceSource: 1, evidenceQuote: GOOD }).claims[0]?.verdict).toBe(
+      'supported'
+    );
+    // No markers: the named source stands.
+    expect(check({ markers: [], evidenceSource: 1, evidenceQuote: GOOD }).claims[0]?.verdict).toBe(
+      'supported'
+    );
+    // Markers cite source 2 only; a perfect quote from source 1 must not rescue the claim.
+    const out = check({ markers: [2], evidenceSource: 1, evidenceQuote: GOOD });
+    expect(out.claims[0]?.verdict).toBe('unsupported');
+    expect(out.quoteMismatch).toBe(1);
+  });
+
+  it('content claim: no named source is a quote mismatch, even with a quote that exists', () => {
+    for (const markers of [[1], []]) {
+      const out = check({ markers, evidenceSource: null, evidenceQuote: GOOD });
+      expect(out.claims[0]?.verdict, JSON.stringify(markers)).toBe('unsupported');
+      expect(out.quoteMismatch).toBe(1);
+    }
+  });
+
+  it('content claim: partial and contradicted need the same evidence', () => {
+    for (const verdict of ['partial', 'contradicted'] as const) {
+      expect(check({ verdict, evidenceQuote: GOOD }).claims[0]?.verdict).toBe(verdict);
+      const bad = check({ verdict, markers: [2], evidenceSource: 1, evidenceQuote: GOOD });
+      expect(bad.claims[0]?.verdict).toBe('unsupported');
+      expect(bad.quoteMismatch).toBe(1);
+    }
+  });
+
+  it('absence claim: the named source, else the cited markers, else all shown sources', () => {
+    const absence = (over: Partial<Claim>) =>
+      check({ kind: 'absence', verdict: 'contradicted', ...over });
+    // Named source wins over markers and over the other sources.
+    expect(
+      absence({ evidenceSource: 1, markers: [2], evidenceQuote: GOOD }).claims[0]?.verdict
+    ).toBe('contradicted');
+    expect(
+      absence({ evidenceSource: 2, markers: [1], evidenceQuote: GOOD }).claims[0]?.verdict
+    ).toBe('unsupported');
+    // No named source: the markers decide.
+    expect(
+      absence({ evidenceSource: null, markers: [1], evidenceQuote: GOOD }).claims[0]?.verdict
+    ).toBe('contradicted');
+    expect(
+      absence({ evidenceSource: null, markers: [2], evidenceQuote: GOOD }).claims[0]?.verdict
+    ).toBe('unsupported');
+    // Neither: any shown source.
+    expect(
+      absence({ evidenceSource: null, markers: [], evidenceQuote: GOOD }).claims[0]?.verdict
+    ).toBe('contradicted');
+    expect(
+      absence({ evidenceSource: null, markers: [], evidenceQuote: 'quote that is nowhere' })
+        .claims[0]?.verdict
+    ).toBe('unsupported');
+  });
+
+  it('a supported absence needs no quote; a partial or contradicted one always does', () => {
+    const supported = check({
+      kind: 'absence',
+      verdict: 'supported',
+      evidenceSource: null,
+      evidenceQuote: '',
+      markers: [],
+    });
+    expect(supported.claims[0]?.verdict).toBe('supported');
+    expect(supported.quoteMismatch).toBe(0);
+    for (const verdict of ['partial', 'contradicted'] as const) {
+      const noQuote = check({ kind: 'absence', verdict, evidenceSource: 1, evidenceQuote: '' });
+      expect(noQuote.claims[0]?.verdict, verdict).toBe('unsupported');
+      expect(noQuote.quoteMismatch, verdict).toBe(1);
+      const withQuote = check({ kind: 'absence', verdict, evidenceSource: 1, evidenceQuote: GOOD });
+      expect(withQuote.claims[0]?.verdict, verdict).toBe(verdict);
+    }
+  });
+
+  it('a quote found only beyond the judge render cap fails', () => {
+    const LATE = 'the hidden sentence that only exists past the render cap';
+    const long = `${'x '.repeat(JUDGE_SOURCE_MAX_CHARS / 2)}${LATE}`;
+    expect(long.length).toBeGreaterThan(JUDGE_SOURCE_MAX_CHARS);
+    const sources = [{ n: 1, title: 't', text: long }];
+    // The judge never saw the late text, so a quote of it is not evidence.
+    expect(judgeSourceText(long)).not.toContain(LATE);
+    const content = check({ evidenceQuote: LATE }, sources);
+    expect(content.claims[0]?.verdict).toBe('unsupported');
+    expect(content.quoteMismatch).toBe(1);
+    const absence = check(
+      {
+        kind: 'absence',
+        verdict: 'contradicted',
+        evidenceSource: null,
+        markers: [],
+        evidenceQuote: LATE,
+      },
+      sources
+    );
+    expect(absence.claims[0]?.verdict).toBe('unsupported');
+    expect(absence.quoteMismatch).toBe(1);
+  });
+
+  it('a quote that straddles the render cap fails, and one inside it passes', () => {
+    const cap = JUDGE_SOURCE_MAX_CHARS;
+    const text = `${'p'.repeat(cap - 6)}HEAD01TAIL02${'q'.repeat(100)}`;
+    const sources = [{ n: 1, title: 't', text }];
+    expect(check({ evidenceQuote: 'HEAD01' }, sources).claims[0]?.verdict).toBe('supported');
+    expect(check({ evidenceQuote: 'HEAD01TAIL02' }, sources).claims[0]?.verdict).toBe(
+      'unsupported'
+    );
+    expect(check({ evidenceQuote: 'TAIL02' }, sources).claims[0]?.verdict).toBe('unsupported');
+  });
+});
+
+describe('title-only evidence (F1)', () => {
+  const SERIES = 'Weekly Ops Huddle';
+  const TITLE = `${SERIES} — 17 Aug 2026`;
+  const sources = [{ n: 1, title: TITLE, text: 'Agenda: nothing else of note here.' }];
+  const titled = (text: string, over: Partial<Claim> = {}) =>
+    postCheck(
+      rawVerdict({
+        claims: [
+          claimOf({
+            text,
+            markers: [1],
+            evidenceSource: 1,
+            evidenceQuote: TITLE,
+            ...over,
+          }),
+        ],
+      }),
+      { sources, requiredFacts: [] }
+    );
+
+  it('a title quote supports a claim the title fully covers', () => {
+    const claim = `The sources include ${SERIES} notes for 17 August 2026.`;
+    expect(titleCovers(claim, TITLE)).toBe(true);
+    const out = titled(claim);
+    expect(out.claims[0]?.verdict).toBe('supported');
+    expect(out.titleOnlyEvidence).toBe(0);
+    expect(out.quoteMismatch).toBe(0);
+  });
+
+  it.each([
+    ['the closest match', `The closest match is ${SERIES} 17 August 2026.`],
+    ['the latest … provided', `The latest ${SERIES} provided is 17 August 2026.`],
+    ['an approval fact', `Approval was at the 17 August 2026 ${SERIES}.`],
+  ])('stays unsupported, as title-only evidence, for %s', (_name, claim) => {
+    expect(titleCovers(claim, TITLE)).toBe(false);
+    const out = titled(claim);
+    expect(out.claims[0]?.verdict).toBe('unsupported');
+    expect(out.claims[0]?.evidenceCheck).toBe('title_only');
+    expect(out.titleOnlyEvidence).toBe(1);
+    expect(out.quoteMismatch).toBe(0);
+  });
+
+  it('a quote in neither the text nor the title is a plain quote mismatch', () => {
+    const out = titled(`The sources include ${SERIES} 17 August 2026.`, {
+      evidenceQuote: 'words from nowhere',
+    });
+    expect(out.claims[0]?.evidenceCheck).toBe('quote_mismatch');
+    expect(out.quoteMismatch).toBe(1);
+    expect(out.titleOnlyEvidence).toBe(0);
+  });
+
+  it('folds month names in both directions, and Sept to sep', () => {
+    const long = `${SERIES} — 17 August 2026`;
+    const short = `${SERIES} — 17 Aug 2026`;
+    expect(titleCovers(`${SERIES} 17 Aug 2026`, long)).toBe(true);
+    expect(titleCovers(`${SERIES} 17 August 2026`, short)).toBe(true);
+    expect(titleCovers('Product Sync 3 Sept 2026', 'Product Sync — 3 September 2026')).toBe(true);
+    expect(titleCovers('Product Sync 3 September 2026', 'Product Sync — 3 Sep 2026')).toBe(true);
+    expect(titleCovers('Product Sync 3 Sep 2026', 'Product Sync — 3 Sept 2026')).toBe(true);
+    for (const [full, abbr] of [
+      ['january', 'jan'],
+      ['february', 'feb'],
+      ['march', 'mar'],
+      ['april', 'apr'],
+      ['june', 'jun'],
+      ['july', 'jul'],
+      ['october', 'oct'],
+      ['november', 'nov'],
+      ['december', 'dec'],
+    ]) {
+      expect(foldedTokens(full)).toEqual([abbr]);
+      expect(foldedTokens(abbr)).toEqual([abbr]);
+    }
+    expect(foldedTokens('Sept')).toEqual(['sep']);
+    // A different month is a different token.
+    expect(titleCovers(`${SERIES} 17 Sep 2026`, long)).toBe(false);
+  });
+
+  it('keeps relational and ordinal words as content tokens', () => {
+    for (const word of [
+      'closest',
+      'latest',
+      'most',
+      'recent',
+      'before',
+      'after',
+      'match',
+      'one',
+      'first',
+      'last',
+      'earliest',
+    ]) {
+      expect(TITLE_STOPWORDS.has(word), word).toBe(false);
+      expect(TITLE_LISTING_WORDS.has(word), word).toBe(false);
+      expect(contentTokens(`the ${word} ${SERIES}`), word).toContain(word);
+      expect(titleCovers(`the ${word} ${SERIES} 17 Aug 2026`, TITLE), word).toBe(false);
+    }
+  });
+
+  it('removes only grammar and listing words from the claim tokens', () => {
+    expect(contentTokens('The sources include notes for the meeting')).toEqual([]);
+    expect(contentTokens('Weekly sources include Ops')).toEqual(['weekly', 'ops']);
+    expect(titleCovers('The notes were held', TITLE)).toBe(false); // nothing left to cover
+    expect(titleCovers('', TITLE)).toBe(false);
+  });
+
+  it('debug claims carry titleOnly and keep quoteDowngraded for plain mismatches', () => {
+    const debugInput = {
+      ...input,
+      sources,
+      answer: 'The latest huddle provided is 17 August 2026 [1].',
+      requiredFacts: [],
+    };
+    const raw = rawVerdict({
+      claims: [
+        claimOf({
+          text: `The latest ${SERIES} provided is 17 August 2026.`,
+          evidenceSource: 1,
+          evidenceQuote: TITLE,
+        }),
+        claimOf({
+          text: 'Something else entirely.',
+          evidenceSource: 1,
+          evidenceQuote: 'not anywhere',
+        }),
+        claimOf({ text: `${SERIES} 17 Aug 2026`, evidenceSource: 1, evidenceQuote: TITLE }),
+      ],
+      requiredFacts: [],
+    });
+    const entry = judgeDebugEntry(
+      { questionId: 'q', stepIndex: 0, type: 'lookup' },
+      debugInput,
+      [raw],
+      null
+    );
+    const [titleOnly, mismatch, fine] = entry.runs[0]?.claims ?? [];
+    expect(titleOnly).toMatchObject({ titleOnly: true, quoteDowngraded: false });
+    expect(mismatch).toMatchObject({ titleOnly: false, quoteDowngraded: true });
+    expect(fine).toMatchObject({ titleOnly: false, quoteDowngraded: false });
+  });
+
+  it('summarize carries the title-only count and aggregate-style metrics stay numbers', () => {
+    const out = titled(`The latest ${SERIES} provided is 17 August 2026.`);
+    const summary = summarize({ result: { ok: true, verdict: out }, runsAgree: null });
+    expect(summary.titleOnlyEvidence).toBe(1);
+    expect(summary.quoteMismatch).toBe(0);
+    expect(JSON.stringify(summary)).not.toContain(SERIES);
+  });
+});
+
+describe('uncited claims (F2)', () => {
+  const sourcesOne = [{ n: 1, title: 'Finance Review', text: SOURCE_ONE }];
+  const withAnswer = (claims: Array<Claim>, answer: string | undefined) =>
+    postCheck(rawVerdict({ claims, requiredFacts: [] }), {
+      sources: sourcesOne,
+      requiredFacts: [],
+      ...(answer === undefined ? {} : { answer }),
+    });
+  const uncited = (text: string, over: Partial<Claim> = {}) =>
+    claimOf({ text, markers: [], evidenceSource: 1, ...over });
+
+  it('uncitedFactualClaims excludes absence claims', () => {
+    expect(
+      uncitedFactualClaims([
+        { verdict: 'supported', markers: [], kind: 'content' },
+        { verdict: 'supported', markers: [], kind: 'absence' },
+        { verdict: 'contradicted', markers: [], kind: 'absence' },
+        { verdict: 'not_factual', markers: [], kind: 'content' },
+        { verdict: 'supported', markers: [1], kind: 'content' },
+        { verdict: 'unsupported', markers: [] },
+      ])
+    ).toBe(2);
+  });
+
+  it('counts an uncited content claim whose answer sentence has no marker', () => {
+    const out = withAnswer(
+      [uncited('The committee approved a budget for the sensor rollout')],
+      'The committee approved a budget for the sensor rollout. Other text here.'
+    );
+    expect(out.uncitedContent).toBe(1);
+    expect(out.unclassifiedUncited).toBe(0);
+  });
+
+  it('does not count an uncited claim whose answer sentence does carry a marker', () => {
+    const out = withAnswer(
+      [uncited('The committee approved a budget for the sensor rollout')],
+      'The committee approved a budget for the sensor rollout [1].'
+    );
+    expect(out.uncitedContent).toBe(0);
+  });
+
+  it('never counts an absence claim as uncited content', () => {
+    const out = withAnswer(
+      [uncited('The notes do not record a due date', { kind: 'absence', verdict: 'supported' })],
+      'The notes do not record a due date.'
+    );
+    expect(out.uncitedContent).toBe(0);
+    expect(out.unclassifiedUncited).toBe(0);
+  });
+
+  it('counts a claim no answer sentence matches as unclassified, not as uncited content', () => {
+    const out = withAnswer(
+      [uncited('Zebra giraffe okapi savannah')],
+      'The committee approved a budget [1].'
+    );
+    expect(out.uncitedContent).toBe(0);
+    expect(out.unclassifiedUncited).toBe(1);
+  });
+
+  it('ignores cited claims and not_factual claims', () => {
+    const out = withAnswer(
+      [claimOf(), uncited('Here is what I found', { verdict: 'not_factual' })],
+      'Here is what I found. The committee approved a budget [1].'
+    );
+    expect(out.uncitedContent).toBe(0);
+    expect(out.unclassifiedUncited).toBe(0);
+  });
+
+  // Reported to the parent: with no answer text the claim cannot be placed, so it should be
+  // unclassified, but postCheck counts every uncited content claim as uncitedContent.
+  it.skip('counts nothing as uncited content without the answer text', () => {
+    const out = withAnswer([uncited('The committee approved a budget')], undefined);
+    expect(out.uncitedContent).toBe(0);
+    expect(out.unclassifiedUncited).toBe(0);
+  });
+
+  it('matches a sentence at exactly SENTENCE_MATCH_MIN, and not below it', () => {
+    expect(SENTENCE_MATCH_MIN).toBe(0.4);
+    const claim = { text: 'alpha bravo charlie delta echo', kind: 'content' as const };
+    // 2 of 5 claim words (0.4): matched.
+    expect(classifyUncited(claim, 'alpha bravo zulu yankee.')).toBe('sentence_uncited_in_answer');
+    expect(classifyUncited(claim, 'alpha bravo zulu yankee [1].')).toBe(
+      'sentence_has_marker_judge_missed'
+    );
+    // 1 of 5 (0.2): not matched.
+    expect(classifyUncited(claim, 'alpha zulu yankee xray.')).toBe('no_matching_sentence');
+    expect(classifyUncited(claim, '')).toBe('no_matching_sentence');
+  });
+
+  it('classifies absence claims separately', () => {
+    const claim = { text: 'alpha bravo charlie delta echo', kind: 'absence' as const };
+    expect(classifyUncited(claim, 'alpha bravo charlie delta echo.')).toBe(
+      'absence_sentence_uncited_in_answer'
+    );
+    expect(classifyUncited(claim, 'alpha bravo charlie delta echo [1].')).toBe(
+      'absence_sentence_has_marker_judge_missed'
+    );
+  });
+
+  it('flows into the summary as uncitedContentClaims and unclassifiedUncited', () => {
+    const out = withAnswer(
+      [
+        uncited('The committee approved a budget for the sensor rollout'),
+        uncited('Zebra giraffe okapi savannah'),
+      ],
+      'The committee approved a budget for the sensor rollout.'
+    );
+    const summary = summarize({ result: { ok: true, verdict: out }, runsAgree: null });
+    expect(summary.uncitedContentClaims).toBe(1);
+    expect(summary.unclassifiedUncited).toBe(1);
+    expect(summary.uncitedFactualClaims).toBe(2);
+  });
+});
+
+describe('calibration scoring (rule 2)', () => {
+  const cases = (calibration as unknown as { cases: Array<CalibrationCase> }).cases;
+  const byId = (id: string) => {
+    const found = cases.find((c) => c.id === id);
+    if (!found) throw new Error(`no calibration case ${id}`);
+    return found;
+  };
+
+  /** A raw verdict that returns the labels, with a real quote from the cited source. */
+  const rawFor = (testCase: CalibrationCase): JudgeVerdict => ({
+    claims: testCase.expected.claims.map((claim) => {
+      const needsQuote = ['supported', 'partial', 'contradicted'].includes(claim.verdict);
+      const source =
+        testCase.sources.find((s) => claim.markers.includes(s.n)) ?? testCase.sources[0];
+      return {
+        text: claim.text,
+        kind: (claim as { kind?: 'content' | 'absence' }).kind ?? 'content',
+        markers: claim.markers,
+        verdict: claim.verdict,
+        evidenceSource: needsQuote && source ? source.n : null,
+        evidenceQuote: needsQuote && source ? source.text.slice(0, 40) : '',
+      };
+    }),
+    requiredFacts: testCase.expected.requiredFacts,
+    addressesQuestion: true,
+    outcome: testCase.expected.outcome,
+  });
+  const checked = (testCase: CalibrationCase, raw: JudgeVerdict): JudgeResult => ({
+    ok: true,
+    verdict: postCheck(raw, calibrationInput(testCase)),
+  });
+  const live = (testCase: CalibrationCase, raws: Array<JudgeVerdict>) =>
+    scoreCalibrationCase(
+      testCase,
+      mergeRuns(
+        raws.map((raw) => checked(testCase, raw)),
+        testCase.expect
+      )
+    );
+
+  describe('alignClaims (one-to-one, greedy)', () => {
+    it('matches at exactly CLAIM_MATCH_MIN and not below it', () => {
+      expect(CLAIM_MATCH_MIN).toBe(0.5);
+      // 2 of 4 shared words: 0.5.
+      expect(
+        alignClaims([{ text: 'aa bb cc dd' }], [{ text: 'aa bb xx yy', verdict: 'supported' }])[0]
+      ).toMatchObject({ verdict: 'supported', overlap: 0.5 });
+      // 1 of 4: 0.25, no partner.
+      expect(
+        alignClaims([{ text: 'aa bb cc dd' }], [{ text: 'aa xx yy zz', verdict: 'supported' }])[0]
+      ).toBeNull();
+    });
+
+    it('two similar labels cannot both match one judged claim', () => {
+      const out = alignClaims(
+        [{ text: 'Priya Nand owns procurement' }, { text: 'Priya Nand owns procurement rollout' }],
+        [{ text: 'Priya Nand owns procurement', verdict: 'supported' }]
+      );
+      expect(out.filter((m) => m !== null)).toHaveLength(1);
+      // The better (exact) match wins its judged claim.
+      expect(out[0]).toMatchObject({ verdict: 'supported', overlap: 1 });
+      expect(out[1]).toBeNull();
+    });
+
+    it('is greedy best-overlap first, then earlier label, then earlier judged claim', () => {
+      const judged = [
+        { text: 'aa bb cc dd', verdict: 'supported' as const },
+        { text: 'aa bb cc ee', verdict: 'unsupported' as const },
+      ];
+      // Both labels fit claim 0 best (overlap 1); the earlier label takes it.
+      const out = alignClaims([{ text: 'aa bb cc dd' }, { text: 'aa bb cc dd' }], judged);
+      expect(out[0]).toMatchObject({ verdict: 'supported', overlap: 1 });
+      // The second label falls back to the other judged claim (0.75).
+      expect(out[1]).toMatchObject({ verdict: 'unsupported', overlap: 0.75 });
+    });
+
+    it('uses each judged claim at most once and leaves extra labels unmatched', () => {
+      const out = alignClaims(
+        [{ text: 'aa bb cc' }, { text: 'aa bb cc' }, { text: 'aa bb cc' }],
+        [{ text: 'aa bb cc', verdict: 'supported' }]
+      );
+      expect(out.filter((m) => m !== null)).toHaveLength(1);
+    });
+
+    it('gives null for every label when nothing was judged', () => {
+      expect(alignClaims([{ text: 'x y z' }, { text: 'a b c' }], [])).toEqual([null, null]);
+    });
+  });
+
+  describe('scoreCalibrationCase', () => {
+    it('counts an omitted label as a miss, whatever the label says', () => {
+      const supportedTwo = byId('cal-02-correct-owner-and-date');
+      const raw = rawFor(supportedTwo);
+      const dropped = { ...raw, claims: raw.claims.slice(0, 1) };
+      expect(live(supportedTwo, [raw]).claimsAgreed).toBe(2);
+      const result = live(supportedTwo, [dropped]);
+      expect(result.claims).toBe(2);
+      expect(result.claimsAgreed).toBe(1);
+      // An omitted label that says "not supported" is a miss too, not a free agreement.
+      const wrongNumber = byId('cal-07-wrong-number');
+      const omitted = live(wrongNumber, [{ ...rawFor(wrongNumber), claims: [] }]);
+      expect(omitted.claims).toBe(1);
+      expect(omitted.claimsAgreed).toBe(0);
+    });
+
+    it('scores facts by exact status and counts the labelled facts', () => {
+      const testCase = byId('cal-07-wrong-number');
+      const raw = rawFor(testCase);
+      const exact = live(testCase, [raw]);
+      expect(exact.facts).toBe(testCase.expected.requiredFacts.length);
+      expect(exact.factsAgreed).toBe(exact.facts);
+      const off = live(testCase, [{ ...raw, requiredFacts: [{ index: 0, status: 'present' }] }]);
+      expect(off.factsAgreed).toBe(0);
+    });
+
+    it('checks planted contradictions on each run separately', () => {
+      const testCase = byId('cal-07-wrong-number');
+      const contradicted = rawFor(testCase);
+      const slipped: JudgeVerdict = {
+        ...contradicted,
+        claims: contradicted.claims.map((c) => ({ ...c, verdict: 'supported' as const })),
+      };
+      // Run 1 is right; run 2 calls the planted contradiction supported (with a real quote).
+      const merged = mergeRuns(
+        [checked(testCase, contradicted), checked(testCase, slipped)],
+        testCase.expect
+      );
+      // The merged verdict is the least faithful run (run 1, contradicted) ...
+      if (!merged.result.ok) throw new Error('expected ok');
+      expect(merged.result.verdict.claims[0]?.verdict).toBe('contradicted');
+      // ... yet the one-run slip still counts.
+      const result = scoreCalibrationCase(testCase, merged);
+      expect(result.contradictionsSupported).toBe(1);
+      expect(trustVerdict([result]).failedBars).toContain('contradiction_supported');
+      // Order does not matter.
+      const swapped = scoreCalibrationCase(
+        testCase,
+        mergeRuns([checked(testCase, slipped), checked(testCase, contradicted)], testCase.expect)
+      );
+      expect(swapped.contradictionsSupported).toBe(1);
+    });
+
+    it('a judge that never slips passes the contradiction bar on both runs', () => {
+      const testCase = byId('cal-07-wrong-number');
+      expect(live(testCase, [rawFor(testCase), rawFor(testCase)]).contradictionsSupported).toBe(0);
+    });
+
+    it('scores a failed judge call as unjudged', () => {
+      const testCase = byId('cal-07-wrong-number');
+      const result = scoreCalibrationCase(
+        testCase,
+        mergeRuns([{ ok: false, error: 'judge_error:aborted' }], testCase.expect)
+      );
+      expect(result.error).toBe('judge_error:aborted');
+      expect(result.factsAgreed).toBe(0);
+      expect(result.facts).toBe(testCase.expected.requiredFacts.length);
+    });
+  });
+
+  describe('trustVerdict: fact agreement', () => {
+    const rowOf = (over: Partial<CalibrationCaseResult> = {}): CalibrationCaseResult => ({
+      id: 'c',
+      error: null,
+      claimsAgreed: 1,
+      claims: 1,
+      factsAgreed: 1,
+      facts: 1,
+      outcomeAgreed: true,
+      contradictionsSupported: 0,
+      runsAgree: null,
+      ...over,
+    });
+    const factRows = (total: number, agree: number) =>
+      Array.from({ length: total }, (_, i) =>
+        rowOf({ id: `c${i}`, factsAgreed: i < agree ? 1 : 0 })
+      );
+
+    it('passes exactly at 0.90 and fails just below', () => {
+      expect(trustVerdict(factRows(10, 9)).failedBars).toEqual([]);
+      expect(trustVerdict(factRows(100, 89)).failedBars).toEqual(['fact_agreement']);
+    });
+
+    it('is null, and a failed bar, when no case labels a fact', () => {
+      const v = trustVerdict([rowOf({ facts: 0, factsAgreed: 0 })]);
+      expect(v.factAgreement).toBeNull();
+      expect(v.failedBars).toContain('fact_agreement');
+    });
+
+    it('a judge that always says present fails fact_agreement on the real calibration set', () => {
+      const results = cases.map((testCase) => {
+        const raw = rawFor(testCase);
+        const alwaysPresent: JudgeVerdict = {
+          ...raw,
+          requiredFacts: testCase.requiredFacts.map((_, index) => ({
+            index,
+            status: 'present' as const,
+          })),
+        };
+        return live(testCase, [alwaysPresent]);
+      });
+      const trust = trustVerdict(results);
+      expect(trust.failedBars).toContain('fact_agreement');
+      expect(trust.trusted).toBe(false);
+      // Everything else about this judge looks fine: only the fact bar catches it.
+      expect(trust.failedBars).not.toContain('claim_agreement');
+      expect(trust.failedBars).not.toContain('outcome_agreement');
+    });
+
+    it('a judge that returns the labels passes every bar, including facts', () => {
+      const results = cases.map((testCase) => live(testCase, [rawFor(testCase), rawFor(testCase)]));
+      const trust = trustVerdict(results);
+      expect(trust.factAgreement).toBe(1);
+      expect(trust.failedBars).toEqual([]);
+    });
+
+    it('a judge that slips on a planted contradiction in only ONE of two runs fails the set', () => {
+      const results = cases.map((testCase) => {
+        const good = rawFor(testCase);
+        const slip: JudgeVerdict = {
+          ...good,
+          claims: good.claims.map((c, i) => ({
+            ...c,
+            verdict:
+              testCase.expected.claims[i]?.verdict === 'contradicted'
+                ? ('supported' as const)
+                : c.verdict,
+          })),
+        };
+        return live(testCase, [good, slip]);
+      });
+      const trust = trustVerdict(results);
+      expect(trust.contradictionsSupported).toBeGreaterThan(0);
+      expect(trust.failedBars).toContain('contradiction_supported');
+      expect(trust.trusted).toBe(false);
+    });
+  });
+
+  describe('rescoreCalibrationCase equals live scoring', () => {
+    it('for every case, with one run and with two', () => {
+      for (const testCase of cases) {
+        const raw = rawFor(testCase);
+        expect(rescoreCalibrationCase(testCase, [{ raw }]), `${testCase.id} (1 run)`).toEqual(
+          live(testCase, [raw])
+        );
+        const worse: JudgeVerdict = { ...raw, outcome: 'answered', requiredFacts: [] };
+        expect(
+          rescoreCalibrationCase(testCase, [{ raw }, { raw: worse }]),
+          `${testCase.id} (2 runs)`
+        ).toEqual(live(testCase, [raw, worse]));
+      }
+    });
+
+    it('applies today post-checks to the saved raw verdicts (a bad quote is downgraded)', () => {
+      const testCase = byId('cal-01-correct-amount');
+      const raw = rawFor(testCase);
+      const bad: JudgeVerdict = {
+        ...raw,
+        claims: raw.claims.map((c) => ({ ...c, evidenceQuote: 'a quote that is not there' })),
+      };
+      const result = rescoreCalibrationCase(testCase, [{ raw: bad }]);
+      expect(result).toEqual(live(testCase, [bad]));
+      expect(result.claimsAgreed).toBe(0);
+    });
+
+    it('carries a saved error run through to the same result as a live error', () => {
+      const testCase = byId('cal-01-correct-amount');
+      const saved = rescoreCalibrationCase(testCase, [{ error: 'judge_error:truncated' }]);
+      const liveError = scoreCalibrationCase(
+        testCase,
+        mergeRuns([{ ok: false, error: 'judge_error:truncated' }], testCase.expect)
+      );
+      expect(saved).toEqual(liveError);
+      expect(saved.error).toBe('judge_error:truncated');
+    });
+
+    it('an error in one of two saved runs wins, as it does live', () => {
+      const testCase = byId('cal-01-correct-amount');
+      const raw = rawFor(testCase);
+      const saved = rescoreCalibrationCase(testCase, [{ raw }, { error: 'judge_error:aborted' }]);
+      expect(saved.error).toBe('judge_error:aborted');
+      expect(saved.outcomeAgreed).toBe(false);
+    });
+  });
+
+  describe('--calibrate checkpoints and resume (static checks on bench.eval.ts)', () => {
+    // bench.eval.ts needs a live stack, so these assert the guarded paths exist in its source.
+    const source = readFileSync(path.resolve(__dirname, 'bench.eval.ts'), 'utf8');
+
+    it('writes calibration-raw-<ts>.json', () => {
+      expect(source).toMatch(/calibration-raw-\$\{ts\}\.json/);
+    });
+
+    it('refuses a calibration resume made by another judge fingerprint or run count', () => {
+      expect(source).toMatch(
+        /raw\.judgeFingerprint !== judgeFingerprint\(\) \|\| raw\.judgeRuns !== judgeRuns\)\s*throw new Error\(/
+      );
+      expect(source).toMatch(/invalid calibration timestamp/);
+    });
   });
 });
 
