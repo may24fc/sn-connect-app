@@ -196,20 +196,35 @@ export async function connectLocal(root: string = process.cwd()): Promise<BenchD
     serviceRoleKey: string;
   };
   const admin = brandLocalClient(env.url, env.serviceRoleKey);
-  const { SAMPLE_ACCOUNTS, samplePassword } = await import('../../rls/local-supabase');
+  // The env loader above already refused a non-local URL; the guarded client re-checks it.
+  assertLocalTarget(env.url);
+  const rls = await import('../../rls/local-supabase');
   return {
     admin,
-    // The provider's own error text can carry its message: a fixed label instead.
+    /**
+     * Signs in through the RLS helper exactly as the RLS tests do (its password source, no literal
+     * here), then moves the session onto the bench's guarded client (canonical origin,
+     * redirect: 'error'), so every read after sign-in uses the guarded transport.
+     *
+     * ACCEPTED FOLLOW-UP: the single sign-in request itself goes through the helper's default
+     * transport (redirects followed), to the same loopback origin validated above.
+     *
+     * Tokens are never logged; any failure (including the provider's own message) is the fixed
+     * label `sign_in_failed`.
+     */
     signIn: async (role) => {
       try {
+        const signed = await rls.signInAs(role);
+        const { data } = await signed.client.auth.getSession();
+        const session = data.session;
+        if (!session) throw new Error('no session');
         const client = localUserClient(env.url, env.anonKey);
-        const { data, error } = await client.auth.signInWithPassword({
-          email: SAMPLE_ACCOUNTS[role],
-          // The local sample accounts' password, from the RLS helper (one source of truth).
-          password: samplePassword(),
+        const { data: set, error } = await client.auth.setSession({
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
         });
-        if (error || !data.user) throw new Error('no user');
-        return { client, userId: data.user.id };
+        if (error || !set.user || set.user.id !== signed.userId) throw new Error('no user');
+        return { client, userId: signed.userId };
       } catch {
         throw new BenchStageError('sign_in_failed');
       }
