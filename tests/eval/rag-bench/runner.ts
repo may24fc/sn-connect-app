@@ -3,6 +3,7 @@ import { turnStateSchema } from '@/lib/ai/rag/conversation';
 import { OUT_OF_SCOPE_REPLY, type StreamFn } from '@/lib/ai/rag/generate';
 import type { IntentModelCall } from '@/lib/ai/rag/intent';
 import type { PlannerModelCall } from '@/lib/ai/rag/planner';
+import { neutralizeSourceText } from '@/lib/ai/rag/prompt';
 import { type SearchFn, type SearchRequest, rpcSearch } from '@/lib/ai/rag/retrieve';
 import type { StreamEvent } from '@/lib/ai/rag/stream-events';
 import type { TextCall } from '@/lib/ai/rag/summarize';
@@ -105,7 +106,12 @@ export interface StepEvidence {
   frameNumbers: Array<number>;
   searches: Array<SearchEvidence>;
   streamPrompts: Array<StreamPrompt>;
-  mapCalls: Array<{ input: string; output: string }>;
+  /**
+   * Map (summary) calls. `sourceId`: the source the call summarizes, decided when the call is
+   * dispatched from its section text (null when no single bench source contains it; absent in
+   * evidence recorded before it existed).
+   */
+  mapCalls: Array<{ input: string; output: string; sourceId?: string | null }>;
   intentCalls: number;
   plannerCalls: number;
   timings: StageTimings;
@@ -194,6 +200,31 @@ function recordingStream(inner: StreamFn, record: Array<StreamPrompt>): StreamFn
   };
 }
 
+const SECTION_BLOCK = /<source n="\d+" kind="section" title="[^"]*">\n([\s\S]*?)\n<\/source>/;
+const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * The bench source a map call summarizes, from its section text at dispatch: the one corpus note
+ * or document whose (neutralized) text contains the section's opening. Null when none or several.
+ */
+export function mapSourceId(
+  input: string,
+  deps: Pick<RunnerDeps, 'corpus' | 'manifest'>
+): string | null {
+  const body = SECTION_BLOCK.exec(input)?.[1];
+  if (!body) return null;
+  const probe = squash(body).slice(0, 400);
+  if (probe.length < 40) return null;
+  const ids = [
+    ...deps.corpus.notes.map((n) => ({ id: deps.manifest.notes[n.key]?.id, text: n.text })),
+    ...deps.corpus.documents.map((d) => ({ id: deps.manifest.documents[d.key]?.id, text: d.text })),
+  ].filter(
+    (entry): entry is { id: string; text: string } =>
+      typeof entry.id === 'string' && squash(neutralizeSourceText(entry.text)).includes(probe)
+  );
+  return ids.length === 1 ? (ids[0] as { id: string }).id.toLowerCase() : null;
+}
+
 /** The stage timers and spies for one step. */
 function instrument(deps: RunnerDeps, evidence: StepEvidence) {
   const t = evidence.timings;
@@ -224,13 +255,18 @@ function instrument(deps: RunnerDeps, evidence: StepEvidence) {
   const mapCall: TextCall =
     deps.mode === 'retrieval'
       ? async (messages, options) => {
+          const input = messages.map((m) => m.content).join('\n');
+          const sourceId = mapSourceId(input, deps);
           const output = await stubMap(messages, options);
-          evidence.mapCalls.push({ input: messages.map((m) => m.content).join('\n'), output });
+          evidence.mapCalls.push({ input, output, sourceId });
           return output;
         }
       : async (messages, options) => {
+          const input = messages.map((m) => m.content).join('\n');
+          // Recorded at dispatch: the source this call sends text from.
+          const sourceId = mapSourceId(input, deps);
           const output = await timed(t.map, () => models.mapCall(messages, options));
-          evidence.mapCalls.push({ input: messages.map((m) => m.content).join('\n'), output });
+          evidence.mapCalls.push({ input, output, sourceId });
           return output;
         };
   return {

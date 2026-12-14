@@ -83,6 +83,7 @@ const stepRecordSchema = z
     error: RUNNER_ERROR.nullable(),
     judgeDue: z.boolean(),
     failedJudgeable: z.boolean(),
+    nonAnswer: z.boolean().optional(),
     requiredFacts: count,
     intent: label.nullable(),
     executedAction: ACTION.nullable(),
@@ -127,7 +128,7 @@ const aggregateSchema = z
     contextRecall: share.nullable(),
     goldInVecTop100: share.nullable(),
     goldInVecTop40: share.nullable(),
-    hnswMiss: count,
+    hnswMiss: count.nullable(),
     goldFtsSeen: share.nullable(),
     citationValidity: share.nullable(),
     abstentionAccuracy: share.nullable(),
@@ -305,16 +306,47 @@ export const judgeLineHeadSchema = z
   })
   .strict();
 
+/** Every object field name a schema declares (records' values and wrappers walked; keys of a
+ * record are data and are never collected). */
+function schemaKeys(schema: z.ZodTypeAny, out = new Set<string>(), seen = new Set<unknown>()) {
+  if (seen.has(schema)) return out;
+  seen.add(schema);
+  const def = schema._def as Record<string, unknown>;
+  if (schema instanceof z.ZodObject) {
+    for (const [key, child] of Object.entries(schema.shape as Record<string, z.ZodTypeAny>)) {
+      out.add(key);
+      schemaKeys(child, out, seen);
+    }
+  }
+  for (const field of ['innerType', 'schema', 'type', 'valueType', 'left', 'right']) {
+    const child = def[field];
+    if (child instanceof z.ZodType) schemaKeys(child, out, seen);
+  }
+  const options = def.options;
+  if (Array.isArray(options))
+    for (const o of options) if (o instanceof z.ZodType) schemaKeys(o, out, seen);
+  return out;
+}
+
 /**
  * The strict projection: the value parsed by `schema`, so an unnamed field, a free-form string or
- * an out-of-range number throws (with a fixed message: the offending value is never printed).
+ * an out-of-range number throws (with a fixed message: the offending value is never printed). The
+ * error path shows only field names the schema declares and numeric indexes; any other segment (a
+ * map key taken from the data) is masked as `*`.
  */
 export function project<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
   const checked = schema.safeParse(value);
   if (!checked.success) {
+    const known = schemaKeys(schema as unknown as z.ZodTypeAny);
     const paths = checked.error.issues
       .slice(0, 5)
-      .map((issue) => issue.path.join('.'))
+      .map((issue) =>
+        issue.path
+          .map((segment) =>
+            typeof segment === 'number' ? String(segment) : known.has(segment) ? segment : '*'
+          )
+          .join('.')
+      )
       .join(', ');
     throw new Error(`output refused: ${what} fails its schema at ${paths}`);
   }

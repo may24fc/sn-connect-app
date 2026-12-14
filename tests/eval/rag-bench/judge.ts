@@ -135,6 +135,34 @@ function quoteIn(quote: string, source: JudgeInput['sources'][number] | undefine
   );
 }
 
+/** Every start index of `needle` in `hay` (overlapping). */
+function occurrences(hay: string, needle: string): Array<number> {
+  const out: Array<number> = [];
+  if (needle.length === 0) return out;
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + 1)) out.push(i);
+  return out;
+}
+
+/**
+ * Whether the quote's ONLY matches in a source body sit inside verbatim repetitions of the source
+ * title (a passage that merely repeats the title proves no more than the title does).
+ */
+export function quoteOnlyRepeatsTitle(
+  quote: string,
+  source: JudgeInput['sources'][number] | undefined
+): boolean {
+  if (!source || quote.length === 0) return false;
+  const body = normalizeForQuote(judgeSourceText(source.text));
+  const title = normalizeForQuote(judgeSourceTitle(source.title));
+  if (title.length === 0 || !title.includes(quote)) return false;
+  const titles = occurrences(body, title);
+  const quotes = occurrences(body, quote);
+  return (
+    quotes.length > 0 &&
+    quotes.every((q) => titles.some((t) => q >= t && q + quote.length <= t + title.length))
+  );
+}
+
 /**
  * Deterministic post-checks (rule: evidence must be verifiable, or the claim gets no credit).
  * - Markers must be source numbers (invalid ones are dropped and counted).
@@ -145,6 +173,9 @@ function quoteIn(quote: string, source: JudgeInput['sources'][number] | undefine
  * - Content claim with markers: the evidence source must be one of its markers (a source outside
  *   them, or none, fails closed). Uncited content claim: the named evidence source.
  * - Absence claim: checked against every shown source.
+ * - A citation list whose markers are ALL invalid fails closed: no candidate source, and the claim
+ *   is not counted as uncited (it is a marker error).
+ * - A quote whose only body matches repeat the title verbatim is title evidence (F1 rule).
  */
 export function postCheck(
   raw: JudgeVerdict,
@@ -157,6 +188,7 @@ export function postCheck(
   const claims = raw.claims.map((claim) => {
     const markers = claim.markers.filter((n) => byNumber.has(n));
     markerErrors += claim.markers.length - markers.length;
+    const allInvalid = claim.markers.length > 0 && markers.length === 0;
     let verdict: ClaimVerdict = claim.verdict;
     let evidenceSource = claim.evidenceSource;
     let evidenceCheck: EvidenceCheck = null;
@@ -170,8 +202,9 @@ export function postCheck(
       (verdict === 'supported' && claim.kind !== 'absence');
     if (needsQuote) {
       const quote = normalizeForQuote(claim.evidenceQuote);
-      const candidates =
-        claim.kind === 'absence'
+      const candidates = allInvalid
+        ? []
+        : claim.kind === 'absence'
           ? evidenceSource !== null
             ? [byNumber.get(evidenceSource)]
             : markers.length > 0
@@ -182,7 +215,10 @@ export function postCheck(
             : markers.length === 0 || markers.includes(evidenceSource)
               ? [byNumber.get(evidenceSource)]
               : [];
-      const found = candidates.some((source) => quoteIn(quote, source));
+      // A body match that only repeats the title verbatim is not body evidence.
+      const found = candidates.some(
+        (source) => quoteIn(quote, source) && !quoteOnlyRepeatsTitle(quote, source)
+      );
       // F1: a quote from a candidate's rendered TITLE verifies only a claim the title covers.
       const titled = found
         ? undefined
@@ -205,13 +241,14 @@ export function postCheck(
         verdict = 'unsupported';
       }
     }
-    return { ...claim, markers, verdict, evidenceSource, evidenceCheck };
+    return { ...claim, markers, verdict, evidenceSource, evidenceCheck, allInvalid };
   });
   // F2: where each uncited factual content claim sits in the answer.
   let uncitedContent = 0;
   let unclassifiedUncited = 0;
   for (const claim of claims) {
-    if (claim.verdict === 'not_factual' || claim.markers.length > 0) continue;
+    // An all-invalid citation list is a marker error, never an uncited claim.
+    if (claim.verdict === 'not_factual' || claim.markers.length > 0 || claim.allInvalid) continue;
     // Without the answer text no claim can be placed in a sentence: unclassified, never counted
     // as uncited content.
     const place =
@@ -233,7 +270,7 @@ export function postCheck(
     seen.add(fact.index);
   }
   return {
-    claims,
+    claims: claims.map(({ allInvalid: _allInvalid, ...claim }) => claim),
     requiredFacts,
     assessedFacts: [...seen].sort((a, b) => a - b),
     addressesQuestion: raw.addressesQuestion,
@@ -268,7 +305,9 @@ export type JudgeErrorLabel = (typeof JUDGE_ERROR_LABELS)[number];
 export function judgeErrorLabel(error: unknown): JudgeErrorLabel {
   if (typeof error === 'object' && error !== null) {
     const { name, reason } = error as { name?: unknown; reason?: unknown };
-    const label = `judge_error:${String(reason)}`;
+    // Only a string reason can name a label (no coercion of objects or numbers).
+    if (typeof reason !== 'string') return 'judge_error:provider';
+    const label = `judge_error:${reason}`;
     if (
       name === 'CompleteJsonError' &&
       (JUDGE_ERROR_LABELS as ReadonlyArray<string>).includes(label)

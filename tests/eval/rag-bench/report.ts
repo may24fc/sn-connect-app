@@ -88,6 +88,11 @@ export interface StepRecord {
   judgeDue: boolean;
   /** A failed answer/decline step (judged runs only): scores 0 in judged means, never excluded. */
   failedJudgeable: boolean;
+  /**
+   * A fixed reply (clarification or other non-answer) on an expected-answer step with required
+   * facts (judged runs only): a failure in correctness and outcome accuracy, never excluded.
+   */
+  nonAnswer: boolean;
   /** How many required facts the step has (correctness denominator when unjudged). */
   requiredFacts: number;
   intent: string | null;
@@ -164,22 +169,28 @@ export function orderedSearches(
   return all.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
 
-const SOURCE_TAG = /<source n="(\d+)" kind="[^"]*" title="([^"]*)"/g;
+/** A RENDERED source block's opening tag: a whole line, as `renderSourceBlock` writes it. */
+const SOURCE_TAG = /^<source n="(\d+)" kind="[^"]*" title="([^"]*)"[^>\n]*>$/gm;
 const PART_SUFFIX = / \(part \d+ of \d+\)$/;
 
 /**
- * Source ids the model was actually SHOWN in post-gate requests: every `<source>` tag rendered
- * into an answer/reduce prompt or a map (summary) pass, mapped by its rendered title. A title
- * shared by several sources resolves through the final prompt's numbering (outcome sources).
+ * Source ids the model was actually SHOWN in post-gate requests, from RENDERED source tags only
+ * (whole-line tags; the step's question text is removed first, so a question can never add one):
+ * - an answer/reduce prompt's tag resolves by its number AND title together, through the final
+ *   prompt's numbering (outcome sources); a tag that matches none adds nothing;
+ * - a map (summary) call's tag resolves through the source id recorded when the call was
+ *   dispatched, and only when that source's title is the tag's. Evidence from before that record
+ *   existed falls back to a title unique in the corpus.
  */
 export function promptedSourceIds(evidence: StepEvidence, ctx: ScoringContext): Set<string> {
-  const byTitle = new Map<string, Set<string>>();
-  const add = (title: unknown, id: unknown) => {
-    if (typeof title !== 'string' || typeof id !== 'string') return;
+  const titleOf = new Map<string, string>();
+  const idsByTitle = new Map<string, Set<string>>();
+  const add = (title: string, id: string) => {
     const key = neutralizeTitle(title);
-    const ids = byTitle.get(key) ?? new Set<string>();
+    titleOf.set(id.toLowerCase(), key);
+    const ids = idsByTitle.get(key) ?? new Set<string>();
     ids.add(id.toLowerCase());
-    byTitle.set(key, ids);
+    idsByTitle.set(key, ids);
   };
   for (const note of ctx.corpus.notes) {
     const seeded = ctx.manifest.notes[note.key];
@@ -189,26 +200,38 @@ export function promptedSourceIds(evidence: StepEvidence, ctx: ScoringContext): 
     const seeded = ctx.manifest.documents[doc.key];
     if (seeded) add(doc.title, seeded.id);
   }
+  const question = typeof evidence.question === 'string' ? evidence.question : '';
+  const rendered = (text: string) => (question ? text.split(question).join('') : text);
+  const tags = (text: string) =>
+    [...rendered(text).matchAll(SOURCE_TAG)].map((m) => ({
+      n: Number(m[1]),
+      title: (m[2] ?? '').replace(PART_SUFFIX, ''),
+    }));
   const outcomeSources = evidence.outcome?.sources ?? [];
-  for (const source of outcomeSources) add(source.title, source.sourceId);
   const shown = new Set<string>();
-  const scan = (text: string, numbered: boolean) => {
-    for (const match of text.matchAll(SOURCE_TAG)) {
-      const title = (match[2] ?? '').replace(PART_SUFFIX, '');
-      const ids = byTitle.get(title);
-      if (ids?.size === 1) {
-        for (const id of ids) shown.add(id);
-      } else if (ids && numbered) {
-        const n = Number(match[1]);
-        const source = outcomeSources.find(
-          (s) => s.n === n && typeof s.title === 'string' && neutralizeTitle(s.title) === title
-        );
-        if (source) shown.add(source.sourceId.toLowerCase());
+  for (const prompt of evidence.streamPrompts) {
+    for (const tag of tags(`${prompt.systemPrompt}\n${prompt.user}`)) {
+      const source = outcomeSources.find(
+        (s) =>
+          s.n === tag.n &&
+          typeof s.title === 'string' &&
+          typeof s.sourceId === 'string' &&
+          neutralizeTitle(s.title) === tag.title
+      );
+      if (source) shown.add(source.sourceId.toLowerCase());
+    }
+  }
+  for (const call of evidence.mapCalls) {
+    for (const tag of tags(call.input)) {
+      if (typeof call.sourceId === 'string') {
+        const id = call.sourceId.toLowerCase();
+        if (titleOf.get(id) === tag.title) shown.add(id);
+      } else if (call.sourceId === undefined) {
+        const ids = idsByTitle.get(tag.title);
+        if (ids?.size === 1) for (const id of ids) shown.add(id);
       }
     }
-  };
-  for (const prompt of evidence.streamPrompts) scan(`${prompt.systemPrompt}\n${prompt.user}`, true);
-  for (const call of evidence.mapCalls) scan(call.input, false);
+  }
   return shown;
 }
 
@@ -299,11 +322,21 @@ export function scoreStep(
   const due = !ctx.stubAnswers && judgeDue(step, evidence);
   const failedJudgeable =
     !ctx.stubAnswers && failure !== null && (step.expect === 'answer' || step.expect === 'decline');
+  const nonAnswer =
+    !ctx.stubAnswers &&
+    failure === null &&
+    !due &&
+    step.expect === 'answer' &&
+    step.requiredFacts.length > 0;
   // Rule: a step due a judgement with no SUCCESSFUL one is a failure, never a pass.
   const judgedOk = judge !== null && judge.error === null;
   const gold = goldOf(step, ctx.manifest);
   const calls = searchRecords(evidence);
   const ranked = rankedSources(calls);
+  // Legacy evidence (no call-start `seq`) with several searches has no trustworthy merge order:
+  // rank-sensitive metrics (MRR, nDCG) are N/A there; set-based recall@k still holds.
+  const unordered =
+    evidence.searches.length > 1 && !evidence.searches.every((s) => typeof s.seq === 'number');
   const outcome = evidence.outcome;
   // Exact-pool diagnostics only for a COMPLETE, applicable set: every chunk vector present, at
   // least one unrestricted search with a vector, and every relevant gold source a meeting note
@@ -347,6 +380,7 @@ export function scoreStep(
     error: failure,
     judgeDue: due,
     failedJudgeable,
+    nonAnswer,
     requiredFacts: step.requiredFacts.length,
     intent: outcome?.intent ?? null,
     executedAction: outcome?.metrics.executedAction ?? null,
@@ -363,8 +397,8 @@ export function scoreStep(
     sourcesShown: outcome?.sources.length ?? 0,
     recallAt8: recallAtK(calls, gold, 8),
     recallAt24: recallAtK(calls, gold, 24),
-    mrr: reciprocalRank(ranked, gold),
-    ndcg10: ndcgAtK(ranked, gold, 10),
+    mrr: unordered ? null : reciprocalRank(ranked, gold),
+    ndcg10: unordered ? null : ndcgAtK(ranked, gold, 10),
     // What the model was actually shown (post-gate requests, map passes included); a step that
     // made no model request has no context to recall (null).
     // A failed step recalled nothing (0 where there is gold to recall).
@@ -382,7 +416,7 @@ export function scoreStep(
     removedCount: outcome?.removedCount ?? 0,
     citationValid: failure !== null ? false : (check?.citationValid ?? null),
     abstentionCorrect:
-      !outcome || failure !== null
+      !outcome || failure !== null || nonAnswer
         ? false
         : due && !judgedOk
           ? false
@@ -417,7 +451,8 @@ export interface Aggregate {
   contextRecall: number | null;
   goldInVecTop100: number | null;
   goldInVecTop40: number | null;
-  hnswMiss: number;
+  /** Null (N/A) when no step had applicable pool observations. */
+  hnswMiss: number | null;
   goldFtsSeen: number | null;
   citationValidity: number | null;
   abstentionAccuracy: number | null;
@@ -469,7 +504,9 @@ export function aggregate(records: ReadonlyArray<StepRecord>): Aggregate {
     contextRecall: mean(records.map((r) => r.contextRecall)),
     goldInVecTop100: mean(records.map((r) => r.goldInVecTop100)),
     goldInVecTop40: mean(records.map((r) => r.goldInVecTop40)),
-    hnswMiss: records.reduce((sum, r) => sum + (r.hnswMiss ?? 0), 0),
+    hnswMiss: records.some((r) => r.hnswMiss !== null && r.hnswMiss !== undefined)
+      ? records.reduce((sum, r) => sum + (r.hnswMiss ?? 0), 0)
+      : null,
     goldFtsSeen: mean(records.map((r) => r.goldFtsSeen)),
     citationValidity: rate(records.map((r) => r.citationValid)),
     abstentionAccuracy: rate(records.map((r) => r.abstentionCorrect)),
@@ -479,8 +516,11 @@ export function aggregate(records: ReadonlyArray<StepRecord>): Aggregate {
         r.abstentionCorrect === null || (r.judgeDue && (r.judge === null || r.judge.error !== null))
     ).length,
     faithfulness: mean(records.map((r) => judgedValue(r, (j) => j.faithfulness, true))),
+    // A fixed non-answer on an answer step with required facts is a correctness failure (0).
     correctness: mean(
-      records.map((r) => judgedValue(r, (j) => j.correctness, r.requiredFacts > 0))
+      records.map((r) =>
+        r.nonAnswer === true ? 0 : judgedValue(r, (j) => j.correctness, r.requiredFacts > 0)
+      )
     ),
     contradictedClaims: succeeded.reduce((sum, r) => sum + (r.judge?.contradictedClaims ?? 0), 0),
     uncitedFactualClaims: succeeded.reduce(

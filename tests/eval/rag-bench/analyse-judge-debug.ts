@@ -171,14 +171,14 @@ export function loadDebugEntries(
   if (statSync(real).isDirectory()) {
     const ts = /^checkpoint-([0-9TZ-]{10,40})$/.exec(path.basename(real))?.[1];
     if (!ts) throw new Error('input refused: not a checkpoint-<ts> directory');
-    const metaFile = path.join(real, 'meta.json');
+    const metaFile = confinePath(scratchDir, path.join(real, 'meta.json'));
     if (!existsSync(metaFile)) throw new Error('input refused: checkpoint has no meta.json');
     const meta = metaSchema.safeParse(readJsonInput(metaFile, 'checkpoint meta.json'));
     if (!meta.success || meta.data.ts !== ts)
       throw new Error('input refused: checkpoint meta fails its schema or belongs to another run');
     if (meta.data.corpusSource !== 'fictional' || !meta.data.debugText)
       throw new Error('input refused: only a fictional --debug-text checkpoint can be analysed');
-    const file = path.join(real, 'judge.jsonl');
+    const file = confinePath(scratchDir, path.join(real, 'judge.jsonl'));
     if (!existsSync(file)) throw new Error('input refused: checkpoint has no judge.jsonl');
     const byKey = new Map<string, JudgeDebugEntry>();
     const lines = readBounded(file).split('\n');
@@ -211,6 +211,19 @@ export function loadDebugEntries(
   return parsed.map(entry);
 }
 
+/**
+ * `--examples` prints claim text: only from a checkpoint DIRECTORY (whose meta `loadDebugEntries`
+ * verifies as fictional and --debug-text), never from a standalone judge-debug file (no meta).
+ */
+export function assertExamplesSource(
+  target: string,
+  scratchDir: string = path.resolve(process.cwd(), 'scratch')
+): void {
+  const real = confinePath(scratchDir, target);
+  if (!(existsSync(real) && statSync(real).isDirectory()))
+    throw new Error('input refused: --examples needs a fictional checkpoint directory');
+}
+
 function inCi(env: Record<string, string | undefined> = process.env): boolean {
   const ci = env.CI;
   return ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false';
@@ -232,6 +245,7 @@ function main(argv: ReadonlyArray<string>): void {
   }
   let entries: Array<JudgeDebugEntry>;
   try {
+    if (examples) assertExamplesSource(path.resolve(target));
     entries = loadDebugEntries(path.resolve(target));
   } catch (error) {
     // Our own messages are fixed text; anything else gets a fixed label.

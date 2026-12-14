@@ -127,7 +127,15 @@ export const evidenceSchema = z
       .array(z.object({ systemPrompt: bounded(400_000), user: bounded(400_000) }).strict())
       .max(50),
     mapCalls: z
-      .array(z.object({ input: bounded(400_000), output: bounded(100_000) }).strict())
+      .array(
+        z
+          .object({
+            input: bounded(400_000),
+            output: bounded(100_000),
+            sourceId: bounded(100).nullable().optional(),
+          })
+          .strict()
+      )
       .max(200),
     intentCalls: z.number().int().min(0).max(100),
     plannerCalls: z.number().int().min(0).max(100),
