@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { GENERATOR_VERSION, generateCorpus } from './corpus/generate';
 import questionFile from './questions.json';
-import { type BenchQuestion, QUESTION_TYPES, type QuestionFile, type SourceRef } from './types';
+import {
+  type BenchQuestion,
+  type BenchStep,
+  QUESTION_TYPES,
+  type QuestionFile,
+  type SourceRef,
+} from './types';
 
 // Criterion 2 (question half): every reference resolves, every factId exists, and the labels
 // agree with the planted facts. The corpus is generated once for the file.
@@ -15,6 +21,49 @@ const factsById = new Map(corpus.facts.map((f) => [f.factId, f]));
 function keyOf(ref: SourceRef): string {
   if (!('key' in ref)) throw new Error('PR A questions use keys only');
   return ref.key;
+}
+
+// Required coverage, stated by question type and step expectation, NOT derived from the labels
+// under test: a deleted gold or requiredFacts entry must fail here, not pass silently.
+const SCORED_TYPES = new Set([
+  'lookup',
+  'date_absolute',
+  'date_relative',
+  'disambiguation',
+  'compare',
+  'summarize',
+]);
+
+function typeProblems(q: BenchQuestion, step: BenchStep, where: string): Array<string> {
+  const problems: Array<string> = [];
+  if (q.type === 'compare' && step.expect === 'answer') {
+    const sides = new Set(step.gold.map((g) => g.side));
+    if (!(sides.has(0) && sides.has(1))) problems.push(`${where}: compare step lacks a side`);
+  }
+  if (q.type === 'restricted' && (step.forbidSources?.length ?? 0) === 0)
+    problems.push(`${where}: restricted step has no forbidden source`);
+  return problems;
+}
+
+function stepProblems(q: BenchQuestion, step: BenchStep, where: string): Array<string> {
+  const problems: Array<string> = [];
+  const needsLabels =
+    step.expect === 'answer' && (SCORED_TYPES.has(q.type) || q.type === 'multi_turn');
+  if (needsLabels) {
+    if (step.gold.length === 0) problems.push(`${where}: answer step has no gold`);
+    if (step.requiredFacts.length === 0)
+      problems.push(`${where}: answer step has no required facts`);
+    if (!step.gold.some((g) => g.grade === 3)) problems.push(`${where}: no grade-3 gold`);
+  }
+  problems.push(...typeProblems(q, step, where));
+  return problems;
+}
+
+function coverageProblems(questions: Array<BenchQuestion>): Array<string> {
+  return questions.flatMap((q) => [
+    ...(q.steps.length === 0 ? [`${q.id}: no steps`] : []),
+    ...q.steps.flatMap((step, index) => stepProblems(q, step, `${q.id}[${index}]`)),
+  ]);
 }
 
 const steps = file.questions.flatMap((q) => q.steps.map((step, index) => ({ q, step, index })));
@@ -83,6 +132,73 @@ describe('questions.json', () => {
         `${q.id}[${index}]`
       ).toBe(true);
     }
+  });
+
+  it('has gold, required facts and both compare sides on every scored step', () => {
+    expect(coverageProblems(file.questions)).toEqual([]);
+    // Guard the guard: the file really contains the step kinds the rule is about.
+    const types = new Set(file.questions.map((q) => q.type));
+    for (const t of [...SCORED_TYPES, 'multi_turn']) expect(types.has(t as never), t).toBe(true);
+  });
+
+  describe('coverage validator catches deleted labels (mutation)', () => {
+    const copy = (): Array<BenchQuestion> => structuredClone(file.questions);
+    const first = (qs: Array<BenchQuestion>, type: string) => {
+      const q = qs.find((x) => x.type === type);
+      if (!q) throw new Error(`no ${type} question`);
+      return q;
+    };
+
+    it('passes on an untouched copy', () => {
+      expect(coverageProblems(copy())).toEqual([]);
+    });
+
+    it.each([...SCORED_TYPES, 'multi_turn'])(
+      'fails when gold and required facts are stripped from a %s step',
+      (type) => {
+        const qs = copy();
+        const step = first(qs, type).steps.find((s) => s.expect === 'answer');
+        if (!step) throw new Error('no answer step');
+        step.gold = [];
+        step.requiredFacts = [];
+        const problems = coverageProblems(qs);
+        expect(problems.some((p) => /no gold/.test(p))).toBe(true);
+        expect(problems.some((p) => /no required facts/.test(p))).toBe(true);
+      }
+    );
+
+    it('fails when only the required facts are stripped', () => {
+      const qs = copy();
+      first(qs, 'lookup').steps[0].requiredFacts = [];
+      expect(coverageProblems(qs).join()).toMatch(/no required facts/);
+    });
+
+    it('fails when only the grade-3 gold is downgraded', () => {
+      const qs = copy();
+      for (const g of first(qs, 'lookup').steps[0].gold) g.grade = 2;
+      expect(coverageProblems(qs).join()).toMatch(/no grade-3 gold/);
+    });
+
+    it('fails when a compare step loses one side', () => {
+      for (const drop of [0, 1] as const) {
+        const qs = copy();
+        const step = first(qs, 'compare').steps[0];
+        step.gold = step.gold.filter((g) => g.side !== drop);
+        expect(coverageProblems(qs).join(), `side ${drop}`).toMatch(/lacks a side/);
+      }
+    });
+
+    it('fails when a restricted step loses its forbidden sources', () => {
+      const qs = copy();
+      first(qs, 'restricted').steps[0].forbidSources = undefined;
+      expect(coverageProblems(qs).join()).toMatch(/no forbidden source/);
+    });
+
+    it('fails when a question has no steps', () => {
+      const qs = copy();
+      first(qs, 'lookup').steps = [];
+      expect(coverageProblems(qs).join()).toMatch(/no steps/);
+    });
   });
 
   it('labels compare questions with both sides', () => {

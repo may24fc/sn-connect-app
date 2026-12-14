@@ -1884,6 +1884,20 @@ describe('calibration scoring (rule 2)', () => {
   });
 });
 
+function factIndexProblems(testCase: CalibrationCase): Array<string> {
+  const problems: Array<string> = [];
+  const total = testCase.requiredFacts.length;
+  const seen = new Set<number>();
+  for (const fact of testCase.expected.requiredFacts) {
+    if (!Number.isInteger(fact.index) || fact.index < 0 || fact.index >= total)
+      problems.push(`index ${fact.index} out of range`);
+    if (seen.has(fact.index)) problems.push(`duplicate index ${fact.index}`);
+    seen.add(fact.index);
+  }
+  if (seen.size !== total) problems.push(`${seen.size} distinct indexes for ${total} facts`);
+  return problems;
+}
+
 describe('calibration.json', () => {
   const cases = (calibration as unknown as { cases: Array<CalibrationCase> }).cases;
 
@@ -1902,14 +1916,45 @@ describe('calibration.json', () => {
       for (const claim of testCase.expected.claims) {
         for (const marker of claim.markers) expect(numbers.has(marker), testCase.id).toBe(true);
       }
-      for (const fact of testCase.expected.requiredFacts) {
-        expect(fact.index, testCase.id).toBeGreaterThanOrEqual(0);
-        expect(fact.index, testCase.id).toBeLessThan(testCase.requiredFacts.length);
-      }
-      expect(testCase.expected.requiredFacts.length, testCase.id).toBe(
-        testCase.requiredFacts.length
-      );
+      expect(factIndexProblems(testCase), testCase.id).toEqual([]);
     }
+  });
+
+  it('has exactly one expected status per required fact (unique indexes 0..n-1)', () => {
+    for (const testCase of cases) expect(factIndexProblems(testCase), testCase.id).toEqual([]);
+  });
+
+  describe('fact index validator catches bad fixtures (mutation)', () => {
+    const withFacts = cases.find((c) => c.requiredFacts.length >= 2);
+    const clone = (): CalibrationCase => {
+      if (!withFacts) throw new Error('no calibration case with two required facts');
+      return structuredClone(withFacts);
+    };
+
+    it('passes on an untouched copy', () => {
+      expect(factIndexProblems(clone())).toEqual([]);
+    });
+
+    it('fails on a duplicate index even when the count still matches', () => {
+      const bad = clone();
+      bad.expected.requiredFacts[1].index = bad.expected.requiredFacts[0].index;
+      expect(bad.expected.requiredFacts.length).toBe(bad.requiredFacts.length);
+      expect(factIndexProblems(bad).join()).toMatch(/duplicate/);
+    });
+
+    it('fails when a fact entry is deleted', () => {
+      const bad = clone();
+      bad.expected.requiredFacts.pop();
+      expect(factIndexProblems(bad).length).toBeGreaterThan(0);
+    });
+
+    it('fails on an out-of-range or negative index', () => {
+      for (const index of [-1, 99]) {
+        const bad = clone();
+        bad.expected.requiredFacts[0].index = index;
+        expect(factIndexProblems(bad).join(), String(index)).toMatch(/out of range/);
+      }
+    });
   });
 
   it('covers the planned failure modes and every outcome', () => {
