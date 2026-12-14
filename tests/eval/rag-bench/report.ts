@@ -733,7 +733,13 @@ export function baselineRefusals(input: {
 /** The committed baseline: aggregates and per-step headline numbers (ids, enums, numbers only). */
 export function toBaseline(
   report: BenchReport,
-  judge: { judgeModel: string; judgeFingerprint: string }
+  judge: {
+    judgeModel: string;
+    judgeFingerprint: string;
+    /** The calibration raw file that backs trust, and its sha256 (visible in the PR diff). */
+    calibrationRawTs: string | null;
+    calibrationRawSha256: string | null;
+  }
 ) {
   return {
     ranAt: report.ranAt,
@@ -741,6 +747,8 @@ export function toBaseline(
     lockHash: report.lockHash,
     judgeModel: judge.judgeModel,
     judgeFingerprint: judge.judgeFingerprint,
+    calibrationRawTs: judge.calibrationRawTs,
+    calibrationRawSha256: judge.calibrationRawSha256,
     judgeRuns: report.judgeRuns,
     questions: report.questions,
     overall: report.overall,

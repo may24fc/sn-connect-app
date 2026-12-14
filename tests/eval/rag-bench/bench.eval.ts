@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { chunkBsbNote, embeddingInput } from '@/lib/ai/rag/bsb-chunks';
 import { fastIntentCall, fastMapCall, fastPlannerCall } from '@/lib/ai/rag/generate';
@@ -9,6 +8,7 @@ import {
   benchPaths,
   calibrationCount,
   calibrationInputHash,
+  calibrationRawDigest,
   calibrationTextPolicy,
   chunkVectorsYielding,
   latestCalibration,
@@ -19,6 +19,7 @@ import {
   pool,
   replayCalibration,
   stamp,
+  writeBaseline,
   writeJson,
   writeText,
 } from './bench-loaders';
@@ -27,7 +28,9 @@ import {
   type CorpusSource,
   type JudgeDebugEntry,
   type LoadedCheckpoint,
+  SCORING_VERSION,
   answerHash,
+  confinePath,
   confirmTextPolicy,
   incompatibleResumeMessage,
   judgeDebugEntry,
@@ -72,7 +75,15 @@ import {
   summarize,
   trustVerdict,
 } from './judge';
-import { connectLocal, foreignEligibleSources, isCi, loadManifest, reset, seed } from './local-db';
+import {
+  assertNoForeignSources,
+  connectLocal,
+  foreignEligibleSources,
+  isCi,
+  loadManifest,
+  reset,
+  seed,
+} from './local-db';
 import { baselineSchema, calibrationRecordSchema, project, runReportSchema } from './outputs';
 import { OPENAI_PINNED_BASE_URL, assertPinnedEndpoint, pinned } from './provider';
 import { type ManifestSource, recoverManifest } from './recovered-manifest';
@@ -97,7 +108,8 @@ import { type BenchModels, type QuestionRun, chunkInputs, judgeDue, runQuestions
 
 const ROOT = process.cwd();
 const PATHS = benchPaths(ROOT);
-const OUT_DIR = PATHS.outDir;
+/** Every bench output lives inside scratch, with no link on the way (checked before any use). */
+const OUT_DIR = confinePath(PATHS.scratch, PATHS.outDir);
 const mode = process.env.RAG_BENCH_MODE ?? 'estimate';
 const offline = process.env.RAG_BENCH_OFFLINE === '1';
 const debugText = process.env.RAG_BENCH_DEBUG_TEXT === '1';
@@ -267,6 +279,8 @@ describe('rag-bench', () => {
         scoringVersion: CALIBRATION_SCORING_VERSION,
         // Trust is always recomputed from this raw file; the stored verdict is a summary only.
         rawTs: resumeTs || ts,
+        // The exact raw bytes this record was scored from (verified on every replay).
+        rawSha256: calibrationRawDigest(PATHS, resumeTs || ts),
         verdict,
         // Ids, labels and counts only.
         cases: results,
@@ -329,6 +343,11 @@ describe('rag-bench', () => {
       throw new Error('--resume needs --debug-text (re-judging needs the answer text).');
     if (manifestSource === 'recovered' && !(rescore && resumeTs && mode === 'full'))
       throw new Error('--recovered-manifest applies to a full --rescore only.');
+    // N1: a recovered manifest never publishes a baseline.
+    if (manifestSource === 'recovered' && updateBaseline)
+      throw new Error(
+        'input refused: recovered_manifest_baseline (--update-baseline with --recovered-manifest).'
+      );
     // The checkpoint is read and its compatibility decided BEFORE any other work.
     const loaded: LoadedCheckpoint | null = resumeTs ? loadCheckpoint(OUT_DIR, resumeTs) : null;
     if (loaded && !rescore) {
@@ -358,6 +377,8 @@ describe('rag-bench', () => {
     // Every eligible retrievable source must be the bench's before any text is captured (and
     // before a baseline is published): counts only.
     const foreignSources = await setup(() => foreignEligibleSources(db.admin, committed));
+    // Preflight: any foreign retrievable source aborts the run (every mode, text or not).
+    assertNoForeignSources(foreignSources);
     const foreign = foreignSources.notes;
     const textPolicy = resolveTextPolicy({
       requested: debugText,
@@ -407,11 +428,11 @@ describe('rag-bench', () => {
           recovered ? { ...current, manifestHash: loaded.meta.manifestHash } : current
         );
         if (refusals.length > 0) throw new Error(resumeRefusalMessage(refusals));
-        checkpoint = openCheckpoint(OUT_DIR, loaded.meta, true, textPolicy);
+        checkpoint = openCheckpoint(OUT_DIR, loaded.meta, true, textPolicy, manifest);
       } else {
         checkpoint = openCheckpoint(
           OUT_DIR,
-          { version: 2, ts, debugText, ...current },
+          { version: 2, ts, debugText, scoringVersion: SCORING_VERSION, ...current },
           false,
           textPolicy,
           manifest
@@ -428,6 +449,7 @@ describe('rag-bench', () => {
       throw new Error(
         `rescore refused: ${pending.size} questions would need answering (model calls).`
       );
+    let aborted = false;
     const answered = await runQuestions(
       {
         corpus,
@@ -437,9 +459,17 @@ describe('rag-bench', () => {
         embed: embeddings.query,
         models,
         mode,
-        shouldStop: clock.expired,
+        // A refused text append aborts the run: no new question starts after it.
+        shouldStop: () => aborted || clock.expired(),
         remainingMs: clock.remainingMs,
-        onQuestionRun: (run) => checkpoint?.appendQuestion(run.question.id, run.steps),
+        onQuestionRun: (run) => {
+          try {
+            checkpoint?.appendQuestion(run.question.id, run.steps);
+          } catch (error) {
+            aborted = true;
+            throw error;
+          }
+        },
         onQuestion: (done, total) => {
           if (done % 10 === 0 || done === total) console.log(`  questions ${done}/${total}`);
         },
@@ -671,12 +701,12 @@ describe('rag-bench', () => {
       const baseline = toBaseline(report, {
         judgeModel: judgeModel(),
         judgeFingerprint: judgeFingerprint(),
+        calibrationRawTs: calibration?.rawTs ?? null,
+        calibrationRawSha256: calibration?.rawSha256 ?? null,
       });
       const projectedBaseline = project(baselineSchema, baseline, 'baseline');
       assertTextFree(projectedBaseline, corpus, questions);
-      const target = path.resolve(ROOT, 'tests/eval/rag-bench/baseline.json');
-      writeFileSync(target, `${JSON.stringify(projectedBaseline, null, 2)}\n`);
-      console.log(`Baseline written to ${path.relative(ROOT, target)}`);
+      console.log(`Baseline written to ${writeBaseline(ROOT, projectedBaseline)}`);
     }
     expect(report.safetyFailures).toEqual([]);
     if (mode === 'full') {

@@ -645,7 +645,25 @@ export interface ForeignSources {
   documents: number;
 }
 
-/** Every eligible retrievable source outside the current bench seed, by kind (counts only). */
+/** A run refused because retrievable sources outside the bench seed exist (counts only). */
+export class ForeignSourcesRefused extends Error {
+  constructor(readonly count: number) {
+    super(`run refused: ${count} retrievable sources are not the bench's (foreign_sources).`);
+    this.name = 'ForeignSourcesRefused';
+  }
+}
+
+/** Preflight: ANY foreign source aborts the run, in every question-running mode. */
+export function assertNoForeignSources(found: ForeignSources): void {
+  const count = found.notes + found.documents;
+  if (count !== 0) throw new ForeignSourcesRefused(count);
+}
+
+/**
+ * Every eligible retrievable source outside the current bench seed, by kind (counts only). The
+ * scope matches retrieval exactly: supabase/migrations/20261212000005_unified_rag_search_use_vector_index.sql
+ * filters `ks.is_active = true` and `s.decision = 'approved'` (no index-state condition).
+ */
 export async function foreignEligibleSources(
   admin: SupabaseClient,
   lockHash: string

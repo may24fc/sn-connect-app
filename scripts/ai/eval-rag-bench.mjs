@@ -38,6 +38,13 @@ if (
   console.error('OpenAI endpoint overrides are refused: unset the OPENAI_* base URL variables.');
   process.exit(1);
 }
+// A recovered manifest is a rescore aid only: it never publishes a baseline (checked first).
+if (has('--recovered-manifest') && has('--update-baseline')) {
+  console.error(
+    'input refused: recovered_manifest_baseline (--update-baseline with --recovered-manifest).'
+  );
+  process.exit(1);
+}
 const ci = process.env.CI;
 const inCi = ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false';
 

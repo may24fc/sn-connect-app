@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -8,32 +8,38 @@ import { z } from 'zod';
  */
 
 /**
- * Resolves `target` (following links on every existing ancestor) and throws unless it lies strictly
- * inside `base` (also resolved). A dangling link anywhere on the path is refused (a write through it
- * would land wherever it points). Returns the resolved path.
+ * Confines `target` strictly inside the trusted root `base`, with NO links anywhere below it: the
+ * root itself and every path component down to the leaf are lstat-ed (without following links)
+ * and any symlink or junction, existing or dangling, is refused. This runs before any mkdir, read,
+ * append or write of the path. Returns the absolute (unresolved) path.
  *
  * ACCEPTED RISK: this is validate-then-use. A local process that swaps a path component for a link
  * between this check and the later open is not prevented (the bench runs on a developer machine
- * whose user already owns the output directory).
+ * whose user already owns the output directory; same-user tampering is out of the threat model).
  */
 export function confinePath(base: string, target: string): string {
-  mkdirSync(base, { recursive: true });
-  const realBase = realpathSync.native(base);
-  let existing = path.resolve(target);
-  const rest: Array<string> = [];
-  while (!existsSync(existing)) {
-    if (isLink(existing)) throw new Error('path refused: dangling link');
-    const parent = path.dirname(existing);
-    if (parent === existing) break;
-    rest.unshift(path.basename(existing));
-    existing = parent;
-  }
-  const real = path.join(realpathSync.native(existing), ...rest);
-  const rel = path.relative(realBase, real);
+  const root = path.resolve(base);
+  const abs = path.resolve(target);
+  const rel = path.relative(root, abs);
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error('path refused: outside the bench output directory');
   }
-  return real;
+  if (isLink(root)) throw new Error('path refused: a link in the path');
+  mkdirSync(root, { recursive: true });
+  let current = root;
+  for (const part of rel.split(path.sep)) {
+    current = path.join(current, part);
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      // A missing component: nothing below it exists either.
+      if ((error as { code?: unknown }).code === 'ENOENT') break;
+      throw new Error('path refused: unreadable path component');
+    }
+    if (stat.isSymbolicLink()) throw new Error('path refused: a link in the path');
+  }
+  return abs;
 }
 
 /** True when `file` is itself a link (lstat sees it even when its target is missing). */
@@ -60,6 +66,8 @@ export const metaSchema = z
     corpusSource: z.enum(['fictional', 'real']),
     questionIds: z.array(z.string().min(1).max(200)).max(2000),
     questionSetHash: z.string().regex(HEX16).optional(),
+    /** The step-scoring rules the checkpoint's judge summaries were made under. */
+    scoringVersion: z.number().int().min(1).max(1000).optional(),
   })
   .strict()
   .refine((m) => m.version === 1 || m.questionSetHash !== undefined, 'v2 needs questionSetHash');

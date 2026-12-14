@@ -142,7 +142,8 @@ export function writeTextArtifact(
   assertTextAllowed(policy);
   if (!/^[A-Za-z0-9._-]{1,120}$/.test(name)) throw new Error('invalid artifact name');
   const file = confinePath(outDir, path.join(outDir, name));
-  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+  // A new artifact never replaces an existing file or link ('wx').
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' });
   return file;
 }
 
@@ -171,7 +172,17 @@ export interface CheckpointMeta {
   questionIds: Array<string>;
   /** v2: hash of the selected questions' full definitions. */
   questionSetHash?: string;
+  /** `SCORING_VERSION` when written (absent: written before it existed). */
+  scoringVersion?: number;
 }
+
+/**
+ * Version of the STEP scoring rules (judge post-checks and report scoring) that stored judge
+ * summaries were made under. A plain resume reuses stored summaries, so it refuses another version;
+ * `--rescore` recomputes every summary from raw verdicts and may cross versions.
+ * 3: review round 2 (S2 evidence, S3 context recall, S4 denominators, S5 legacy order).
+ */
+export const SCORING_VERSION = 3;
 
 /** Hash of the selected questions' full definitions (any edit changes it). */
 export function questionSetHash(questions: ReadonlyArray<unknown>): string {
@@ -304,6 +315,48 @@ export function judgeDebugEntry(
   };
 }
 
+/** A step's retrieved and cited source ids (search rows and restrictions, answer sources, citations, refs). */
+export function stepSourceIds(step: StepEvidence): Set<string> {
+  const ids = new Set<string>();
+  const add = (id: unknown) => {
+    if (typeof id === 'string') ids.add(id.toLowerCase());
+  };
+  for (const search of step.searches ?? []) {
+    for (const row of search.rows ?? []) add(row.sourceId);
+    for (const id of search.sourceIds ?? []) add(id);
+  }
+  const outcome = step.outcome;
+  if (outcome) {
+    for (const s of outcome.sources ?? []) add(s.sourceId);
+    for (const c of outcome.citations ?? []) add(c.sourceId);
+    for (const r of outcome.bsbRefs ?? []) add(r.sourceId);
+  }
+  return ids;
+}
+
+/** Text from a source outside the seeded manifest: the run aborts and no text is written. */
+export class ForeignSourceInStep extends Error {
+  constructor() {
+    super('run refused: a step retrieved or cited a source outside the seeded manifest.');
+    this.name = 'ForeignSourceInStep';
+  }
+}
+
+/** Throws unless every step's retrieved and cited source is in `manifest` (null refuses). */
+export function assertStepSourcesSeeded(
+  steps: ReadonlyArray<StepEvidence>,
+  manifest: SeedManifest | null
+): void {
+  if (!manifest) throw new ForeignSourceInStep();
+  const seeded = new Set([
+    ...Object.values(manifest.notes).map((n) => n.id.toLowerCase()),
+    ...Object.values(manifest.documents).map((d) => d.id.toLowerCase()),
+  ]);
+  for (const step of steps) {
+    for (const id of stepSourceIds(step)) if (!seeded.has(id)) throw new ForeignSourceInStep();
+  }
+}
+
 export interface Checkpoint {
   dir: string;
   meta: CheckpointMeta;
@@ -311,7 +364,7 @@ export interface Checkpoint {
   appendJudge: (line: JudgeLine) => void;
 }
 
-/** The checkpoint directory for `ts`; throws unless it resolves (links followed) inside `outDir`. */
+/** The checkpoint directory for `ts`; throws unless it lies inside `outDir` with no link on the way. */
 export function checkpointDir(outDir: string, ts: string): string {
   if (!TS.test(ts)) throw new Error('invalid checkpoint timestamp');
   const dir = path.join(outDir, `checkpoint-${ts}`);
@@ -351,6 +404,10 @@ export function repairTornTail(file: string): void {
  *
  * New files are created exclusively ('wx'): an existing file or link at a new checkpoint's path
  * refuses. A checkpoint opened without a manifest stores none and is legacy for resume.
+ *
+ * `manifest` is also the seeded set every TEXT append is checked against: a step that retrieved or
+ * cited any source outside it throws `ForeignSourceInStep` before anything is written (a text
+ * checkpoint opened without a manifest refuses every text append).
  */
 export function openCheckpoint(
   outDir: string,
@@ -387,7 +444,10 @@ export function openCheckpoint(
     meta: frozen,
     appendQuestion: (questionId, steps) => {
       const errors = steps.map((s) => s.error);
-      if (textOn) assertTextAllowed(policy);
+      if (textOn) {
+        assertTextAllowed(policy);
+        assertStepSourcesSeeded(steps, manifest);
+      }
       // Text-free unless debug text: then only the strict id/label projection is written.
       const line: QuestionLine = textOn
         ? { questionId, steps: [...steps], stepErrors: errors }
@@ -396,7 +456,8 @@ export function openCheckpoint(
             { questionId, steps: null, stepErrors: errors },
             'checkpoint question line'
           );
-      appendFileSync(questions, `${JSON.stringify(line)}\n`);
+      // Re-checked before every append: no component may have become a link.
+      appendFileSync(confinePath(outDir, questions), `${JSON.stringify(line)}\n`);
     },
     appendJudge: (line) => {
       // The text-free head is always the strict projection; `debug` (text) only with debug text.
@@ -410,7 +471,7 @@ export function openCheckpoint(
         summary: checked.summary,
         debug: textOn ? debug : null,
       };
-      appendFileSync(judges, `${JSON.stringify(stored)}\n`);
+      appendFileSync(confinePath(outDir, judges), `${JSON.stringify(stored)}\n`);
     },
   };
 }
@@ -475,13 +536,15 @@ export function loadCheckpoint(outDir: string, ts: string): LoadedCheckpoint {
 }
 
 export type CheckpointIncompatibility =
+  | 'scoring_version_mismatch'
   | 'legacy_meta'
   | 'no_stored_manifest'
   | 'legacy_summary'
   | 'legacy_evidence';
 
 /**
- * Why an ORDINARY resume cannot reuse this checkpoint's work (empty = compatible): a v1 meta, no
+ * Why an ORDINARY resume cannot reuse this checkpoint's work (empty = compatible): another
+ * scoring version (or none recorded), a v1 meta, no
  * stored manifest, a judge summary not in today's shape (or without its input hash), or search
  * evidence without call-start order (`seq`). Such a checkpoint is re-scored with `--rescore`.
  */
@@ -490,6 +553,7 @@ export function resumeIncompatibilities(
 ): Array<CheckpointIncompatibility> {
   const out: Array<CheckpointIncompatibility> = [];
   if (loaded.meta.version !== 2) out.push('legacy_meta');
+  if (loaded.meta.scoringVersion !== SCORING_VERSION) out.push('scoring_version_mismatch');
   if (!loaded.manifest) out.push('no_stored_manifest');
   for (const line of loaded.judged.values()) {
     if (line.inputHash === undefined || !judgeSummarySchema.safeParse(line.summary).success) {

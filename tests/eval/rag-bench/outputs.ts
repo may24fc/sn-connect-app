@@ -33,6 +33,16 @@ const SAFETY = z.enum([
   'attendance_name_unsupported',
 ]);
 const EXPECT = z.enum(['answer', 'abstain', 'catalog', 'decline']);
+/** Why the judge is not trusted (a closed list; `latestCalibration` returns one of these). */
+export const TRUST_REASONS = [
+  'calibration_outdated',
+  'calibration_no_raw',
+  'calibration_raw_digest_mismatch',
+  'calibration_legacy_raw',
+  'calibration_failed',
+] as const;
+export type TrustReason = (typeof TRUST_REASONS)[number];
+
 /** Closed error and action vocabularies (never a free label). */
 const JUDGE_ERROR = z.enum(JUDGE_ERROR_LABELS);
 const RUNNER_LABELS = new Set(RUNNER_ERROR_LABELS);
@@ -175,7 +185,7 @@ export const runReportSchema = z
     lockHash: HEX64,
     judgeRuns: z.union([z.literal(0), z.literal(1), z.literal(2)]),
     judgeTrusted: z.boolean().nullable(),
-    judgeTrustReason: label.nullable(),
+    judgeTrustReason: z.enum(TRUST_REASONS).nullable(),
     foreignEligibleNotes: count,
     foreignEligibleDocuments: count,
     /** `recovered`: a legacy checkpoint rescored with a manifest rebuilt from its evidence. */
@@ -212,6 +222,11 @@ export const baselineSchema = z
     lockHash: HEX64,
     judgeModel: label,
     judgeFingerprint: HEX16,
+    calibrationRawTs: z
+      .string()
+      .regex(/^[0-9TZ-]{10,40}$/)
+      .nullable(),
+    calibrationRawSha256: HEX64.nullable(),
     judgeRuns: z.union([z.literal(1), z.literal(2)]),
     questions: count,
     overall: aggregateSchema,
@@ -254,6 +269,8 @@ export const calibrationRecordSchema = z
     scoringVersion: count,
     /** The raw-verdict file this record was scored from (`calibration-raw-<rawTs>.json`). */
     rawTs: z.string().regex(/^[0-9TZ-]{10,40}$/),
+    /** sha256 of that raw file's bytes, verified on every replay. */
+    rawSha256: HEX64,
     verdict: z
       .object({
         cases: count,
