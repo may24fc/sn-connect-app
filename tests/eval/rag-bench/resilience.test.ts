@@ -1,6 +1,14 @@
 // Resilience: deadlines, judge timeouts and retry, checkpoints, resume and rescore guards. No model calls, no database.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,18 +22,29 @@ import {
 import {
   type CheckpointMeta,
   DebugTextRefused,
+  TEXT_FREE,
+  type TextPolicy,
   answerHash,
   assertDebugTextAllowed,
+  assertTextAllowed,
   checkpointDir,
+  confinePath,
   judgeDebugEntry,
+  judgeInputFor,
+  judgeInputHash,
+  lineInputHash,
   loadCheckpoint,
   manifestHash,
   openCheckpoint,
+  questionSetHash,
   questionsToRun,
+  repairTornTail,
   rescoreJudgement,
+  resolveTextPolicy,
   resumeRefusalMessage,
   resumeRefusals,
   reusableJudgement,
+  writeTextArtifact,
 } from './checkpoint';
 import {
   DeadlineError,
@@ -253,11 +272,25 @@ function evidence(partial: Partial<StepEvidence> = {}): StepEvidence {
   };
 }
 
+// Valid-shape hashes for the strict meta schema.
+const HASH64 = 'a'.repeat(64);
+const HASH16 = 'b'.repeat(16);
+const FP16 = 'c'.repeat(16);
+const SET16 = 'd'.repeat(16);
+const TEXT_POLICY = resolveTextPolicy({
+  requested: true,
+  launched: true,
+  ci: false,
+  corpusSource: 'fictional',
+  foreignSources: 0,
+});
+
 describe('runner step errors', () => {
   it('labels a deadline as timeout_<label>, with a fixed fallback', () => {
     expect(errorLabel(new DeadlineError('stream'))).toBe('timeout_stream');
     expect(errorLabel(new DeadlineError('step'))).toBe('timeout_step');
-    expect(errorLabel(new DeadlineError('Not A Label!'))).toBe('timeout');
+    // A label outside the allowlist falls back to a fixed label, never the raw text.
+    expect(errorLabel(new DeadlineError('Not A Label!'))).toBe('step_failed');
   });
 
   it('snapshot freezes the lists an abandoned call could still append to', () => {
@@ -331,11 +364,12 @@ describe('checkpoint', () => {
     dir = '';
   });
   const meta = (over: Partial<CheckpointMeta> = {}): CheckpointMeta => ({
-    version: 1,
+    version: 2,
     ts: '2026-12-14T08-00-00-000Z',
-    lockHash: 'lock',
-    manifestHash: 'man',
-    judgeFingerprint: 'fp',
+    lockHash: HASH64,
+    manifestHash: HASH16,
+    judgeFingerprint: FP16,
+    questionSetHash: SET16,
     judgeRuns: 2,
     debugText: true,
     corpusSource: 'fictional',
@@ -343,12 +377,13 @@ describe('checkpoint', () => {
     ...over,
   });
   const current = {
-    lockHash: 'lock',
-    manifestHash: 'man',
-    judgeFingerprint: 'fp',
+    lockHash: HASH64,
+    manifestHash: HASH16,
+    judgeFingerprint: FP16,
     judgeRuns: 2,
     corpusSource: 'fictional' as const,
     questionIds: ['q1', 'q2'],
+    questionSetHash: SET16,
   };
 
   it('refuses --debug-text in CI and for a real-note corpus', () => {
@@ -391,14 +426,20 @@ describe('checkpoint', () => {
   it('writes text only with debug text, and round-trips questions and judgements', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'ragbench-ckpt-'));
     const answered = evidence({
-      outcome: { text: 'ANSWER_TEXT_MARKER', sources: [] } as unknown as StepEvidence['outcome'],
+      outcome: {
+        status: 'complete',
+        text: 'ANSWER_TEXT_MARKER',
+        sources: [],
+        valid: [],
+        abstained: false,
+      } as unknown as StepEvidence['outcome'],
     });
     const plain = openCheckpoint(dir, meta({ debugText: false, ts: '2026-12-14T08-00-00-001Z' }));
     plain.appendQuestion('q1', [answered]);
     const raw = readFileSync(path.join(plain.dir, 'questions.jsonl'), 'utf8');
     expect(raw).not.toContain('ANSWER_TEXT_MARKER');
 
-    const withText = openCheckpoint(dir, meta());
+    const withText = openCheckpoint(dir, meta(), false, TEXT_POLICY);
     withText.appendQuestion('q1', [answered]);
     withText.appendQuestion('q2', [evidence({ questionId: 'q2', error: 'timeout_step' })]);
     const summary = summarize({
@@ -408,11 +449,26 @@ describe('checkpoint', () => {
       },
       runsAgree: true,
     });
-    withText.appendJudge({ key: 'q1#0', answerHash: answerHash(answered), summary, debug: null });
+    withText.appendJudge({
+      key: 'q1#0',
+      answerHash: answerHash(answered),
+      inputHash: judgeInputHash(input),
+      summary,
+      debug: null,
+    });
     const loaded = loadCheckpoint(dir, meta().ts);
     expect(loaded.questions.get('q1')?.[0]?.outcome?.text).toBe('ANSWER_TEXT_MARKER');
-    expect(questionsToRun(['q1', 'q2', 'q3'], loaded)).toEqual(['q2', 'q3']);
-    expect(reusableJudgement(loaded.judged.get('q1#0'), answered)).toEqual(summary);
+    expect(
+      questionsToRun(
+        [
+          { id: 'q1', steps: [{ question: 'q' }] },
+          { id: 'q2', steps: [{ question: 'q' }] },
+          { id: 'q3', steps: [{ question: 'q' }] },
+        ],
+        loaded
+      )
+    ).toEqual(['q2', 'q3']);
+    expect(reusableJudgement(loaded.judged.get('q1#0'), answered, input)).toEqual(summary);
   });
 
   it('a re-answered step or a failed judgement is not reused', () => {
@@ -429,15 +485,22 @@ describe('checkpoint', () => {
       },
       runsAgree: true,
     });
-    const line = { key: 'q1#0', answerHash: answerHash(answered), summary: ok, debug: null };
-    expect(reusableJudgement(line, changed)).toBeNull();
+    const line = {
+      key: 'q1#0',
+      answerHash: answerHash(answered),
+      inputHash: judgeInputHash(input),
+      summary: ok,
+      debug: null,
+    };
+    expect(reusableJudgement(line, answered, input)).toEqual(ok);
+    expect(reusableJudgement(line, changed, input)).toBeNull();
     const failed = summarize({ result: { ok: false, error: JUDGE_ABORTED }, runsAgree: null });
-    expect(reusableJudgement({ ...line, summary: failed }, answered)).toBeNull();
+    expect(reusableJudgement({ ...line, summary: failed }, answered, input)).toBeNull();
   });
 
   it('skips a judge line cut short by a kill', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'ragbench-ckpt-'));
-    const cp = openCheckpoint(dir, meta());
+    const cp = openCheckpoint(dir, meta(), false, TEXT_POLICY);
     writeFileSync(path.join(cp.dir, 'judge.jsonl'), '{"key":"q1#0","answerHash":"x","summ');
     expect(loadCheckpoint(dir, meta().ts).judged.size).toBe(0);
   });
@@ -642,11 +705,12 @@ describe('checkpoint guards (verifier additions)', () => {
   const PROMPT_MARKER = 'private system prompt words';
   const QUOTE_MARKER = 'verbatim evidence quote words';
   const meta = (over: Partial<CheckpointMeta> = {}): CheckpointMeta => ({
-    version: 1,
+    version: 2,
     ts: '2026-12-14T09-00-00-000Z',
-    lockHash: 'lock',
-    manifestHash: 'man',
-    judgeFingerprint: 'fp',
+    lockHash: HASH64,
+    manifestHash: HASH16,
+    judgeFingerprint: FP16,
+    questionSetHash: SET16,
     judgeRuns: 1,
     debugText: false,
     corpusSource: 'fictional',
@@ -738,7 +802,12 @@ describe('checkpoint guards (verifier additions)', () => {
   it('the same calls with --debug-text do write the text, proving the assertion can fail', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'ragbench-ckpt-'));
     const step = textual();
-    const cp = openCheckpoint(dir, meta({ debugText: true, ts: '2026-12-14T09-00-00-001Z' }));
+    const cp = openCheckpoint(
+      dir,
+      meta({ debugText: true, ts: '2026-12-14T09-00-00-001Z' }),
+      false,
+      TEXT_POLICY
+    );
     cp.appendQuestion('q1', [step]);
     cp.appendJudge({
       key: 'q1#0',
@@ -765,21 +834,28 @@ describe('checkpoint guards (verifier additions)', () => {
         sources: [{ n: 1, sourceId: 'src-1', kind: 'bsb', accessLevel: 'all' }],
       } as unknown as StepEvidence['outcome'],
     });
-    const line = { key: 'q1#0', answerHash: answerHash(before), summary: summary(), debug: null };
+    const line = {
+      key: 'q1#0',
+      answerHash: answerHash(before),
+      inputHash: judgeInputHash(input),
+      summary: summary(),
+      debug: null,
+    };
     // The checkpoint is resumable (everything matches) ...
     expect(
       resumeRefusals(meta({ debugText: true }), {
-        lockHash: 'lock',
-        manifestHash: 'man',
-        judgeFingerprint: 'fp',
+        lockHash: HASH64,
+        manifestHash: HASH16,
+        judgeFingerprint: FP16,
         judgeRuns: 1,
         corpusSource: 'fictional',
         questionIds: ['q1'],
+        questionSetHash: SET16,
       })
     ).toEqual([]);
     // ... yet the stored judgement is not reused for the changed answer, and is for the same one.
-    expect(reusableJudgement(line, after)).toBeNull();
-    expect(reusableJudgement(line, before)).toEqual(line.summary);
+    expect(reusableJudgement(line, after, input)).toBeNull();
+    expect(reusableJudgement(line, before, input)).toEqual(line.summary);
   });
 
   it('a different source set or order for the same answer text also invalidates a judgement', () => {
@@ -828,6 +904,7 @@ describe('checkpoint guards (verifier additions)', () => {
           judgeRuns: 1,
           corpusSource: 'fictional',
           questionIds: ['q9'],
+          questionSetHash: SET16,
         }
       )
     ).toEqual([
@@ -941,5 +1018,624 @@ describe('the wall-clock guard never writes a baseline', () => {
     expect(baseline).toBeGreaterThan(stop);
     expect(source).toMatch(/baselineRefusals\(\{[\s\S]*?partial: partial !== null[\s\S]*?\}\)/);
     expect(source).toMatch(/run-\$\{outTs\}\$\{partial \? '\.partial' : ''\}\.json/);
+  });
+});
+
+describe('questionsToRun: a failed turn is never reused (rule 1)', () => {
+  const asked = (id: string, count = 1) => ({
+    id,
+    steps: Array.from({ length: count }, () => ({ question: 'q' })),
+  });
+  const turn = (over: Partial<StepEvidence>) => evidence({ question: 'q', ...over });
+  const okOutcome = { status: 'complete' } as unknown as StepEvidence['outcome'];
+  const loadedOf = (entries: Record<string, Array<StepEvidence>>) => ({
+    questions: new Map(Object.entries(entries)),
+  });
+
+  it('keeps a question whose every step completed, and re-runs a missing one', () => {
+    const loaded = loadedOf({ q1: [turn({ outcome: okOutcome })] });
+    expect(questionsToRun([asked('q1'), asked('q2')], loaded)).toEqual(['q2']);
+  });
+
+  it('re-runs a question with a thrown-error step, a step with no result, or a failure status', () => {
+    for (const bad of [
+      turn({ outcome: okOutcome, error: 'timeout_step' }),
+      turn({ outcome: null }),
+      turn({ outcome: { status: 'aborted' } as unknown as StepEvidence['outcome'] }),
+      turn({ outcome: { status: 'error' } as unknown as StepEvidence['outcome'] }),
+    ]) {
+      expect(questionsToRun([asked('q1')], loadedOf({ q1: [bad] }))).toEqual(['q1']);
+    }
+  });
+
+  it('re-runs a question with fewer recorded steps than it expects', () => {
+    const loaded = loadedOf({ q1: [turn({ outcome: okOutcome })] });
+    expect(questionsToRun([asked('q1', 2)], loaded)).toEqual(['q1']);
+  });
+
+  it('one failed step among completed ones re-runs the whole question', () => {
+    const loaded = loadedOf({
+      q1: [turn({ outcome: okOutcome }), turn({ outcome: null, stepIndex: 1 })],
+    });
+    expect(questionsToRun([asked('q1', 2)], loaded)).toEqual(['q1']);
+  });
+});
+
+describe('--rescore refusals (rule 1, static)', () => {
+  const source = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
+
+  it('refuses when any question would need answering, before any model call', () => {
+    expect(source).toContain('rescore refused:');
+    expect(source).toMatch(/questions would need answering \(model calls\)/);
+    expect(source).toMatch(/rescore && pending\.size > 0/);
+  });
+
+  it('refuses when any judgement would need the judge model', () => {
+    expect(source).toMatch(/judgements would need the judge model/);
+    expect(source).toMatch(/rescore && todo\.length > 0/);
+  });
+});
+
+describe('the text policy (rule 4)', () => {
+  const base = {
+    requested: true,
+    launched: true,
+    ci: false,
+    corpusSource: 'fictional' as const,
+    foreignSources: 0 as number | 'no_database',
+  };
+  const refusal = (over: Partial<typeof base>): string | null => {
+    try {
+      resolveTextPolicy({ ...base, ...over });
+      return null;
+    } catch (error) {
+      if (error instanceof DebugTextRefused) return error.reason;
+      throw error;
+    }
+  };
+
+  it('a request nobody made is the text-free policy, whatever else is true', () => {
+    expect(resolveTextPolicy({ ...base, requested: false })).toBe(TEXT_FREE);
+    expect(resolveTextPolicy({ ...base, requested: false, ci: true, launched: false })).toBe(
+      TEXT_FREE
+    );
+    expect(TEXT_FREE.allowed).toBe(false);
+    expect(() => assertTextAllowed(TEXT_FREE)).toThrow(DebugTextRefused);
+  });
+
+  it('allows text only for a launched, non-CI, fictional run with no foreign sources', () => {
+    const policy = resolveTextPolicy(base);
+    expect(policy.allowed).toBe(true);
+    expect(() => assertTextAllowed(policy)).not.toThrow();
+    expect(refusal({ foreignSources: 'no_database' })).toBeNull();
+  });
+
+  it('refuses in the order ci, real_corpus, not_launched, foreign_sources', () => {
+    expect(refusal({ ci: true })).toBe('ci');
+    expect(refusal({ ci: true, corpusSource: 'real', launched: false, foreignSources: 3 })).toBe(
+      'ci'
+    );
+    expect(refusal({ corpusSource: 'real', launched: false, foreignSources: 3 })).toBe(
+      'real_corpus'
+    );
+    expect(refusal({ launched: false, foreignSources: 3 })).toBe('not_launched');
+    expect(refusal({ foreignSources: 3 })).toBe('foreign_sources');
+  });
+
+  it('the foreign-sources message carries the count only', () => {
+    try {
+      resolveTextPolicy({ ...base, foreignSources: 7 });
+    } catch (error) {
+      expect((error as Error).message).toContain('7');
+      return;
+    }
+    throw new Error('should have refused');
+  });
+
+  it('a bare debug-text env var under direct vitest is refused (not launched)', () => {
+    expect(refusal({ launched: false })).toBe('not_launched');
+  });
+
+  it('refuses a forged policy: an object literal, a frozen copy, a cast', () => {
+    for (const forged of [
+      { allowed: true },
+      Object.freeze({ allowed: true }),
+      { ...TEXT_POLICY },
+      Object.create(TEXT_POLICY),
+      null,
+      undefined,
+      'allowed',
+      true,
+    ]) {
+      expect(() => assertTextAllowed(forged)).toThrow(DebugTextRefused);
+    }
+  });
+
+  describe('writers', () => {
+    let out = '';
+    afterEach(() => {
+      if (out) rmSync(out, { recursive: true, force: true });
+      out = '';
+    });
+    const fresh = () => {
+      out = mkdtempSync(path.join(tmpdir(), 'ragbench-policy-'));
+      return out;
+    };
+
+    it('writeTextArtifact writes under an allowing policy and refuses everything else', () => {
+      const dir = fresh();
+      const file = writeTextArtifact(TEXT_POLICY, dir, 'debug-1.json', { a: 1 });
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ a: 1 });
+      expect(() => writeTextArtifact(TEXT_FREE, dir, 'x.json', {})).toThrow(DebugTextRefused);
+      expect(() =>
+        writeTextArtifact({ allowed: true } as unknown as TextPolicy, dir, 'x.json', {})
+      ).toThrow(DebugTextRefused);
+    });
+
+    it('writeTextArtifact refuses a name that is not a plain file name', () => {
+      const dir = fresh();
+      for (const name of ['../escape.json', 'a/b.json', 'a\\b.json', '', 'x'.repeat(121), 'a b']) {
+        expect(() => writeTextArtifact(TEXT_POLICY, dir, name, {}), name).toThrow();
+      }
+    });
+
+    it('openCheckpoint with a debug-text meta throws before writing anything without a policy', () => {
+      const dir = fresh();
+      const m: CheckpointMeta = {
+        version: 2,
+        ts: '2026-12-14T10-00-00-000Z',
+        lockHash: HASH64,
+        manifestHash: HASH16,
+        judgeFingerprint: FP16,
+        judgeRuns: 1,
+        debugText: true,
+        corpusSource: 'fictional',
+        questionIds: ['q1'],
+        questionSetHash: SET16,
+      };
+      expect(() => openCheckpoint(dir, m)).toThrow(DebugTextRefused);
+      expect(() => openCheckpoint(dir, m, false, TEXT_FREE)).toThrow(DebugTextRefused);
+      expect(() =>
+        openCheckpoint(dir, m, false, { allowed: true } as unknown as TextPolicy)
+      ).toThrow(DebugTextRefused);
+      expect(() => loadCheckpoint(dir, m.ts)).toThrow(/no checkpoint/);
+      expect(() => openCheckpoint(dir, m, false, TEXT_POLICY)).not.toThrow();
+    });
+
+    it('a text-free meta opens without a policy', () => {
+      const dir = fresh();
+      expect(() =>
+        openCheckpoint(dir, {
+          version: 2,
+          ts: '2026-12-14T10-00-00-001Z',
+          lockHash: HASH64,
+          manifestHash: HASH16,
+          judgeFingerprint: FP16,
+          judgeRuns: 1,
+          debugText: false,
+          corpusSource: 'fictional',
+          questionIds: ['q1'],
+          questionSetHash: SET16,
+        })
+      ).not.toThrow();
+    });
+  });
+
+  it('the launcher is the only thing that sets RAG_BENCH_LAUNCHED (static)', () => {
+    const launcher = readFileSync(
+      path.join(__dirname, '../../../scripts/ai/eval-rag-bench.mjs'),
+      'utf8'
+    );
+    expect(launcher).toMatch(/RAG_BENCH_LAUNCHED: '1'/);
+    const bench = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
+    expect(bench).toMatch(/process\.env\.RAG_BENCH_LAUNCHED === '1'/);
+    // Every text artifact goes through writeTextArtifact (debug, judge debug, calibration raw).
+    expect(bench).toMatch(/writeText\(/);
+    expect(bench).not.toMatch(/writeJson\(\s*`?'?(debug|judge-debug|calibration-raw)/);
+  });
+
+  it('latestCalibration ignores calibration-raw files (static regression)', () => {
+    const bench = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
+    const match = bench.match(/\.filter\(\(f\) => (\/\^calibration[^\n]*\/)\.test\(f\)\)/);
+    expect(match, 'latestCalibration filter not found').not.toBeNull();
+    const pattern = new RegExp((match?.[1] ?? '').slice(1, -1));
+    expect(pattern.test('calibration-2026-12-14T08-00-00-000Z.json')).toBe(true);
+    expect(pattern.test('calibration-raw-2026-12-14T08-00-00-000Z.json')).toBe(false);
+    expect(pattern.test('calibration-raw-x.json')).toBe(false);
+  });
+});
+
+describe('checkpoint integrity (rule 10)', () => {
+  let dir = '';
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = '';
+  });
+  const TS = '2026-12-14T11-00-00-000Z';
+  const baseMeta = (over: Record<string, unknown> = {}) => ({
+    version: 2,
+    ts: TS,
+    lockHash: HASH64,
+    manifestHash: HASH16,
+    judgeFingerprint: FP16,
+    judgeRuns: 1,
+    debugText: true,
+    corpusSource: 'fictional',
+    questionIds: ['q1'],
+    questionSetHash: SET16,
+    ...over,
+  });
+  const place = (meta: Record<string, unknown>, ts = TS) => {
+    dir = dir || mkdtempSync(path.join(tmpdir(), 'ragbench-integrity-'));
+    const cp = path.join(dir, `checkpoint-${ts}`);
+    mkdirSync(cp, { recursive: true });
+    writeFileSync(path.join(cp, 'meta.json'), JSON.stringify(meta));
+    return cp;
+  };
+  const completeStep = (over: Partial<StepEvidence> = {}) =>
+    evidence({
+      question: 'q',
+      outcome: {
+        status: 'complete',
+        text: 'answer',
+        sources: [],
+        valid: [],
+        abstained: false,
+      } as unknown as StepEvidence['outcome'],
+      ...over,
+    });
+
+  describe('strict meta', () => {
+    it('loads a well-formed v2 and a well-formed v1 meta', () => {
+      place(baseMeta());
+      expect(loadCheckpoint(dir, TS).meta.version).toBe(2);
+      const v1 = baseMeta({ version: 1, ts: '2026-12-14T11-00-00-001Z' });
+      v1.questionSetHash = undefined;
+      place(v1, '2026-12-14T11-00-00-001Z');
+      expect(loadCheckpoint(dir, '2026-12-14T11-00-00-001Z').meta.version).toBe(1);
+    });
+
+    it.each([
+      ['an unknown version', { version: 3 }],
+      ['a short lock hash', { lockHash: 'lock' }],
+      ['an uppercase lock hash', { lockHash: 'A'.repeat(64) }],
+      ['a long manifest hash', { manifestHash: 'a'.repeat(17) }],
+      ['a short judge fingerprint', { judgeFingerprint: 'fp' }],
+      ['three judge runs', { judgeRuns: 3 }],
+      ['zero judge runs', { judgeRuns: 0 }],
+      ['an unknown corpus source', { corpusSource: 'other' }],
+      ['an extra key', { extra: 'x' }],
+      ['a non-boolean debugText', { debugText: 'yes' }],
+      ['a v2 meta with a bad question set hash', { questionSetHash: 'zz' }],
+    ])('refuses meta with %s', (_name, over) => {
+      place(baseMeta(over));
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/checkpoint refused/);
+    });
+
+    it('refuses a v2 meta with no question set hash', () => {
+      const meta = baseMeta();
+      meta.questionSetHash = undefined;
+      place(meta);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/checkpoint refused/);
+    });
+
+    it('refuses meta that is not JSON, and meta whose ts is another run', () => {
+      const cp = place(baseMeta());
+      writeFileSync(path.join(cp, 'meta.json'), '{not json');
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/not valid JSON/);
+      place(baseMeta({ ts: '2026-12-14T11-00-00-009Z' }));
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/belongs to another run/);
+    });
+  });
+
+  describe('bounded line schemas and torn tails', () => {
+    const questionLine = (over: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        questionId: 'q1',
+        steps: [completeStep()],
+        stepErrors: [null],
+        ...over,
+      });
+
+    it('loads well-formed lines', () => {
+      const cp = place(baseMeta());
+      writeFileSync(path.join(cp, 'questions.jsonl'), `${questionLine()}\n`);
+      expect(loadCheckpoint(dir, TS).questions.get('q1')).toHaveLength(1);
+    });
+
+    it('skips a torn LAST line but refuses a bad line anywhere else', () => {
+      const cp = place(baseMeta());
+      const file = path.join(cp, 'questions.jsonl');
+      writeFileSync(file, `${questionLine()}\n{"questionId":"q2","ste`);
+      expect(loadCheckpoint(dir, TS).questions.size).toBe(1);
+      writeFileSync(file, `{"questionId":"q2","ste\n${questionLine()}\n`);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/not valid JSON/);
+    });
+
+    it.each([
+      ['an extra key on the line', { extra: 1 }],
+      ['an over-long question id', { questionId: 'q'.repeat(201) }],
+      ['too many steps', { steps: Array.from({ length: 21 }, () => completeStep()) }],
+      [
+        'a step with a bad status',
+        {
+          steps: [
+            completeStep({
+              outcome: {
+                status: 'weird',
+                text: '',
+                sources: [],
+                valid: [],
+                abstained: false,
+              } as unknown as StepEvidence['outcome'],
+            }),
+          ],
+        },
+      ],
+      ['a non-array stepErrors', { stepErrors: 'none' }],
+    ])('refuses a question line with %s', (_name, over) => {
+      const cp = place(baseMeta());
+      writeFileSync(path.join(cp, 'questions.jsonl'), `${questionLine(over)}\n${questionLine()}\n`);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/fails its schema/);
+    });
+
+    it.each([
+      ['a bad key', { key: 'no hash here' }],
+      ['a bad answer hash', { answerHash: 'xyz' }],
+      ['an extra key', { extra: true }],
+      ['a bad input hash', { inputHash: 'nothex' }],
+    ])('refuses a judge line with %s', (_name, over) => {
+      const cp = place(baseMeta());
+      const line = (o: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          key: 'q1#0',
+          answerHash: HASH16,
+          summary: { error: null },
+          debug: null,
+          ...o,
+        });
+      writeFileSync(path.join(cp, 'judge.jsonl'), `${line(over)}\n${line()}\n`);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(/fails its schema/);
+    });
+
+    it('repairTornTail cuts a torn tail so the next append starts a fresh line', () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'ragbench-integrity-'));
+      const file = path.join(dir, 'x.jsonl');
+      writeFileSync(file, '{"a":1}\n{"b":2}\n{"c":');
+      repairTornTail(file);
+      expect(readFileSync(file, 'utf8')).toBe('{"a":1}\n{"b":2}\n');
+      appendFileSync(file, '{"d":4}\n');
+      expect(readFileSync(file, 'utf8')).toBe('{"a":1}\n{"b":2}\n{"d":4}\n');
+      // A clean file, an empty file and a missing file are left alone.
+      writeFileSync(file, '{"a":1}\n');
+      repairTornTail(file);
+      expect(readFileSync(file, 'utf8')).toBe('{"a":1}\n');
+      writeFileSync(file, '');
+      repairTornTail(file);
+      expect(readFileSync(file, 'utf8')).toBe('');
+      expect(() => repairTornTail(path.join(dir, 'absent.jsonl'))).not.toThrow();
+    });
+
+    it('repairTornTail handles a torn multi-byte character without corrupting earlier lines', () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'ragbench-integrity-'));
+      const file = path.join(dir, 'x.jsonl');
+      writeFileSync(file, '{"t":"é"}\n{"t":"é');
+      repairTornTail(file);
+      expect(readFileSync(file, 'utf8')).toBe('{"t":"é"}\n');
+    });
+
+    it('resuming repairs the tail before appending', () => {
+      const cp = place(baseMeta());
+      const file = path.join(cp, 'judge.jsonl');
+      writeFileSync(file, '{"key":"q1#0","answ');
+      const open = openCheckpoint(dir, baseMeta() as unknown as CheckpointMeta, true, TEXT_POLICY);
+      open.appendQuestion('q1', [completeStep()]);
+      expect(readFileSync(file, 'utf8')).toBe('');
+      const loaded = loadCheckpoint(dir, TS);
+      expect(loaded.questions.size).toBe(1);
+    });
+  });
+
+  describe('confinePath', () => {
+    it('accepts a path inside the base, new or existing, and returns it resolved', () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'ragbench-integrity-'));
+      const inside = confinePath(dir, path.join(dir, 'sub', 'file.json'));
+      expect(inside.endsWith(path.join('sub', 'file.json'))).toBe(true);
+    });
+
+    it('refuses the base itself, a parent, and a dot-dot escape', () => {
+      dir = mkdtempSync(path.join(tmpdir(), 'ragbench-integrity-'));
+      expect(() => confinePath(dir, dir)).toThrow(/outside/);
+      expect(() => confinePath(dir, path.dirname(dir))).toThrow(/outside/);
+      expect(() => confinePath(dir, path.join(dir, '..', 'elsewhere.json'))).toThrow(/outside/);
+    });
+
+    it('refuses a path through a junction or link that points outside the base', (ctx) => {
+      dir = mkdtempSync(path.join(tmpdir(), 'ragbench-integrity-'));
+      const outside = mkdtempSync(path.join(tmpdir(), 'ragbench-outside-'));
+      const link = path.join(dir, 'link');
+      try {
+        symlinkSync(outside, link, 'junction');
+      } catch {
+        rmSync(outside, { recursive: true, force: true });
+        ctx.skip();
+        return;
+      }
+      try {
+        expect(() => confinePath(dir, path.join(link, 'file.json'))).toThrow(/outside/);
+        // ... and a checkpoint directory that is itself a link out of the base is refused too.
+        symlinkSync(outside, path.join(dir, `checkpoint-${TS}`), 'junction');
+        expect(() => checkpointDir(dir, TS)).toThrow(/outside/);
+        expect(() => loadCheckpoint(dir, TS)).toThrow(/outside/);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('question set hash and the effective judge input', () => {
+    const questions = [{ id: 'q1', steps: [{ question: 'A?' }] }];
+
+    it('questionSetHash is stable, 16 hex, and changes with any edit', () => {
+      expect(questionSetHash(questions)).toMatch(/^[0-9a-f]{16}$/);
+      expect(questionSetHash(questions)).toBe(questionSetHash(structuredClone(questions)));
+      expect(questionSetHash([{ id: 'q1', steps: [{ question: 'B?' }] }])).not.toBe(
+        questionSetHash(questions)
+      );
+      expect(questionSetHash([])).not.toBe(questionSetHash(questions));
+    });
+
+    it('a v2 meta whose question set hash differs refuses the resume', () => {
+      const meta = { ...baseMeta(), questionSetHash: 'e'.repeat(16) } as unknown as CheckpointMeta;
+      const refusals = resumeRefusals(meta, {
+        lockHash: HASH64,
+        manifestHash: HASH16,
+        judgeFingerprint: FP16,
+        judgeRuns: 1,
+        corpusSource: 'fictional',
+        questionIds: ['q1'],
+        questionSetHash: SET16,
+      });
+      expect(refusals).toEqual(['question_set_mismatch']);
+    });
+
+    it('a v1 meta has no hash to compare and resumes on matching question ids', () => {
+      const v1 = baseMeta({ version: 1 }) as unknown as CheckpointMeta;
+      (v1 as { questionSetHash?: string }).questionSetHash = undefined;
+      expect(
+        resumeRefusals(v1, {
+          lockHash: HASH64,
+          manifestHash: HASH16,
+          judgeFingerprint: FP16,
+          judgeRuns: 1,
+          corpusSource: 'fictional',
+          questionIds: ['q1'],
+          questionSetHash: 'e'.repeat(16),
+        })
+      ).toEqual([]);
+    });
+
+    it('questionsToRun re-runs a question whose stored step was asked a different question', () => {
+      const loaded = { questions: new Map([['q1', [completeStep({ question: 'old text' })]]]) };
+      expect(questionsToRun([{ id: 'q1', steps: [{ question: 'new text' }] }], loaded)).toEqual([
+        'q1',
+      ]);
+      expect(questionsToRun([{ id: 'q1', steps: [{ question: 'old text' }] }], loaded)).toEqual([]);
+    });
+
+    const step = {
+      question: 'Who chose the vendor?',
+      requiredFacts: [{ claim: 'Umberfield' }],
+      expect: 'answer' as const,
+    };
+    const outcome = {
+      text: 'Umberfield [1]',
+      sources: [{ n: 1, title: 'Note', text: 'Umberfield was chosen' }],
+    };
+
+    it('judgeInputFor mirrors the step and outcome', () => {
+      expect(judgeInputFor(step, outcome)).toEqual({
+        question: 'Who chose the vendor?',
+        answer: 'Umberfield [1]',
+        sources: [{ n: 1, title: 'Note', text: 'Umberfield was chosen' }],
+        requiredFacts: ['Umberfield'],
+        expect: 'answer',
+      });
+    });
+
+    it('judgeInputHash changes with the question, answer, sources, required facts or expect', () => {
+      const base = judgeInputFor(step, outcome);
+      const hash = judgeInputHash(base);
+      expect(hash).toMatch(/^[0-9a-f]{16}$/);
+      expect(judgeInputHash(structuredClone(base))).toBe(hash);
+      const variants = [
+        { ...base, question: 'Other?' },
+        { ...base, answer: 'Other [1]' },
+        { ...base, sources: [{ ...base.sources[0], text: 'changed' }] },
+        { ...base, sources: [{ ...base.sources[0], title: 'Renamed' }] },
+        { ...base, sources: [{ ...base.sources[0], n: 2 }] },
+        { ...base, sources: [] },
+        { ...base, requiredFacts: [] },
+        { ...base, requiredFacts: ['Another fact'] },
+        { ...base, expect: 'decline' as const },
+      ];
+      for (const variant of variants) {
+        expect(judgeInputHash(variant as typeof base)).not.toBe(hash);
+      }
+    });
+
+    it('reusableJudgement reuses only while the effective input is unchanged', () => {
+      const evidenceOf = completeStep();
+      const base = judgeInputFor(step, outcome);
+      const line = {
+        key: 'q1#0',
+        answerHash: answerHash(evidenceOf),
+        inputHash: judgeInputHash(base),
+        summary: summarize({ result: { ok: false, error: JUDGE_ABORTED }, runsAgree: null }),
+        debug: null,
+      };
+      const good = { ...line, summary: { ...line.summary, error: null } };
+      expect(reusableJudgement(good, evidenceOf, base)).toEqual(good.summary);
+      for (const changed of [
+        { ...base, question: 'Edited?' },
+        { ...base, requiredFacts: ['New fact'] },
+        { ...base, expect: 'decline' as const },
+        { ...base, sources: [{ ...base.sources[0], text: 'edited source' }] },
+      ]) {
+        expect(reusableJudgement(good, evidenceOf, changed as typeof base)).toBeNull();
+      }
+      // An older line carries no input hash: it falls back to its debug input, else is not reusable.
+      const old = { ...good, inputHash: undefined };
+      expect(lineInputHash(old)).toBeNull();
+      expect(reusableJudgement(old, evidenceOf, base)).toBeNull();
+    });
+
+    it('lineInputHash falls back to hashing the debug input of an older line', () => {
+      const base = judgeInputFor(step, outcome);
+      const debug = judgeDebugEntry(
+        { questionId: 'q1', stepIndex: 0, type: 'lookup' },
+        base,
+        [],
+        null
+      );
+      const old = {
+        key: 'q1#0',
+        answerHash: HASH16,
+        summary: summarize({ result: { ok: false, error: JUDGE_ABORTED }, runsAgree: null }),
+        debug,
+      };
+      expect(lineInputHash(old)).toBe(judgeInputHash(base));
+    });
+  });
+
+  describe('calibration raw files', () => {
+    it('loadCalibrationRaw is confined and schema-checked (static)', () => {
+      const bench = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
+      const start = bench.indexOf('function loadCalibrationRaw');
+      expect(start).toBeGreaterThan(-1);
+      const body = bench.slice(start, start + 2500);
+      expect(body).toMatch(/confinePath|safeParse|schema/);
+    });
+  });
+});
+
+describe('baselineRefusals: foreign documents (rule 4)', () => {
+  const ok = {
+    mode: 'full',
+    foreign: 0,
+    limit: 0,
+    judgeTrusted: true,
+    safety: 0,
+    errors: 0,
+  } as const;
+  it('refuses a baseline when eligible foreign documents exist', () => {
+    expect(baselineRefusals({ ...ok, foreignDocuments: 1 })).toEqual([
+      'foreign_eligible_documents',
+    ]);
+    expect(baselineRefusals({ ...ok, foreignDocuments: 0 })).toEqual([]);
+    expect(baselineRefusals({ ...ok, foreign: 1, foreignDocuments: 1 })).toEqual([
+      'foreign_eligible_notes',
+      'foreign_eligible_documents',
+    ]);
   });
 });
