@@ -720,9 +720,34 @@ describe('localUserClient (round 2, rule S6)', () => {
     );
   });
 
-  it('connectLocal signs in through it, not through the RLS helper (static)', () => {
+  it('connectLocal signs in through the RLS helper, then moves the session onto the guarded client (static)', () => {
     const source = readFileSync(path.join(__dirname, 'local-db.ts'), 'utf8');
-    expect(source).toMatch(/localUserClient\(env\.url, env\.anonKey\)/);
-    expect(source).not.toMatch(/rls\.signInAs|signInAs\(/);
+    const start = source.indexOf('signIn: async (role)');
+    const body = source.slice(start, source.indexOf('\n    },', start));
+    expect(start).toBeGreaterThan(-1);
+    // The target is validated first, then: helper sign-in, session read, guarded client, setSession.
+    const order = [
+      'rls.signInAs(role)',
+      'auth.getSession()',
+      'localUserClient(env.url, env.anonKey)',
+      'auth.setSession(',
+    ].map((needle) => body.indexOf(needle));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(source.indexOf('assertLocalTarget(env.url)')).toBeLessThan(start);
+    // The returned client is the guarded one, with the user id the helper reported (checked).
+    expect(body).toMatch(/set\.user\.id !== signed\.userId/);
+    expect(body).toMatch(/return \{ client, userId: signed\.userId \}/);
+    expect(body).not.toMatch(/return \{ client: signed\.client/);
+  });
+
+  it('the accepted follow-up is documented, and sign-in never logs (static)', () => {
+    const source = readFileSync(path.join(__dirname, 'local-db.ts'), 'utf8');
+    const start = source.indexOf('signIn: async (role)');
+    const body = source.slice(start, source.indexOf('\n    },', start));
+    expect(source).toMatch(/ACCEPTED FOLLOW-UP/);
+    expect(body).not.toMatch(/console\./);
+    // The doc comment above signIn says tokens are never logged.
+    expect(source.slice(source.lastIndexOf('/**', start), start)).toMatch(/never logged/);
   });
 });

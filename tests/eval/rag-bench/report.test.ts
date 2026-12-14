@@ -140,7 +140,7 @@ function outcomeOf(over: Record<string, unknown> = {}): TurnOutcome {
     intentSource: 'model',
     status: 'complete',
     text: ANSWER_TEXT,
-    sources: [{ n: 1, sourceId: NOTE_ID, kind: 'bsb', accessLevel: 'all' }],
+    sources: [{ n: 1, sourceId: NOTE_ID, kind: 'bsb', accessLevel: 'all', title: NOTE_TITLE }],
     citations: [{ sourceId: NOTE_ID }],
     valid: [1],
     removed: [],
@@ -1119,6 +1119,14 @@ describe('context recall from what the model was shown (rule 11)', () => {
     `<source n="${n}" kind="meeting note" title="${title}">\ntext\n</source>`;
   const OTHER_TITLE = 'Weekly Ops Huddle — 4 May 2026';
   const prompted = (over: Partial<StepEvidence>) => promptedSourceIds(evidenceOf(over), ctx);
+  /** An outcome source as the final prompt numbered it (tags resolve through these, by n AND title). */
+  const shownSource = (n: number, sourceId: string, title: string) => ({
+    n,
+    sourceId,
+    kind: 'bsb',
+    accessLevel: 'all',
+    title,
+  });
 
   it('reads source tags from the user prompt and maps the title to the id', () => {
     expect([...prompted({})]).toEqual([NOTE_ID]);
@@ -1126,6 +1134,7 @@ describe('context recall from what the model was shown (rule 11)', () => {
 
   it('reads the system prompt too', () => {
     const ids = prompted({
+      outcome: outcomeOf({ sources: [shownSource(1, OTHER_ID, OTHER_TITLE)] }),
       streamPrompts: [{ systemPrompt: tag(1, neutralizeTitle(OTHER_TITLE)), user: 'question' }],
     });
     expect([...ids]).toEqual([OTHER_ID]);
@@ -1143,6 +1152,13 @@ describe('context recall from what the model was shown (rule 11)', () => {
 
   it('collects every shown source, once each', () => {
     const ids = prompted({
+      outcome: outcomeOf({
+        sources: [
+          shownSource(1, NOTE_ID, NOTE_TITLE),
+          shownSource(2, OTHER_ID, OTHER_TITLE),
+          shownSource(3, NOTE_ID, NOTE_TITLE),
+        ],
+      }),
       streamPrompts: [
         {
           systemPrompt: 's',
@@ -1187,7 +1203,10 @@ describe('context recall from what the model was shown (rule 11)', () => {
     const folded = neutralizeTitle(odd);
     expect(folded).not.toBe(odd);
     const ids = promptedSourceIds(
-      evidenceOf({ streamPrompts: [{ systemPrompt: 's', user: tag(1, folded) }] }),
+      evidenceOf({
+        outcome: outcomeOf({ sources: [shownSource(1, oddId, odd)] }),
+        streamPrompts: [{ systemPrompt: 's', user: tag(1, folded) }],
+      }),
       oddCtx
     );
     expect([...ids]).toEqual([oddId]);
@@ -1251,6 +1270,9 @@ describe('context recall from what the model was shown (rule 11)', () => {
 
   it('context recall is the share of relevant gold that was actually rendered', () => {
     const shownBoth = evidenceOf({
+      outcome: outcomeOf({
+        sources: [shownSource(1, NOTE_ID, NOTE_TITLE), shownSource(2, OTHER_ID, OTHER_TITLE)],
+      }),
       streamPrompts: [
         {
           systemPrompt: 's',
