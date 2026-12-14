@@ -445,7 +445,15 @@ describe('checkpoint', () => {
     const summary = summarize({
       result: {
         ok: true,
-        verdict: { ...verdict, requiredFacts: [], quoteMismatch: 0, markerErrors: 0 },
+        verdict: {
+          ...verdict,
+          requiredFacts: [],
+          quoteMismatch: 0,
+          markerErrors: 0,
+          titleOnlyEvidence: 0,
+          uncitedContent: 0,
+          unclassifiedUncited: 0,
+        },
       },
       runsAgree: true,
     });
@@ -481,7 +489,15 @@ describe('checkpoint', () => {
     const ok = summarize({
       result: {
         ok: true,
-        verdict: { ...verdict, requiredFacts: [], quoteMismatch: 0, markerErrors: 0 },
+        verdict: {
+          ...verdict,
+          requiredFacts: [],
+          quoteMismatch: 0,
+          markerErrors: 0,
+          titleOnlyEvidence: 0,
+          uncitedContent: 0,
+          unclassifiedUncited: 0,
+        },
       },
       runsAgree: true,
     });
@@ -604,16 +620,35 @@ describe('judge debug analysis', () => {
 
     const tmp = mkdtempSync(path.join(tmpdir(), 'ragbench-an-'));
     try {
+      // The checkpoint must be a fictional --debug-text one, inside the allowed scratch directory.
+      const ts = '2026-12-14T12-00-00-000Z';
+      const cp = path.join(tmp, `checkpoint-${ts}`);
+      mkdirSync(cp);
       writeFileSync(
-        path.join(tmp, 'judge.jsonl'),
-        `${JSON.stringify({ key: 'q1#0', answerHash: 'h', summary: {}, debug })}\n`
+        path.join(cp, 'meta.json'),
+        JSON.stringify({
+          version: 2,
+          ts,
+          lockHash: HASH64,
+          manifestHash: HASH16,
+          judgeFingerprint: FP16,
+          judgeRuns: 1,
+          debugText: true,
+          corpusSource: 'fictional',
+          questionIds: ['q1'],
+          questionSetHash: SET16,
+        })
       );
-      expect(loadDebugEntries(tmp)).toHaveLength(1);
       writeFileSync(
-        path.join(tmp, 'judge.jsonl'),
-        `${JSON.stringify({ key: 'q1#0', debug: null })}\n`
+        path.join(cp, 'judge.jsonl'),
+        `${JSON.stringify({ key: 'q1#0', answerHash: HASH16, summary: { error: null }, debug })}\n`
       );
-      expect(() => loadDebugEntries(tmp)).toThrow(/--debug-text/);
+      expect(loadDebugEntries(cp, tmp)).toHaveLength(1);
+      writeFileSync(
+        path.join(cp, 'judge.jsonl'),
+        `${JSON.stringify({ key: 'q1#0', answerHash: HASH16, summary: { error: null }, debug: null })}\n`
+      );
+      expect(() => loadDebugEntries(cp, tmp)).toThrow(/--debug-text/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -762,7 +797,15 @@ describe('checkpoint guards (verifier additions)', () => {
     summarize({
       result: {
         ok: true,
-        verdict: { ...verdict, requiredFacts: [], quoteMismatch: 0, markerErrors: 0 },
+        verdict: {
+          ...verdict,
+          requiredFacts: [],
+          quoteMismatch: 0,
+          markerErrors: 0,
+          titleOnlyEvidence: 0,
+          uncitedContent: 0,
+          unclassifiedUncited: 0,
+        },
       },
       runsAgree: null,
     });
