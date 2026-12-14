@@ -17,9 +17,11 @@ import {
   judgeLineSchema,
   metaSchema,
   questionLineSchema,
+  readJsonChecked,
+  readJsonInput,
 } from './checkpoint-schema';
 
-export { confinePath };
+export { confinePath, readJsonChecked, readJsonInput };
 import { type JudgeVerdict, mergeRuns, postCheck, summarize } from './judge';
 import type { JudgeInput } from './judge-prompt';
 import type { SeedManifest } from './local-db';
@@ -371,7 +373,8 @@ export function openCheckpoint(
 
 function readLines<T>(file: string, schema: z.ZodType<unknown>): Array<T> {
   if (!existsSync(file)) return [];
-  if (statSync(file).size > MAX_CHECKPOINT_BYTES) throw new Error('checkpoint file too large');
+  if (statSync(file).size > MAX_CHECKPOINT_BYTES)
+    throw new Error('input refused: a checkpoint file is too large');
   const lines = readFileSync(file, 'utf8').split('\n');
   return lines.flatMap((line, i) => {
     if (line.trim().length === 0) return [];
@@ -381,10 +384,10 @@ function readLines<T>(file: string, schema: z.ZodType<unknown>): Array<T> {
     } catch {
       // Only the LAST line may be torn (a kill mid-append): it is skipped and its work redone.
       if (i === lines.length - 1) return [];
-      throw new Error('checkpoint refused: a line is not valid JSON');
+      throw new Error('input refused: a checkpoint line is not valid JSON');
     }
     if (!schema.safeParse(value).success)
-      throw new Error('checkpoint refused: a line fails its schema');
+      throw new Error('input refused: a checkpoint line fails its schema');
     return [value as T];
   });
 }
@@ -400,18 +403,11 @@ export interface LoadedCheckpoint {
 export function loadCheckpoint(outDir: string, ts: string): LoadedCheckpoint {
   const dir = checkpointDir(outDir, ts);
   const metaFile = confinePath(outDir, path.join(dir, 'meta.json'));
-  if (!existsSync(metaFile)) throw new Error(`no checkpoint at ${path.basename(dir)}`);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(metaFile, 'utf8'));
-  } catch {
-    throw new Error('checkpoint refused: meta.json is not valid JSON');
-  }
-  const checked = metaSchema.safeParse(parsed);
-  if (!checked.success) throw new Error('checkpoint refused: meta.json fails its schema');
-  const meta = checked.data as CheckpointMeta;
+  if (!existsSync(metaFile))
+    throw new Error(`input refused: no checkpoint at ${path.basename(dir)}`);
+  const meta = readJsonChecked(metaFile, 'checkpoint meta.json', metaSchema) as CheckpointMeta;
   // The meta must be the requested checkpoint's own (not a copied or swapped file).
-  if (meta.ts !== ts) throw new Error('checkpoint refused: meta.json belongs to another run');
+  if (meta.ts !== ts) throw new Error('input refused: checkpoint meta.json belongs to another run');
   const questions = new Map<string, Array<StepEvidence>>();
   const questionFile = confinePath(outDir, path.join(dir, 'questions.jsonl'));
   for (const line of readLines<QuestionLine>(questionFile, questionLineSchema)) {

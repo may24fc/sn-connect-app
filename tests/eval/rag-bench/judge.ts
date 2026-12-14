@@ -501,6 +501,14 @@ export interface CalibrationCase {
   };
 }
 
+/**
+ * Version of the calibration SCORING rules (claim matching, bars). A calibration record scored
+ * under another version is not evidence of trust, even for the same judge fingerprint.
+ * 2: rule 2 of review round 1 (one-to-one claim matching, omitted label = miss, per-run
+ * contradiction bar, fact-agreement bar).
+ */
+export const CALIBRATION_SCORING_VERSION = 2;
+
 export const TRUST_BAR = {
   claimAgreement: 0.9,
   outcomeAgreement: 0.9,

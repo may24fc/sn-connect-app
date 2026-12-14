@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -207,3 +207,38 @@ export const judgeLineSchema = z
 
 /** Max bytes of one checkpoint file read back (a bound, not an expected size). */
 export const MAX_CHECKPOINT_BYTES = 1_000_000_000;
+
+/**
+ * Reads and parses a JSON input file. Every failure (missing, unreadable, too large, not JSON) is a
+ * fixed `input refused: <what> ...` message: no file content or parser text ever reaches an error.
+ */
+export function readJsonInput(
+  file: string,
+  what: string,
+  maxBytes = MAX_CHECKPOINT_BYTES
+): unknown {
+  let text: string;
+  try {
+    if (statSync(file).size > maxBytes) throw new Error('too large');
+    text = readFileSync(file, 'utf8');
+  } catch {
+    throw new Error(`input refused: ${what} is missing, unreadable or too large`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`input refused: ${what} is not valid JSON`);
+  }
+}
+
+/** `readJsonInput` plus a schema check (fixed message on failure). */
+export function readJsonChecked<T>(
+  file: string,
+  what: string,
+  schema: z.ZodType<T>,
+  maxBytes = MAX_CHECKPOINT_BYTES
+): T {
+  const checked = schema.safeParse(readJsonInput(file, what, maxBytes));
+  if (!checked.success) throw new Error(`input refused: ${what} fails its schema`);
+  return checked.data;
+}

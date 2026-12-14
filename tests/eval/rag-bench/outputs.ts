@@ -157,6 +157,7 @@ export const runReportSchema = z
     lockHash: HEX64,
     judgeRuns: z.union([z.literal(0), z.literal(1), z.literal(2)]),
     judgeTrusted: z.boolean().nullable(),
+    judgeTrustReason: label.nullable(),
     foreignEligibleNotes: count,
     foreignEligibleDocuments: count,
     questions: count,
@@ -230,6 +231,7 @@ export const calibrationRecordSchema = z
     judgeModel: label,
     judgeFingerprint: HEX16,
     judgeRuns: z.union([z.literal(1), z.literal(2)]),
+    scoringVersion: count,
     verdict: z
       .object({
         cases: count,

@@ -523,6 +523,8 @@ export interface BenchReport {
   lockHash: string;
   judgeRuns: number;
   judgeTrusted: boolean | null;
+  /** Why the judge is not trusted (e.g. `calibration_outdated`); null when trusted or no judge. */
+  judgeTrustReason: string | null;
   foreignEligibleNotes: number;
   /** Retrievable knowledge documents outside the bench seed (any role; a count only). */
   foreignEligibleDocuments: number;
@@ -574,6 +576,7 @@ export function buildReport(input: {
   lockHash: string;
   judgeRuns: number;
   judgeTrusted: boolean | null;
+  judgeTrustReason?: string | null;
   foreignEligibleNotes: number;
   foreignEligibleDocuments?: number;
   ranAt?: string;
@@ -588,6 +591,7 @@ export function buildReport(input: {
     lockHash: input.lockHash,
     judgeRuns: input.judgeRuns,
     judgeTrusted: input.judgeTrusted,
+    judgeTrustReason: input.judgeTrustReason ?? null,
     foreignEligibleNotes: input.foreignEligibleNotes,
     foreignEligibleDocuments: input.foreignEligibleDocuments ?? 0,
     questions: input.runs.length,
@@ -675,7 +679,8 @@ export function baselineRefusals(input: {
   if (input.foreign !== 0) out.push('foreign_eligible_notes');
   if ((input.foreignDocuments ?? 0) !== 0) out.push('foreign_eligible_documents');
   if (input.limit > 0) out.push('partial_question_set');
-  if (input.judgeTrusted !== true) out.push('judge_not_calibrated');
+  // Trust needs a calibration scored under the CURRENT rules (else judgeTrusted is false).
+  if (input.judgeTrusted !== true) out.push('judge_untrusted');
   if (input.safety > 0) out.push('safety_failures');
   if (input.errors > 0) out.push('step_errors');
   if ((input.judgeErrors ?? 0) > 0) out.push('judge_errors');

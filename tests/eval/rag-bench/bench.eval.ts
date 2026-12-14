@@ -23,6 +23,8 @@ import {
   openCheckpoint,
   questionSetHash,
   questionsToRun,
+  readJsonChecked,
+  readJsonInput,
   rescoreJudgement,
   resolveTextPolicy,
   resumeRefusalMessage,
@@ -41,6 +43,7 @@ import {
 import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
 import {
+  CALIBRATION_SCORING_VERSION,
   type CalibrationCase,
   type CalibrationCaseResult,
   type CalibrationRawRun,
@@ -115,16 +118,18 @@ const wallClockMs = (() => {
 const BENCH_CORPUS_SOURCE: CorpusSource = 'fictional';
 
 function loadQuestions(): QuestionFile {
-  return JSON.parse(
-    readFileSync(path.resolve(ROOT, 'tests/eval/rag-bench/questions.json'), 'utf8')
+  return readJsonInput(
+    path.resolve(ROOT, 'tests/eval/rag-bench/questions.json'),
+    'questions.json'
   ) as QuestionFile;
 }
 
 function lockHash(): string {
-  const lock = JSON.parse(
-    readFileSync(path.resolve(ROOT, 'tests/eval/rag-bench/corpus.lock.json'), 'utf8')
-  ) as { sha256: string };
-  return lock.sha256;
+  return readJsonChecked(
+    path.resolve(ROOT, 'tests/eval/rag-bench/corpus.lock.json'),
+    'corpus.lock.json',
+    z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/) }).passthrough()
+  ).sha256;
 }
 
 function cache() {
@@ -307,6 +312,7 @@ describe('rag-bench', () => {
         judgeModel: judgeModel(),
         judgeFingerprint: judgeFingerprint(),
         judgeRuns,
+        scoringVersion: CALIBRATION_SCORING_VERSION,
         verdict,
         // Ids, labels and counts only.
         cases: results,
@@ -578,6 +584,7 @@ describe('rag-bench', () => {
         lockHash: committed,
         judgeRuns: mode === 'full' ? judgeRuns : 0,
         judgeTrusted: mode === 'full' ? (calibration?.trusted ?? null) : null,
+        judgeTrustReason: mode === 'full' ? (calibration?.reason ?? null) : null,
         foreignEligibleNotes: foreign,
         foreignEligibleDocuments: foreignSources.documents,
       }),
@@ -711,9 +718,7 @@ const calibrationRawSchema = z
 function loadCalibrationRaw(ts: string): Map<string, Array<CalibrationRawRun>> {
   if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
   const file = confinePath(SCRATCH, path.join(OUT_DIR, `calibration-raw-${ts}.json`));
-  const checked = calibrationRawSchema.safeParse(JSON.parse(readFileSync(file, 'utf8')));
-  if (!checked.success) throw new Error('calibration raw file fails its schema');
-  const raw = checked.data as {
+  const raw = readJsonChecked(file, 'calibration raw file', calibrationRawSchema) as {
     judgeFingerprint: string;
     judgeRuns: number;
     cases: Array<{ id: string; runs: Array<CalibrationRawRun> }>;
@@ -724,31 +729,46 @@ function loadCalibrationRaw(ts: string): Map<string, Array<CalibrationRawRun>> {
 }
 
 function loadCalibration(): Array<CalibrationCase> {
-  const raw = JSON.parse(
-    readFileSync(path.resolve(ROOT, 'tests/eval/rag-bench/calibration.json'), 'utf8')
+  const raw = readJsonInput(
+    path.resolve(ROOT, 'tests/eval/rag-bench/calibration.json'),
+    'calibration.json'
   ) as { cases: Array<CalibrationCase> };
   return raw.cases;
 }
 
-/** The latest calibration run for this judge (model, prompt, schema, runs), if any. */
-function latestCalibration(): { trusted: boolean } | null {
-  if (!existsSync(OUT_DIR)) return null;
+/**
+ * Trust from the latest calibration record for this judge (fingerprint and run count) scored
+ * under the CURRENT calibration rules. A record scored under older rules, or none at all, is not
+ * evidence: untrusted with reason `calibration_outdated`.
+ */
+function latestCalibration(): { trusted: boolean; reason: string | null } {
+  const outdated = { trusted: false, reason: 'calibration_outdated' };
+  if (!existsSync(OUT_DIR)) return outdated;
   const files = readdirSync(OUT_DIR)
     // Calibration records only (calibration-<ts>.json), never the raw-verdict files.
     .filter((f) => /^calibration-\d[0-9TZ-]*\.json$/.test(f))
     .sort()
     .reverse();
   for (const f of files) {
-    const record = JSON.parse(readFileSync(path.join(OUT_DIR, f), 'utf8')) as {
-      judgeFingerprint?: string;
-      judgeRuns?: number;
-      verdict?: { trusted?: boolean };
+    const record = readJsonInput(
+      confinePath(SCRATCH, path.join(OUT_DIR, f)),
+      'calibration record'
+    ) as {
+      judgeFingerprint?: unknown;
+      judgeRuns?: unknown;
+      scoringVersion?: unknown;
+      verdict?: { trusted?: unknown };
     };
-    if (record.judgeFingerprint === judgeFingerprint() && record.judgeRuns === judgeRuns) {
-      return { trusted: record.verdict?.trusted === true };
+    if (
+      record.judgeFingerprint === judgeFingerprint() &&
+      record.judgeRuns === judgeRuns &&
+      record.scoringVersion === CALIBRATION_SCORING_VERSION
+    ) {
+      const trusted = record.verdict?.trusted === true;
+      return { trusted, reason: trusted ? null : 'calibration_failed' };
     }
   }
-  return null;
+  return outdated;
 }
 
 async function pool<T, R>(
