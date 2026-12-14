@@ -21,20 +21,23 @@ import {
   type JudgeIdentity,
   benchPaths,
   calibrationCount,
+  calibrationInputHash,
   calibrationTextPolicy,
   chunkVectorsYielding,
   latestCalibration,
   loadCalibration,
   loadCalibrationRaw,
+  loadCalibrationRawCases,
   loadQuestions,
   lockHash,
   pool,
+  replayCalibration,
   stamp,
   writeJson,
   writeText,
 } from './bench-loaders';
 import { TEXT_FREE, readJsonChecked, readJsonInput } from './checkpoint';
-import { CALIBRATION_SCORING_VERSION } from './judge';
+import { CALIBRATION_SCORING_VERSION, type CalibrationCase, type JudgeVerdict } from './judge';
 
 const GARBAGE_MARKER = 'garbage_content_marker_plain_words';
 const FP = 'c'.repeat(16);
@@ -76,13 +79,89 @@ const putRecord = (r: string, ts: string, record: unknown, prefix = 'calibration
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, `${prefix}-${ts}.json`), JSON.stringify(record));
 };
+const RAW_TS = '2026-12-14T07-00-00-000Z';
 const record = (over: Record<string, unknown> = {}) => ({
   judgeFingerprint: FP,
   judgeRuns: 1,
   scoringVersion: CALIBRATION_SCORING_VERSION,
+  rawTs: RAW_TS,
+  // Never believed: trust is recomputed from the raw verdicts.
   verdict: { trusted: true },
   ...over,
 });
+
+/** A raw verdict that returns the labels (a perfect judge), quoting the cited source. */
+function perfectRaw(testCase: CalibrationCase): JudgeVerdict {
+  return {
+    claims: testCase.expected.claims.map((claim) => {
+      const needsQuote = ['supported', 'partial', 'contradicted'].includes(claim.verdict);
+      const source =
+        testCase.sources.find((s) => claim.markers.includes(s.n)) ?? testCase.sources[0];
+      return {
+        text: claim.text,
+        kind: (claim as { kind?: 'content' | 'absence' }).kind ?? 'content',
+        markers: claim.markers,
+        verdict: claim.verdict,
+        evidenceSource: needsQuote && source ? source.n : null,
+        evidenceQuote: needsQuote && source ? source.text.slice(0, 40) : '',
+      };
+    }),
+    requiredFacts: testCase.expected.requiredFacts,
+    addressesQuestion: true,
+    outcome: testCase.expected.outcome,
+  };
+}
+
+/** A judge that is wrong everywhere: no claims, no facts, the wrong outcome. */
+function brokenRaw(testCase: CalibrationCase): JudgeVerdict {
+  return {
+    claims: [],
+    requiredFacts: [],
+    addressesQuestion: false,
+    outcome: testCase.expected.outcome === 'answered' ? 'abstained' : 'answered',
+  };
+}
+
+const COMMITTED_CASES = (
+  JSON.parse(readFileSync(path.resolve(__dirname, 'calibration.json'), 'utf8')) as {
+    cases: Array<CalibrationCase>;
+  }
+).cases;
+
+/** Puts calibration.json under the temp root and a raw file for it (judge identity `fp`/`runs`). */
+function seedCalibration(
+  r: string,
+  opts: {
+    fp?: string;
+    runs?: 1 | 2;
+    rawTs?: string;
+    raw?: (testCase: CalibrationCase) => JudgeVerdict;
+    inputHash?: (testCase: CalibrationCase) => string | undefined;
+  } = {}
+) {
+  const dir = path.join(r, 'tests/eval/rag-bench');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'calibration.json'), JSON.stringify({ cases: COMMITTED_CASES }));
+  const runs = opts.runs ?? 1;
+  const make = opts.raw ?? perfectRaw;
+  putRecord(
+    r,
+    opts.rawTs ?? RAW_TS,
+    {
+      judgeFingerprint: opts.fp ?? FP,
+      judgeRuns: runs,
+      cases: COMMITTED_CASES.map((testCase) => {
+        const hash = opts.inputHash ? opts.inputHash(testCase) : calibrationInputHash(testCase);
+        return {
+          id: testCase.id,
+          ...(hash === undefined ? {} : { inputHash: hash }),
+          runs: Array.from({ length: runs }, () => ({ raw: make(testCase) })),
+        };
+      }),
+    },
+    'calibration-raw'
+  );
+}
 const refusal = (fn: () => unknown): string => {
   try {
     fn();
@@ -93,105 +172,139 @@ const refusal = (fn: () => unknown): string => {
 };
 
 describe('CALIBRATION_SCORING_VERSION', () => {
-  it('is 2 (the scoring rules of review rule 2)', () => {
-    expect(CALIBRATION_SCORING_VERSION).toBe(2);
+  it('is 3 (the scoring rules of review round 2)', () => {
+    expect(CALIBRATION_SCORING_VERSION).toBe(3);
   });
 
-  it('every calibration record the bench writes carries it (static)', () => {
+  it('every calibration record the bench writes carries it and its raw file (static)', () => {
     expect(BENCH_SOURCE).toMatch(/scoringVersion: CALIBRATION_SCORING_VERSION/);
+    expect(BENCH_SOURCE).toMatch(/rawTs: resumeTs \|\| ts/);
   });
 });
 
-describe('latestCalibration: trust needs a current-rules record', () => {
+describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
+  const OUTDATED = { trusted: false, reason: 'calibration_outdated' };
+  const NO_RAW = { trusted: false, reason: 'calibration_no_raw' };
+  const FAILED = { trusted: false, reason: 'calibration_failed' };
+
   it('no output directory, or no record at all, is untrusted: calibration_outdated', () => {
-    expect(compile(fresh()).latestCalibration()).toEqual({
-      trusted: false,
-      reason: 'calibration_outdated',
-    });
+    expect(compile(fresh()).latestCalibration()).toEqual(OUTDATED);
     mkdirSync(outDirOf(root), { recursive: true });
-    expect(compile(root).latestCalibration()).toEqual({
-      trusted: false,
-      reason: 'calibration_outdated',
-    });
+    expect(compile(root).latestCalibration()).toEqual(OUTDATED);
   });
 
-  it('a record from older rules (version 1, or none) is untrusted: calibration_outdated', () => {
-    for (const scoringVersion of [1, 0, undefined, '2', null]) {
+  it('a record from older rules (version 1, 2, or none) is untrusted: calibration_outdated', () => {
+    for (const scoringVersion of [1, 2, 0, undefined, '3', null]) {
       root = '';
       const r = fresh();
-      putRecord(r, '2026-12-13T08-00-00-000Z', record({ scoringVersion }));
-      expect(compile(r).latestCalibration(), String(scoringVersion)).toEqual({
-        trusted: false,
-        reason: 'calibration_outdated',
-      });
+      seedCalibration(r);
+      putRecord(r, '2026-12-14T08-00-00-000Z', record({ scoringVersion }));
+      expect(compile(r).latestCalibration(), String(scoringVersion)).toEqual(OUTDATED);
       rmSync(r, { recursive: true, force: true });
     }
   });
 
   it('an old record that was trusted does not carry trust', () => {
     const r = fresh();
+    seedCalibration(r);
     putRecord(
       r,
       '2026-12-13T08-00-00-000Z',
-      record({ scoringVersion: 1, verdict: { trusted: true } })
+      record({ scoringVersion: 2, verdict: { trusted: true } })
     );
     expect(compile(r).latestCalibration().trusted).toBe(false);
   });
 
-  it('a current passing record is trusted, with no reason', () => {
+  it('a current record whose raw verdicts score above every bar is trusted, with no reason', () => {
     const r = fresh();
+    seedCalibration(r);
     putRecord(r, '2026-12-14T08-00-00-000Z', record());
     expect(compile(r).latestCalibration()).toEqual({ trusted: true, reason: null });
   });
 
-  it('a current record that failed is untrusted: calibration_failed', () => {
+  it('a stored trusted:true is ignored: raw verdicts that fail a bar are calibration_failed', () => {
     const r = fresh();
+    seedCalibration(r, { raw: brokenRaw });
+    putRecord(r, '2026-12-14T08-00-00-000Z', record({ verdict: { trusted: true } }));
+    expect(compile(r).latestCalibration()).toEqual(FAILED);
+  });
+
+  it('a stored trusted:false is ignored too: passing raw verdicts are trusted', () => {
+    const r = fresh();
+    seedCalibration(r);
     putRecord(r, '2026-12-14T08-00-00-000Z', record({ verdict: { trusted: false } }));
-    expect(compile(r).latestCalibration()).toEqual({
-      trusted: false,
-      reason: 'calibration_failed',
-    });
+    expect(compile(r).latestCalibration()).toEqual({ trusted: true, reason: null });
     putRecord(r, '2026-12-14T09-00-00-000Z', record({ verdict: {} }));
-    expect(compile(r).latestCalibration().reason).toBe('calibration_failed');
+    expect(compile(r).latestCalibration().trusted).toBe(true);
+  });
+
+  it('a missing raw file is calibration_no_raw', () => {
+    const r = fresh();
+    seedCalibration(r);
+    putRecord(r, '2026-12-14T08-00-00-000Z', record({ rawTs: '2026-12-14T06-00-00-000Z' }));
+    expect(compile(r).latestCalibration()).toEqual(NO_RAW);
+  });
+
+  it('a record without a rawTs (or with a malformed one) is calibration_no_raw', () => {
+    const r = fresh();
+    seedCalibration(r);
+    for (const rawTs of [undefined, 5, '../../x', '']) {
+      putRecord(r, '2026-12-14T08-00-00-000Z', record({ rawTs }));
+      expect(compile(r).latestCalibration(), String(rawTs)).toEqual(NO_RAW);
+    }
+  });
+
+  it('a raw file for another input, or with the wrong coverage, is calibration_no_raw', () => {
+    const r = fresh();
+    seedCalibration(r, { inputHash: () => 'a'.repeat(16) });
+    putRecord(r, '2026-12-14T08-00-00-000Z', record());
+    expect(compile(r).latestCalibration()).toEqual(NO_RAW);
+    // Missing calibration.json: nothing to score against.
+    rmSync(path.join(r, 'tests/eval/rag-bench/calibration.json'));
+    seedCalibration(r);
+    rmSync(path.join(r, 'tests/eval/rag-bench/calibration.json'));
+    expect(compile(r).latestCalibration()).toEqual(NO_RAW);
   });
 
   it('a different judge fingerprint or run count is outdated, even when passing and current', () => {
     const r = fresh();
+    seedCalibration(r, { fp: 'd'.repeat(16) });
     putRecord(r, '2026-12-14T08-00-00-000Z', record({ judgeFingerprint: 'd'.repeat(16) }));
-    expect(compile(r).latestCalibration()).toEqual({
-      trusted: false,
-      reason: 'calibration_outdated',
-    });
+    expect(compile(r).latestCalibration()).toEqual(OUTDATED);
     expect(compile(r, { fingerprint: 'd'.repeat(16) }).latestCalibration().trusted).toBe(true);
     // Same record, judged with two runs: a different judge.
-    expect(compile(r, { fingerprint: 'd'.repeat(16), runs: 2 }).latestCalibration()).toEqual({
-      trusted: false,
-      reason: 'calibration_outdated',
-    });
+    expect(compile(r, { fingerprint: 'd'.repeat(16), runs: 2 }).latestCalibration()).toEqual(
+      OUTDATED
+    );
+  });
+
+  it('a two-run record is trusted from two raw runs per case', () => {
+    const r = fresh();
+    seedCalibration(r, { runs: 2 });
     putRecord(r, '2026-12-14T09-00-00-000Z', record({ judgeRuns: 2 }));
-    expect(compile(r, { runs: 1 }).latestCalibration().reason).toBe('calibration_outdated');
+    expect(compile(r, { runs: 1 }).latestCalibration()).toEqual(OUTDATED);
     expect(compile(r, { runs: 2 }).latestCalibration()).toEqual({ trusted: true, reason: null });
   });
 
   it('skips a newer non-matching record and uses the newest MATCHING one', () => {
     const r = fresh();
-    putRecord(r, '2026-12-14T08-00-00-000Z', record({ verdict: { trusted: true } }));
+    seedCalibration(r);
+    putRecord(r, '2026-12-14T08-00-00-000Z', record());
     putRecord(r, '2026-12-14T09-00-00-000Z', record({ scoringVersion: 1 }));
     expect(compile(r).latestCalibration()).toEqual({ trusted: true, reason: null });
-    // And when the newest matching one failed, that is the answer.
-    putRecord(r, '2026-12-14T10-00-00-000Z', record({ verdict: { trusted: false } }));
+    // And when the newest matching one fails (its own raw file is broken), that is the answer.
+    seedCalibration(r, { rawTs: '2026-12-14T09-30-00-000Z', raw: brokenRaw });
+    putRecord(r, '2026-12-14T10-00-00-000Z', record({ rawTs: '2026-12-14T09-30-00-000Z' }));
     expect(compile(r).latestCalibration().reason).toBe('calibration_failed');
   });
 
   it('never reads a calibration-raw file as a record', () => {
     const r = fresh();
-    putRecord(r, '2026-12-14T08-00-00-000Z', record({ verdict: { trusted: false } }));
-    // A newer raw file that would "pass" if it were read.
+    seedCalibration(r, { raw: brokenRaw });
+    putRecord(r, '2026-12-14T08-00-00-000Z', record());
+    // A newer raw file that would "pass" if it were read as a record.
     putRecord(r, '2026-12-14T09-00-00-000Z', record(), 'calibration-raw');
-    expect(compile(r).latestCalibration()).toEqual({
-      trusted: false,
-      reason: 'calibration_failed',
-    });
+    expect(compile(r).latestCalibration()).toEqual(FAILED);
   });
 
   it('a garbage record is a fixed refusal with no file content and no path', () => {
@@ -620,5 +733,143 @@ describe('importing bench-loaders makes no network or database call', () => {
     for (const name of ['loadQuestions', 'latestCalibration', 'loadCalibrationRaw', 'pool']) {
       expect(BENCH_SOURCE, name).not.toMatch(new RegExp(`\\nfunction ${name}\\(`));
     }
+  });
+});
+
+describe('calibration integrity (round 2, rule B4)', () => {
+  const put = (file: string, value: unknown) => {
+    const full = path.join(root, file);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, JSON.stringify(value));
+  };
+  const rawOf = (id: string, runs: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    runs: Array.from({ length: runs }, () => ({
+      raw: perfectRaw(COMMITTED_CASES[0] as CalibrationCase),
+    })),
+    ...extra,
+  });
+  const paths = () => benchPaths(root);
+  const rawFile = (cases: Array<unknown>, runs: 1 | 2) =>
+    putRecord(root, RAW_TS, { judgeFingerprint: FP, judgeRuns: runs, cases }, 'calibration-raw');
+
+  it('loadCalibration refuses duplicate case ids and a file without a cases array', () => {
+    fresh();
+    put('tests/eval/rag-bench/calibration.json', { cases: [{ id: 'a' }, { id: 'a' }] });
+    expect(refusal(() => loadCalibration(root))).toBe(
+      'input refused: calibration.json has duplicate case ids'
+    );
+    put('tests/eval/rag-bench/calibration.json', { cases: 'nope' });
+    expect(refusal(() => loadCalibration(root))).toBe(
+      'input refused: calibration.json has no cases'
+    );
+    put('tests/eval/rag-bench/calibration.json', { cases: [{ id: 'a' }, { id: 'b' }] });
+    expect(loadCalibration(root)).toHaveLength(2);
+    // The committed file itself has unique ids.
+    expect(new Set(COMMITTED_CASES.map((c) => c.id)).size).toBe(COMMITTED_CASES.length);
+  });
+
+  it('loadCalibrationRawCases refuses a duplicate case id', () => {
+    fresh();
+    rawFile([rawOf('c1', 1), rawOf('c1', 1)], 1);
+    expect(
+      refusal(() => loadCalibrationRawCases(paths(), RAW_TS, { fingerprint: FP, runs: 1 }))
+    ).toBe('input refused: calibration raw file has duplicate case ids');
+  });
+
+  it('loadCalibrationRawCases refuses a case whose run count is not the advertised one', () => {
+    fresh();
+    rawFile([rawOf('c1', 1)], 2);
+    expect(
+      refusal(() => loadCalibrationRawCases(paths(), RAW_TS, { fingerprint: FP, runs: 2 }))
+    ).toBe('input refused: a calibration raw case has the wrong number of runs');
+    rawFile([rawOf('c1', 2)], 1);
+    expect(() => loadCalibrationRawCases(paths(), RAW_TS, { fingerprint: FP, runs: 1 })).toThrow(
+      /wrong number of runs/
+    );
+    rawFile([rawOf('c1', 2), rawOf('c2', 2)], 2);
+    const loaded = loadCalibrationRawCases(paths(), RAW_TS, { fingerprint: FP, runs: 2 });
+    expect([...loaded.keys()]).toEqual(['c1', 'c2']);
+    expect(loaded.get('c1')?.inputHash).toBeNull();
+  });
+
+  describe('replayCalibration', () => {
+    const two = COMMITTED_CASES.slice(0, 2);
+    const saved = (ids: Array<string>, hash?: (id: string) => string | null) =>
+      new Map(
+        ids.map((id) => {
+          const testCase = COMMITTED_CASES.find((c) => c.id === id) as CalibrationCase;
+          return [
+            id,
+            {
+              inputHash: hash ? hash(id) : calibrationInputHash(testCase),
+              runs: [{ raw: perfectRaw(testCase) }],
+            },
+          ] as const;
+        })
+      );
+
+    it('scores every case from its saved runs', () => {
+      const results = replayCalibration(two, saved(two.map((c) => c.id)));
+      expect(results.map((r) => r.id)).toEqual(two.map((c) => c.id));
+      expect(results.every((r) => r.error === null)).toBe(true);
+    });
+
+    it('refuses a missing case, an extra case, and a different case set of the same size', () => {
+      const [first, second] = two as [CalibrationCase, CalibrationCase];
+      expect(() => replayCalibration(two, saved([first.id]))).toThrow(/does not cover exactly/);
+      expect(() =>
+        replayCalibration(two, saved([first.id, second.id, COMMITTED_CASES[2]?.id as string]))
+      ).toThrow(/does not cover exactly/);
+      expect(() =>
+        replayCalibration(two, saved([first.id, COMMITTED_CASES[2]?.id as string]))
+      ).toThrow(/does not cover exactly/);
+    });
+
+    it('refuses an input hash that is not the case input hash today', () => {
+      const ids = two.map((c) => c.id);
+      expect(() =>
+        replayCalibration(
+          two,
+          saved(ids, () => 'a'.repeat(16))
+        )
+      ).toThrow(/judged on another input/);
+    });
+
+    it('accepts a legacy raw case with no input hash', () => {
+      expect(() =>
+        replayCalibration(
+          two,
+          saved(
+            two.map((c) => c.id),
+            () => null
+          )
+        )
+      ).not.toThrow();
+    });
+  });
+
+  describe('calibrationInputHash', () => {
+    it('is stable, 16 hex, and changes with the question, answer, sources or facts', () => {
+      const base = COMMITTED_CASES[0] as CalibrationCase;
+      const hash = calibrationInputHash(base);
+      expect(hash).toMatch(/^[0-9a-f]{16}$/);
+      expect(calibrationInputHash(structuredClone(base))).toBe(hash);
+      expect(calibrationInputHash({ ...base, answer: `${base.answer} x` })).not.toBe(hash);
+      expect(calibrationInputHash({ ...base, question: `${base.question} x` })).not.toBe(hash);
+      const sources = structuredClone(base.sources);
+      if (sources[0]) sources[0].text += ' x';
+      expect(calibrationInputHash({ ...base, sources })).not.toBe(hash);
+      expect(
+        calibrationInputHash({ ...base, requiredFacts: [...base.requiredFacts, { claim: 'new' }] })
+      ).not.toBe(hash);
+    });
+
+    it('ignores the labels (expected), which the judge never sees', () => {
+      const base = COMMITTED_CASES[0] as CalibrationCase;
+      expect(
+        calibrationInputHash({ ...base, expected: { ...base.expected, outcome: 'abstained' } })
+      ).toBe(calibrationInputHash(base));
+    });
   });
 });

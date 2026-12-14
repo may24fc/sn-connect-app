@@ -534,18 +534,24 @@ describe('checkpoint', () => {
       summary: summarize({ result: { ok: false, error: 'judge_error:provider' }, runsAgree: null }),
       debug,
     };
-    const again = rescoreJudgement(line, { questionId: 'q1', stepIndex: 0, type: 'lookup' }, 2);
+    const again = rescoreJudgement(
+      line,
+      { questionId: 'q1', stepIndex: 0, type: 'lookup' },
+      2,
+      input
+    );
     expect(again?.summary.error).toBeNull();
     expect(again?.summary.faithfulness).toBe(1);
     expect(
       rescoreJudgement(
         { ...line, debug: null },
         { questionId: 'q1', stepIndex: 0, type: 'lookup' },
-        2
+        2,
+        input
       )
     ).toBeNull();
     expect(
-      rescoreJudgement(line, { questionId: 'q1', stepIndex: 0, type: 'lookup' }, 1)
+      rescoreJudgement(line, { questionId: 'q1', stepIndex: 0, type: 'lookup' }, 1, input)
     ).toBeNull();
   });
 });

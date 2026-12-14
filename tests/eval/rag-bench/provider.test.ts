@@ -323,7 +323,10 @@ describe('setup failures carry fixed stage labels (rule 6)', () => {
     const source = readFileSync(path.join(__dirname, 'local-db.ts'), 'utf8');
     const start = source.indexOf('signIn: async (role)');
     expect(start).toBeGreaterThan(-1);
-    const body = source.slice(start, start + 300);
+    const body = source.slice(start, source.indexOf('\n    },', start));
+    // The sign-in goes through the canonical, no-redirect client, not the RLS helper.
+    expect(body).toMatch(/localUserClient\(env\.url, env\.anonKey\)/);
+    expect(body).not.toMatch(/rls\.signInAs|signInAs\(/);
     expect(body).toMatch(/catch \{/);
     expect(body).toMatch(/new BenchStageError\('sign_in_failed'\)/);
     // The catch has no binding, so the helper's error cannot be read or rethrown.

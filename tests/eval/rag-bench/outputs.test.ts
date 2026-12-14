@@ -9,6 +9,7 @@ import type { TurnOutcome } from '@/lib/ai/rag/turn';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openCheckpoint } from './checkpoint';
 import type { CheckpointMeta } from './checkpoint';
+import { JUDGE_ERROR_LABELS, TRUST_BARS } from './judge';
 import type { SeedManifest } from './local-db';
 import {
   baselineSchema,
@@ -27,7 +28,7 @@ import {
   scoreStep,
   toBaseline,
 } from './report';
-import type { StepEvidence } from './runner';
+import { RUNNER_ERROR_LABELS, type StepEvidence } from './runner';
 import type { BenchQuestion, Corpus } from './types';
 
 // A text-bearing id and a key-shaped value, as plain words (no token-like strings).
@@ -321,6 +322,49 @@ describe('the run report schema (rule 14)', () => {
     }
   });
 
+  it('step errors, actions, plan sources and statuses come from closed lists', () => {
+    const base = report();
+    const withStep = (over: Record<string, unknown>) => ({
+      ...base,
+      steps: base.steps.map((step) => ({ ...step, ...over })),
+    });
+    expect(base.steps[0]).toBeDefined();
+    // Accepted: every allowlisted runner error, action, plan source and status.
+    for (const error of RUNNER_ERROR_LABELS) {
+      expect(runReportSchema.safeParse(withStep({ error })).success, error).toBe(true);
+    }
+    for (const executedAction of [
+      'answer',
+      'pick',
+      'summarize',
+      'compare',
+      'catalog',
+      'clarify',
+      'fixed',
+      'delegated',
+    ]) {
+      expect(runReportSchema.safeParse(withStep({ executedAction })).success, executedAction).toBe(
+        true
+      );
+    }
+    for (const planSource of ['none', 'shortcut', 'model', 'rules', 'fallback']) {
+      expect(runReportSchema.safeParse(withStep({ planSource })).success, planSource).toBe(true);
+    }
+    for (const status of ['complete', 'aborted', 'error', 'delegated']) {
+      expect(runReportSchema.safeParse(withStep({ status })).success, status).toBe(true);
+    }
+    // Refused: label-shaped but not on the list, and free text, for each field.
+    for (const value of ['made_up_label', 'step_failed_extra', `${VALUE_MARKER} with spaces`]) {
+      for (const field of ['error', 'executedAction', 'planSource', 'status']) {
+        const result = runReportSchema.safeParse(withStep({ [field]: value }));
+        expect(result.success, `${field}=${value}`).toBe(false);
+        expect(
+          refusal(() => project(runReportSchema, withStep({ [field]: value }), 'run report'))
+        ).not.toContain(VALUE_MARKER);
+      }
+    }
+  });
+
   it('notes must come from REPORT_NOTES', () => {
     const base = report();
     expect(base.notes.every((n) => (REPORT_NOTES as ReadonlyArray<string>).includes(n))).toBe(true);
@@ -374,6 +418,27 @@ describe('the run report schema (rule 14)', () => {
   });
 });
 
+describe('the judge summary schema (round 2, rule S6)', () => {
+  it('accepts every judge error label and null', () => {
+    for (const error of [...JUDGE_ERROR_LABELS, null]) {
+      expect(judgeSummarySchema.safeParse(summary({ error } as never)).success, String(error)).toBe(
+        true
+      );
+    }
+  });
+
+  it('refuses an error outside JUDGE_ERROR_LABELS, label-shaped or free text', () => {
+    for (const error of [
+      'judge_error:made_up',
+      'judge_error',
+      'step_failed',
+      `${VALUE_MARKER} with spaces`,
+    ]) {
+      expect(judgeSummarySchema.safeParse(summary({ error } as never)).success, error).toBe(false);
+    }
+  });
+});
+
 describe('the baseline schema (rule 14)', () => {
   const baseline = () =>
     toBaseline(report() as never, {
@@ -406,7 +471,8 @@ describe('the calibration record schema (rule 14)', () => {
     judgeModel: 'test-judge',
     judgeFingerprint: HASH16,
     judgeRuns: 2,
-    scoringVersion: 2,
+    scoringVersion: 3,
+    rawTs: '2026-12-14T07-00-00-000Z',
     verdict: {
       cases: 1,
       errors: 0,
@@ -435,6 +501,36 @@ describe('the calibration record schema (rule 14)', () => {
 
   it('accepts a well-formed record', () => {
     expect(calibrationRecordSchema.safeParse(record()).success).toBe(true);
+  });
+
+  it('requires the raw-verdict timestamp the record was scored from', () => {
+    const { rawTs: _raw, ...without } = record();
+    expect(calibrationRecordSchema.safeParse(without).success).toBe(false);
+    for (const rawTs of ['', 'yesterday', '../../x', 5, null, `${VALUE_MARKER} with spaces`]) {
+      expect(calibrationRecordSchema.safeParse({ ...record(), rawTs }).success, String(rawTs)).toBe(
+        false
+      );
+    }
+  });
+
+  it('refuses an unknown failedBar and a case error outside the judge error labels', () => {
+    const base = record();
+    for (const bar of TRUST_BARS) {
+      const ok = { ...base, verdict: { ...base.verdict, trusted: false, failedBars: [bar] } };
+      expect(calibrationRecordSchema.safeParse(ok).success, bar).toBe(true);
+    }
+    for (const bar of ['made_up_bar', 'claim_agreement ', VALUE_MARKER]) {
+      const bad = { ...base, verdict: { ...base.verdict, failedBars: [bar] } };
+      expect(calibrationRecordSchema.safeParse(bad).success, bar).toBe(false);
+    }
+    for (const error of JUDGE_ERROR_LABELS) {
+      const ok = { ...base, cases: [{ ...base.cases[0], error }] };
+      expect(calibrationRecordSchema.safeParse(ok).success, error).toBe(true);
+    }
+    for (const error of ['judge_error:made_up', 'provider said no', VALUE_MARKER, '']) {
+      const bad = { ...base, cases: [{ ...base.cases[0], error }] };
+      expect(calibrationRecordSchema.safeParse(bad).success, error).toBe(false);
+    }
   });
 
   it('requires the scoring version, as a non-negative integer', () => {
@@ -521,8 +617,8 @@ describe('checkpoint writers project their output (rule 14)', () => {
     expect(() =>
       cp.appendQuestion('q1', [evidence({ error: `provider said ${VALUE_MARKER}` })])
     ).toThrow(/output refused/);
-    // Nothing was written for either refusal.
-    expect(() => readFileSync(path.join(cp.dir, 'questions.jsonl'), 'utf8')).toThrow();
+    // Nothing was appended for either refusal: the file exists (created exclusively at open), empty.
+    expect(readFileSync(path.join(cp.dir, 'questions.jsonl'), 'utf8')).toBe('');
   });
 
   it('a judge line is projected: strict head, valid summary, nothing extra', () => {
@@ -566,10 +662,9 @@ describe('checkpoint writers project their output (rule 14)', () => {
       ...old
     } = summary();
     const incomplete = refusal(() => cp.appendJudge({ ...line, summary: old } as never));
-    expect(incomplete).toContain('summary.uncitedContentClaims');
-    expect(incomplete).toContain('summary.unclassifiedUncited');
-    expect(incomplete).toContain('summary.titleOnlyEvidence');
-    expect(() => readFileSync(path.join(cp.dir, 'judge.jsonl'), 'utf8')).toThrow();
+    // Whichever way the path is rendered, it names the summary and never carries a value.
+    expect(incomplete).toMatch(/^output refused: checkpoint judge line fails its schema at summary/);
+    expect(readFileSync(path.join(cp.dir, 'judge.jsonl'), 'utf8')).toBe('');
   });
 
   it('the bench projects the report, baseline and calibration record before writing (static)', () => {

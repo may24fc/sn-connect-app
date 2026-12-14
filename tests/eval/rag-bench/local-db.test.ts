@@ -21,6 +21,7 @@ import {
   isBenchMarker,
   isCi,
   isCurrentMarker,
+  localUserClient,
   noRedirectFetch,
   reset,
   seed,
@@ -419,13 +420,15 @@ describe('bench markers (rule 3)', () => {
     expect(isCurrentMarker(7, HASH)).toBe(false);
   });
 
-  it('documentMarker passes the full marker through, converts the legacy form, else null', () => {
+  it('documentMarker passes only the FULL marker through; the legacy short form is retired', () => {
     expect(documentMarker({ ragbench: 'ragbench-6df0ed26-doc:a' })).toBe('ragbench-6df0ed26-doc:a');
-    expect(documentMarker({ ragbench: '6df0ed26', key: 'doc:a' })).toBe('ragbench-6df0ed26-doc:a');
+    // The legacy form (8-hex prefix plus a key) is no longer a bench marker at all.
+    expect(documentMarker({ ragbench: '6df0ed26', key: 'doc:a' })).toBeNull();
     expect(documentMarker({ ragbench: '6df0ed26' })).toBeNull();
     expect(documentMarker({ ragbench: 'nonsense', key: 'doc:a' })).toBeNull();
     expect(documentMarker({ ragbench: '6DF0ED26', key: 'doc:a' })).toBeNull();
-    expect(documentMarker({ ragbench: '6df0ed26', key: 'Bad Key' })).toBeNull();
+    expect(documentMarker({ ragbench: 'ragbench-6df0ed26-' })).toBeNull();
+    expect(documentMarker({ ragbench: 'ragbench-6DF0ED26-doc:a' })).toBeNull();
     expect(documentMarker({ other: 'x' })).toBeNull();
     expect(documentMarker(null)).toBeNull();
     expect(documentMarker(undefined)).toBeNull();
@@ -486,11 +489,11 @@ describe('reset deletes only validated rows, by id and exact marker (rule 3)', (
     expect(query).not.toContain('ragbench-evil');
   });
 
-  it('deletes each valid document by id AND its exact metadata ragbench value', async () => {
+  it('deletes each valid document by id AND its exact FULL metadata ragbench marker', async () => {
     const { client, seen } = harness({
       knowledge_sources: [
         { id: 'd-1', metadata: { ragbench: 'ragbench-6df0ed26-doc:a' } },
-        { id: 'd-2', metadata: { ragbench: '6df0ed26', key: 'doc:b' } },
+        { id: 'd-2', metadata: { ragbench: 'ragbench-0a0b0c0d-doc:b' } },
         { id: 'd-3', metadata: { ragbench: 'not-a-marker', key: 'doc:c' } },
         { id: 'd-4', metadata: { ragbench: 'ragbench-6df0ed26-' } },
       ],
@@ -499,16 +502,25 @@ describe('reset deletes only validated rows, by id and exact marker (rule 3)', (
     expect(result.documents).toBe(2);
     const calls = deletes(seen).filter((s) => s.url.pathname.endsWith('knowledge_sources'));
     expect(calls.length).toBe(2);
-    for (const call of calls) {
-      const query = decodeURIComponent(call.url.search);
+    const queries = calls.map((c) => decodeURIComponent(c.url.search));
+    for (const query of queries) {
       expect(query).toContain('id=eq.');
-      expect(query).toContain('metadata->>ragbench=eq.');
+      expect(query).toContain('metadata->>ragbench=eq.ragbench-');
     }
-    const joined = calls.map((c) => decodeURIComponent(c.url.search)).join('\n');
-    expect(joined).toContain('d-1');
-    expect(joined).toContain('d-2');
+    const joined = queries.join('\n');
+    expect(joined).toContain('id=eq.d-1');
+    expect(joined).toContain('metadata->>ragbench=eq.ragbench-6df0ed26-doc:a');
+    expect(joined).toContain('metadata->>ragbench=eq.ragbench-0a0b0c0d-doc:b');
     expect(joined).not.toContain('d-3');
     expect(joined).not.toContain('d-4');
+  });
+
+  it('a legacy-marker document is NOT deleted: the retired form is not a bench marker', async () => {
+    const { client, seen } = harness({
+      knowledge_sources: [{ id: 'old', metadata: { ragbench: '6df0ed26', key: 'doc:b' } }],
+    });
+    expect(await reset(client)).toEqual({ notes: 0, documents: 0 });
+    expect(deletes(seen)).toEqual([]);
   });
 
   it('never deletes knowledge_embeddings explicitly: the foreign key cascade does that', async () => {
@@ -552,104 +564,165 @@ describe('reset deletes only validated rows, by id and exact marker (rule 3)', (
   });
 });
 
-describe('foreign source guards need a valid CURRENT marker (rule 4)', () => {
+describe('foreign source guards count ANY state (round 2, rule B1)', () => {
   const HASH = '6df0ed26b6dc9b36f1c8fe60fc63315c9911f70b362d7df96d28ed1f519610b2';
   const OLD = 'ragbench-0a0b0c0d-k';
 
-  // The real SDK against a fake fetch: filters are not applied (the guards filter client-side);
-  // an embeddings count request answers with the number of rows for its source_id.
+  // The real SDK against a fake fetch: filters are not applied (the guards filter client-side),
+  // but every request is recorded so a state filter the guard sends can be seen.
   const served = (tables: Record<string, Array<Record<string, unknown>>>) => {
-    const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    const requests: Array<URL> = [];
+    const fetchImpl = (async (input: unknown) => {
       const url = new URL(String(input));
+      requests.push(url);
       const table = url.pathname.split('/').pop() ?? '';
-      const rows = tables[table] ?? [];
-      if (table === 'knowledge_embeddings') {
-        const id = url.searchParams.get('source_id')?.replace('eq.', '');
-        const n = rows.filter((r) => r.source_id === id).length;
-        return new Response(null, {
-          status: 200,
-          headers: { 'content-range': n === 0 ? '*/0' : `0-${n - 1}/${n}` },
-        });
-      }
-      void init;
-      return new Response(JSON.stringify(rows), {
+      return new Response(JSON.stringify(tables[table] ?? []), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
     }) as unknown as typeof fetch;
-    return brandLocalClient('http://127.0.0.1:54321', 'k', fetchImpl, {});
+    return { client: brandLocalClient('http://127.0.0.1:54321', 'k', fetchImpl, {}), requests };
   };
+  const note = (id: string, drive: string | null, over: Record<string, unknown> = {}) => ({
+    id,
+    drive_file_id: drive,
+    source_modified_at: '2026-05-01T00:00:00Z',
+    content_revision: 1,
+    ...over,
+  });
 
-  it('notes: anything without a current marker is foreign, if it is eligible and ready', async () => {
-    const note = (id: string, drive: string | null) => ({
-      id,
-      drive_file_id: drive,
-      source_modified_at: '2026-05-01T00:00:00Z',
-      content_revision: 1,
-    });
-    const client = served({
+  it('notes: any approved note without a current marker is foreign, in ANY index state', async () => {
+    const { client, requests } = served({
       bsb_okf_sources: [
         note('n1', driveFileIdFor(HASH, 'ours')),
         note('n2', OLD),
         note('n3', 'real-drive-file-id'),
         note('n4', 'ragbench-evil'),
+        note('n5', null),
       ],
+      // n2 ready, n3 not ready, n4 stale, n1/n5 no row at all: none of it changes the count.
       bsb_note_index_state: [
-        { source_id: 'n1', status: 'ready', indexed_revision: 1 },
         { source_id: 'n2', status: 'ready', indexed_revision: 1 },
-        { source_id: 'n3', status: 'ready', indexed_revision: 1 },
-        { source_id: 'n4', status: 'pending', indexed_revision: 1 },
+        { source_id: 'n3', status: 'pending', indexed_revision: 1 },
+        { source_id: 'n4', status: 'ready', indexed_revision: 0 },
       ],
     });
-    // n1 is ours; n4 is foreign but not ready; n2 and n3 are foreign and ready.
-    expect(await foreignEligibleNotes(client, HASH)).toBe(2);
+    expect(await foreignEligibleNotes(client, HASH)).toBe(4);
+    // The guard never reads index state at all.
+    expect(requests.some((u) => u.pathname.endsWith('bsb_note_index_state'))).toBe(false);
   });
 
-  it('documents: an active document with embeddings and no current marker is foreign', async () => {
-    const client = served({
+  it('notes: a foreign note with NO index row, an unready one and a revoked one all count', async () => {
+    for (const row of [
+      note('x', 'real-drive-file-id'),
+      note('x', 'real-drive-file-id', { revoked_at: '2026-06-01T00:00:00Z' }),
+    ]) {
+      const { client } = served({
+        bsb_okf_sources: [row],
+        bsb_note_index_state: [],
+      });
+      expect(await foreignEligibleNotes(client, HASH)).toBe(1);
+    }
+    const { client } = served({
+      bsb_okf_sources: [note('y', 'real', { revoked_at: '2026-06-01T00:00:00Z' })],
+      bsb_note_index_state: [{ source_id: 'y', status: 'failed', indexed_revision: 1 }],
+    });
+    expect(await foreignEligibleNotes(client, HASH)).toBe(1);
+  });
+
+  it('notes: the request filters on approval only, never on revocation or index state', async () => {
+    const { client, requests } = served({ bsb_okf_sources: [] });
+    await foreignEligibleNotes(client, HASH);
+    const query = decodeURIComponent(requests[0]?.search ?? '');
+    expect(query).toContain('decision=eq.approved');
+    expect(query).not.toContain('revoked_at');
+    expect(query).not.toContain('status');
+  });
+
+  it('notes: our own current-marker notes are never foreign', async () => {
+    const { client } = served({
+      bsb_okf_sources: [
+        note('a', driveFileIdFor(HASH, 'one')),
+        note('b', driveFileIdFor(HASH, 'two')),
+      ],
+    });
+    expect(await foreignEligibleNotes(client, HASH)).toBe(0);
+  });
+
+  it('documents: an active document without a current marker is foreign in ANY processing state, zero embeddings or not', async () => {
+    const { client, requests } = served({
       knowledge_sources: [
         { id: 'ours', metadata: { ragbench: driveFileIdFor(HASH, 'doc:a') } },
         { id: 'legacy-other', metadata: { ragbench: '0a0b0c0d', key: 'doc:b' } },
+        { id: 'old-hash-full', metadata: { ragbench: OLD } },
         { id: 'real', metadata: {} },
         { id: 'real-empty', metadata: null },
+        { id: 'pending', metadata: { processing_status: 'pending' } },
         { id: 'forged', metadata: { ragbench: 'ragbench-evil' } },
       ],
-      knowledge_embeddings: [
-        { id: 'e1', source_id: 'ours' },
-        { id: 'e2', source_id: 'legacy-other' },
-        { id: 'e3', source_id: 'real' },
-        { id: 'e5', source_id: 'forged' },
-      ],
+      // No embeddings anywhere: the count must not depend on them.
+      knowledge_embeddings: [],
     });
-    // real-empty has no embedding; ours is current.
-    expect(await foreignEligibleDocuments(client, HASH)).toBe(3);
+    expect(await foreignEligibleDocuments(client, HASH)).toBe(6);
+    expect(requests.some((u) => u.pathname.endsWith('knowledge_embeddings'))).toBe(false);
   });
 
-  it('foreignEligibleSources returns both counts', async () => {
-    expect(await foreignEligibleSources(served({}), HASH)).toEqual({ notes: 0, documents: 0 });
-    const client = served({
-      bsb_okf_sources: [
-        {
-          id: 'n3',
-          drive_file_id: 'real-drive-file-id',
-          source_modified_at: '2026-05-01T00:00:00Z',
-          content_revision: 1,
-        },
-      ],
-      bsb_note_index_state: [{ source_id: 'n3', status: 'ready', indexed_revision: 1 }],
-      knowledge_sources: [{ id: 'real', metadata: {} }],
-      knowledge_embeddings: [{ id: 'e', source_id: 'real' }],
-    });
-    expect(await foreignEligibleSources(client, HASH)).toEqual({ notes: 1, documents: 1 });
+  it('documents: the request filters on is_active only, never on processing status or embeddings', async () => {
+    const { client, requests } = served({ knowledge_sources: [] });
+    await foreignEligibleDocuments(client, HASH);
+    const query = decodeURIComponent(requests[0]?.search ?? '');
+    expect(query).toContain('is_active=eq.true');
+    expect(query).not.toContain('status');
   });
 
-  it('a legacy document marker at the CURRENT lock hash is ours, not foreign', async () => {
-    const client = served({
+  it('a legacy document marker, even at the CURRENT lock hash, is foreign (the form is retired)', async () => {
+    const { client } = served({
       knowledge_sources: [
         { id: 'old-ours', metadata: { ragbench: HASH.slice(0, 8), key: 'doc:a' } },
       ],
-      knowledge_embeddings: [{ id: 'e', source_id: 'old-ours' }],
     });
-    expect(await foreignEligibleDocuments(client, HASH)).toBe(0);
+    expect(await foreignEligibleDocuments(client, HASH)).toBe(1);
+  });
+
+  it('foreignEligibleSources returns both counts', async () => {
+    expect(await foreignEligibleSources(served({}).client, HASH)).toEqual({
+      notes: 0,
+      documents: 0,
+    });
+    const { client } = served({
+      bsb_okf_sources: [note('n3', 'real-drive-file-id')],
+      knowledge_sources: [{ id: 'real', metadata: {} }],
+    });
+    expect(await foreignEligibleSources(client, HASH)).toEqual({ notes: 1, documents: 1 });
+  });
+});
+
+describe('localUserClient (round 2, rule S6)', () => {
+  it('uses the canonical loopback origin and refuses redirects, on every request', async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = [];
+    const spy = (async (input: unknown, init?: RequestInit) => {
+      seen.push({ url: String(input), init });
+      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const client = localUserClient('http://127.0.0.1:54321/', 'anon-key', spy, {});
+    await client.from('bsb_okf_sources').select('id');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url.startsWith('http://127.0.0.1:54321/rest/v1/')).toBe(true);
+    expect(seen[0]?.init?.redirect).toBe('error');
+  });
+
+  it('refuses a non-loopback or non-canonical URL, and CI, before creating a client', () => {
+    const spy = (async () => new Response('[]')) as unknown as typeof fetch;
+    expect(() => localUserClient('https://example.com', 'k', spy, {})).toThrow(BenchTargetError);
+    expect(() => localUserClient('http://a@127.0.0.1', 'k', spy, {})).toThrow(BenchTargetError);
+    expect(refusal(() => localUserClient('http://127.0.0.1:54321', 'k', spy, { CI: '1' }))).toBe(
+      'ci'
+    );
+  });
+
+  it('connectLocal signs in through it, not through the RLS helper (static)', () => {
+    const source = readFileSync(path.join(__dirname, 'local-db.ts'), 'utf8');
+    expect(source).toMatch(/localUserClient\(env\.url, env\.anonKey\)/);
+    expect(source).not.toMatch(/rls\.signInAs|signInAs\(/);
   });
 });

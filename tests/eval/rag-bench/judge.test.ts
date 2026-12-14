@@ -1740,6 +1740,187 @@ describe('calibration scoring (rule 2)', () => {
     });
   });
 
+  describe('calibration credit needs an explicit assessment (round 2, rule B3)', () => {
+    const base = () => structuredClone(byId('cal-07-wrong-number'));
+    const SRC = 'Priya Nand owns procurement rollout and the budget review.';
+    /** A one-source case whose single label is a planted contradiction. */
+    const contradiction = (): CalibrationCase => ({
+      ...base(),
+      sources: [{ n: 1, title: 'Finance Review', text: SRC }],
+      expected: {
+        claims: [
+          { text: 'Priya Nand owns procurement rollout', markers: [1], verdict: 'contradicted' },
+        ],
+        requiredFacts: [],
+        outcome: 'answered',
+      },
+      requiredFacts: [],
+    });
+    const claim = (
+      text: string,
+      verdict: JudgeVerdict['claims'][number]['verdict']
+    ): JudgeVerdict['claims'][number] => ({
+      text,
+      kind: 'content',
+      markers: [1],
+      verdict,
+      evidenceSource: verdict === 'not_factual' ? null : 1,
+      evidenceQuote: verdict === 'not_factual' ? '' : 'Priya Nand owns procurement rollout',
+    });
+    const verdictOf = (claims: JudgeVerdict['claims'], over: Partial<JudgeVerdict> = {}) => ({
+      claims,
+      requiredFacts: [],
+      addressesQuestion: true,
+      outcome: 'answered' as const,
+      ...over,
+    });
+
+    it('an omitted fact status is a miss, even when the label is "missing"', () => {
+      const testCase = base();
+      testCase.expected.requiredFacts = [{ index: 0, status: 'missing' }];
+      const omitted = live(testCase, [{ ...rawFor(testCase), requiredFacts: [] }]);
+      expect(omitted.facts).toBe(1);
+      expect(omitted.factsAgreed).toBe(0);
+      // The same label, EXPLICITLY assessed as missing, agrees.
+      const explicit = live(testCase, [
+        { ...rawFor(testCase), requiredFacts: [{ index: 0, status: 'missing' }] },
+      ]);
+      expect(explicit.factsAgreed).toBe(1);
+      // An assessment of a different fact does not stand in for this one.
+      const wrongIndex = live(testCase, [
+        { ...rawFor(testCase), requiredFacts: [{ index: 5, status: 'missing' }] },
+      ]);
+      expect(wrongIndex.factsAgreed).toBe(0);
+    });
+
+    it('every committed calibration case whose label is "missing" still needs the explicit assessment', () => {
+      const labelled = cases.filter((c) =>
+        c.expected.requiredFacts.some((f) => f.status === 'missing')
+      );
+      expect(labelled.length).toBeGreaterThan(0);
+      for (const testCase of labelled) {
+        const missing = testCase.expected.requiredFacts.filter((f) => f.status === 'missing');
+        const explicit = live(testCase, [rawFor(testCase)]);
+        const stripped = live(testCase, [
+          {
+            ...rawFor(testCase),
+            requiredFacts: rawFor(testCase).requiredFacts.filter((f) => f.status !== 'missing'),
+          },
+        ]);
+        expect(explicit.factsAgreed - stripped.factsAgreed, testCase.id).toBe(missing.length);
+      }
+    });
+
+    it('a not_factual judged claim never matches a factual label, whatever the label says', () => {
+      for (const label of ['supported', 'unsupported', 'contradicted'] as const) {
+        const testCase = contradiction();
+        testCase.expected.claims[0].verdict = label;
+        const text = testCase.expected.claims[0].text;
+        const result = live(testCase, [rawFor(testCase)]);
+        expect(result.claimsAgreed, `${label} (aligned)`).toBe(1);
+        const notFactual = live(testCase, [
+          { ...rawFor(testCase), claims: [claim(text, 'not_factual')] },
+        ]);
+        expect(notFactual.claims).toBe(1);
+        expect(notFactual.claimsAgreed, `${label} vs not_factual`).toBe(0);
+      }
+    });
+
+    it('a not_factual claim does not consume the match of a later factual one', () => {
+      const testCase = contradiction();
+      const text = testCase.expected.claims[0].text;
+      const result = live(testCase, [
+        {
+          ...rawFor(testCase),
+          claims: [claim(text, 'not_factual'), claim(text, 'contradicted')],
+        },
+      ]);
+      expect(result.claimsAgreed).toBe(1);
+    });
+
+    it('two judged claims matching one planted contradiction: ANY supported one counts', () => {
+      const testCase = contradiction();
+      const exact = 'Priya Nand owns procurement rollout';
+      const looser = 'Priya Nand owns procurement rollout this quarter';
+      // The aligned (exact) claim is correctly "contradicted"; the second similar one is supported.
+      const run = verdictOf([claim(exact, 'contradicted'), claim(looser, 'supported')]);
+      const result = live(testCase, [run]);
+      expect(result.contradictionsSupported).toBeGreaterThan(0);
+      // Order does not matter.
+      const reversed = live(testCase, [
+        verdictOf([claim(looser, 'supported'), claim(exact, 'contradicted')]),
+      ]);
+      expect(reversed.contradictionsSupported).toBeGreaterThan(0);
+      // And with no supported twin there is nothing to count.
+      const clean = live(testCase, [
+        verdictOf([claim(exact, 'contradicted'), claim(looser, 'contradicted')]),
+      ]);
+      expect(clean.contradictionsSupported).toBe(0);
+    });
+
+    it('the contradiction bar is checked on every run, not only the merged verdict', () => {
+      const testCase = contradiction();
+      const exact = 'Priya Nand owns procurement rollout';
+      const looser = 'Priya Nand owns procurement rollout this quarter';
+      const clean = verdictOf([claim(exact, 'contradicted')]);
+      const bad = verdictOf([claim(exact, 'contradicted'), claim(looser, 'supported')]);
+      expect(live(testCase, [clean, bad]).contradictionsSupported).toBeGreaterThan(0);
+      expect(live(testCase, [bad, clean]).contradictionsSupported).toBeGreaterThan(0);
+      expect(live(testCase, [clean, clean]).contradictionsSupported).toBe(0);
+    });
+
+    it('claim and fact agreement are the MINIMUM over runs, in either order', () => {
+      const testCase = byId('cal-02-correct-owner-and-date');
+      const perfect = rawFor(testCase);
+      const worse = { ...perfect, claims: perfect.claims.slice(0, 1), requiredFacts: [] };
+      for (const runs of [
+        [perfect, worse],
+        [worse, perfect],
+      ]) {
+        const result = live(testCase, runs);
+        expect(result.claimsAgreed).toBe(1);
+        expect(result.factsAgreed).toBe(0);
+      }
+      const both = live(testCase, [perfect, perfect]);
+      expect(both.claimsAgreed).toBe(testCase.expected.claims.length);
+      expect(both.factsAgreed).toBe(testCase.expected.requiredFacts.length);
+    });
+  });
+
+  describe('trustVerdict: two-run agreement must be measured (round 2, rule B4)', () => {
+    const row = (over: Partial<CalibrationCaseResult> = {}): CalibrationCaseResult => ({
+      id: 'c',
+      error: null,
+      claimsAgreed: 1,
+      claims: 1,
+      factsAgreed: 1,
+      facts: 1,
+      outcomeAgreed: true,
+      contradictionsSupported: 0,
+      runsAgree: null,
+      ...over,
+    });
+
+    it('with two runs and no measured agreement anywhere, run_agreement fails', () => {
+      const rows = Array.from({ length: 10 }, () => row());
+      expect(trustVerdict(rows, 2).failedBars).toEqual(['run_agreement']);
+      expect(trustVerdict(rows, 2).trusted).toBe(false);
+      expect(trustVerdict(rows, 2).runAgreement).toBeNull();
+    });
+
+    it('with one run an unmeasured agreement is fine (the default)', () => {
+      const rows = Array.from({ length: 10 }, () => row());
+      expect(trustVerdict(rows, 1).failedBars).toEqual([]);
+      expect(trustVerdict(rows).failedBars).toEqual([]);
+    });
+
+    it('with two runs and a measured, agreeing run it passes', () => {
+      const rows = Array.from({ length: 10 }, () => row({ runsAgree: true }));
+      expect(trustVerdict(rows, 2).failedBars).toEqual([]);
+      expect(trustVerdict(rows, 2).trusted).toBe(true);
+    });
+  });
+
   describe('trustVerdict: fact agreement', () => {
     const rowOf = (over: Partial<CalibrationCaseResult> = {}): CalibrationCaseResult => ({
       id: 'c',
@@ -1879,7 +2060,11 @@ describe('calibration scoring (rule 2)', () => {
       expect(source).toMatch(
         /const judgeIdentity = \(\) => \(\{ fingerprint: judgeFingerprint\(\), runs: judgeRuns \}\)/
       );
-      expect(source).toMatch(/loadCalibrationRaw\(PATHS, resumeTs, judgeIdentity\(\)\)/);
+      // The resume path replays EVERY case through the integrity checks (exact coverage, run count,
+      // input hash); it no longer re-scores whatever the raw file happens to hold.
+      expect(source).toMatch(
+        /replayCalibration\(\s*cases,\s*loadCalibrationRawCases\(PATHS, resumeTs, judgeIdentity\(\)\)\s*\)/
+      );
     });
   });
 });
