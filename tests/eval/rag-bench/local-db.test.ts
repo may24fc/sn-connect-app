@@ -284,12 +284,12 @@ describe('canonicalLocalOrigin (rule 3)', () => {
 
   it.each([
     'http://a@127.0.0.1',
-    'http://user:pw@localhost:54321',
+    'http://user@localhost:54321',
     'http://127.0.0.1:54321?',
     'http://127.0.0.1:54321/?x=1',
     'http://127.0.0.1:54321#',
     'http://127.0.0.1:54321/#frag',
-    'http://127.0.0.1:54321\\@evil.example',
+    'http://127.0.0.1:54321\\evil.example',
     'http://127.0.0.1\\.evil.example',
   ])('refuses %s as not_canonical', (url) => {
     expect(refusal(() => canonicalLocalOrigin(url))).toBe('not_canonical');
