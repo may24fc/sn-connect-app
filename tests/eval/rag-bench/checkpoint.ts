@@ -19,13 +19,19 @@ import {
   questionLineSchema,
   readJsonChecked,
   readJsonInput,
+  storedManifestSchema,
 } from './checkpoint-schema';
 
 export { confinePath, readJsonChecked, readJsonInput };
 import { type JudgeVerdict, mergeRuns, postCheck, summarize } from './judge';
 import type { JudgeInput } from './judge-prompt';
 import type { SeedManifest } from './local-db';
-import { judgeLineHeadSchema, project, textFreeQuestionLineSchema } from './outputs';
+import {
+  judgeLineHeadSchema,
+  judgeSummarySchema,
+  project,
+  textFreeQuestionLineSchema,
+} from './outputs';
 import type { JudgeSummary } from './report';
 import { type StepEvidence, stepFailure } from './runner';
 
@@ -104,6 +110,14 @@ export function resolveTextPolicy(input: {
   if (input.foreignSources !== 'no_database' && input.foreignSources !== 0)
     throw new DebugTextRefused('foreign_sources', input.foreignSources);
   return issuePolicy(true);
+}
+
+/**
+ * The post-flight check: text (and a baseline) needs zero foreign sources AFTER the run too. A
+ * non-zero count revokes `policy`, so every later text write through it refuses.
+ */
+export function confirmTextPolicy(policy: TextPolicy, foreignSourcesAfter: number): void {
+  if (foreignSourcesAfter !== 0) policies.delete(policy);
 }
 
 /** Throws unless `policy` was issued by `resolveTextPolicy` and allows text. */
@@ -306,47 +320,76 @@ export function checkpointDir(outDir: string, ts: string): string {
 }
 
 /**
- * Cuts a torn last line (a kill mid-append) so the next append starts on a fresh line: the cut
- * line's work is redone.
+ * Repairs a last line without its newline (a kill mid-append) so the next append starts on a fresh
+ * line: a COMPLETE final JSON record is kept and gets its newline; a torn one is cut (its work is
+ * redone).
  */
 export function repairTornTail(file: string): void {
   if (!existsSync(file)) return;
   const text = readFileSync(file, 'utf8');
   if (text.length === 0 || text.endsWith('\n')) return;
   const keep = text.lastIndexOf('\n') + 1;
+  let complete = false;
+  try {
+    JSON.parse(text.slice(keep));
+    complete = true;
+  } catch {
+    complete = false;
+  }
+  if (complete) {
+    appendFileSync(file, '\n');
+    return;
+  }
   truncateSync(file, Buffer.byteLength(text.slice(0, keep), 'utf8'));
 }
 
 /**
- * Opens a checkpoint: a new one (writes meta), or an existing one to append to on resume. A
- * `debugText` meta needs a text policy that allows it (else it throws before writing anything).
+ * Opens a checkpoint: a new one (writes meta and the seeded manifest), or an existing one to
+ * append to on resume. A `debugText` meta needs a text policy that allows it (else it throws
+ * before writing anything). The text decision is captured HERE and never re-read from `meta`;
+ * each text append still re-checks the policy (a post-flight revocation refuses it).
+ *
+ * New files are created exclusively ('wx'): an existing file or link at a new checkpoint's path
+ * refuses. A checkpoint opened without a manifest stores none and is legacy for resume.
  */
 export function openCheckpoint(
   outDir: string,
   meta: CheckpointMeta,
   resume = false,
-  policy: TextPolicy = TEXT_FREE
+  policy: TextPolicy = TEXT_FREE,
+  manifest: SeedManifest | null = null
 ): Checkpoint {
-  if (meta.debugText) assertTextAllowed(policy);
-  const dir = checkpointDir(outDir, meta.ts);
+  const textOn = meta.debugText === true;
+  if (textOn) assertTextAllowed(policy);
+  const frozen: CheckpointMeta = Object.freeze({ ...meta, questionIds: [...meta.questionIds] });
+  const dir = checkpointDir(outDir, frozen.ts);
   mkdirSync(dir, { recursive: true });
+  const metaFile = confinePath(outDir, path.join(dir, 'meta.json'));
   const questions = confinePath(outDir, path.join(dir, 'questions.jsonl'));
   const judges = confinePath(outDir, path.join(dir, 'judge.jsonl'));
+  const manifestFile = confinePath(outDir, path.join(dir, 'manifest.json'));
   if (resume) {
     repairTornTail(questions);
     repairTornTail(judges);
   } else {
     // Strict projection: only the named meta fields are ever written.
-    const projected = project(metaSchema, meta, 'checkpoint meta');
-    writeFileSync(path.join(dir, 'meta.json'), `${JSON.stringify(projected, null, 2)}\n`);
+    const projected = project(metaSchema, frozen, 'checkpoint meta');
+    const stored = manifest ? project(storedManifestSchema, manifest, 'checkpoint manifest') : null;
+    if (stored && manifestHash(stored) !== frozen.manifestHash)
+      throw new Error('checkpoint manifest does not match the meta manifest hash');
+    writeFileSync(metaFile, `${JSON.stringify(projected, null, 2)}\n`, { flag: 'wx' });
+    if (stored) writeFileSync(manifestFile, `${JSON.stringify(stored, null, 2)}\n`, { flag: 'wx' });
+    writeFileSync(questions, '', { flag: 'wx' });
+    writeFileSync(judges, '', { flag: 'wx' });
   }
   return {
     dir,
-    meta,
+    meta: frozen,
     appendQuestion: (questionId, steps) => {
       const errors = steps.map((s) => s.error);
+      if (textOn) assertTextAllowed(policy);
       // Text-free unless debug text: then only the strict id/label projection is written.
-      const line: QuestionLine = meta.debugText
+      const line: QuestionLine = textOn
         ? { questionId, steps: [...steps], stepErrors: errors }
         : project(
             textFreeQuestionLineSchema,
@@ -358,13 +401,14 @@ export function openCheckpoint(
     appendJudge: (line) => {
       // The text-free head is always the strict projection; `debug` (text) only with debug text.
       const { debug, ...head } = line;
+      if (textOn && debug) assertTextAllowed(policy);
       const checked = project(judgeLineHeadSchema, head, 'checkpoint judge line');
       const stored: JudgeLine = {
         key: checked.key,
         answerHash: checked.answerHash,
         ...(checked.inputHash !== undefined ? { inputHash: checked.inputHash } : {}),
         summary: checked.summary,
-        debug: meta.debugText ? debug : null,
+        debug: textOn ? debug : null,
       };
       appendFileSync(judges, `${JSON.stringify(stored)}\n`);
     },
@@ -398,6 +442,8 @@ export interface LoadedCheckpoint {
   questions: Map<string, Array<StepEvidence>>;
   /** Judge lines by key; last line wins. */
   judged: Map<string, JudgeLine>;
+  /** The seeded manifest stored with the checkpoint; null for a legacy checkpoint. */
+  manifest: SeedManifest | null;
 }
 
 export function loadCheckpoint(outDir: string, ts: string): LoadedCheckpoint {
@@ -418,7 +464,50 @@ export function loadCheckpoint(outDir: string, ts: string): LoadedCheckpoint {
   for (const line of readLines<JudgeLine>(judgeFile, judgeLineSchema)) {
     judged.set(line.key, line);
   }
-  return { meta, questions, judged };
+  const manifestFile = confinePath(outDir, path.join(dir, 'manifest.json'));
+  let manifest: SeedManifest | null = null;
+  if (existsSync(manifestFile)) {
+    manifest = readJsonChecked(manifestFile, 'checkpoint manifest.json', storedManifestSchema);
+    if (manifestHash(manifest) !== meta.manifestHash || manifest.lockHash !== meta.lockHash)
+      throw new Error('input refused: checkpoint manifest.json does not match its meta');
+  }
+  return { meta, questions, judged, manifest };
+}
+
+export type CheckpointIncompatibility =
+  | 'legacy_meta'
+  | 'no_stored_manifest'
+  | 'legacy_summary'
+  | 'legacy_evidence';
+
+/**
+ * Why an ORDINARY resume cannot reuse this checkpoint's work (empty = compatible): a v1 meta, no
+ * stored manifest, a judge summary not in today's shape (or without its input hash), or search
+ * evidence without call-start order (`seq`). Such a checkpoint is re-scored with `--rescore`.
+ */
+export function resumeIncompatibilities(
+  loaded: Pick<LoadedCheckpoint, 'meta' | 'questions' | 'judged' | 'manifest'>
+): Array<CheckpointIncompatibility> {
+  const out: Array<CheckpointIncompatibility> = [];
+  if (loaded.meta.version !== 2) out.push('legacy_meta');
+  if (!loaded.manifest) out.push('no_stored_manifest');
+  for (const line of loaded.judged.values()) {
+    if (line.inputHash === undefined || !judgeSummarySchema.safeParse(line.summary).success) {
+      out.push('legacy_summary');
+      break;
+    }
+  }
+  const steps = [...loaded.questions.values()].flat();
+  if (steps.some((step) => step.searches.some((search) => typeof search.seq !== 'number')))
+    out.push('legacy_evidence');
+  return out;
+}
+
+/** The refusal for an incompatible checkpoint on an ordinary resume (before any work). */
+export function incompatibleResumeMessage(
+  reasons: ReadonlyArray<CheckpointIncompatibility>
+): string {
+  return `resume refused: incompatible checkpoint (${reasons.join(', ')}). Re-score it offline with --rescore${reasons.includes('no_stored_manifest') ? ' --recovered-manifest' : ''}.`;
 }
 
 /**
@@ -488,15 +577,22 @@ export function questionsToRun(
 /**
  * Re-derives a reusable judge line from its stored raw verdicts with the CURRENT post-checks (no
  * model call): how a post-check fix (e.g. quote normalization) is applied to a finished run.
- * Null when the line has no debug record or not every run's raw verdict was kept.
+ * Null when the line has no debug record, not every run's raw verdict was kept, or the stored
+ * input is not provably the one judged: its recomputed hash must equal the line's recorded
+ * `inputHash` (lines written before that field existed carry none) AND the current step's input
+ * hash (re-derived from the stored evidence and today's question).
  */
 export function rescoreJudgement(
   line: JudgeLine,
   meta: { questionId: string; stepIndex: number; type: string },
-  judgeRuns: number
+  judgeRuns: number,
+  current: JudgeInput
 ): { summary: JudgeSummary; debug: JudgeDebugEntry } | null {
   const debug = line.debug;
   if (!debug || debug.runs.length !== judgeRuns) return null;
+  const stored = judgeInputHash(debug.input);
+  if (line.inputHash !== undefined && stored !== line.inputHash) return null;
+  if (current === undefined || stored !== judgeInputHash(current)) return null;
   const merged = mergeRuns(
     debug.runs.map((run) => ({ ok: true as const, verdict: postCheck(run.raw, debug.input) })),
     debug.input.expect

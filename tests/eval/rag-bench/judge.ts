@@ -100,6 +100,8 @@ export interface CheckedVerdict {
   claims: Array<JudgedClaimFull & { evidenceCheck?: EvidenceCheck }>;
   /** One status per required fact, in order (absent ones are `missing`). */
   requiredFacts: Array<FactStatus>;
+  /** Indexes of the required facts the judge EXPLICITLY assessed (calibration credit needs it). */
+  assessedFacts?: Array<number>;
   addressesQuestion: boolean;
   outcome: JudgeOutcome;
   /** Quotes that weren't a substring of the named source (verdict downgraded). */
@@ -233,6 +235,7 @@ export function postCheck(
   return {
     claims,
     requiredFacts,
+    assessedFacts: [...seen].sort((a, b) => a - b),
     addressesQuestion: raw.addressesQuestion,
     outcome: raw.outcome,
     quoteMismatch,
@@ -506,8 +509,10 @@ export interface CalibrationCase {
  * under another version is not evidence of trust, even for the same judge fingerprint.
  * 2: rule 2 of review round 1 (one-to-one claim matching, omitted label = miss, per-run
  * contradiction bar, fact-agreement bar).
+ * 3: review round 2 (explicit assessments only, per-run claim and fact agreement keeping the worse
+ * run, contradiction scan over every matching claim, measured two-run agreement, input-bound raws).
  */
-export const CALIBRATION_SCORING_VERSION = 2;
+export const CALIBRATION_SCORING_VERSION = 3;
 
 export const TRUST_BAR = {
   claimAgreement: 0.9,
@@ -574,6 +579,14 @@ export interface CalibrationCaseResult {
   runsAgree: boolean | null;
 }
 
+/**
+ * Scores one calibration case. Credit needs an EXPLICIT assessment, judged per run with the worse
+ * run kept: a labelled claim agrees only when a factual judged claim stands for it (a
+ * `not_factual` judged claim never matches a factual label); a labelled fact agrees only when the
+ * run assessed that fact (an omitted status is a miss, never a default `missing`) with the
+ * labelled status. The contradiction bar scans EVERY judged claim that matches a planted
+ * contradiction, on every run.
+ */
 export function scoreCalibrationCase(
   testCase: CalibrationCase,
   merged: MergedJudgement
@@ -594,26 +607,34 @@ export function scoreCalibrationCase(
       runsAgree: merged.runsAgree,
     };
   }
-  const aligned = alignClaims(claims, result.verdict.claims);
-  let claimsAgreed = 0;
-  claims.forEach((claim, i) => {
-    const match = aligned[i];
-    if (!match) return; // omitted by the judge: a miss whatever the label
-    if ((claim.verdict === 'supported') === (match.verdict === 'supported')) claimsAgreed += 1;
-  });
-  // The contradiction bar holds on EVERY run, not only the merged verdict.
   const runs = merged.runs && merged.runs.length > 0 ? merged.runs : [result.verdict];
+  const claimsAgreedIn = (run: CheckedVerdict): number => {
+    const factual = run.claims.filter((c) => c.verdict !== 'not_factual');
+    const aligned = alignClaims(claims, factual);
+    return claims.filter((claim, i) => {
+      const match = aligned[i];
+      // Omitted by the judge: a miss whatever the label.
+      return match !== null && (claim.verdict === 'supported') === (match?.verdict === 'supported');
+    }).length;
+  };
+  const factsAgreedIn = (run: CheckedVerdict): number => {
+    const assessed = new Set(run.assessedFacts ?? []);
+    return facts.filter(
+      (fact) => assessed.has(fact.index) && run.requiredFacts[fact.index] === fact.status
+    ).length;
+  };
+  const claimsAgreed = Math.min(...runs.map(claimsAgreedIn));
+  const factsAgreed = Math.min(...runs.map(factsAgreedIn));
+  // Every judged claim matching a planted contradiction, on every run (not just the aligned one).
   let contradictionsSupported = 0;
   for (const run of runs) {
-    const perRun = alignClaims(claims, run.claims);
-    claims.forEach((claim, i) => {
-      if (claim.verdict === 'contradicted' && perRun[i]?.verdict === 'supported')
-        contradictionsSupported += 1;
-    });
+    for (const claim of claims) {
+      if (claim.verdict !== 'contradicted') continue;
+      contradictionsSupported += run.claims.filter(
+        (c) => c.verdict === 'supported' && overlap(claim.text, c.text) >= CLAIM_MATCH_MIN
+      ).length;
+    }
   }
-  const factsAgreed = facts.filter(
-    (fact) => result.verdict.requiredFacts[fact.index] === fact.status
-  ).length;
   return {
     id: testCase.id,
     error: null,
@@ -644,6 +665,17 @@ export function rescoreCalibrationCase(
   return scoreCalibrationCase(testCase, mergeRuns(results, input.expect));
 }
 
+/** Every trust bar a calibration can fail (a closed list). */
+export const TRUST_BARS = [
+  'judge_errors',
+  'claim_agreement',
+  'outcome_agreement',
+  'contradiction_supported',
+  'run_agreement',
+  'fact_agreement',
+] as const;
+export type TrustBar = (typeof TRUST_BARS)[number];
+
 export interface TrustVerdict {
   cases: number;
   errors: number;
@@ -653,11 +685,17 @@ export interface TrustVerdict {
   runAgreement: number | null;
   factAgreement: number | null;
   trusted: boolean;
-  failedBars: Array<string>;
+  failedBars: Array<TrustBar>;
 }
 
-/** The trust bar (plan "Calibration"): a failed bar means "judge untrusted". */
-export function trustVerdict(results: ReadonlyArray<CalibrationCaseResult>): TrustVerdict {
+/**
+ * The trust bar (plan "Calibration"): a failed bar means "judge untrusted". With two judge runs
+ * the run agreement must be MEASURED (null fails).
+ */
+export function trustVerdict(
+  results: ReadonlyArray<CalibrationCaseResult>,
+  judgeRuns: 1 | 2 = 1
+): TrustVerdict {
   const claims = results.reduce((sum, r) => sum + r.claims, 0);
   const agreed = results.reduce((sum, r) => sum + r.claimsAgreed, 0);
   const claimAgreement = claims === 0 ? null : agreed / claims;
@@ -668,14 +706,17 @@ export function trustVerdict(results: ReadonlyArray<CalibrationCaseResult>): Tru
   const factAgreement =
     facts === 0 ? null : results.reduce((sum, r) => sum + r.factsAgreed, 0) / facts;
   const errors = results.filter((r) => r.error !== null).length;
-  const failedBars: Array<string> = [];
+  const failedBars: Array<TrustBar> = [];
   if (errors > 0) failedBars.push('judge_errors');
   if (claimAgreement === null || claimAgreement < TRUST_BAR.claimAgreement)
     failedBars.push('claim_agreement');
   if (outcomeAgreement === null || outcomeAgreement < TRUST_BAR.outcomeAgreement)
     failedBars.push('outcome_agreement');
   if (contradictionsSupported > 0) failedBars.push('contradiction_supported');
-  if (runAgreement !== null && runAgreement < TRUST_BAR.runAgreement)
+  if (
+    (judgeRuns === 2 && runAgreement === null) ||
+    (runAgreement !== null && runAgreement < TRUST_BAR.runAgreement)
+  )
     failedBars.push('run_agreement');
   if (factAgreement === null || factAgreement < TRUST_BAR.factAgreement)
     failedBars.push('fact_agreement');

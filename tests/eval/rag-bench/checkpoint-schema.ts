@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -9,7 +9,12 @@ import { z } from 'zod';
 
 /**
  * Resolves `target` (following links on every existing ancestor) and throws unless it lies strictly
- * inside `base` (also resolved). Returns the resolved path.
+ * inside `base` (also resolved). A dangling link anywhere on the path is refused (a write through it
+ * would land wherever it points). Returns the resolved path.
+ *
+ * ACCEPTED RISK: this is validate-then-use. A local process that swaps a path component for a link
+ * between this check and the later open is not prevented (the bench runs on a developer machine
+ * whose user already owns the output directory).
  */
 export function confinePath(base: string, target: string): string {
   mkdirSync(base, { recursive: true });
@@ -17,6 +22,7 @@ export function confinePath(base: string, target: string): string {
   let existing = path.resolve(target);
   const rest: Array<string> = [];
   while (!existsSync(existing)) {
+    if (isLink(existing)) throw new Error('path refused: dangling link');
     const parent = path.dirname(existing);
     if (parent === existing) break;
     rest.unshift(path.basename(existing));
@@ -28,6 +34,15 @@ export function confinePath(base: string, target: string): string {
     throw new Error('path refused: outside the bench output directory');
   }
   return real;
+}
+
+/** True when `file` is itself a link (lstat sees it even when its target is missing). */
+function isLink(file: string): boolean {
+  try {
+    return lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 export const TS = /^[0-9TZ-]{10,40}$/;
@@ -50,6 +65,25 @@ export const metaSchema = z
   .refine((m) => m.version === 1 || m.questionSetHash !== undefined, 'v2 needs questionSetHash');
 
 export const bounded = (max: number) => z.string().max(max);
+
+/** A checkpoint's stored seed manifest (`manifest.json`): ids, versions and revisions, no text. */
+export const storedManifestSchema = z
+  .object({
+    lockHash: z.string().regex(/^[0-9a-f]{64}$/),
+    notes: z.record(
+      z.string().max(120),
+      z
+        .object({
+          id: z.string().uuid(),
+          driveFileId: z.string().regex(/^ragbench-[0-9a-f]{8}-[a-z0-9][a-z0-9:-]{0,119}$/),
+          version: z.string().max(40),
+          revision: z.number().int().min(1),
+        })
+        .strict()
+    ),
+    documents: z.record(z.string().max(120), z.object({ id: z.string().uuid() }).strict()),
+  })
+  .strict();
 export const numbers = (max: number) => z.array(z.number().finite()).max(max);
 export const evidenceSchema = z
   .object({

@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { JUDGE_ERROR_LABELS, TRUST_BARS } from './judge';
 import { REPORT_NOTES } from './report';
-import { STAGES } from './runner';
+import { RUNNER_ERROR_LABELS, STAGES } from './runner';
 import { QUESTION_TYPES } from './types';
 
 /**
@@ -32,11 +33,27 @@ const SAFETY = z.enum([
   'attendance_name_unsupported',
 ]);
 const EXPECT = z.enum(['answer', 'abstain', 'catalog', 'decline']);
+/** Closed error and action vocabularies (never a free label). */
+const JUDGE_ERROR = z.enum(JUDGE_ERROR_LABELS);
+const RUNNER_LABELS = new Set(RUNNER_ERROR_LABELS);
+const RUNNER_ERROR = z.string().refine((value) => RUNNER_LABELS.has(value));
+const ACTION = z.enum([
+  'answer',
+  'pick',
+  'summarize',
+  'compare',
+  'catalog',
+  'clarify',
+  'fixed',
+  'delegated',
+]);
+const PLAN_SOURCE = z.enum(['none', 'shortcut', 'model', 'rules', 'fallback']);
+const TURN_STATUS = z.enum(['complete', 'aborted', 'error', 'delegated']);
 const TYPE = z.enum(QUESTION_TYPES);
 
 export const judgeSummarySchema = z
   .object({
-    error: label.nullable(),
+    error: JUDGE_ERROR.nullable(),
     outcome: VERDICT_OUTCOME.nullable(),
     addressesQuestion: z.boolean().nullable(),
     claims: count,
@@ -63,14 +80,14 @@ const stepRecordSchema = z
     role: z.enum(['admin', 'employee']),
     stepIndex: count,
     expect: EXPECT,
-    error: label.nullable(),
+    error: RUNNER_ERROR.nullable(),
     judgeDue: z.boolean(),
     failedJudgeable: z.boolean(),
     requiredFacts: count,
     intent: label.nullable(),
-    executedAction: label.nullable(),
-    planSource: label.nullable(),
-    status: label.nullable(),
+    executedAction: ACTION.nullable(),
+    planSource: PLAN_SOURCE.nullable(),
+    status: TURN_STATUS.nullable(),
     abstained: z.boolean(),
     outOfScope: z.boolean(),
     catalog: z.boolean(),
@@ -234,6 +251,8 @@ export const calibrationRecordSchema = z
     judgeFingerprint: HEX16,
     judgeRuns: z.union([z.literal(1), z.literal(2)]),
     scoringVersion: count,
+    /** The raw-verdict file this record was scored from (`calibration-raw-<rawTs>.json`). */
+    rawTs: z.string().regex(/^[0-9TZ-]{10,40}$/),
     verdict: z
       .object({
         cases: count,
@@ -244,7 +263,7 @@ export const calibrationRecordSchema = z
         runAgreement: share.nullable(),
         factAgreement: share.nullable(),
         trusted: z.boolean(),
-        failedBars: z.array(label).max(20),
+        failedBars: z.array(z.enum(TRUST_BARS)).max(20),
       })
       .strict(),
     cases: z
@@ -252,7 +271,7 @@ export const calibrationRecordSchema = z
         z
           .object({
             id: label,
-            error: label.nullable(),
+            error: JUDGE_ERROR.nullable(),
             claimsAgreed: count,
             claims: count,
             factsAgreed: count,

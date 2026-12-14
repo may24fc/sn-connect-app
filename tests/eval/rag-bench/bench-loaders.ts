@@ -5,6 +5,7 @@ import {
   type CorpusSource,
   type TextPolicy,
   confinePath,
+  judgeInputHash,
   readJsonChecked,
   readJsonInput,
   resolveTextPolicy,
@@ -13,8 +14,13 @@ import {
 import {
   CALIBRATION_SCORING_VERSION,
   type CalibrationCase,
+  type CalibrationCaseResult,
   type CalibrationRawRun,
+  JUDGE_ERROR_LABELS,
+  calibrationInput,
   judgeVerdictSchema,
+  rescoreCalibrationCase,
+  trustVerdict,
 } from './judge';
 import { type chunkInputs, chunkVectors } from './runner';
 import type { QuestionFile } from './types';
@@ -61,12 +67,22 @@ export function lockHash(root: string): string {
   ).sha256;
 }
 
+/** The committed calibration cases; refuses duplicate case ids. */
 export function loadCalibration(root: string): Array<CalibrationCase> {
   const raw = readJsonInput(
     path.resolve(root, 'tests/eval/rag-bench/calibration.json'),
     'calibration.json'
-  ) as { cases: Array<CalibrationCase> };
-  return raw.cases;
+  ) as { cases?: unknown };
+  if (!Array.isArray(raw.cases)) throw new Error('input refused: calibration.json has no cases');
+  const cases = raw.cases as Array<CalibrationCase>;
+  if (new Set(cases.map((c) => c.id)).size !== cases.length)
+    throw new Error('input refused: calibration.json has duplicate case ids');
+  return cases;
+}
+
+/** The hash a raw calibration case is bound to: the case's model input (question, answer, sources, facts). */
+export function calibrationInputHash(testCase: CalibrationCase): string {
+  return judgeInputHash(calibrationInput(testCase));
 }
 
 /** Calibration case count for the estimate (30 when the file cannot be read). */
@@ -90,11 +106,16 @@ export const calibrationRawSchema = z
         z
           .object({
             id: z.string().min(1).max(200),
+            /** `calibrationInputHash` of the case judged (files before round 2 carry none). */
+            inputHash: z
+              .string()
+              .regex(/^[0-9a-f]{16}$/)
+              .optional(),
             runs: z
               .array(
                 z.union([
                   z.object({ raw: judgeVerdictSchema }).strict(),
-                  z.object({ error: z.string().max(100) }).strict(),
+                  z.object({ error: z.enum(JUDGE_ERROR_LABELS) }).strict(),
                 ])
               )
               .min(1)
@@ -106,37 +127,88 @@ export const calibrationRawSchema = z
   })
   .strict();
 
-/** A saved calibration raw file; refuses one made by another judge or run count. */
-export function loadCalibrationRaw(
+export interface CalibrationRawCase {
+  inputHash: string | null;
+  runs: Array<CalibrationRawRun>;
+}
+
+/**
+ * A saved calibration raw file. Refuses one made by another judge or run count, a duplicate case
+ * id, or a case without EXACTLY the advertised number of runs.
+ */
+export function loadCalibrationRawCases(
   paths: BenchPaths,
   ts: string,
   judge: JudgeIdentity
-): Map<string, Array<CalibrationRawRun>> {
+): Map<string, CalibrationRawCase> {
   if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
   const file = confinePath(paths.scratch, path.join(paths.outDir, `calibration-raw-${ts}.json`));
   const raw = readJsonChecked(file, 'calibration raw file', calibrationRawSchema) as {
     judgeFingerprint: string;
     judgeRuns: number;
-    cases: Array<{ id: string; runs: Array<CalibrationRawRun> }>;
+    cases: Array<{ id: string; inputHash?: string; runs: Array<CalibrationRawRun> }>;
   };
   if (raw.judgeFingerprint !== judge.fingerprint || raw.judgeRuns !== judge.runs)
     throw new Error('calibration raw file was made by another judge or run count');
-  return new Map(raw.cases.map((c) => [c.id, c.runs]));
+  const out = new Map<string, CalibrationRawCase>();
+  for (const c of raw.cases) {
+    if (out.has(c.id))
+      throw new Error('input refused: calibration raw file has duplicate case ids');
+    if (c.runs.length !== raw.judgeRuns)
+      throw new Error('input refused: a calibration raw case has the wrong number of runs');
+    out.set(c.id, { inputHash: c.inputHash ?? null, runs: c.runs });
+  }
+  return out;
+}
+
+/** `loadCalibrationRawCases`, runs only. */
+export function loadCalibrationRaw(
+  paths: BenchPaths,
+  ts: string,
+  judge: JudgeIdentity
+): Map<string, Array<CalibrationRawRun>> {
+  return new Map(
+    [...loadCalibrationRawCases(paths, ts, judge)].map(([id, c]) => [id, c.runs] as const)
+  );
+}
+
+/**
+ * Re-scores every calibration case from its saved raw runs (no model call). Refuses unless the
+ * raw file covers exactly the cases, and each case's recorded input hash (when the file has one)
+ * equals the hash of the case's input today.
+ */
+export function replayCalibration(
+  cases: ReadonlyArray<CalibrationCase>,
+  saved: ReadonlyMap<string, CalibrationRawCase>
+): Array<CalibrationCaseResult> {
+  if (saved.size !== cases.length || cases.some((c) => !saved.has(c.id)))
+    throw new Error('input refused: calibration raw file does not cover exactly the cases');
+  return cases.map((testCase) => {
+    const raw = saved.get(testCase.id) as CalibrationRawCase;
+    if (raw.inputHash !== null && raw.inputHash !== calibrationInputHash(testCase))
+      throw new Error('input refused: a calibration raw case was judged on another input');
+    return rescoreCalibrationCase(testCase, raw.runs);
+  });
 }
 
 export interface CalibrationTrust {
   trusted: boolean;
-  /** `calibration_outdated` (no current-rules record) or `calibration_failed`; null when trusted. */
+  /**
+   * `calibration_outdated` (no current-rules record), `calibration_no_raw` (its raw verdicts are
+   * missing or refused) or `calibration_failed`; null when trusted.
+   */
   reason: string | null;
 }
 
 /**
  * Trust from the latest calibration record for this judge (fingerprint and run count) scored
- * under the CURRENT calibration rules. A record scored under older rules, or none at all, is not
- * evidence: untrusted with reason `calibration_outdated`.
+ * under the CURRENT calibration rules. The record's stored `trusted` flag is never believed: trust
+ * is recomputed from its saved raw verdicts against today's calibration cases. A record scored
+ * under older rules, or none at all, is not evidence: untrusted with reason `calibration_outdated`.
  */
 export function latestCalibration(paths: BenchPaths, judge: JudgeIdentity): CalibrationTrust {
   const outdated = { trusted: false, reason: 'calibration_outdated' };
+  const noRaw = { trusted: false, reason: 'calibration_no_raw' };
   if (!existsSync(paths.outDir)) return outdated;
   const files = readdirSync(paths.outDir)
     // Calibration records only (calibration-<ts>.json), never the raw-verdict files.
@@ -151,14 +223,25 @@ export function latestCalibration(paths: BenchPaths, judge: JudgeIdentity): Cali
       judgeFingerprint?: unknown;
       judgeRuns?: unknown;
       scoringVersion?: unknown;
-      verdict?: { trusted?: unknown };
+      rawTs?: unknown;
     };
     if (
       record.judgeFingerprint === judge.fingerprint &&
       record.judgeRuns === judge.runs &&
       record.scoringVersion === CALIBRATION_SCORING_VERSION
     ) {
-      const trusted = record.verdict?.trusted === true;
+      if (typeof record.rawTs !== 'string') return noRaw;
+      let results: Array<CalibrationCaseResult>;
+      try {
+        results = replayCalibration(
+          loadCalibration(paths.root),
+          loadCalibrationRawCases(paths, record.rawTs, judge)
+        );
+      } catch {
+        return noRaw;
+      }
+      const runs = judge.runs === 2 ? 2 : 1;
+      const trusted = trustVerdict(results, runs).trusted;
       return { trusted, reason: trusted ? null : 'calibration_failed' };
     }
   }

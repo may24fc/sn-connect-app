@@ -8,14 +8,16 @@ import { describe, expect, it } from 'vitest';
 import {
   benchPaths,
   calibrationCount,
+  calibrationInputHash,
   calibrationTextPolicy,
   chunkVectorsYielding,
   latestCalibration,
   loadCalibration,
-  loadCalibrationRaw,
+  loadCalibrationRawCases,
   loadQuestions,
   lockHash,
   pool,
+  replayCalibration,
   stamp,
   writeJson,
   writeText,
@@ -26,6 +28,8 @@ import {
   type JudgeDebugEntry,
   type LoadedCheckpoint,
   answerHash,
+  confirmTextPolicy,
+  incompatibleResumeMessage,
   judgeDebugEntry,
   judgeInputFor,
   judgeInputHash,
@@ -37,6 +41,7 @@ import {
   questionsToRun,
   rescoreJudgement,
   resolveTextPolicy,
+  resumeIncompatibilities,
   resumeRefusalMessage,
   resumeRefusals,
   reusableJudgement,
@@ -63,7 +68,6 @@ import {
   judgeModel,
   judgeRun,
   mergeRuns,
-  rescoreCalibrationCase,
   scoreCalibrationCase,
   summarize,
   trustVerdict,
@@ -123,10 +127,11 @@ const BENCH_CORPUS_SOURCE: CorpusSource = 'fictional';
 /** This run's judge (fingerprint and run count): calibration files must belong to it. */
 const judgeIdentity = () => ({ fingerprint: judgeFingerprint(), runs: judgeRuns });
 
-function cache() {
+/** The embedding cache; `forceOffline` (a rescore) never calls the provider. */
+function cache(forceOffline = false) {
   return createEmbedCache({
     root: ROOT,
-    offline,
+    offline: offline || forceOffline,
     backends: {
       batch: (texts, options) =>
         pinned(embedTexts)(texts, {
@@ -213,15 +218,14 @@ describe('rag-bench', () => {
       const ts = stamp();
       if (resumeTs) {
         // Offline re-score of a saved calibration run with today's scoring: no model calls.
-        const saved = loadCalibrationRaw(PATHS, resumeTs, judgeIdentity());
-        results = cases.map((testCase) => {
-          const runs = saved.get(testCase.id);
-          if (!runs) throw new Error('calibration raw file does not cover every case');
-          return rescoreCalibrationCase(testCase, runs);
-        });
+        // Every case exactly once, the advertised run count, and (when recorded) the same input.
+        results = replayCalibration(
+          cases,
+          loadCalibrationRawCases(PATHS, resumeTs, judgeIdentity())
+        );
       } else {
         if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
-        const raws: Array<{ id: string; runs: Array<CalibrationRawRun> }> = [];
+        const raws: Array<{ id: string; inputHash: string; runs: Array<CalibrationRawRun> }> = [];
         results = await pool(cases, 4, async (testCase) => {
           const input = calibrationInput(testCase);
           const runs: Array<CalibrationRawRun> = [];
@@ -237,7 +241,7 @@ describe('rag-bench', () => {
                 : { error: result.ok ? 'judge_error:no_run' : result.error }
             );
           }
-          raws.push({ id: testCase.id, runs });
+          raws.push({ id: testCase.id, inputHash: calibrationInputHash(testCase), runs });
           return scoreCalibrationCase(testCase, mergeRuns(outcomes, input.expect));
         });
         // Raw verdicts of the FICTIONAL calibration cases, so scoring changes re-score offline.
@@ -254,13 +258,15 @@ describe('rag-bench', () => {
           )}`
         );
       }
-      const verdict = trustVerdict(results);
+      const verdict = trustVerdict(results, judgeRuns);
       const record = {
         ranAt: new Date().toISOString(),
         judgeModel: judgeModel(),
         judgeFingerprint: judgeFingerprint(),
         judgeRuns,
         scoringVersion: CALIBRATION_SCORING_VERSION,
+        // Trust is always recomputed from this raw file; the stored verdict is a summary only.
+        rawTs: resumeTs || ts,
         verdict,
         // Ids, labels and counts only.
         cases: results,
@@ -314,7 +320,8 @@ describe('rag-bench', () => {
     }
 
     if (mode !== 'retrieval' && mode !== 'full') throw new Error(`unknown mode ${mode}`);
-    if (mode === 'full' && !process.env.OPENAI_API_KEY)
+    // A rescore is offline: it never needs (or reads) the API key.
+    if (mode === 'full' && !rescore && !process.env.OPENAI_API_KEY)
       throw new Error('OPENAI_API_KEY is not set');
     if (resumeTs && mode !== 'full') throw new Error('--resume applies to a full run only.');
     if (rescore && !resumeTs) throw new Error('--rescore needs --resume=<ts>.');
@@ -322,22 +329,32 @@ describe('rag-bench', () => {
       throw new Error('--resume needs --debug-text (re-judging needs the answer text).');
     if (manifestSource === 'recovered' && !(rescore && resumeTs && mode === 'full'))
       throw new Error('--recovered-manifest applies to a full --rescore only.');
+    // The checkpoint is read and its compatibility decided BEFORE any other work.
+    const loaded: LoadedCheckpoint | null = resumeTs ? loadCheckpoint(OUT_DIR, resumeTs) : null;
+    if (loaded && !rescore) {
+      const reasons = resumeIncompatibilities(loaded);
+      if (reasons.length > 0) throw new Error(incompatibleResumeMessage(reasons));
+    }
+    if (loaded && rescore && loaded.manifest && manifestSource === 'recovered')
+      throw new Error('--recovered-manifest refused: this checkpoint stores its manifest.');
+    if (loaded && rescore && !loaded.manifest && manifestSource !== 'recovered')
+      throw new Error(incompatibleResumeMessage(['no_stored_manifest']));
     // A recovered manifest comes from the checkpoint's own evidence (every check refuses on a
-    // mismatch); the database is not read for it (the seed may be gone).
+    // mismatch); a rescore otherwise uses the manifest stored with the checkpoint. Neither reads
+    // the seed from the database (it may be gone).
     const recovered =
-      manifestSource === 'recovered'
-        ? recoverManifest(
-            corpus,
-            committed,
-            [...loadCheckpoint(OUT_DIR, resumeTs).questions.values()].flat()
-          )
+      loaded && manifestSource === 'recovered'
+        ? recoverManifest(corpus, committed, [...loaded.questions.values()].flat())
         : null;
     if (recovered)
       console.log(
         `  recovered manifest: ${recovered.seen} sources from evidence, ${recovered.placeholders} placeholders`
       );
     const manifest =
-      recovered?.manifest ?? (await setup(() => loadManifest(db.admin, corpus, committed)));
+      recovered?.manifest ??
+      (rescore && loaded?.manifest
+        ? loaded.manifest
+        : await setup(() => loadManifest(db.admin, corpus, committed)));
     // Every eligible retrievable source must be the bench's before any text is captured (and
     // before a baseline is published): counts only.
     const foreignSources = await setup(() => foreignEligibleSources(db.admin, committed));
@@ -349,7 +366,7 @@ describe('rag-bench', () => {
       corpusSource: BENCH_CORPUS_SOURCE,
       foreignSources: foreignSources.notes + foreignSources.documents,
     });
-    const embeddings = cache();
+    const embeddings = cache(rescore);
     const inputs = chunkInputs(corpus, manifest);
     const vectors = await setup(() =>
       chunkVectorsYielding(inputs, (input) => embeddings.get(input))
@@ -372,7 +389,6 @@ describe('rag-bench', () => {
     // --debug-text), so a late failure never loses the run; --resume=<ts> continues one.
     const ts = resumeTs || stamp();
     let checkpoint: Checkpoint | null = null;
-    let loaded: LoadedCheckpoint | null = null;
     if (mode === 'full') {
       const current = {
         lockHash: committed,
@@ -383,8 +399,7 @@ describe('rag-bench', () => {
         questionIds: questions.map((q) => q.id),
         questionSetHash: questionSetHash(questions),
       };
-      if (resumeTs) {
-        loaded = loadCheckpoint(OUT_DIR, resumeTs);
+      if (loaded) {
         // A recovered manifest cannot reproduce the seed's hash (placeholder ids); its
         // consistency checks stand in for the hash check.
         const refusals = resumeRefusals(
@@ -398,7 +413,8 @@ describe('rag-bench', () => {
           OUT_DIR,
           { version: 2, ts, debugText, ...current },
           false,
-          textPolicy
+          textPolicy,
+          manifest
         );
       }
       console.log(`Checkpoint: ${path.relative(ROOT, checkpoint.dir)}`);
@@ -475,7 +491,8 @@ describe('rag-bench', () => {
           ? rescoreJudgement(
               line,
               { questionId: run.question.id, stepIndex: s.stepIndex, type: run.question.type },
-              judgeRuns
+              judgeRuns,
+              input
             )
           : null;
         if (rescore && !again) return true;
@@ -545,6 +562,14 @@ describe('rag-bench', () => {
         scoreStep(run.question, s, ctx, judged.get(judgeKey(run.question.id, s.stepIndex)) ?? null)
       )
     );
+    // Post-flight: the foreign check again, immediately before any text artifact or baseline is
+    // written (a row added mid-run counts). Non-zero at either point refuses both.
+    const foreignAfter = await withDeadline(WRITE_RESERVE_MS, 'setup', () =>
+      foreignEligibleSources(db.admin, committed)
+    );
+    confirmTextPolicy(textPolicy, foreignAfter.notes + foreignAfter.documents);
+    const foreignNotes = Math.max(foreign, foreignAfter.notes);
+    const foreignDocuments = Math.max(foreignSources.documents, foreignAfter.documents);
     const calibration = mode === 'full' ? latestCalibration(PATHS, judgeIdentity()) : null;
     const report = {
       ...buildReport({
@@ -556,8 +581,8 @@ describe('rag-bench', () => {
         judgeRuns: mode === 'full' ? judgeRuns : 0,
         judgeTrusted: mode === 'full' ? (calibration?.trusted ?? null) : null,
         judgeTrustReason: mode === 'full' ? (calibration?.reason ?? null) : null,
-        foreignEligibleNotes: foreign,
-        foreignEligibleDocuments: foreignSources.documents,
+        foreignEligibleNotes: foreignNotes,
+        foreignEligibleDocuments: foreignDocuments,
       }),
       manifestSource,
       partial,
@@ -593,8 +618,8 @@ describe('rag-bench', () => {
     console.log(
       JSON.stringify(
         {
-          foreignEligibleNotes: foreign,
-          foreignEligibleDocuments: foreignSources.documents,
+          foreignEligibleNotes: foreignNotes,
+          foreignEligibleDocuments: foreignDocuments,
           judgeTrusted: report.judgeTrusted,
           embeddings: embeddings.stats,
           partial,
@@ -631,8 +656,8 @@ describe('rag-bench', () => {
     if (updateBaseline) {
       const refusals = baselineRefusals({
         mode,
-        foreign,
-        foreignDocuments: foreignSources.documents,
+        foreign: foreignNotes,
+        foreignDocuments,
         limit,
         judgeTrusted: report.judgeTrusted,
         safety: report.safetyFailures.length,

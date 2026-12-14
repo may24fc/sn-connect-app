@@ -112,21 +112,15 @@ export function isCurrentMarker(value: unknown, lockHash: string): value is stri
 }
 
 /**
- * A bench document's marker. Current format: `metadata.ragbench` holds the full marker. Legacy
- * (read and delete only, so an existing seed keeps its ids): `metadata.ragbench` is the 8-hex lock
- * prefix and `metadata.key` the corpus key. Anything else is not a bench document (null).
+ * A bench document's marker: `metadata.ragbench` holding the FULL marker
+ * (`ragbench-<hash8>-<key>`). Anything else (including the retired short form) is not a bench
+ * document (null): never deleted by the bench, and counted as foreign.
  */
 export function documentMarker(
   metadata: Record<string, unknown> | null | undefined
 ): string | null {
   const raw = metadata?.ragbench;
-  if (isBenchMarker(raw)) return raw;
-  const key = metadata?.key;
-  if (typeof raw === 'string' && /^[0-9a-f]{8}$/.test(raw) && typeof key === 'string') {
-    const marker = `${DRIVE_PREFIX}${raw}-${key}`;
-    return isBenchMarker(marker) ? marker : null;
-  }
-  return null;
+  return isBenchMarker(raw) ? raw : null;
 }
 
 declare const LOCAL_WRITE: unique symbol;
@@ -175,19 +169,47 @@ export interface BenchDb {
   signIn(role: 'admin' | 'employee'): Promise<BenchUser>;
 }
 
-/** Connects to the local stack. The env loader and the sign-in helper load only after the guard. */
+/**
+ * A sample-account client on the same transport as the write client: the canonical loopback
+ * origin, redirects refused. Exported for tests (with a fake `fetch`).
+ */
+export function localUserClient(
+  url: string,
+  anonKey: string,
+  baseFetch: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env
+): SupabaseClient {
+  assertLocalTarget(url, env);
+  return createClient(canonicalLocalOrigin(url), anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { fetch: noRedirectFetch(baseFetch) },
+  });
+}
+
+/** Connects to the local stack. The env loader and the account list load only after the guard. */
 export async function connectLocal(root: string = process.cwd()): Promise<BenchDb> {
   if (isCi()) throw new BenchTargetError('ci');
   const { loadLocalSupabaseEnv } = await import('../../../scripts/e2e/local-supabase-env.mjs');
-  const env = loadLocalSupabaseEnv(root) as { url: string; serviceRoleKey: string };
+  const env = loadLocalSupabaseEnv(root) as {
+    url: string;
+    anonKey: string;
+    serviceRoleKey: string;
+  };
   const admin = brandLocalClient(env.url, env.serviceRoleKey);
-  const rls = await import('../../rls/local-supabase');
+  const { SAMPLE_ACCOUNTS } = await import('../../rls/local-supabase');
   return {
     admin,
-    // The helper's own error text can carry the provider's message: a fixed label instead.
+    // The provider's own error text can carry its message: a fixed label instead.
     signIn: async (role) => {
       try {
-        return await rls.signInAs(role);
+        const client = localUserClient(env.url, env.anonKey);
+        const { data, error } = await client.auth.signInWithPassword({
+          email: SAMPLE_ACCOUNTS[role],
+          // The local sample accounts' password (`pnpm e2e:seed`), as the RLS and e2e helpers read it.
+          password: process.env.E2E_SAMPLE_PASSWORD ?? 'password',
+        });
+        if (error || !data.user) throw new Error('no user');
+        return { client, userId: data.user.id };
       } catch {
         throw new BenchStageError('sign_in_failed');
       }
@@ -495,7 +517,6 @@ export async function seed(
   });
 
   // Documents: replace any at another hash; insert the missing ones with their chunks.
-  // A current-hash document in the legacy marker format is kept (its id stays stable).
   const prefix = driveFileIdFor(lockHash, '');
   const docs = await benchDocumentRows(admin);
   await deleteDocuments(
@@ -563,9 +584,10 @@ export async function seed(
 }
 
 /**
- * Foreign data guard: eligible, ready meeting notes that are not the current bench seed's (another
- * worktree's fixtures, or anything without a valid current marker). They compete in retrieval, so
- * text capture and a baseline are refused unless this is 0.
+ * Foreign data guard: approved meeting notes in ANY index state (and revoked ones too: a superset)
+ * that are not the current bench seed's (another worktree's fixtures, or anything without a valid
+ * current marker). Any of them could be rendered by a read the bench makes, so text capture and a
+ * baseline are refused unless this is 0.
  */
 export async function foreignEligibleNotes(
   admin: SupabaseClient,
@@ -576,19 +598,16 @@ export async function foreignEligibleNotes(
       .from('bsb_okf_sources')
       .select('id,drive_file_id,source_modified_at,content_revision')
       .eq('decision', 'approved')
-      .is('revoked_at', null)
       .order('id')
       .range(from, to)
   );
-  const foreign = rows.filter((row) => !isCurrentMarker(row.drive_file_id, lockHash));
-  if (foreign.length === 0) return 0;
-  return (await readyIds(admin, foreign)).size;
+  return rows.filter((row) => !isCurrentMarker(row.drive_file_id, lockHash)).length;
 }
 
 /**
- * Foreign knowledge documents that retrieval can return: active, with at least one embedding, and
- * no valid current bench marker. Counted with the service-role client, so the count is a superset
- * of what any role (admin or employee) can retrieve.
+ * Foreign knowledge documents: active, in ANY processing state, with or without embeddings, and no
+ * valid current bench marker (a text-producing read can render a document before it is indexed).
+ * Counted with the service-role client, so the count is a superset of what any role can read.
  */
 export async function foreignEligibleDocuments(
   admin: SupabaseClient,
@@ -603,18 +622,7 @@ export async function foreignEligibleDocuments(
         .order('id')
         .range(from, to)
   );
-  let foreign = 0;
-  for (const row of rows) {
-    const marker = documentMarker(row.metadata);
-    if (marker !== null && isCurrentMarker(marker, lockHash)) continue;
-    const { count, error } = await admin
-      .from('knowledge_embeddings')
-      .select('id', { count: 'exact', head: true })
-      .eq('source_id', row.id);
-    if (error) throw new Error('local database read failed');
-    if ((count ?? 0) > 0) foreign += 1;
-  }
-  return foreign;
+  return rows.filter((row) => !isCurrentMarker(documentMarker(row.metadata), lockHash)).length;
 }
 
 export interface ForeignSources {
