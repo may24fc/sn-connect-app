@@ -196,7 +196,7 @@ export async function connectLocal(root: string = process.cwd()): Promise<BenchD
     serviceRoleKey: string;
   };
   const admin = brandLocalClient(env.url, env.serviceRoleKey);
-  const { SAMPLE_ACCOUNTS } = await import('../../rls/local-supabase');
+  const { SAMPLE_ACCOUNTS, samplePassword } = await import('../../rls/local-supabase');
   return {
     admin,
     // The provider's own error text can carry its message: a fixed label instead.
@@ -205,8 +205,8 @@ export async function connectLocal(root: string = process.cwd()): Promise<BenchD
         const client = localUserClient(env.url, env.anonKey);
         const { data, error } = await client.auth.signInWithPassword({
           email: SAMPLE_ACCOUNTS[role],
-          // The local sample accounts' password (`pnpm e2e:seed`), read as the RLS helper reads it.
-          password: process.env.E2E_SAMPLE_PASSWORD ?? 'password', // credential-check-allow: documented local-only sample-account password, same default as tests/rls/local-supabase.ts
+          // The local sample accounts' password, from the RLS helper (one source of truth).
+          password: samplePassword(),
         });
         if (error || !data.user) throw new Error('no user');
         return { client, userId: data.user.id };

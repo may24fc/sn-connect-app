@@ -24,13 +24,18 @@ export function serviceClient(): SupabaseClient {
   return createClient(localEnv.url, localEnv.serviceRoleKey, clientOptions);
 }
 
+/** The sample accounts' password (`pnpm e2e:seed`): the one source of truth for local sign-ins. */
+export function samplePassword(): string {
+  return process.env.E2E_SAMPLE_PASSWORD ?? 'password';
+}
+
 export async function signInAs(
   role: SampleRole
 ): Promise<{ client: SupabaseClient; userId: string }> {
   const client = anonClient();
   const { data, error } = await client.auth.signInWithPassword({
     email: SAMPLE_ACCOUNTS[role],
-    password: process.env.E2E_SAMPLE_PASSWORD ?? 'password',
+    password: samplePassword(),
   });
   if (error || !data.user) {
     throw new Error(
