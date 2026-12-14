@@ -12,7 +12,10 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { JudgeDebugClaim, JudgeDebugEntry, JudgeLine } from './checkpoint';
+import { type UncitedClass, classifyUncited, coverage, words } from './claims';
 import { normalizeForQuote } from './quote';
+
+export { classifyUncited } from './claims';
 
 export type MismatchClass =
   | 'empty_quote'
@@ -27,12 +30,7 @@ export type MismatchClass =
   | 'paraphrase_close'
   | 'not_in_source';
 
-export type UncitedClass =
-  | 'no_matching_sentence'
-  | 'sentence_has_marker_judge_missed'
-  | 'sentence_uncited_in_answer'
-  | 'absence_sentence_has_marker_judge_missed'
-  | 'absence_sentence_uncited_in_answer';
+export type { UncitedClass } from './claims';
 
 /** Wider folding than `normalizeForQuote`: candidate artifacts a fix could absorb. */
 function wide(text: string): string {
@@ -56,19 +54,6 @@ function loose(text: string): string {
 /** Digit groups joined: "12 000" and "12,000" both read "12000". */
 function digits(text: string): string {
   return loose(text).replace(/(\d) (?=\d{3}\b)/g, '$1');
-}
-
-function words(text: string): Set<string> {
-  return new Set(
-    loose(text)
-      .split(' ')
-      .filter((w) => w.length > 2)
-  );
-}
-
-function coverage(of: Set<string>, within: Set<string>): number {
-  if (of.size === 0) return 0;
-  return [...of].filter((w) => within.has(w)).length / of.size;
 }
 
 type Source = JudgeDebugEntry['input']['sources'][number];
@@ -103,38 +88,12 @@ export function classifyMismatch(
   return 'not_in_source';
 }
 
-function sentences(answer: string): Array<string> {
-  return answer.split(/(?<=[.!?])\s+|\n+/).filter((s) => s.trim().length > 0);
-}
-
-/** Whether an uncited factual claim's sentence in the answer carries a `[n]` marker. */
-export function classifyUncited(
-  claim: Pick<JudgeDebugClaim, 'text' | 'kind'>,
-  answer: string
-): UncitedClass {
-  const claimWords = words(claim.text);
-  let best: string | null = null;
-  let bestScore = -1;
-  for (const sentence of sentences(answer)) {
-    const score = coverage(claimWords, words(sentence));
-    if (score > bestScore) {
-      bestScore = score;
-      best = sentence;
-    }
-  }
-  if (best === null || bestScore < 0.4) return 'no_matching_sentence';
-  const cited = /\[\d+\]/.test(best);
-  if (claim.kind === 'absence')
-    return cited
-      ? 'absence_sentence_has_marker_judge_missed'
-      : 'absence_sentence_uncited_in_answer';
-  return cited ? 'sentence_has_marker_judge_missed' : 'sentence_uncited_in_answer';
-}
-
 export interface Analysis {
   steps: number;
   claims: number;
   quoteDowngraded: number;
+  /** Claims that lost credit only because their quote came from a title (F1). */
+  titleOnly: number;
   uncitedFactual: number;
   mismatch: Partial<Record<MismatchClass, number>>;
   uncited: Partial<Record<UncitedClass, number>>;
@@ -148,6 +107,7 @@ export function analyse(entries: ReadonlyArray<JudgeDebugEntry>): Analysis {
     steps: entries.length,
     claims: 0,
     quoteDowngraded: 0,
+    titleOnly: 0,
     uncitedFactual: 0,
     mismatch: {},
     uncited: {},
@@ -157,6 +117,7 @@ export function analyse(entries: ReadonlyArray<JudgeDebugEntry>): Analysis {
     for (const run of entry.runs) {
       for (const claim of run.claims) {
         out.claims += 1;
+        if (claim.titleOnly) out.titleOnly += 1;
         if (claim.quoteDowngraded) {
           out.quoteDowngraded += 1;
           const k = classifyMismatch(claim, entry.input.sources);

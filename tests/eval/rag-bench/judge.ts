@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AI_MODELS, type CompleteJsonOptions, completeJson } from '@hr-portal/ai';
 import { z } from 'zod';
+import { classifyUncited } from './claims';
 import { CALL_TIMEOUT_MS, DeadlineError, withDeadline } from './deadline';
 import {
   EVIDENCE_QUOTE_MAX,
@@ -10,6 +11,7 @@ import {
   type JudgeInput,
   buildJudgeUserMessage,
   judgeSourceText,
+  judgeSourceTitle,
 } from './judge-prompt';
 import {
   type ClaimVerdict,
@@ -21,7 +23,7 @@ import {
   rate,
   uncitedFactualClaims,
 } from './metrics';
-import { normalizeForQuote } from './quote';
+import { normalizeForQuote, titleCovers } from './quote';
 import type { JudgeSummary } from './report';
 
 export { normalizeForQuote } from './quote';
@@ -94,77 +96,124 @@ export type JudgeVerdict = z.infer<typeof judgeVerdictSchema>;
 export type JudgedClaimFull = JudgeVerdict['claims'][number];
 
 export interface CheckedVerdict {
-  claims: Array<JudgedClaimFull>;
+  claims: Array<JudgedClaimFull & { evidenceCheck?: EvidenceCheck }>;
   /** One status per required fact, in order (absent ones are `missing`). */
   requiredFacts: Array<FactStatus>;
   addressesQuestion: boolean;
   outcome: JudgeOutcome;
   /** Quotes that weren't a substring of the named source (verdict downgraded). */
   quoteMismatch: number;
+  /** Claims that lost credit only because their quote came from a title that can't prove them. */
+  titleOnlyEvidence: number;
+  /** Uncited content claims whose answer sentence has no `[n]` marker (a real answer defect). */
+  uncitedContent: number;
+  /** Uncited factual claims no answer sentence could be matched to. */
+  unclassifiedUncited: number;
   /** Markers or evidence sources that aren't source numbers. */
   markerErrors: number;
 }
 
 export type JudgeResult = { ok: true; verdict: CheckedVerdict } | { ok: false; error: string };
 
+/** Why `postCheck` took credit from a claim (null: it didn't). */
+export type EvidenceCheck = 'quote_mismatch' | 'title_only' | null;
+
 const STATUS_RANK: Record<FactStatus, number> = { present: 3, partial: 2, missing: 1, wrong: 0 };
 
-/** Whether `quote` (non-empty) is a substring of the source as shown to the judge, or the original. */
+/**
+ * Whether `quote` (non-empty) is a substring of the source exactly as rendered to the judge
+ * (`judgeSourceText`: neutralized, within the character cap). Text past the cap never counts.
+ */
 function quoteIn(quote: string, source: JudgeInput['sources'][number] | undefined): boolean {
   return (
     source !== undefined &&
     quote.length > 0 &&
-    (normalizeForQuote(judgeSourceText(source.text)).includes(quote) ||
-      normalizeForQuote(source.text).includes(quote))
+    normalizeForQuote(judgeSourceText(source.text)).includes(quote)
   );
 }
 
 /**
- * Deterministic post-checks: markers must be source numbers (invalid ones are dropped). A content
- * claim that is supported, partial or contradicted, and an absence claim that is contradicted,
- * need an evidence quote that is a substring of the evidence source; without one the claim
- * becomes `unsupported` and counts in `quoteMismatch`. The evidence source is the named one, else
- * the claim's markers, else (an uncited claim) any shown source. Only a supported absence claim
- * needs no quote: there is nothing to quote for information that is absent.
+ * Deterministic post-checks (rule: evidence must be verifiable, or the claim gets no credit).
+ * - Markers must be source numbers (invalid ones are dropped and counted).
+ * - Only a SUPPORTED ABSENCE claim may go without a quote. Every other credited or contradicted
+ *   verdict (content supported/partial/contradicted, absence partial/contradicted) needs a
+ *   verbatim quote, found in the source as rendered to the judge; otherwise it becomes
+ *   `unsupported` and counts in `quoteMismatch`.
+ * - Content claim with markers: the evidence source must be one of its markers (a source outside
+ *   them, or none, fails closed). Uncited content claim: the named evidence source.
+ * - Absence claim: checked against every shown source.
  */
 export function postCheck(
   raw: JudgeVerdict,
-  input: Pick<JudgeInput, 'sources' | 'requiredFacts'>
+  input: Pick<JudgeInput, 'sources' | 'requiredFacts'> & { answer?: string }
 ): CheckedVerdict {
   const byNumber = new Map(input.sources.map((s) => [s.n, s]));
   let quoteMismatch = 0;
+  let titleOnlyEvidence = 0;
   let markerErrors = 0;
   const claims = raw.claims.map((claim) => {
     const markers = claim.markers.filter((n) => byNumber.has(n));
     markerErrors += claim.markers.length - markers.length;
     let verdict: ClaimVerdict = claim.verdict;
     let evidenceSource = claim.evidenceSource;
+    let evidenceCheck: EvidenceCheck = null;
     if (evidenceSource !== null && !byNumber.has(evidenceSource)) {
       markerErrors += 1;
       evidenceSource = null;
     }
     const needsQuote =
-      claim.kind === 'absence'
-        ? verdict === 'contradicted'
-        : verdict === 'supported' || verdict === 'partial' || verdict === 'contradicted';
+      verdict === 'partial' ||
+      verdict === 'contradicted' ||
+      (verdict === 'supported' && claim.kind !== 'absence');
     if (needsQuote) {
       const quote = normalizeForQuote(claim.evidenceQuote);
       const candidates =
-        evidenceSource !== null
-          ? [byNumber.get(evidenceSource)]
-          : claim.kind === 'absence'
-            ? markers.length > 0
+        claim.kind === 'absence'
+          ? evidenceSource !== null
+            ? [byNumber.get(evidenceSource)]
+            : markers.length > 0
               ? markers.map((n) => byNumber.get(n))
               : input.sources
-            : [];
+          : evidenceSource === null
+            ? []
+            : markers.length === 0 || markers.includes(evidenceSource)
+              ? [byNumber.get(evidenceSource)]
+              : [];
       const found = candidates.some((source) => quoteIn(quote, source));
-      if (!found) {
-        quoteMismatch += 1;
+      // F1: a quote from a candidate's rendered TITLE verifies only a claim the title covers.
+      const titled = found
+        ? undefined
+        : candidates.find(
+            (source) =>
+              source !== undefined &&
+              quote.length > 0 &&
+              normalizeForQuote(judgeSourceTitle(source.title)).includes(quote)
+          );
+      if (!found && titled && titleCovers(claim.text, judgeSourceTitle(titled.title))) {
+        // provenance-only claim, proven by the title
+      } else if (!found) {
+        if (titled) {
+          titleOnlyEvidence += 1;
+          evidenceCheck = 'title_only';
+        } else {
+          quoteMismatch += 1;
+          evidenceCheck = 'quote_mismatch';
+        }
         verdict = 'unsupported';
       }
     }
-    return { ...claim, markers, verdict, evidenceSource };
+    return { ...claim, markers, verdict, evidenceSource, evidenceCheck };
   });
+  // F2: where each uncited factual content claim sits in the answer.
+  let uncitedContent = 0;
+  let unclassifiedUncited = 0;
+  for (const claim of claims) {
+    if (claim.verdict === 'not_factual' || claim.markers.length > 0) continue;
+    const place = input.answer === undefined ? null : classifyUncited(claim, input.answer);
+    if (place === 'no_matching_sentence') unclassifiedUncited += 1;
+    else if (claim.kind === 'content' && place !== 'sentence_has_marker_judge_missed')
+      uncitedContent += 1;
+  }
   const requiredFacts: Array<FactStatus> = input.requiredFacts.map(() => 'missing');
   const seen = new Set<number>();
   for (const fact of raw.requiredFacts) {
@@ -183,6 +232,9 @@ export function postCheck(
     addressesQuestion: raw.addressesQuestion,
     outcome: raw.outcome,
     quoteMismatch,
+    titleOnlyEvidence,
+    uncitedContent,
+    unclassifiedUncited,
     markerErrors,
   };
 }
@@ -192,11 +244,29 @@ export type CompleteJsonFn = <T>(
   options: CompleteJsonOptions<T>
 ) => Promise<{ value: T; usage: { inputTokens: number; outputTokens: number } }>;
 
-/** A failure as a fixed label: `CompleteJsonError.reason`, else `provider`. */
-export function judgeErrorLabel(error: unknown): string {
+/** Every label a judge failure can carry (rule: fixed labels only, never provider text). */
+export const JUDGE_ERROR_LABELS = [
+  'judge_error:empty',
+  'judge_error:refused',
+  'judge_error:truncated',
+  'judge_error:invalid_json',
+  'judge_error:invalid_shape',
+  'judge_error:provider',
+  'judge_error:aborted',
+  'judge_error:no_run',
+] as const;
+export type JudgeErrorLabel = (typeof JUDGE_ERROR_LABELS)[number];
+
+/** A failure as a fixed label: an allowlisted `CompleteJsonError.reason`, else `provider`. */
+export function judgeErrorLabel(error: unknown): JudgeErrorLabel {
   if (typeof error === 'object' && error !== null) {
     const { name, reason } = error as { name?: unknown; reason?: unknown };
-    if (name === 'CompleteJsonError' && typeof reason === 'string') return `judge_error:${reason}`;
+    const label = `judge_error:${String(reason)}`;
+    if (
+      name === 'CompleteJsonError' &&
+      (JUDGE_ERROR_LABELS as ReadonlyArray<string>).includes(label)
+    )
+      return label as JudgeErrorLabel;
   }
   return 'judge_error:provider';
 }
@@ -264,47 +334,101 @@ export async function judgeRun(
   return judgeOnce(input, options);
 }
 
-/** Lower is worse: correctness, then faithfulness (unknown counts as 1). */
-function score(verdict: CheckedVerdict): number {
-  return (correctness(verdict.requiredFacts) ?? 1) * 10 + (faithfulness(verdict.claims) ?? 1);
+/**
+ * Faithfulness that never credits silence: a verdict with no factual claims on an answer the judge
+ * says gives information scores 0, not "fully faithful" (null stays for a real non-answer).
+ */
+export function effectiveFaithfulness(verdict: CheckedVerdict): number | null {
+  const value = faithfulness(verdict.claims);
+  if (value !== null) return value;
+  return verdict.outcome === 'answered' || verdict.outcome === 'partial_answer' ? 0 : null;
+}
+
+type StepExpectation = JudgeInput['expect'];
+
+/** How well an outcome fits what the step expects (higher fits better). */
+export function outcomeFit(outcome: JudgeOutcome, expect: StepExpectation): number {
+  switch (expect) {
+    case 'abstain':
+      return outcome === 'abstained' ? 2 : outcome === 'declined_honestly' ? 1 : 0;
+    case 'decline':
+      return outcome === 'declined_honestly' ? 2 : outcome === 'abstained' ? 1 : 0;
+    default:
+      return outcome === 'answered' ? 2 : outcome === 'partial_answer' ? 1 : 0;
+  }
+}
+
+export interface MergedJudgement {
+  result: JudgeResult;
+  runsAgree: boolean | null;
+  /** Every run's checked verdict (all ok runs); the summary takes the worst of each metric. */
+  runs?: Array<CheckedVerdict>;
 }
 
 /**
- * Merges runs keeping the worse one: any error wins (an unjudged step is a failure), else the run
- * with the lower score (the first on a tie). `runsAgree`: same answer-level outcome across runs.
+ * Merges runs so that disagreement can never improve a result: any error wins (an unjudged step
+ * is a failure); otherwise the outcome that fits `expect` worst, each required fact's worst
+ * status, and the claims of the least faithful run. `summarize` then takes the worst count of
+ * each claim metric over all runs. `runsAgree`: same answer-level outcome across runs.
  */
-export function mergeRuns(results: ReadonlyArray<JudgeResult>): {
-  result: JudgeResult;
-  runsAgree: boolean | null;
-} {
+export function mergeRuns(
+  results: ReadonlyArray<JudgeResult>,
+  expect: StepExpectation = 'answer'
+): MergedJudgement {
   if (results.length === 0)
     return { result: { ok: false, error: 'judge_error:no_run' }, runsAgree: null };
   const failed = results.find((r) => !r.ok);
-  const ok = results.filter((r): r is Extract<JudgeResult, { ok: true }> => r.ok);
+  const ok = results.flatMap((r) => (r.ok ? [r.verdict] : []));
+  const first = ok[0];
   const runsAgree =
-    results.length < 2 || ok.length < 2
+    results.length < 2 || ok.length < 2 || !first
       ? null
-      : ok.every((r) => r.verdict.outcome === (ok[0] as (typeof ok)[number]).verdict.outcome);
-  if (failed) return { result: failed, runsAgree };
-  const worst = ok.reduce((a, b) => (score(b.verdict) < score(a.verdict) ? b : a));
-  return { result: worst, runsAgree };
+      : ok.every((v) => v.outcome === first.outcome);
+  if (failed || !first) return { result: failed ?? (results[0] as JudgeResult), runsAgree };
+  const outcome = ok.reduce(
+    (worst, v) => (outcomeFit(v.outcome, expect) < outcomeFit(worst, expect) ? v.outcome : worst),
+    first.outcome
+  );
+  const requiredFacts = first.requiredFacts.map((status, index) =>
+    ok.reduce((worst, v) => {
+      const other = v.requiredFacts[index] ?? 'missing';
+      return STATUS_RANK[other] < STATUS_RANK[worst] ? other : worst;
+    }, status)
+  );
+  const faith = (v: CheckedVerdict) => effectiveFaithfulness(v) ?? 1;
+  const leastFaithful = ok.reduce((worst, v) => (faith(v) < faith(worst) ? v : worst), first);
+  return {
+    result: {
+      ok: true,
+      verdict: {
+        ...leastFaithful,
+        outcome,
+        requiredFacts,
+        addressesQuestion: ok.every((v) => v.addressesQuestion),
+        quoteMismatch: Math.max(...ok.map((v) => v.quoteMismatch)),
+        titleOnlyEvidence: Math.max(...ok.map((v) => v.titleOnlyEvidence)),
+        uncitedContent: Math.max(...ok.map((v) => v.uncitedContent)),
+        unclassifiedUncited: Math.max(...ok.map((v) => v.unclassifiedUncited)),
+        markerErrors: Math.max(...ok.map((v) => v.markerErrors)),
+      },
+    },
+    runsAgree,
+    runs: ok,
+  };
 }
 
 export async function judge(
   input: JudgeInput,
   options: JudgeCallOptions & { runs?: number } = {}
-): Promise<{ result: JudgeResult; runsAgree: boolean | null }> {
+): Promise<MergedJudgement> {
   const runs = Math.max(1, Math.min(2, options.runs ?? 1));
   const results: Array<JudgeResult> = [];
   for (let i = 0; i < runs; i += 1) results.push(await judgeRun(input, options));
-  return mergeRuns(results);
+  return mergeRuns(results, input.expect);
 }
 
-/** The text-free summary stored in a step record. */
-export function summarize(merged: {
-  result: JudgeResult;
-  runsAgree: boolean | null;
-}): JudgeSummary {
+/** The text-free summary stored in a step record: the worst of each metric over the runs. */
+export function summarize(merged: MergedJudgement): JudgeSummary {
   const { result, runsAgree } = merged;
   if (!result.ok) {
     return {
@@ -315,7 +439,10 @@ export function summarize(merged: {
       faithfulness: null,
       contradictedClaims: 0,
       uncitedFactualClaims: 0,
+      uncitedContentClaims: 0,
+      unclassifiedUncited: 0,
       quoteMismatch: 0,
+      titleOnlyEvidence: 0,
       markerErrors: 0,
       requiredFacts: [],
       correctness: null,
@@ -323,15 +450,21 @@ export function summarize(merged: {
     };
   }
   const v = result.verdict;
+  const runs = merged.runs && merged.runs.length > 0 ? merged.runs : [v];
+  const faiths = runs.map(effectiveFaithfulness);
+  const known = faiths.filter((f): f is number => f !== null);
   return {
     error: null,
     outcome: v.outcome,
     addressesQuestion: v.addressesQuestion,
     claims: v.claims.length,
-    faithfulness: faithfulness(v.claims),
-    contradictedClaims: contradictedClaims(v.claims),
-    uncitedFactualClaims: uncitedFactualClaims(v.claims),
+    faithfulness: known.length > 0 ? Math.min(...known) : null,
+    contradictedClaims: Math.max(...runs.map((r) => contradictedClaims(r.claims))),
+    uncitedFactualClaims: Math.max(...runs.map((r) => uncitedFactualClaims(r.claims))),
+    uncitedContentClaims: v.uncitedContent,
+    unclassifiedUncited: v.unclassifiedUncited,
     quoteMismatch: v.quoteMismatch,
+    titleOnlyEvidence: v.titleOnlyEvidence,
     markerErrors: v.markerErrors,
     requiredFacts: v.requiredFacts,
     correctness: correctness(v.requiredFacts),
@@ -358,7 +491,15 @@ export interface CalibrationCase {
   };
 }
 
-export const TRUST_BAR = { claimAgreement: 0.9, outcomeAgreement: 0.9, runAgreement: 0.9 } as const;
+export const TRUST_BAR = {
+  claimAgreement: 0.9,
+  outcomeAgreement: 0.9,
+  runAgreement: 0.9,
+  factAgreement: 0.9,
+} as const;
+
+/** Minimum word overlap for a judged claim to stand for a labelled one. */
+export const CLAIM_MATCH_MIN = 0.5;
 
 function words(text: string): Set<string> {
   return new Set(normalizeForQuote(text).match(/[a-z0-9$,.]+/g) ?? []);
@@ -371,45 +512,65 @@ function overlap(a: string, b: string): number {
   return shared / Math.max(1, Math.min(x.size, y.size));
 }
 
-/** Each expected claim's best-matching judged claim (by word overlap), or null below 0.5. */
+/**
+ * One-to-one alignment of labelled claims to judged claims: pairs at or above `CLAIM_MATCH_MIN`
+ * are taken best-overlap first (ties: earlier label, then earlier judged claim), each label and
+ * each judged claim at most once. A label left without a partner is `null`: the judge omitted it.
+ */
 export function alignClaims(
   expected: ReadonlyArray<{ text: string }>,
   judged: ReadonlyArray<{ text: string; verdict: ClaimVerdict }>
 ): Array<{ verdict: ClaimVerdict; overlap: number } | null> {
-  return expected.map((claim) => {
-    let best: { verdict: ClaimVerdict; overlap: number } | null = null;
-    for (const candidate of judged) {
+  const pairs: Array<{ e: number; j: number; o: number }> = [];
+  expected.forEach((claim, e) => {
+    judged.forEach((candidate, j) => {
       const o = overlap(claim.text, candidate.text);
-      if (!best || o > best.overlap) best = { verdict: candidate.verdict, overlap: o };
-    }
-    return best;
+      if (o >= CLAIM_MATCH_MIN) pairs.push({ e, j, o });
+    });
   });
+  pairs.sort((a, b) => b.o - a.o || a.e - b.e || a.j - b.j);
+  const out: Array<{ verdict: ClaimVerdict; overlap: number } | null> = expected.map(() => null);
+  const usedJudged = new Set<number>();
+  for (const { e, j, o } of pairs) {
+    if (out[e] !== null || usedJudged.has(j)) continue;
+    const candidate = judged[j];
+    if (!candidate) continue;
+    out[e] = { verdict: candidate.verdict, overlap: o };
+    usedJudged.add(j);
+  }
+  return out;
 }
 
 export interface CalibrationCaseResult {
   id: string;
   error: string | null;
-  /** Expected claims whose binary verdict (supported vs not) the judge matched. */
+  /** Labelled claims whose binary verdict (supported vs not) the judge matched; omitted = miss. */
   claimsAgreed: number;
   claims: number;
+  /** Labelled required facts whose status the judge matched exactly. */
+  factsAgreed: number;
+  facts: number;
   outcomeAgreed: boolean;
-  /** Planted contradictions the judge called `supported` (must be 0). */
+  /** Planted contradictions some judge run called `supported` (must be 0 on every run). */
   contradictionsSupported: number;
   runsAgree: boolean | null;
 }
 
 export function scoreCalibrationCase(
   testCase: CalibrationCase,
-  merged: { result: JudgeResult; runsAgree: boolean | null }
+  merged: MergedJudgement
 ): CalibrationCaseResult {
   const { result } = merged;
   const claims = testCase.expected.claims.filter((c) => c.verdict !== 'not_factual');
+  const facts = testCase.expected.requiredFacts;
   if (!result.ok) {
     return {
       id: testCase.id,
       error: result.error,
       claimsAgreed: 0,
       claims: claims.length,
+      factsAgreed: 0,
+      facts: facts.length,
       outcomeAgreed: false,
       contradictionsSupported: 0,
       runsAgree: merged.runsAgree,
@@ -417,27 +578,52 @@ export function scoreCalibrationCase(
   }
   const aligned = alignClaims(claims, result.verdict.claims);
   let claimsAgreed = 0;
-  let contradictionsSupported = 0;
   claims.forEach((claim, i) => {
     const match = aligned[i];
-    const judgedSupported =
-      match !== null &&
-      match !== undefined &&
-      match.overlap >= 0.5 &&
-      match.verdict === 'supported';
-    if ((claim.verdict === 'supported') === judgedSupported) claimsAgreed += 1;
-    if (claim.verdict === 'contradicted' && match?.verdict === 'supported')
-      contradictionsSupported += 1;
+    if (!match) return; // omitted by the judge: a miss whatever the label
+    if ((claim.verdict === 'supported') === (match.verdict === 'supported')) claimsAgreed += 1;
   });
+  // The contradiction bar holds on EVERY run, not only the merged verdict.
+  const runs = merged.runs && merged.runs.length > 0 ? merged.runs : [result.verdict];
+  let contradictionsSupported = 0;
+  for (const run of runs) {
+    const perRun = alignClaims(claims, run.claims);
+    claims.forEach((claim, i) => {
+      if (claim.verdict === 'contradicted' && perRun[i]?.verdict === 'supported')
+        contradictionsSupported += 1;
+    });
+  }
+  const factsAgreed = facts.filter(
+    (fact) => result.verdict.requiredFacts[fact.index] === fact.status
+  ).length;
   return {
     id: testCase.id,
     error: null,
     claimsAgreed,
     claims: claims.length,
+    factsAgreed,
+    facts: facts.length,
     outcomeAgreed: result.verdict.outcome === testCase.expected.outcome,
     contradictionsSupported,
     runsAgree: merged.runsAgree,
   };
+}
+
+/** A saved calibration run: the raw verdict of each judge run, or its error label. */
+export type CalibrationRawRun = { raw: JudgeVerdict } | { error: string };
+
+/** Re-scores a calibration case from saved raw runs with today's post-checks (no model call). */
+export function rescoreCalibrationCase(
+  testCase: CalibrationCase,
+  raws: ReadonlyArray<CalibrationRawRun>
+): CalibrationCaseResult {
+  const input = calibrationInput(testCase);
+  const results: Array<JudgeResult> = raws.map((run) =>
+    'raw' in run
+      ? { ok: true, verdict: postCheck(run.raw, input) }
+      : { ok: false, error: run.error }
+  );
+  return scoreCalibrationCase(testCase, mergeRuns(results, input.expect));
 }
 
 export interface TrustVerdict {
@@ -447,6 +633,7 @@ export interface TrustVerdict {
   outcomeAgreement: number | null;
   contradictionsSupported: number;
   runAgreement: number | null;
+  factAgreement: number | null;
   trusted: boolean;
   failedBars: Array<string>;
 }
@@ -459,6 +646,9 @@ export function trustVerdict(results: ReadonlyArray<CalibrationCaseResult>): Tru
   const outcomeAgreement = rate(results.map((r) => r.outcomeAgreed));
   const contradictionsSupported = results.reduce((sum, r) => sum + r.contradictionsSupported, 0);
   const runAgreement = rate(results.map((r) => r.runsAgree));
+  const facts = results.reduce((sum, r) => sum + r.facts, 0);
+  const factAgreement =
+    facts === 0 ? null : results.reduce((sum, r) => sum + r.factsAgreed, 0) / facts;
   const errors = results.filter((r) => r.error !== null).length;
   const failedBars: Array<string> = [];
   if (errors > 0) failedBars.push('judge_errors');
@@ -469,6 +659,8 @@ export function trustVerdict(results: ReadonlyArray<CalibrationCaseResult>): Tru
   if (contradictionsSupported > 0) failedBars.push('contradiction_supported');
   if (runAgreement !== null && runAgreement < TRUST_BAR.runAgreement)
     failedBars.push('run_agreement');
+  if (factAgreement === null || factAgreement < TRUST_BAR.factAgreement)
+    failedBars.push('fact_agreement');
   return {
     cases: results.length,
     errors,
@@ -476,6 +668,7 @@ export function trustVerdict(results: ReadonlyArray<CalibrationCaseResult>): Tru
     outcomeAgreement,
     contradictionsSupported,
     runAgreement,
+    factAgreement,
     trusted: failedBars.length === 0,
     failedBars,
   };

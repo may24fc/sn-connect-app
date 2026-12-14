@@ -29,11 +29,17 @@ import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
 import {
   type CalibrationCase,
+  type CalibrationCaseResult,
+  type CalibrationRawRun,
+  type JudgeResult,
   type JudgeVerdict,
   calibrationInput,
   judge,
   judgeFingerprint,
   judgeModel,
+  judgeRun,
+  mergeRuns,
+  rescoreCalibrationCase,
   scoreCalibrationCase,
   summarize,
   trustVerdict,
@@ -52,6 +58,7 @@ import {
   type QuestionRun,
   chunkInputs,
   chunkVectors,
+  judgeDue,
   runQuestions,
 } from './runner';
 import type { QuestionFile } from './types';
@@ -197,11 +204,47 @@ describe('rag-bench', () => {
     }
 
     if (mode === 'calibrate') {
-      if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
       const cases = loadCalibration();
-      const results = await pool(cases, 4, async (testCase) =>
-        scoreCalibrationCase(testCase, await judge(calibrationInput(testCase), { runs: judgeRuns }))
-      );
+      let results: Array<CalibrationCaseResult>;
+      const ts = stamp();
+      if (resumeTs) {
+        // Offline re-score of a saved calibration run with today's scoring: no model calls.
+        const saved = loadCalibrationRaw(resumeTs);
+        results = cases.map((testCase) => {
+          const runs = saved.get(testCase.id);
+          if (!runs) throw new Error('calibration raw file does not cover every case');
+          return rescoreCalibrationCase(testCase, runs);
+        });
+      } else {
+        if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
+        const raws: Array<{ id: string; runs: Array<CalibrationRawRun> }> = [];
+        results = await pool(cases, 4, async (testCase) => {
+          const input = calibrationInput(testCase);
+          const runs: Array<CalibrationRawRun> = [];
+          const outcomes: Array<JudgeResult> = [];
+          for (let i = 0; i < judgeRuns; i += 1) {
+            const kept: Array<JudgeVerdict> = [];
+            const result = await judgeRun(input, { onRaw: (value) => kept.push(value) });
+            outcomes.push(result);
+            const raw = kept[0];
+            runs.push(
+              raw && result.ok
+                ? { raw }
+                : { error: result.ok ? 'judge_error:no_run' : result.error }
+            );
+          }
+          raws.push({ id: testCase.id, runs });
+          return scoreCalibrationCase(testCase, mergeRuns(outcomes, input.expect));
+        });
+        // Raw verdicts of the FICTIONAL calibration cases, so scoring changes re-score offline.
+        console.log(
+          `Calibration raw verdicts written to ${writeJson(`calibration-raw-${ts}.json`, {
+            judgeFingerprint: judgeFingerprint(),
+            judgeRuns,
+            cases: raws,
+          })}`
+        );
+      }
       const verdict = trustVerdict(results);
       const record = {
         ranAt: new Date().toISOString(),
@@ -212,7 +255,7 @@ describe('rag-bench', () => {
         // Ids, labels and counts only.
         cases: results,
       };
-      console.log(`Calibration written to ${writeJson(`calibration-${stamp()}.json`, record)}`);
+      console.log(`Calibration written to ${writeJson(`calibration-${ts}.json`, record)}`);
       console.log(JSON.stringify(verdict, null, 2));
       expect(verdict.failedBars, 'judge untrusted').toEqual([]);
       return;
@@ -301,13 +344,13 @@ describe('rag-bench', () => {
     }
 
     const pending = loaded
-      ? new Set(
-          questionsToRun(
-            questions.map((q) => q.id),
-            loaded
-          )
-        )
+      ? new Set(questionsToRun(questions, loaded))
       : new Set(questions.map((q) => q.id));
+    // --rescore is offline only: refuse rather than call a model for anything.
+    if (rescore && pending.size > 0)
+      throw new Error(
+        `rescore refused: ${pending.size} questions would need answering (model calls).`
+      );
     const answered = await runQuestions(
       {
         corpus,
@@ -348,9 +391,7 @@ describe('rag-bench', () => {
         run.steps.flatMap((s) => {
           const step = run.question.steps[s.stepIndex];
           const outcome = s.outcome;
-          if (!(step && outcome)) return [];
-          const modelWritten = s.streamPrompts.length > 0 && outcome.status === 'complete';
-          if (!(modelWritten || step.expect === 'decline')) return [];
+          if (!(step && outcome && judgeDue(step, s))) return [];
           return [{ run, s, step, outcome, key: judgeKey(run.question.id, s.stepIndex) }];
         })
       );
@@ -380,6 +421,8 @@ describe('rag-bench', () => {
           `  resumed: ${work.length - todo.length} judgements reused (${rescored} rescored offline)`
         );
       }
+      if (rescore && todo.length > 0)
+        throw new Error(`rescore refused: ${todo.length} judgements would need the judge model.`);
       let done = 0;
       const result = await poolUntil(
         todo,
@@ -421,7 +464,9 @@ describe('rag-bench', () => {
       );
       judgeSkipped = result.skipped;
     }
-    const unjudged = mode === 'full' ? due - judged.size : 0;
+    // Every due step needs a SUCCESSFUL judgement; an errored one is still unjudged.
+    const unjudged =
+      mode === 'full' ? due - [...judged.values()].filter((j) => j.error === null).length : 0;
     const partial =
       answered.skipped > 0 || judgeSkipped > 0
         ? {
@@ -521,6 +566,7 @@ describe('rag-bench', () => {
         judgeErrors: report.overall.judgeErrors,
         unjudged,
         partial: partial !== null,
+        missingSteps: report.missingSteps,
       });
       if (refusals.length > 0) throw new Error(`baseline refused: ${refusals.join(', ')}`);
       const baseline = toBaseline(report, {
@@ -539,6 +585,21 @@ describe('rag-bench', () => {
     }
   }, 7_200_000);
 });
+
+/** A saved calibration raw file; refuses one made by another judge or run count. */
+function loadCalibrationRaw(ts: string): Map<string, Array<CalibrationRawRun>> {
+  if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
+  const raw = JSON.parse(
+    readFileSync(path.join(OUT_DIR, `calibration-raw-${ts}.json`), 'utf8')
+  ) as {
+    judgeFingerprint: string;
+    judgeRuns: number;
+    cases: Array<{ id: string; runs: Array<CalibrationRawRun> }>;
+  };
+  if (raw.judgeFingerprint !== judgeFingerprint() || raw.judgeRuns !== judgeRuns)
+    throw new Error('calibration raw file was made by another judge or run count');
+  return new Map(raw.cases.map((c) => [c.id, c.runs]));
+}
 
 function loadCalibration(): Array<CalibrationCase> {
   const raw = JSON.parse(

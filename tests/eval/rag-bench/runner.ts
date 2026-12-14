@@ -245,6 +245,35 @@ function instrument(deps: RunnerDeps, evidence: StepEvidence) {
   };
 }
 
+/** Turn statuses that are a terminal SUCCESS; anything else is a step error. */
+export const TURN_OK_STATUSES: ReadonlyArray<string> = ['complete', 'delegated'];
+
+/**
+ * Why a step has no usable terminal result (null = it has one): a thrown error's label, no
+ * outcome at all, or a failure status the turn returned without throwing (`turn_<status>`).
+ */
+export function stepFailure(evidence: Pick<StepEvidence, 'error' | 'outcome'>): string | null {
+  if (evidence.error !== null) return evidence.error;
+  const outcome = evidence.outcome;
+  if (!outcome) return 'no_result';
+  if (TURN_OK_STATUSES.includes(outcome.status)) return null;
+  return /^[a-z_]{1,20}$/.test(outcome.status) ? `turn_${outcome.status}` : 'turn_failed';
+}
+
+/**
+ * Whether a step needs a judgement: a completed model-written answer, or any decline step with
+ * a result. The baseline needs a SUCCESSFUL judgement for every such step.
+ */
+export function judgeDue(
+  step: { expect: StepExpect },
+  evidence: Pick<StepEvidence, 'outcome' | 'streamPrompts' | 'error'>
+): boolean {
+  const outcome = evidence.outcome;
+  if (!outcome || stepFailure(evidence) !== null) return false;
+  const modelWritten = evidence.streamPrompts.length > 0 && outcome.status === 'complete';
+  return modelWritten || step.expect === 'decline';
+}
+
 /** A copy of a step's evidence whose lists no abandoned call can still append to. */
 export function snapshot(evidence: StepEvidence, error: string): StepEvidence {
   const t = evidence.timings;
@@ -335,6 +364,12 @@ export async function runQuestion(deps: RunnerDeps, question: BenchQuestion): Pr
       await withDeadline(deps.timeouts?.stepMs ?? STEP_TIMEOUT_MS, 'step', () =>
         runStep(evidence, stepIndex)
       );
+      // Rule: a turn that returns a failure status without throwing is a step error too.
+      const failure = stepFailure(evidence);
+      if (failure !== null) {
+        evidence.error = failure;
+        break;
+      }
     } catch (error) {
       // Freeze what the step recorded: work abandoned by a deadline may still write to `evidence`.
       steps[steps.length - 1] = snapshot(evidence, errorLabel(error));

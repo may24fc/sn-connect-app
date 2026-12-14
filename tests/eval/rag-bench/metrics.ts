@@ -252,6 +252,7 @@ export type JudgeOutcome = 'answered' | 'abstained' | 'declined_honestly' | 'par
 export interface JudgedClaim {
   verdict: ClaimVerdict;
   markers: ReadonlyArray<number>;
+  kind?: 'content' | 'absence';
 }
 
 /** (supported + 0.5 x partial) / factual claims; null without factual claims. */
@@ -269,8 +270,14 @@ export function contradictedClaims(claims: ReadonlyArray<JudgedClaim>): number {
   return claims.filter((c) => c.verdict === 'contradicted').length;
 }
 
+/**
+ * Uncited factual CONTENT claims. An absence claim ("the notes don't record X") can't carry a
+ * citation, so it is not counted here; it stays fully checked against every shown source.
+ */
 export function uncitedFactualClaims(claims: ReadonlyArray<JudgedClaim>): number {
-  return claims.filter((c) => c.verdict !== 'not_factual' && c.markers.length === 0).length;
+  return claims.filter(
+    (c) => c.verdict !== 'not_factual' && c.markers.length === 0 && c.kind !== 'absence'
+  ).length;
 }
 
 /** Required facts judged `present` / required; null with none required. */

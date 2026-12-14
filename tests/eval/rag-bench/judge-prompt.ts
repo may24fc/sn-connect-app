@@ -62,10 +62,15 @@ export function judgeSourceText(text: string): string {
   return neutralizeSourceText(text.slice(0, JUDGE_SOURCE_MAX_CHARS));
 }
 
+/** A source title exactly as rendered to the judge (the `title` attribute of its tag). */
+export function judgeSourceTitle(title: string): string {
+  return neutralizeTitle(title);
+}
+
 export function buildJudgeUserMessage(input: JudgeInput): string {
   const sources = input.sources.map(
     (source) =>
-      `<source n="${source.n}" title="${neutralizeTitle(source.title)}">\n${judgeSourceText(source.text)}\n</source>`
+      `<source n="${source.n}" title="${judgeSourceTitle(source.title)}">\n${judgeSourceText(source.text)}\n</source>`
   );
   const facts = input.requiredFacts.map(
     (fact, index) =>

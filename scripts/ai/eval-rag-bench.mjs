@@ -7,6 +7,7 @@
 //   --judge-runs=2  --offline  --debug-text  --update-baseline  --limit=N
 //   --resume=<ts>              continue a full run from scratch/eval/rag-bench/checkpoint-<ts>/
 //                              (only a --debug-text checkpoint; same lock, seed, judge and questions)
+//   --calibrate --resume=<ts>  re-score calibration-raw-<ts>.json with today's scoring (no calls)
 //   --rescore                  with --resume: recompute reused judgements from their stored raw
 //                              verdicts with the current post-checks (no model calls for them)
 // Spends OpenAI credit in every mode but --estimate and --reset. Reads OPENAI_API_KEY from the
@@ -57,7 +58,8 @@ if (resume && !/^[0-9TZ-]{10,40}$/.test(resume)) {
   console.error('--resume takes the checkpoint timestamp, e.g. --resume=2026-12-14T08-00-00-000Z.');
   process.exit(1);
 }
-if (resume && (mode !== 'full' || !debugText)) {
+const calibrateResume = Boolean(resume) && mode === 'calibrate';
+if (resume && !calibrateResume && (mode !== 'full' || !debugText)) {
   console.error('--resume continues a full run and needs --debug-text (re-judging needs text).');
   process.exit(1);
 }

@@ -5,7 +5,7 @@ import { type JudgeVerdict, mergeRuns, postCheck, summarize } from './judge';
 import type { JudgeInput } from './judge-prompt';
 import type { SeedManifest } from './local-db';
 import type { JudgeSummary } from './report';
-import type { StepEvidence } from './runner';
+import { type StepEvidence, stepFailure } from './runner';
 
 /**
  * Incremental checkpoints for a full bench run (after run 9 lost a whole run to one hung call):
@@ -83,7 +83,10 @@ export interface JudgeDebugClaim {
   evidenceQuote: string;
   rawVerdict: string;
   checkedVerdict: string | null;
+  /** postCheck took credit: the quote was not in the source it had to come from. */
   quoteDowngraded: boolean;
+  /** postCheck took credit: the quote came from a title that does not cover the claim (F1). */
+  titleOnly?: boolean;
   uncitedFactual: boolean;
 }
 
@@ -152,8 +155,8 @@ export function judgeDebugEntry(
             evidenceQuote: claim.evidenceQuote,
             rawVerdict: claim.verdict,
             checkedVerdict: after?.verdict ?? null,
-            // postCheck changes a verdict only on a failed quote check.
-            quoteDowngraded: after !== undefined && after.verdict !== claim.verdict,
+            quoteDowngraded: after?.evidenceCheck === 'quote_mismatch',
+            titleOnly: after?.evidenceCheck === 'title_only',
             uncitedFactual:
               (after?.verdict ?? claim.verdict) !== 'not_factual' &&
               (after?.markers.length ?? claim.markers.length) === 0,
@@ -277,15 +280,23 @@ export function resumeRefusalMessage(refusals: ReadonlyArray<string>): string {
   return `resume refused: ${refusals.join(', ')}.${hint}`;
 }
 
-/** Questions to (re)answer on resume: missing ones, and ones with a step error. */
+/**
+ * Questions to (re)answer on resume: never reuse a failed turn. A question is re-run when it has
+ * no line, any step without a terminal success (`stepFailure`: thrown, no result, or a failure
+ * status), or fewer recorded steps than it expects.
+ */
 export function questionsToRun(
-  ids: ReadonlyArray<string>,
+  questions: ReadonlyArray<{ id: string; steps: { length: number } }>,
   loaded: Pick<LoadedCheckpoint, 'questions'>
 ): Array<string> {
-  return ids.filter((id) => {
-    const steps = loaded.questions.get(id);
-    return !steps || steps.some((s) => s.error !== null);
-  });
+  return questions
+    .filter((question) => {
+      const steps = loaded.questions.get(question.id);
+      return (
+        !steps || steps.length < question.steps.length || steps.some((s) => stepFailure(s) !== null)
+      );
+    })
+    .map((question) => question.id);
 }
 
 /**
@@ -301,7 +312,8 @@ export function rescoreJudgement(
   const debug = line.debug;
   if (!debug || debug.runs.length !== judgeRuns) return null;
   const merged = mergeRuns(
-    debug.runs.map((run) => ({ ok: true as const, verdict: postCheck(run.raw, debug.input) }))
+    debug.runs.map((run) => ({ ok: true as const, verdict: postCheck(run.raw, debug.input) })),
+    debug.input.expect
   );
   return {
     summary: summarize(merged),

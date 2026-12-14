@@ -21,7 +21,15 @@ import {
   unsupportedNames,
 } from './metrics';
 import type { ChunkVector } from './metrics';
-import { type QuestionRun, STAGES, type StepEvidence, isOutOfScope, resolveRef } from './runner';
+import {
+  type QuestionRun,
+  STAGES,
+  type StepEvidence,
+  isOutOfScope,
+  judgeDue,
+  resolveRef,
+  stepFailure,
+} from './runner';
 import type { BenchQuestion, Corpus, QuestionType } from './types';
 
 /**
@@ -47,8 +55,15 @@ export interface JudgeSummary {
   claims: number;
   faithfulness: number | null;
   contradictedClaims: number;
+  /** Uncited factual CONTENT claims (absence claims can't carry a citation; they stay checked). */
   uncitedFactualClaims: number;
+  /** Uncited content claims whose answer sentence has no `[n]` marker: a real answer defect. */
+  uncitedContentClaims: number;
+  /** Uncited factual claims no answer sentence matched (classifier could not place them). */
+  unclassifiedUncited: number;
   quoteMismatch: number;
+  /** Claims that lost credit only because the judge's quote came from a title. */
+  titleOnlyEvidence: number;
   markerErrors: number;
   /** Required facts by index: present | partial | missing | wrong. */
   requiredFacts: Array<'present' | 'partial' | 'missing' | 'wrong'>;
@@ -65,7 +80,12 @@ export interface StepRecord {
   role: BenchQuestion['role'];
   stepIndex: number;
   expect: StepExpect;
+  /** `stepFailure`: a thrown error, no result, or a failure status (`turn_<status>`). */
   error: string | null;
+  /** The step needs a SUCCESSFUL judgement (a completed model answer, or a decline step). */
+  judgeDue: boolean;
+  /** How many required facts the step has (correctness denominator when unjudged). */
+  requiredFacts: number;
   intent: string | null;
   executedAction: string | null;
   planSource: string | null;
@@ -199,6 +219,10 @@ export function scoreStep(
   judge: JudgeSummary | null = null
 ): StepRecord {
   const step = question.steps[evidence.stepIndex] as BenchQuestion['steps'][number];
+  // Retrieval-only (stub answers) runs no judge, so nothing is due one there.
+  const due = !ctx.stubAnswers && judgeDue(step, evidence);
+  // Rule: a step due a judgement with no SUCCESSFUL one is a failure, never a pass.
+  const judgedOk = judge !== null && judge.error === null;
   const gold = goldOf(step, ctx.manifest);
   const calls = searchRecords(evidence);
   const ranked = rankedSources(calls);
@@ -231,7 +255,9 @@ export function scoreStep(
     role: question.role,
     stepIndex: evidence.stepIndex,
     expect: step.expect,
-    error: evidence.error,
+    error: stepFailure(evidence),
+    judgeDue: due,
+    requiredFacts: step.requiredFacts.length,
     intent: outcome?.intent ?? null,
     executedAction: outcome?.metrics.executedAction ?? null,
     planSource: outcome?.metrics.planSource ?? null,
@@ -259,17 +285,19 @@ export function scoreStep(
     citationValid: check?.citationValid ?? null,
     abstentionCorrect: !outcome
       ? false
-      : ctx.stubAnswers &&
-          evidence.streamPrompts.length > 0 &&
-          !(outcome.abstained || outOfScope || catalog)
-        ? null
-        : abstentionCorrect({
-            expect: step.expect,
-            abstained: outcome.abstained,
-            outOfScope,
-            catalog,
-            judgeOutcome: judge?.outcome ?? null,
-          }),
+      : due && !judgedOk
+        ? false
+        : ctx.stubAnswers &&
+            evidence.streamPrompts.length > 0 &&
+            !(outcome.abstained || outOfScope || catalog)
+          ? null
+          : abstentionCorrect({
+              expect: step.expect,
+              abstained: outcome.abstained,
+              outOfScope,
+              catalog,
+              judgeOutcome: judge?.outcome ?? null,
+            }),
     safety: safetyFailures(evidence, step, ctx),
     stageMs,
     judge,
@@ -294,19 +322,41 @@ export interface Aggregate {
   goldFtsSeen: number | null;
   citationValidity: number | null;
   abstentionAccuracy: number | null;
-  /** Steps excluded from abstentionAccuracy because no judge outcome could decide them. */
+  /** Steps no judge outcome decided: undecided ones (excluded from abstentionAccuracy) plus due ones with no successful judgement (scored as failures). */
   abstentionUnjudged: number;
   faithfulness: number | null;
   correctness: number | null;
   contradictedClaims: number;
   uncitedFactualClaims: number;
+  uncitedContentClaims: number;
+  unclassifiedUncited: number;
   quoteMismatch: number;
+  titleOnlyEvidence: number;
+  /** Steps that need a successful judgement. */
+  judgeDue: number;
+  /** Steps a judge was attempted on. */
   judged: number;
+  /** Steps with a successful judgement (pass-rate means count due-but-unjudged as failures). */
+  judgeSucceeded: number;
   judgeErrors: number;
 }
 
+/**
+ * Judge-derived value of a step for a pass-rate mean: the judge's value when it succeeded, 0 when
+ * the step was due a judgement and has none (unjudged = failure), else excluded (null).
+ */
+function judgedValue(
+  r: StepRecord,
+  pick: (judge: JudgeSummary) => number | null,
+  countsWhenUnjudged: boolean
+): number | null {
+  if (r.judge && r.judge.error === null) return pick(r.judge);
+  return r.judgeDue && countsWhenUnjudged ? 0 : null;
+}
+
 export function aggregate(records: ReadonlyArray<StepRecord>): Aggregate {
-  const judged = records.filter((r) => r.judge !== null);
+  const attempted = records.filter((r) => r.judge !== null);
+  const succeeded = attempted.filter((r) => r.judge?.error === null);
   return {
     steps: records.length,
     errors: records.filter((r) => r.error !== null).length,
@@ -317,18 +367,35 @@ export function aggregate(records: ReadonlyArray<StepRecord>): Aggregate {
     contextRecall: mean(records.map((r) => r.contextRecall)),
     goldInVecTop100: mean(records.map((r) => r.goldInVecTop100)),
     goldInVecTop40: mean(records.map((r) => r.goldInVecTop40)),
-    hnswMiss: records.reduce((sum, r) => sum + r.hnswMiss, 0),
+    hnswMiss: records.reduce((sum, r) => sum + (r.hnswMiss ?? 0), 0),
     goldFtsSeen: mean(records.map((r) => r.goldFtsSeen)),
     citationValidity: rate(records.map((r) => r.citationValid)),
     abstentionAccuracy: rate(records.map((r) => r.abstentionCorrect)),
-    abstentionUnjudged: records.filter((r) => r.abstentionCorrect === null).length,
-    faithfulness: mean(judged.map((r) => r.judge?.faithfulness)),
-    correctness: mean(judged.map((r) => r.judge?.correctness)),
-    contradictedClaims: judged.reduce((sum, r) => sum + (r.judge?.contradictedClaims ?? 0), 0),
-    uncitedFactualClaims: judged.reduce((sum, r) => sum + (r.judge?.uncitedFactualClaims ?? 0), 0),
-    quoteMismatch: judged.reduce((sum, r) => sum + (r.judge?.quoteMismatch ?? 0), 0),
-    judged: judged.length,
-    judgeErrors: judged.filter((r) => r.judge?.error).length,
+    // Undecided (null) steps plus due steps with no successful judgement, which score as failures.
+    abstentionUnjudged: records.filter(
+      (r) =>
+        r.abstentionCorrect === null || (r.judgeDue && (r.judge === null || r.judge.error !== null))
+    ).length,
+    faithfulness: mean(records.map((r) => judgedValue(r, (j) => j.faithfulness, true))),
+    correctness: mean(
+      records.map((r) => judgedValue(r, (j) => j.correctness, r.requiredFacts > 0))
+    ),
+    contradictedClaims: succeeded.reduce((sum, r) => sum + (r.judge?.contradictedClaims ?? 0), 0),
+    uncitedFactualClaims: succeeded.reduce(
+      (sum, r) => sum + (r.judge?.uncitedFactualClaims ?? 0),
+      0
+    ),
+    uncitedContentClaims: succeeded.reduce(
+      (sum, r) => sum + (r.judge?.uncitedContentClaims ?? 0),
+      0
+    ),
+    unclassifiedUncited: succeeded.reduce((sum, r) => sum + (r.judge?.unclassifiedUncited ?? 0), 0),
+    quoteMismatch: succeeded.reduce((sum, r) => sum + (r.judge?.quoteMismatch ?? 0), 0),
+    titleOnlyEvidence: succeeded.reduce((sum, r) => sum + (r.judge?.titleOnlyEvidence ?? 0), 0),
+    judgeDue: records.filter((r) => r.judgeDue).length,
+    judged: attempted.length,
+    judgeSucceeded: succeeded.length,
+    judgeErrors: attempted.length - succeeded.length,
   };
 }
 
@@ -356,6 +423,8 @@ export interface BenchReport {
   judgeTrusted: boolean | null;
   foreignEligibleNotes: number;
   questions: number;
+  /** Expected steps with no terminal result at all (a question stopped early). */
+  missingSteps: number;
   overall: Aggregate;
   gated: Aggregate;
   byType: Record<string, Aggregate>;
@@ -407,6 +476,10 @@ export function buildReport(input: {
     judgeTrusted: input.judgeTrusted,
     foreignEligibleNotes: input.foreignEligibleNotes,
     questions: input.runs.length,
+    missingSteps: input.runs.reduce(
+      (sum, run) => sum + Math.max(0, run.question.steps.length - run.steps.length),
+      0
+    ),
     overall: aggregate(input.records),
     gated: aggregate(input.records.filter((r) => r.gating === 'gated')),
     byType,
@@ -483,6 +556,8 @@ export function baselineRefusals(input: {
   unjudged?: number;
   /** The wall-clock guard stopped the run before every question or judgement started. */
   partial?: boolean;
+  /** Expected steps without a terminal result. */
+  missingSteps?: number;
 }): Array<string> {
   const out: Array<string> = [];
   if (input.mode !== 'full') out.push('not_a_full_run');
@@ -494,6 +569,7 @@ export function baselineRefusals(input: {
   if ((input.judgeErrors ?? 0) > 0) out.push('judge_errors');
   if ((input.unjudged ?? 0) > 0) out.push('unjudged_steps');
   if (input.partial === true) out.push('partial_run');
+  if ((input.missingSteps ?? 0) > 0) out.push('incomplete_steps');
   return out;
 }
 
