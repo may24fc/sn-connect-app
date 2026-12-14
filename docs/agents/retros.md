@@ -2,6 +2,17 @@
 
 The lead agent logs one entry per released PR. The format and rules are in `.github/skills/feature-kickoff/SKILL.md`, section 7. Newest entries go first, and each entry is 15 lines or fewer. Times are wall-clock. Mark a figure as an estimate when it wasn't measured.
 
+## 2026-12-14: RAG evaluation set and LLM judge (PR A), lead retro
+
+- **Phase times:** about 14 h 45 min from the plan commit (13:27Z on 2026-12-13) to the release-ready head (04:10Z), with 60 commits. Run 9 alone took about 8.5 h of that, overnight (15:31Z to 00:04Z). The other phases weren't timed separately (estimates): build and calibration about 2.5 h, reviews round 1 to 3 plus fixes about 3.5 h, with runs 10 and 11 and the delta checks filling the rest.
+- **Team:** Opus `implementer`, Sonnet verifier, Opus docs writer for the case study. Codex `code-reviewer` and `security-reviewer-2` ran 2 full rounds, a narrow round 3 and two delta-only checks, each on a pinned, detached copy that was deleted afterwards. No Codex credit limits were hit.
+- **Spend:** about $42 in live model calls on fictional data. A $14.93 estimate stopped the planned baseline regeneration with $0 spent, against an owner cap of $12. My guess beforehand was $7–10 and ignored the recorded ~$13 cost of the previous full run, so this ships with a documented recovered-manifest baseline instead.
+- **Biggest sink: run 9, about 8.5 h of wall time.** A judge call hung, 24 judge errors piled up and nothing was saved. Deadlines, checkpoints, resume and a wall clock should have been in the first build of any multi-hour, paid run. Before that, run 5 was retried without diagnosis (a blocked event loop reusing a stale socket).
+- **Review tail: three rounds plus two delta checks.** Each pass found smaller items, and some fixes made new ones: a checksum added an unbounded read. The stopping point was "the rest is fail-closed or already an accepted risk". It should be named at round 3 rather than found by trying.
+- **Process slips:** the lead told the implementer to un-skip the verifier's tests (an ownership error, then reversed); the implementer ran biome folder-wide while the verifier had uncommitted edits; validation was started on a SHA that changed minutes later and had to be killed.
+- **Safety held:** the classifier denied a unilateral delete of non-bench local rows, and the implementer stopped again when one row did not match the approved description (64 leftover chunks). Both went back to the owner.
+- **Changes proposed:** read the recorded cost of the last comparable run before quoting a price; build deadlines and checkpoints into any eval that runs for hours, before its first paid run; start validation only after the last planned fix lands.
+
 ## 2026-12-09: UHP import PR3 (#55), lead retro
 
 Full retro: [`docs/features/uhp-outreach-import/retro-pr3.md`](../features/uhp-outreach-import/retro-pr3.md). It runs longer than 15 lines because the parent asked for a full one.

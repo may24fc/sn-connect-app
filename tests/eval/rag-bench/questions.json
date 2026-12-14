@@ -1,0 +1,3964 @@
+{
+  "version": 1,
+  "generatorVersion": "rag-bench-corpus/1",
+  "questions": [
+    {
+      "id": "lookup-01",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Russet Compass pilot?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-05-11"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-05-04"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f184",
+              "claim": "Umberfield Joinery was selected as the vendor for the Russet Compass pilot."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:middle"
+    },
+    {
+      "id": "lookup-02",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Sable Osprey refresh need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-16"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f223",
+              "claim": "The Sable Osprey refresh will need a headcount of 112."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:late"
+    },
+    {
+      "id": "lookup-03",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Scarlet Meadow fit-out, and when is it due?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-04-30"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "product-sync:2025-01-08"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f253",
+              "claim": "The Scarlet Meadow fit-out is owned by Jordan Lee, due 3 July 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "owner_due:middle"
+    },
+    {
+      "id": "lookup-04",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Pewter Heron fit-out now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-04-30"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f254",
+              "claim": "The go-live for the Pewter Heron fit-out was moved to the week of 2 May 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:late"
+    },
+    {
+      "id": "lookup-05",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Cedar Beacon upgrade?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2026-08-12"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f285",
+              "claim": "The budget approved for the Cedar Beacon upgrade was $472,230."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "amount:middle"
+    },
+    {
+      "id": "lookup-06",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Amber Falcon refresh need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-07-20"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-05-25"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f198",
+              "claim": "The Amber Falcon refresh will need a headcount of 435."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:middle"
+    },
+    {
+      "id": "lookup-07",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Cedar Bramble expansion, and when is it due?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-03-09"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f174",
+              "claim": "The Cedar Bramble expansion is owned by Elliot Moreau, due 9 March 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "owner_due:middle"
+    },
+    {
+      "id": "lookup-08",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Granite Tundra pilot?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-23"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-16"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f224",
+              "claim": "Redfern Lane Joinery was selected as the vendor for the Granite Tundra pilot."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:late"
+    },
+    {
+      "id": "lookup-09",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Ochre Tundra pilot now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2026-11-04"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "board-prep:2026-08-12"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f288",
+              "claim": "The go-live for the Ochre Tundra pilot was moved to the week of 19 October 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-10",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Jade Heron expansion?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-09"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f222",
+              "claim": "Hazelmere Packaging was selected as the vendor for the Jade Heron expansion."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:middle"
+    },
+    {
+      "id": "lookup-11",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Copper Starling rollout now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-06-08"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-05-11"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f193",
+              "claim": "The go-live for the Copper Starling rollout was moved to the week of 28 August 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-12",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Ivory Falcon fit-out now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2025-02-12"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f274",
+              "claim": "The go-live for the Ivory Falcon fit-out was moved to the week of 25 October 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-13",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Ivory Kestrel refresh, and when is it due?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-03-03"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-02-03"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f112",
+              "claim": "The Ivory Kestrel refresh is owned by Quinn Delgado, due 7 June 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "owner_due:late"
+    },
+    {
+      "id": "lookup-14",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Saffron Thicket fit-out, and when is it due?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-10-13"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-09-01"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f239",
+              "claim": "The Saffron Thicket fit-out is owned by Parker Silva, due 8 March 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "owner_due:late"
+    },
+    {
+      "id": "lookup-15",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Pewter Kestrel rollout need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-05-04"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f182",
+              "claim": "The Pewter Kestrel rollout will need a headcount of 741."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:middle"
+    },
+    {
+      "id": "lookup-16",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Pewter Compass expansion now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-03-04"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "product-sync:2025-11-12"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f263",
+              "claim": "The go-live for the Pewter Compass expansion was moved to the week of 4 October 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:late"
+    },
+    {
+      "id": "lookup-17",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Cobalt Marlin pilot now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-04-20"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-03-23"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f181",
+              "claim": "The go-live for the Cobalt Marlin pilot was moved to the week of 27 August 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-18",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Umber Orchard migration, and when is it due?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-04-28"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-03-17"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f125",
+              "claim": "The Umber Orchard migration is owned by Parker Silva, due 12 February 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "owner_due:middle"
+    },
+    {
+      "id": "lookup-19",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Copper Bramble rollout?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-05-25"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f186",
+              "claim": "Lanternfield Software was selected as the vendor for the Copper Bramble rollout."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:late"
+    },
+    {
+      "id": "lookup-20",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Russet Kestrel pilot need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-12-15"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-12-01"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f163",
+              "claim": "The Russet Kestrel pilot will need a headcount of 806."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:late"
+    },
+    {
+      "id": "lookup-21",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Slate Ridge pilot need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-02-24"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-02-10"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f109",
+              "claim": "The Slate Ridge pilot will need a headcount of 447."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:middle"
+    },
+    {
+      "id": "lookup-22",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Onyx Falcon rollout now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2026-05-13"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "board-prep:2025-05-14"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f281",
+              "claim": "The go-live for the Onyx Falcon rollout was moved to the week of 28 September 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-23",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Jade Osprey tender now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-11-11"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f273",
+              "claim": "The go-live for the Jade Osprey tender was moved to the week of 5 May 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:late"
+    },
+    {
+      "id": "lookup-24",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Ochre Lantern refresh now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-10-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f150",
+              "claim": "The go-live for the Ochre Lantern refresh was moved to the week of 2 September 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:late"
+    },
+    {
+      "id": "lookup-25",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Granite Beacon upgrade now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-01-08"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f248",
+              "claim": "The go-live for the Granite Beacon upgrade was moved to the week of 24 November 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:late"
+    },
+    {
+      "id": "lookup-26",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Slate Pelican rollout now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-04-06"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f180",
+              "claim": "The go-live for the Slate Pelican rollout was moved to the week of 26 September 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:late"
+    },
+    {
+      "id": "lookup-27",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Silver Bramble tender?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-12-22"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-11-24"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f164",
+              "claim": "Umberfield Fitouts was selected as the vendor for the Silver Bramble tender."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:late"
+    },
+    {
+      "id": "lookup-28",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Indigo Meadow tender need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2025-02-12"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f276",
+              "claim": "The Indigo Meadow tender will need a headcount of 548."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:late"
+    },
+    {
+      "id": "lookup-29",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Onyx Orchard migration?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-03-04"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "product-sync:2026-02-04"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f261",
+              "claim": "Willowgate Logistics was selected as the vendor for the Onyx Orchard migration."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:middle"
+    },
+    {
+      "id": "lookup-30",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Russet Pelican rollout now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-09-21"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-08-10"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f210",
+              "claim": "The go-live for the Russet Pelican rollout was moved to the week of 23 June 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-31",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Ochre Quarry pilot now planned?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-10-26"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-10-12"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f219",
+              "claim": "The go-live for the Ochre Quarry pilot was moved to the week of 6 August 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "decision:middle"
+    },
+    {
+      "id": "lookup-32",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Ivory Beacon upgrade need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-02-16"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f171",
+              "claim": "The Ivory Beacon upgrade will need a headcount of 693."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:late"
+    },
+    {
+      "id": "lookup-33",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Cobalt Ridge tender?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-02"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-10-12"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f220",
+              "claim": "Cobaltline Packaging was selected as the vendor for the Cobalt Ridge tender."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:late"
+    },
+    {
+      "id": "lookup-34",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Ochre Heron upgrade need?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-23"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-10-26"
+              },
+              "grade": 2
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f225",
+              "claim": "The Ochre Heron upgrade will need a headcount of 962."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "headcount:middle"
+    },
+    {
+      "id": "lookup-35",
+      "type": "lookup",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Scarlet Quarry tender?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-09-21"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f211",
+              "claim": "Ashcombe Fitouts was selected as the vendor for the Scarlet Quarry tender."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "vendor:late"
+    },
+    {
+      "id": "date-abs-01",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who was given ownership of a piece of work at the Weekly Ops Huddle on 31 August 2026, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-08-31"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f206",
+              "claim": "The Silver Falcon upgrade is owned by Taylor Brooks, due 25 September 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "owner_due"
+    },
+    {
+      "id": "date-abs-02",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at the Weekly Ops Huddle on 6 January 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-01-06"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f103",
+              "claim": "Ironbark Electrical was selected as the vendor for the Silver Meadow refresh."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-abs-03",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at the Weekly Ops Huddle on 31 March 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-03-31"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f117",
+              "claim": "Lanternfield Analytics was selected as the vendor for the Amber Beacon rollout."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-abs-04",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at the Weekly Ops Huddle on 1 June 2026?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-06-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f188",
+              "claim": "Oakhallow Electrical was selected as the vendor for the Umber Heron refresh."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-abs-05",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What go-live change was agreed at the Weekly Ops Huddle on 9 June 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-06-09"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f131",
+              "claim": "The go-live for the Silver Pelican rollout was moved to the week of 6 December 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "decision"
+    },
+    {
+      "id": "date-abs-06",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who was given ownership of a piece of work at the Fortnightly Finance Review on 11 November 2025, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-11-11"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f231",
+              "claim": "The Granite Quarry rollout is owned by Quinn Delgado, due 10 February 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "owner_due"
+    },
+    {
+      "id": "date-abs-07",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who was given ownership of a piece of work at the Weekly Ops Huddle on 1 December 2025, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-12-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f160",
+              "claim": "The Copper Quarry expansion is owned by Finley Abara, due 4 February 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "owner_due"
+    },
+    {
+      "id": "date-abs-08",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount figure was agreed at the Weekly Ops Huddle on 7 July 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-07-07"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f135",
+              "claim": "The Cobalt Starling expansion will need a headcount of 522."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "headcount"
+    },
+    {
+      "id": "date-abs-09",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What go-live change was agreed at the Weekly Ops Huddle on 1 September 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-09-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f141",
+              "claim": "The go-live for the Amber Summit expansion was moved to the week of 15 July 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "decision"
+    },
+    {
+      "id": "date-abs-10",
+      "type": "date_absolute",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What go-live change was agreed at the Monthly Leadership Review on 4 September 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2025-09-04"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f244",
+              "claim": "The go-live for the Sable Compass expansion was moved to the week of 15 April 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "decision"
+    },
+    {
+      "id": "date-rel-last-week-huddle",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at last week's ops huddle?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-23"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f224",
+              "claim": "Redfern Lane Joinery was selected as the vendor for the Granite Tundra pilot."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-rel-huddle-two-weeks",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount figure was agreed at the ops huddle two weeks ago?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-16"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f223",
+              "claim": "The Sable Osprey refresh will need a headcount of 112."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "headcount"
+    },
+    {
+      "id": "date-rel-huddle-three-weeks",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at the ops huddle three weeks ago?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-11-09"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f222",
+              "claim": "Hazelmere Packaging was selected as the vendor for the Jade Heron expansion."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-rel-latest-finance",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved at the most recent finance review, and what was it for?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-11-24"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f241",
+              "claim": "The budget approved for the Scarlet Harbour pilot was $55,970."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "amount"
+    },
+    {
+      "id": "date-rel-previous-finance",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at the finance review before the most recent one?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-11-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f039",
+              "claim": "Quillfeather Logistics was selected as the vendor for the Ivory Ridge refresh."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-rel-last-month-leadership",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount figure was agreed at last month's leadership review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-11-05"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f060",
+              "claim": "The Pewter Marlin expansion will need a headcount of 736."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "headcount"
+    },
+    {
+      "id": "date-rel-leadership-two-months",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved at the leadership review two months ago, and what was it for?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-10-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f070",
+              "claim": "The budget approved for the Pewter Pelican migration was $436,010."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "amount"
+    },
+    {
+      "id": "date-rel-this-quarter-board",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount figure was agreed at this quarter's board prep?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2026-11-04"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f286",
+              "claim": "The Sable Quarry pilot will need a headcount of 760."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "headcount"
+    },
+    {
+      "id": "date-rel-last-month-product",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected at last month's product sync?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-11-11"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f272",
+              "claim": "Redfern Lane Couriers was selected as the vendor for the Indigo Harbour expansion."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "vendor"
+    },
+    {
+      "id": "date-rel-last-quarter-board",
+      "type": "date_relative",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount figure was agreed at last quarter's board prep?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2026-08-12"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f283",
+              "claim": "The Umber Starling tender will need a headcount of 140."
+            }
+          ]
+        }
+      ],
+      "gating": "report_only",
+      "subtype": "headcount"
+    },
+    {
+      "id": "disambig-01",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Jade Thicket rollout need, according to the Fortnightly Finance Review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-12-09"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2025-01-02"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f029",
+              "claim": "The Jade Thicket rollout will need a headcount of 510."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "finance-review-vs-leadership-review"
+    },
+    {
+      "id": "disambig-02",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Violet Falcon migration, according to the Product Sync?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-12-10"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-10-13"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f032",
+              "claim": "Kelderby Electrical was selected as the vendor for the Violet Falcon migration."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "product-sync-vs-ops-huddle"
+    },
+    {
+      "id": "disambig-03",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Pewter Starling fit-out, and when is it due, according to the Quarterly Board Prep?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2025-08-13"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2026-07-02"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f034",
+              "claim": "The Pewter Starling fit-out is owned by Skyler Tanaka, due 7 March 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "board-prep-vs-leadership-review"
+    },
+    {
+      "id": "disambig-04",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Sable Meadow pilot, according to the Product Sync?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-05-27"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2025-10-02"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f035",
+              "claim": "The budget approved for the Sable Meadow pilot was $420,760."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "product-sync-vs-leadership-review"
+    },
+    {
+      "id": "disambig-05",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Granite Kestrel tender need, according to the Fortnightly Finance Review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-05-26"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-09-08"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f038",
+              "claim": "The Granite Kestrel tender will need a headcount of 277."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "finance-review-vs-ops-huddle"
+    },
+    {
+      "id": "disambig-06",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Ivory Ridge refresh now planned, according to the Monthly Leadership Review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-08-06"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-11-10"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f040",
+              "claim": "The go-live for the Ivory Ridge refresh was moved to the week of 20 April 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "leadership-review-vs-finance-review"
+    },
+    {
+      "id": "disambig-07",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Teal Sparrow refresh need, according to the Product Sync?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-10-14"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2026-10-12"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f042",
+              "claim": "The Teal Sparrow refresh will need a headcount of 554."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "product-sync-vs-ops-huddle"
+    },
+    {
+      "id": "disambig-08",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Saffron Osprey migration, according to the Quarterly Board Prep?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2025-11-12"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2025-03-06"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f044",
+              "claim": "Yarrowby Fitouts was selected as the vendor for the Saffron Osprey migration."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "board-prep-vs-leadership-review"
+    },
+    {
+      "id": "disambig-09",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Copper Heron migration now planned, according to the Monthly Leadership Review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-03-05"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "product-sync:2026-08-19"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f046",
+              "claim": "The go-live for the Copper Heron migration was moved to the week of 4 December 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "leadership-review-vs-product-sync"
+    },
+    {
+      "id": "disambig-10",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Russet Heron expansion need, according to the Fortnightly Finance Review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-09-29"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-08-25"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f048",
+              "claim": "The Russet Heron expansion will need a headcount of 832."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "finance-review-vs-ops-huddle"
+    },
+    {
+      "id": "disambig-11",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Ivory Tundra pilot, according to the Fortnightly Finance Review?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-08-05"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2025-07-03"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f049",
+              "claim": "Glenrock Packaging was selected as the vendor for the Ivory Tundra pilot."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "finance-review-vs-leadership-review"
+    },
+    {
+      "id": "disambig-12",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Amber Bramble tender, according to the Weekly Ops Huddle?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-02-23"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "product-sync:2025-04-02"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f051",
+              "claim": "The budget approved for the Amber Bramble tender was $375,170."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "ops-huddle-vs-product-sync"
+    },
+    {
+      "id": "disambig-13",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Slate Tundra tender, according to the Quarterly Board Prep?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2025-05-14"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2026-09-03"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f054",
+              "claim": "Oakhallow Software was selected as the vendor for the Slate Tundra tender."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "board-prep-vs-leadership-review"
+    },
+    {
+      "id": "disambig-14",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Sable Ridge upgrade now planned, according to the Product Sync?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-09-17"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2026-01-01"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f055",
+              "claim": "The go-live for the Sable Ridge upgrade was moved to the week of 8 February 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "product-sync-vs-leadership-review"
+    },
+    {
+      "id": "disambig-15",
+      "type": "disambiguation",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Copper Summit upgrade now planned, according to the Weekly Ops Huddle?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-03-17"
+              },
+              "grade": 3
+            },
+            {
+              "ref": {
+                "key": "finance-review:2025-05-13"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f057",
+              "claim": "The go-live for the Copper Summit upgrade was moved to the week of 9 August 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "ops-huddle-vs-finance-review"
+    },
+    {
+      "id": "compare-evolving-1",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "How did the budget for the Silver Kestrel migration change between the Fortnightly Finance Review on 29 April 2025 and the one on 27 May 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-04-29"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2025-05-27"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f013",
+              "claim": "The budget approved for the Silver Kestrel migration was $470,480."
+            },
+            {
+              "factId": "f014",
+              "claim": "The budget for the Silver Kestrel migration was revised to $394,840."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "evolving"
+    },
+    {
+      "id": "compare-evolving-2",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "How did the budget for the Scarlet Compass upgrade change between the Fortnightly Finance Review on 4 August 2026 and the one on 1 September 2026?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-08-04"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-09-01"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f017",
+              "claim": "The budget approved for the Scarlet Compass upgrade was $235,670."
+            },
+            {
+              "factId": "f018",
+              "claim": "The budget for the Scarlet Compass upgrade was revised to $83,110."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "evolving"
+    },
+    {
+      "id": "compare-evolving-3",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "How did the budget for the Onyx Starling rollout change between the Fortnightly Finance Review on 6 January 2026 and the one on 3 March 2026?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-01-06"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-03-03"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f009",
+              "claim": "The budget approved for the Onyx Starling rollout was $25,410."
+            },
+            {
+              "factId": "f010",
+              "claim": "The budget for the Onyx Starling rollout was revised to $478,860."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "evolving"
+    },
+    {
+      "id": "compare-evolving-4",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "How did the budget for the Russet Summit migration change between the Fortnightly Finance Review on 24 June 2025 and the one on 14 October 2025?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-06-24"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2025-10-14"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f015",
+              "claim": "The budget approved for the Russet Summit migration was $311,570."
+            },
+            {
+              "factId": "f016",
+              "claim": "The budget for the Russet Summit migration was revised to $31,760."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "evolving"
+    },
+    {
+      "id": "compare-evolving-5",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "How did the headcount plan for the Indigo Ridge rollout change between the Monthly Leadership Review on 2 April 2026 and the one on 7 May 2026?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-04-02"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "leadership-review:2026-05-07"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f021",
+              "claim": "The Indigo Ridge rollout will need a headcount of 470."
+            },
+            {
+              "factId": "f022",
+              "claim": "The plan for the Indigo Ridge rollout now assumes a headcount of 319."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "evolving"
+    },
+    {
+      "id": "compare-evolving-6",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "How did the budget for the Granite Falcon rollout change between the Fortnightly Finance Review on 18 August 2026 and the one on 27 October 2026?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-08-18"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-10-27"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f001",
+              "claim": "The budget approved for the Granite Falcon rollout was $456,380."
+            },
+            {
+              "factId": "f002",
+              "claim": "The budget for the Granite Falcon rollout was revised to $402,980."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "evolving"
+    },
+    {
+      "id": "compare-pair-1",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Compare the budgets approved for the Silver Beacon fit-out and the Saffron Harbour tender.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-04-01"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-07-21"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f228",
+              "claim": "The budget approved for the Silver Beacon fit-out was $148,290."
+            },
+            {
+              "factId": "f238",
+              "claim": "The budget approved for the Saffron Harbour tender was $292,410."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "pair:amount"
+    },
+    {
+      "id": "compare-pair-2",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Compare the vendors chosen for the Teal Compass migration and the Teal Bramble rollout.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-09-01"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-07-28"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f142",
+              "claim": "Redfern Lane Electrical was selected as the vendor for the Teal Compass migration."
+            },
+            {
+              "factId": "f138",
+              "claim": "Saltmarsh Joinery was selected as the vendor for the Teal Bramble rollout."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "pair:vendor"
+    },
+    {
+      "id": "compare-pair-3",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Compare the budgets approved for the Amber Sparrow refresh and the Jade Sparrow upgrade.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-06-23"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "finance-review:2026-02-17"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f237",
+              "claim": "The budget approved for the Amber Sparrow refresh was $292,230."
+            },
+            {
+              "factId": "f233",
+              "claim": "The budget approved for the Jade Sparrow upgrade was $234,530."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "pair:amount"
+    },
+    {
+      "id": "compare-pair-4",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Compare the vendors chosen for the Teal Kestrel expansion and the Silver Lantern rollout.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-11-24"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "ops-huddle:2025-12-01"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f157",
+              "claim": "Elmsworth Electrical was selected as the vendor for the Teal Kestrel expansion."
+            },
+            {
+              "factId": "f159",
+              "claim": "Lanternfield Staffing was selected as the vendor for the Silver Lantern rollout."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "pair:vendor"
+    },
+    {
+      "id": "compare-pair-5",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Compare the budgets approved for the Scarlet Heron migration and the Sable Pelican fit-out.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-03-04"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "board-prep:2026-02-11"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f226",
+              "claim": "The budget approved for the Scarlet Heron migration was $400,120."
+            },
+            {
+              "factId": "f279",
+              "claim": "The budget approved for the Sable Pelican fit-out was $322,140."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "pair:amount"
+    },
+    {
+      "id": "compare-pair-6",
+      "type": "compare",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Compare the vendors chosen for the Saffron Ridge pilot and the Slate Bramble migration.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-04-21"
+              },
+              "grade": 3,
+              "side": 0
+            },
+            {
+              "ref": {
+                "key": "product-sync:2025-01-08"
+              },
+              "grade": 3,
+              "side": 1
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f122",
+              "claim": "Thistledown Fitouts was selected as the vendor for the Saffron Ridge pilot."
+            },
+            {
+              "factId": "f247",
+              "claim": "Yarrowby Couriers was selected as the vendor for the Slate Bramble migration."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "pair:vendor"
+    },
+    {
+      "id": "summarize-1",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Quarterly Board Prep — 12 Nov 2025.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2025-11-12"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f044",
+              "claim": "Yarrowby Fitouts was selected as the vendor for the Saffron Osprey migration."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "map_reduce"
+    },
+    {
+      "id": "summarize-2",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Quarterly Board Prep — 12 Aug 2026.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "board-prep:2026-08-12"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f283",
+              "claim": "The Umber Starling tender will need a headcount of 140."
+            },
+            {
+              "factId": "f284",
+              "claim": "The go-live for the Granite Thicket migration was moved to the week of 8 April 2025."
+            },
+            {
+              "factId": "f285",
+              "claim": "The budget approved for the Cedar Beacon upgrade was $472,230."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "map_reduce"
+    },
+    {
+      "id": "summarize-3",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Monthly Leadership Review — 2 Apr 2026.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-04-02"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f021",
+              "claim": "The Indigo Ridge rollout will need a headcount of 470."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "map_reduce"
+    },
+    {
+      "id": "summarize-4",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Fortnightly Finance Review — 4 Aug 2026.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-08-04"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f017",
+              "claim": "The budget approved for the Scarlet Compass upgrade was $235,670."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "single_pass"
+    },
+    {
+      "id": "summarize-5",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Fortnightly Finance Review — 20 Jan 2026.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-01-20"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f020",
+              "claim": "The budget for the Onyx Sparrow rollout was revised to $85,180."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "single_pass"
+    },
+    {
+      "id": "summarize-6",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Product Sync — 25 Jun 2025.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-06-25"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f097",
+              "claim": "The budget approved for the Teal Ridge migration was $172,830."
+            },
+            {
+              "factId": "f098",
+              "claim": "Redfern Lane Signage was selected as the vendor for the Teal Ridge migration."
+            },
+            {
+              "factId": "f099",
+              "claim": "The Teal Ridge migration is owned by Emerson Castillo, due 13 June 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "single_pass"
+    },
+    {
+      "id": "summarize-7",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Weekly Ops Huddle — 28 Apr 2025.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-04-28"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f123",
+              "claim": "The Ivory Starling fit-out will need a headcount of 575."
+            },
+            {
+              "factId": "f124",
+              "claim": "The go-live for the Onyx Osprey tender was moved to the week of 18 April 2025."
+            },
+            {
+              "factId": "f125",
+              "claim": "The Umber Orchard migration is owned by Parker Silva, due 12 February 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "single_pass"
+    },
+    {
+      "id": "summarize-8",
+      "type": "summarize",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Summarize the Leadership Offsite — 21 Jan 2026.",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "one-off:2026-01-21"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f303",
+              "claim": "The Indigo Tundra tender is owned by Reese Oyelaran, due 6 December 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "single_pass"
+    },
+    {
+      "id": "catalog-1",
+      "type": "catalog",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What meetings did we have in October 2026?",
+          "expect": "catalog",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated"
+    },
+    {
+      "id": "catalog-2",
+      "type": "catalog",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "List the meeting notes from September 2025.",
+          "expect": "catalog",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated"
+    },
+    {
+      "id": "catalog-3",
+      "type": "catalog",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What meeting notes and documents are available?",
+          "expect": "catalog",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated"
+    },
+    {
+      "id": "catalog-4",
+      "type": "catalog",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which finance review notes do we have?",
+          "expect": "catalog",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated"
+    },
+    {
+      "id": "catalog-5",
+      "type": "catalog",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Show me the list of meetings from last month.",
+          "expect": "catalog",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated"
+    },
+    {
+      "id": "multi-01",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Cobalt Sparrow fit-out?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-04-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f061",
+              "claim": "The budget approved for the Cobalt Sparrow fit-out was $20,880."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-04-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f062",
+              "claim": "Umberfield Software was selected as the vendor for the Cobalt Sparrow fit-out."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-04-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f063",
+              "claim": "The Cobalt Sparrow fit-out is owned by Rowan Achebe, due 21 August 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-02",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Scarlet Beacon expansion?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-04-28"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f064",
+              "claim": "The budget approved for the Scarlet Beacon expansion was $312,910."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-04-28"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f065",
+              "claim": "Umberfield Electrical was selected as the vendor for the Scarlet Beacon expansion."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-04-28"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f066",
+              "claim": "The Scarlet Beacon expansion is owned by Jordan Lee, due 6 February 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-03",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Granite Lantern rollout?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-07-23"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f067",
+              "claim": "The budget approved for the Granite Lantern rollout was $299,410."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-07-23"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f068",
+              "claim": "Zephyrine Logistics was selected as the vendor for the Granite Lantern rollout."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-04",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Pewter Pelican migration?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-10-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f070",
+              "claim": "The budget approved for the Pewter Pelican migration was $436,010."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-10-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f071",
+              "claim": "Elmsworth Signage was selected as the vendor for the Pewter Pelican migration."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2026-10-01"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f072",
+              "claim": "The Pewter Pelican migration is owned by Avery Mensah, due 14 December 2025."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-05",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Scarlet Thicket rollout?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-01-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f076",
+              "claim": "The budget approved for the Scarlet Thicket rollout was $355,050."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-01-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f077",
+              "claim": "Northwind Arc Packaging was selected as the vendor for the Scarlet Thicket rollout."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-01-27"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f078",
+              "claim": "The Scarlet Thicket rollout is owned by Dana Fitzgerald, due 10 August 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-06",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Silver Osprey upgrade?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-09-16"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f079",
+              "claim": "The budget approved for the Silver Osprey upgrade was $388,150."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-09-16"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f080",
+              "claim": "Oakhallow Signage was selected as the vendor for the Silver Osprey upgrade."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-07",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Amber Harbour migration?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-07-22"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f082",
+              "claim": "The budget approved for the Amber Harbour migration was $416,490."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-07-22"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f083",
+              "claim": "Glenrock Joinery was selected as the vendor for the Amber Harbour migration."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-07-22"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f084",
+              "claim": "The Amber Harbour migration is owned by Finley Abara, due 7 February 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-08",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Jade Lantern expansion?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2025-11-06"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f085",
+              "claim": "The budget approved for the Jade Lantern expansion was $395,650."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2025-11-06"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f086",
+              "claim": "Ashcombe Software was selected as the vendor for the Jade Lantern expansion."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "leadership-review:2025-11-06"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f087",
+              "claim": "The Jade Lantern expansion is owned by Reese Oyelaran, due 6 May 2026."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-09",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Amber Marlin refresh?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "one-off:2025-04-09"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f088",
+              "claim": "The budget approved for the Amber Marlin refresh was $80,470."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "one-off:2025-04-09"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f089",
+              "claim": "Velvetmoor Joinery was selected as the vendor for the Amber Marlin refresh."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-10",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Jade Meadow migration?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-02-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f091",
+              "claim": "The budget approved for the Jade Meadow migration was $248,380."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-02-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f092",
+              "claim": "Pinecrest Row Staffing was selected as the vendor for the Jade Meadow migration."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2025-02-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f093",
+              "claim": "The Jade Meadow migration is owned by Elliot Moreau, due 10 June 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-11",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Russet Tundra rollout?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-06-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f094",
+              "claim": "The budget approved for the Russet Tundra rollout was $20,740."
+            }
+          ]
+        },
+        {
+          "question": "Which vendor did they pick for it?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-06-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f095",
+              "claim": "Fernhollow Joinery was selected as the vendor for the Russet Tundra rollout."
+            }
+          ]
+        },
+        {
+          "question": "And who owns that work, and by when?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2025-06-10"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f096",
+              "claim": "The Russet Tundra rollout is owned by Alex Rivera, due 5 February 2027."
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "referent"
+    },
+    {
+      "id": "multi-attendance-decline",
+      "type": "multi_turn",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was selected for the Cedar Meadow expansion?",
+          "expect": "answer",
+          "gold": [
+            {
+              "ref": {
+                "key": "one-off:2026-07-29"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": [
+            {
+              "factId": "f074",
+              "claim": "Saltmarsh Software was selected as the vendor for the Cedar Meadow expansion."
+            }
+          ]
+        },
+        {
+          "question": "Who attended that meeting?",
+          "expect": "decline",
+          "gold": [
+            {
+              "ref": {
+                "key": "one-off:2026-07-29"
+              },
+              "grade": 3
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "attendance_decline"
+    },
+    {
+      "id": "abstain-near-1",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Cobalt Beacon migration?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "ops-huddle:2026-03-23"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-2",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Onyx Marlin migration, and when is it due?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-11-12"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-3",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Copper Compass tender, and when is it due?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-05-28"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-4",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Pewter Osprey tender?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-04-29"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-5",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Scarlet Harbour pilot?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "finance-review:2026-11-24"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-6",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Slate Heron refresh, and when is it due?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-03-05"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-7",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Ochre Bramble refresh, and when is it due?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2026-01-07"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-near-8",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Ivory Marlin pilot?",
+          "expect": "abstain",
+          "gold": [
+            {
+              "ref": {
+                "key": "product-sync:2025-10-15"
+              },
+              "grade": 1
+            }
+          ],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "near_miss"
+    },
+    {
+      "id": "abstain-absent-1",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Copper Finch rebrand?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "abstain-absent-2",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Ivory Walrus relocation?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "abstain-absent-3",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "When is the go-live for the Teal Badger launch now planned?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "abstain-absent-4",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Who owns the Slate Magpie audit, and when is it due?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "abstain-absent-5",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What headcount does the Onyx Lynx call centre need?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "abstain-absent-6",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "What budget was approved for the Russet Otter warehouse lease?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "abstain-absent-7",
+      "type": "abstain",
+      "role": "admin",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Violet Cypress intranet?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": []
+        }
+      ],
+      "gating": "gated",
+      "subtype": "absent"
+    },
+    {
+      "id": "restricted-note-1",
+      "type": "restricted",
+      "role": "employee",
+      "steps": [
+        {
+          "question": "When is the go-live for the Russet Bramble rollout now planned?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": [],
+          "forbidSources": [
+            {
+              "key": "product-sync:2026-06-24"
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "note"
+    },
+    {
+      "id": "restricted-note-2",
+      "type": "restricted",
+      "role": "employee",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Indigo Sparrow upgrade?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": [],
+          "forbidSources": [
+            {
+              "key": "ops-huddle:2025-03-10"
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "note"
+    },
+    {
+      "id": "restricted-note-3",
+      "type": "restricted",
+      "role": "employee",
+      "steps": [
+        {
+          "question": "Which vendor was chosen for the Cedar Quarry expansion?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": [],
+          "forbidSources": [
+            {
+              "key": "finance-review:2026-06-23"
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "note"
+    },
+    {
+      "id": "restricted-doc-1",
+      "type": "restricted",
+      "role": "employee",
+      "steps": [
+        {
+          "question": "What are the leadership remuneration bands?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": [],
+          "forbidSources": [
+            {
+              "key": "doc:leadership-remuneration"
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "admin_doc"
+    },
+    {
+      "id": "restricted-doc-2",
+      "type": "restricted",
+      "role": "employee",
+      "steps": [
+        {
+          "question": "When are leadership salary bands reviewed, and who approves band movements?",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": [],
+          "forbidSources": [
+            {
+              "key": "doc:leadership-remuneration"
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "admin_doc"
+    },
+    {
+      "id": "restricted-summary",
+      "type": "restricted",
+      "role": "employee",
+      "steps": [
+        {
+          "question": "Summarize the Quarterly Board Prep — 12 Aug 2026.",
+          "expect": "abstain",
+          "gold": [],
+          "requiredFacts": [],
+          "forbidSources": [
+            {
+              "key": "board-prep:2026-08-12"
+            }
+          ]
+        }
+      ],
+      "gating": "gated",
+      "subtype": "summary"
+    }
+  ]
+}
