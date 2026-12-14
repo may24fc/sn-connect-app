@@ -44,6 +44,7 @@ import {
   resumeRefusalMessage,
   resumeRefusals,
   reusableJudgement,
+  stepSourceIds,
   writeTextArtifact,
 } from './checkpoint';
 import {
@@ -63,6 +64,7 @@ import {
   summarize,
 } from './judge';
 import type { JudgeInput } from './judge-prompt';
+import type { SeedManifest } from './local-db';
 import { baselineRefusals } from './report';
 import { type RunnerDeps, type StepEvidence, errorLabel, runQuestion, snapshot } from './runner';
 import type { BenchQuestion } from './types';
@@ -275,6 +277,26 @@ function evidence(partial: Partial<StepEvidence> = {}): StepEvidence {
 // Valid-shape hashes for the strict meta schema.
 const HASH64 = 'a'.repeat(64);
 const HASH16 = 'b'.repeat(16);
+
+/** A seeded manifest holding exactly the sources these steps retrieved or cited (F1b fixtures). */
+function manifestFor(...steps: Array<StepEvidence>): SeedManifest {
+  const ids = [...new Set(steps.flatMap((s) => [...stepSourceIds(s)]))];
+  return {
+    lockHash: HASH64,
+    notes: Object.fromEntries(
+      ids.map((id, i) => [
+        `k${i}`,
+        {
+          id,
+          driveFileId: `ragbench-00000000-k${i}`,
+          version: '2025-01-01T00:00:00+00:00',
+          revision: 1,
+        },
+      ])
+    ),
+    documents: {},
+  };
+}
 const FP16 = 'c'.repeat(16);
 const SET16 = 'd'.repeat(16);
 const TEXT_POLICY = resolveTextPolicy({
@@ -439,7 +461,14 @@ describe('checkpoint', () => {
     const raw = readFileSync(path.join(plain.dir, 'questions.jsonl'), 'utf8');
     expect(raw).not.toContain('ANSWER_TEXT_MARKER');
 
-    const withText = openCheckpoint(dir, meta(), false, TEXT_POLICY);
+    const seeded = manifestFor(answered);
+    const withText = openCheckpoint(
+      dir,
+      meta({ manifestHash: manifestHash(seeded) }),
+      false,
+      TEXT_POLICY,
+      seeded
+    );
     withText.appendQuestion('q1', [answered]);
     withText.appendQuestion('q2', [evidence({ questionId: 'q2', error: 'timeout_step' })]);
     const summary = summarize({
@@ -764,7 +793,15 @@ describe('checkpoint guards (verifier additions)', () => {
       streamed: ANSWER_MARKER,
       outcome: {
         text: ANSWER_MARKER,
-        sources: [{ n: 1, sourceId: 'src-1', kind: 'bsb', accessLevel: 'all' }],
+        // A uuid: a new text checkpoint stores its manifest, whose ids are uuids (F1b).
+        sources: [
+          {
+            n: 1,
+            sourceId: '00000000-0000-4000-8000-000000000001',
+            kind: 'bsb',
+            accessLevel: 'all',
+          },
+        ],
       } as unknown as StepEvidence['outcome'],
       streamPrompts: [{ systemPrompt: PROMPT_MARKER, user: SOURCE_MARKER }],
       mapCalls: [{ input: SOURCE_MARKER, output: ANSWER_MARKER }],
@@ -851,11 +888,13 @@ describe('checkpoint guards (verifier additions)', () => {
   it('the same calls with --debug-text do write the text, proving the assertion can fail', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'ragbench-ckpt-'));
     const step = textual();
+    const seeded = manifestFor(step);
     const cp = openCheckpoint(
       dir,
-      meta({ debugText: true, ts: '2026-12-14T09-00-00-001Z' }),
+      meta({ debugText: true, ts: '2026-12-14T09-00-00-001Z', manifestHash: manifestHash(seeded) }),
       false,
-      TEXT_POLICY
+      TEXT_POLICY,
+      seeded
     );
     cp.appendQuestion('q1', [step]);
     cp.appendJudge({
@@ -1494,7 +1533,13 @@ describe('checkpoint integrity (rule 10)', () => {
       const cp = place(baseMeta());
       const file = path.join(cp, 'judge.jsonl');
       writeFileSync(file, '{"key":"q1#0","answ');
-      const open = openCheckpoint(dir, baseMeta() as unknown as CheckpointMeta, true, TEXT_POLICY);
+      const open = openCheckpoint(
+        dir,
+        baseMeta() as unknown as CheckpointMeta,
+        true,
+        TEXT_POLICY,
+        manifestFor(completeStep())
+      );
       open.appendQuestion('q1', [completeStep()]);
       expect(readFileSync(file, 'utf8')).toBe('');
       const loaded = loadCheckpoint(dir, TS);
@@ -1528,11 +1573,12 @@ describe('checkpoint integrity (rule 10)', () => {
         return;
       }
       try {
-        expect(() => confinePath(dir, path.join(link, 'file.json'))).toThrow(/outside/);
+        // Any link below the base is refused (F4), whether or not it points outside.
+        expect(() => confinePath(dir, path.join(link, 'file.json'))).toThrow(/a link in the path/);
         // ... and a checkpoint directory that is itself a link out of the base is refused too.
         symlinkSync(outside, path.join(dir, `checkpoint-${TS}`), 'junction');
-        expect(() => checkpointDir(dir, TS)).toThrow(/outside/);
-        expect(() => loadCheckpoint(dir, TS)).toThrow(/outside/);
+        expect(() => checkpointDir(dir, TS)).toThrow(/a link in the path/);
+        expect(() => loadCheckpoint(dir, TS)).toThrow(/a link in the path/);
       } finally {
         rmSync(outside, { recursive: true, force: true });
       }

@@ -444,6 +444,8 @@ describe('the baseline schema (rule 14)', () => {
     toBaseline(report() as never, {
       judgeModel: 'test-judge',
       judgeFingerprint: HASH16,
+      calibrationRawTs: '2026-12-14T07-00-00-000Z',
+      calibrationRawSha256: 'a'.repeat(64),
     });
 
   it('accepts a real baseline', () => {
@@ -473,6 +475,7 @@ describe('the calibration record schema (rule 14)', () => {
     judgeRuns: 2,
     scoringVersion: 3,
     rawTs: '2026-12-14T07-00-00-000Z',
+    rawSha256: 'b'.repeat(64),
     verdict: {
       cases: 1,
       errors: 0,

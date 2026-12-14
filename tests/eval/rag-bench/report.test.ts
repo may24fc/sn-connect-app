@@ -856,7 +856,12 @@ describe('toBaseline', () => {
     const baseline = toBaseline(report, {
       judgeModel: 'test-judge',
       judgeFingerprint: 'abcd1234abcd1234',
+      calibrationRawTs: '2026-12-14T07-00-00-000Z',
+      calibrationRawSha256: 'c'.repeat(64),
     });
+    // The calibration that backs trust is named in the baseline (visible in the PR diff).
+    expect(baseline.calibrationRawTs).toBe('2026-12-14T07-00-00-000Z');
+    expect(baseline.calibrationRawSha256).toBe('c'.repeat(64));
     expect(() => assertTextFree(baseline, corpus, [question])).not.toThrow();
     const blob = JSON.stringify(baseline);
     for (const needle of [QUESTION_TEXT, FACT_VALUE, NOTE_TITLE, ANSWER_TEXT]) {

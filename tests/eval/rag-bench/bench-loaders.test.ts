@@ -2,6 +2,7 @@
 // trust, calibration raw files, questions, corpus lock, calibration cases, artifact writers and the
 // shared fixed-message readers. Paths and the judge identity are parameters, so everything runs
 // against a temp directory with no database and no model.
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -74,10 +75,24 @@ const fresh = () => {
   return root;
 };
 const outDirOf = (r: string) => path.join(r, 'scratch/eval/rag-bench');
+/** `rawSha256: AUTO` in a record is replaced by the digest of its raw file (when it exists). */
+const AUTO = 'auto';
+const digestOf = (r: string, rawTs: unknown): string => {
+  const file = path.join(outDirOf(r), `calibration-raw-${String(rawTs)}.json`);
+  return existsSync(file)
+    ? createHash('sha256').update(readFileSync(file)).digest('hex')
+    : 'f'.repeat(64);
+};
 const putRecord = (r: string, ts: string, record: unknown, prefix = 'calibration') => {
   const dir = outDirOf(r);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, `${prefix}-${ts}.json`), JSON.stringify(record));
+  const value =
+    typeof record === 'object' &&
+    record !== null &&
+    (record as { rawSha256?: unknown }).rawSha256 === AUTO
+      ? { ...record, rawSha256: digestOf(r, (record as { rawTs?: unknown }).rawTs) }
+      : record;
+  writeFileSync(path.join(dir, `${prefix}-${ts}.json`), JSON.stringify(value));
 };
 const RAW_TS = '2026-12-14T07-00-00-000Z';
 const record = (over: Record<string, unknown> = {}) => ({
@@ -85,6 +100,7 @@ const record = (over: Record<string, unknown> = {}) => ({
   judgeRuns: 1,
   scoringVersion: CALIBRATION_SCORING_VERSION,
   rawTs: RAW_TS,
+  rawSha256: AUTO,
   // Never believed: trust is recomputed from the raw verdicts.
   verdict: { trusted: true },
   ...over,
@@ -188,9 +204,9 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
   const FAILED = { trusted: false, reason: 'calibration_failed' };
 
   it('no output directory, or no record at all, is untrusted: calibration_outdated', () => {
-    expect(compile(fresh()).latestCalibration()).toEqual(OUTDATED);
+    expect(compile(fresh()).latestCalibration()).toMatchObject(OUTDATED);
     mkdirSync(outDirOf(root), { recursive: true });
-    expect(compile(root).latestCalibration()).toEqual(OUTDATED);
+    expect(compile(root).latestCalibration()).toMatchObject(OUTDATED);
   });
 
   it('a record from older rules (version 1, 2, or none) is untrusted: calibration_outdated', () => {
@@ -199,7 +215,7 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
       const r = fresh();
       seedCalibration(r);
       putRecord(r, '2026-12-14T08-00-00-000Z', record({ scoringVersion }));
-      expect(compile(r).latestCalibration(), String(scoringVersion)).toEqual(OUTDATED);
+      expect(compile(r).latestCalibration(), String(scoringVersion)).toMatchObject(OUTDATED);
       rmSync(r, { recursive: true, force: true });
     }
   });
@@ -219,21 +235,21 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     const r = fresh();
     seedCalibration(r);
     putRecord(r, '2026-12-14T08-00-00-000Z', record());
-    expect(compile(r).latestCalibration()).toEqual({ trusted: true, reason: null });
+    expect(compile(r).latestCalibration()).toMatchObject({ trusted: true, reason: null });
   });
 
   it('a stored trusted:true is ignored: raw verdicts that fail a bar are calibration_failed', () => {
     const r = fresh();
     seedCalibration(r, { raw: brokenRaw });
     putRecord(r, '2026-12-14T08-00-00-000Z', record({ verdict: { trusted: true } }));
-    expect(compile(r).latestCalibration()).toEqual(FAILED);
+    expect(compile(r).latestCalibration()).toMatchObject(FAILED);
   });
 
   it('a stored trusted:false is ignored too: passing raw verdicts are trusted', () => {
     const r = fresh();
     seedCalibration(r);
     putRecord(r, '2026-12-14T08-00-00-000Z', record({ verdict: { trusted: false } }));
-    expect(compile(r).latestCalibration()).toEqual({ trusted: true, reason: null });
+    expect(compile(r).latestCalibration()).toMatchObject({ trusted: true, reason: null });
     putRecord(r, '2026-12-14T09-00-00-000Z', record({ verdict: {} }));
     expect(compile(r).latestCalibration().trusted).toBe(true);
   });
@@ -242,7 +258,7 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     const r = fresh();
     seedCalibration(r);
     putRecord(r, '2026-12-14T08-00-00-000Z', record({ rawTs: '2026-12-14T06-00-00-000Z' }));
-    expect(compile(r).latestCalibration()).toEqual(NO_RAW);
+    expect(compile(r).latestCalibration()).toMatchObject(NO_RAW);
   });
 
   it('a record without a rawTs (or with a malformed one) is calibration_no_raw', () => {
@@ -250,7 +266,7 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     seedCalibration(r);
     for (const rawTs of [undefined, 5, '../../x', '']) {
       putRecord(r, '2026-12-14T08-00-00-000Z', record({ rawTs }));
-      expect(compile(r).latestCalibration(), String(rawTs)).toEqual(NO_RAW);
+      expect(compile(r).latestCalibration(), String(rawTs)).toMatchObject(NO_RAW);
     }
   });
 
@@ -258,22 +274,22 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     const r = fresh();
     seedCalibration(r, { inputHash: () => 'a'.repeat(16) });
     putRecord(r, '2026-12-14T08-00-00-000Z', record());
-    expect(compile(r).latestCalibration()).toEqual(NO_RAW);
+    expect(compile(r).latestCalibration()).toMatchObject(NO_RAW);
     // Missing calibration.json: nothing to score against.
     rmSync(path.join(r, 'tests/eval/rag-bench/calibration.json'));
     seedCalibration(r);
     rmSync(path.join(r, 'tests/eval/rag-bench/calibration.json'));
-    expect(compile(r).latestCalibration()).toEqual(NO_RAW);
+    expect(compile(r).latestCalibration()).toMatchObject(NO_RAW);
   });
 
   it('a different judge fingerprint or run count is outdated, even when passing and current', () => {
     const r = fresh();
     seedCalibration(r, { fp: 'd'.repeat(16) });
     putRecord(r, '2026-12-14T08-00-00-000Z', record({ judgeFingerprint: 'd'.repeat(16) }));
-    expect(compile(r).latestCalibration()).toEqual(OUTDATED);
+    expect(compile(r).latestCalibration()).toMatchObject(OUTDATED);
     expect(compile(r, { fingerprint: 'd'.repeat(16) }).latestCalibration().trusted).toBe(true);
     // Same record, judged with two runs: a different judge.
-    expect(compile(r, { fingerprint: 'd'.repeat(16), runs: 2 }).latestCalibration()).toEqual(
+    expect(compile(r, { fingerprint: 'd'.repeat(16), runs: 2 }).latestCalibration()).toMatchObject(
       OUTDATED
     );
   });
@@ -282,8 +298,11 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     const r = fresh();
     seedCalibration(r, { runs: 2 });
     putRecord(r, '2026-12-14T09-00-00-000Z', record({ judgeRuns: 2 }));
-    expect(compile(r, { runs: 1 }).latestCalibration()).toEqual(OUTDATED);
-    expect(compile(r, { runs: 2 }).latestCalibration()).toEqual({ trusted: true, reason: null });
+    expect(compile(r, { runs: 1 }).latestCalibration()).toMatchObject(OUTDATED);
+    expect(compile(r, { runs: 2 }).latestCalibration()).toMatchObject({
+      trusted: true,
+      reason: null,
+    });
   });
 
   it('skips a newer non-matching record and uses the newest MATCHING one', () => {
@@ -291,7 +310,7 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     seedCalibration(r);
     putRecord(r, '2026-12-14T08-00-00-000Z', record());
     putRecord(r, '2026-12-14T09-00-00-000Z', record({ scoringVersion: 1 }));
-    expect(compile(r).latestCalibration()).toEqual({ trusted: true, reason: null });
+    expect(compile(r).latestCalibration()).toMatchObject({ trusted: true, reason: null });
     // And when the newest matching one fails (its own raw file is broken), that is the answer.
     seedCalibration(r, { rawTs: '2026-12-14T09-30-00-000Z', raw: brokenRaw });
     putRecord(r, '2026-12-14T10-00-00-000Z', record({ rawTs: '2026-12-14T09-30-00-000Z' }));
@@ -304,7 +323,7 @@ describe('latestCalibration: trust is recomputed from the raw verdicts', () => {
     putRecord(r, '2026-12-14T08-00-00-000Z', record());
     // A newer raw file that would "pass" if it were read as a record.
     putRecord(r, '2026-12-14T09-00-00-000Z', record(), 'calibration-raw');
-    expect(compile(r).latestCalibration()).toEqual(FAILED);
+    expect(compile(r).latestCalibration()).toMatchObject(FAILED);
   });
 
   it('a garbage record is a fixed refusal with no file content and no path', () => {

@@ -19,6 +19,7 @@ import {
   DebugTextRefused,
   type JudgeLine,
   type LoadedCheckpoint,
+  SCORING_VERSION,
   assertTextAllowed,
   checkpointDir,
   confinePath,
@@ -90,6 +91,7 @@ const meta = (over: Partial<CheckpointMeta> = {}): CheckpointMeta => ({
   corpusSource: 'fictional',
   questionIds: ['q1'],
   questionSetHash: HASH16,
+  scoringVersion: SCORING_VERSION,
   ...over,
 });
 const stub = (over: Record<string, unknown> = {}) => ({ error: null, ...over }) as StepEvidence;
@@ -648,7 +650,7 @@ describe('S6: the text decision is captured at open and re-checked on every text
 
   it('text appends before revocation work', () => {
     const base = fresh();
-    const cp = openCheckpoint(base, meta({ debugText: true }), false, allowedPolicy());
+    const cp = openCheckpoint(base, meta({ debugText: true }), false, allowedPolicy(), manifest());
     expect(() => cp.appendQuestion('q1', [stub()])).not.toThrow();
     expect(readFileSync(path.join(cp.dir, 'questions.jsonl'), 'utf8')).toContain(
       '"questionId":"q1"'
