@@ -85,6 +85,8 @@ const env = {
   RAG_BENCH_ESTIMATE_FOR: value('--for') ?? 'all',
   RAG_BENCH_RESUME: resume,
   RAG_BENCH_RESCORE: has('--rescore') ? '1' : '0',
+  // Text output needs this AND --debug-text; a bare RAG_BENCH_DEBUG_TEXT never enables it.
+  RAG_BENCH_LAUNCHED: '1',
 };
 if (debugText)
   console.warn('WARNING: --debug-text writes step text (fictional corpus) under scratch/.');

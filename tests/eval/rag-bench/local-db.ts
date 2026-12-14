@@ -7,22 +7,31 @@ import type { Corpus } from './types';
 /**
  * The bench's access to the LOCAL Supabase stack (plan "Local real-stack runner"). It refuses any
  * non-loopback URL (after `loadLocalSupabaseEnv` already did) and refuses in CI. The service-role
- * key is never printed. Every row it writes carries the `ragbench-` prefix (notes: `drive_file_id`;
- * documents: `metadata.ragbench`), and it only ever deletes rows with that marker: the local
- * database is shared with other worktrees.
+ * key is never printed. Every row it writes carries an exact `ragbench-<hash8>-<key>` marker
+ * (notes: `drive_file_id`; documents: `metadata.ragbench`), and it only ever deletes a parent row
+ * whose marker validates and still matches at delete time (FK cascades remove its chunks): the
+ * local database is shared with other worktrees. Writes take only the branded client that
+ * `connectLocal` issues (canonical loopback origin, redirects refused).
  */
 
 export const DRIVE_PREFIX = 'ragbench-';
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
-export type TargetRefusal = 'ci' | 'not_loopback' | 'invalid_url';
+export type TargetRefusal =
+  | 'ci'
+  | 'not_loopback'
+  | 'invalid_url'
+  | 'not_canonical'
+  | 'unbranded_client';
 
 export class BenchTargetError extends Error {
   constructor(readonly reason: TargetRefusal) {
     super(
       reason === 'ci'
         ? 'rag-bench never runs against a database in CI.'
-        : 'rag-bench runs against the local Supabase stack only (loopback URL required).'
+        : reason === 'unbranded_client'
+          ? 'rag-bench writes only through the client connectLocal issues.'
+          : 'rag-bench runs against the local Supabase stack only (canonical loopback origin required).'
     );
     this.name = 'BenchTargetError';
   }
@@ -33,24 +42,112 @@ export function isCi(env: Record<string, string | undefined> = process.env): boo
   return ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false';
 }
 
-/** Throws unless `url` is a loopback URL and the process is not in CI. No network. */
+/**
+ * The canonical origin of a local stack URL: http(s) and a loopback host, with no userinfo, query
+ * or fragment (a path is dropped: the client gets the origin only). Throws otherwise. No network.
+ */
+export function canonicalLocalOrigin(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new BenchTargetError('invalid_url');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new BenchTargetError('invalid_url');
+  }
+  // The raw string too: `new URL` drops an empty `?` or `#`, and `@` marks userinfo.
+  if (
+    /[?#@\\]/.test(url) ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== ''
+  ) {
+    throw new BenchTargetError('not_canonical');
+  }
+  if (!LOOPBACK.has(parsed.hostname)) throw new BenchTargetError('not_loopback');
+  return parsed.origin;
+}
+
+/** Throws unless `url` is a canonical loopback origin and the process is not in CI. No network. */
 export function assertLocalTarget(
   url: string,
   env: Record<string, string | undefined> = process.env
 ): void {
   if (isCi(env)) throw new BenchTargetError('ci');
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    throw new BenchTargetError('invalid_url');
-  }
-  if (!LOOPBACK.has(host)) throw new BenchTargetError('not_loopback');
+  canonicalLocalOrigin(url);
 }
 
 /** `ragbench-<lockHash8>-<key>`: a seed at another lock hash is replaced, never mixed. */
 export function driveFileIdFor(lockHash: string, key: string): string {
   return `${DRIVE_PREFIX}${lockHash.slice(0, 8)}-${key}`;
+}
+
+/** An exact bench marker: `ragbench-`, 8 hex digits, `-`, then a corpus key. */
+export const BENCH_MARKER = /^ragbench-[0-9a-f]{8}-[a-z0-9][a-z0-9:-]{0,119}$/;
+
+export function isBenchMarker(value: unknown): value is string {
+  return typeof value === 'string' && BENCH_MARKER.test(value);
+}
+
+/** True when `marker` is a valid bench marker for this lock hash. */
+export function isCurrentMarker(value: unknown, lockHash: string): value is string {
+  return isBenchMarker(value) && value.startsWith(driveFileIdFor(lockHash, ''));
+}
+
+/**
+ * A bench document's marker. Current format: `metadata.ragbench` holds the full marker. Legacy
+ * (read and delete only, so an existing seed keeps its ids): `metadata.ragbench` is the 8-hex lock
+ * prefix and `metadata.key` the corpus key. Anything else is not a bench document (null).
+ */
+export function documentMarker(
+  metadata: Record<string, unknown> | null | undefined
+): string | null {
+  const raw = metadata?.ragbench;
+  if (isBenchMarker(raw)) return raw;
+  const key = metadata?.key;
+  if (typeof raw === 'string' && /^[0-9a-f]{8}$/.test(raw) && typeof key === 'string') {
+    const marker = `${DRIVE_PREFIX}${raw}-${key}`;
+    return isBenchMarker(marker) ? marker : null;
+  }
+  return null;
+}
+
+declare const LOCAL_WRITE: unique symbol;
+/** The only client seed and reset accept: issued by `connectLocal` (or `brandLocalClient`). */
+export type LocalWriteClient = SupabaseClient & { readonly [LOCAL_WRITE]: true };
+const issued = new WeakSet<object>();
+
+/** Refuses any client `connectLocal` did not issue (a type cast cannot forge the brand). */
+export function assertLocalWriteClient(client: unknown): asserts client is LocalWriteClient {
+  if (typeof client !== 'object' || client === null || !issued.has(client)) {
+    throw new BenchTargetError('unbranded_client');
+  }
+}
+
+/** A fetch that never follows a redirect (a redirect is an error). */
+export function noRedirectFetch(base: typeof fetch = fetch): typeof fetch {
+  return (input, init) => base(input, { ...init, redirect: 'error' });
+}
+
+/**
+ * Creates the branded write client for a canonical loopback origin, redirects refused. Exported
+ * for tests (with a fake `fetch`); the bench reaches it only through `connectLocal`.
+ */
+export function brandLocalClient(
+  url: string,
+  serviceRoleKey: string,
+  baseFetch: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env
+): LocalWriteClient {
+  assertLocalTarget(url, env);
+  const client = createClient(canonicalLocalOrigin(url), serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { fetch: noRedirectFetch(baseFetch) },
+  });
+  issued.add(client);
+  return client as LocalWriteClient;
 }
 
 export interface BenchUser {
@@ -59,7 +156,7 @@ export interface BenchUser {
 }
 
 export interface BenchDb {
-  admin: SupabaseClient;
+  admin: LocalWriteClient;
   signIn(role: 'admin' | 'employee'): Promise<BenchUser>;
 }
 
@@ -68,11 +165,8 @@ export async function connectLocal(root: string = process.cwd()): Promise<BenchD
   if (isCi()) throw new BenchTargetError('ci');
   const { loadLocalSupabaseEnv } = await import('../../../scripts/e2e/local-supabase-env.mjs');
   const env = loadLocalSupabaseEnv(root) as { url: string; serviceRoleKey: string };
-  assertLocalTarget(env.url);
+  const admin = brandLocalClient(env.url, env.serviceRoleKey);
   const rls = await import('../../rls/local-supabase');
-  const admin = createClient(env.url, env.serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
   return { admin, signIn: (role) => rls.signInAs(role) };
 }
 
@@ -189,11 +283,11 @@ export async function loadManifest(
       revision: Number(row.content_revision),
     };
   }
-  const hash8 = lockHash.slice(0, 8);
+  const prefix = driveFileIdFor(lockHash, '');
   for (const doc of await benchDocumentRows(admin)) {
-    const key = doc.metadata?.key;
-    if (doc.metadata?.ragbench === hash8 && typeof key === 'string') {
-      manifest.documents[key] = { id: doc.id.toLowerCase() };
+    const marker = documentMarker(doc.metadata);
+    if (marker?.startsWith(prefix)) {
+      manifest.documents[marker.slice(prefix.length)] = { id: doc.id.toLowerCase() };
     }
   }
   for (const doc of corpus.documents) {
@@ -213,42 +307,63 @@ export interface ResetResult {
   documents: number;
 }
 
-async function deleteNotes(admin: SupabaseClient, ids: ReadonlyArray<string>): Promise<void> {
-  for (let i = 0; i < ids.length; i += 100) {
+/**
+ * Deletes note rows by id, each only while its `drive_file_id` is still one of the validated exact
+ * markers (re-checked by the delete's own filter). Rows without a valid marker are never passed in.
+ * Chunks and index state go with the parent (ON DELETE CASCADE).
+ */
+async function deleteNotes(
+  admin: LocalWriteClient,
+  rows: ReadonlyArray<Pick<NoteRow, 'id' | 'drive_file_id'>>
+): Promise<number> {
+  const valid = rows.filter((row) => isBenchMarker(row.drive_file_id));
+  for (let i = 0; i < valid.length; i += 100) {
+    const slice = valid.slice(i, i + 100);
     const { error } = await admin
       .from('bsb_okf_sources')
       .delete()
-      .in('id', ids.slice(i, i + 100))
-      .like('drive_file_id', `${DRIVE_PREFIX}%`);
+      .in(
+        'id',
+        slice.map((row) => row.id)
+      )
+      .in(
+        'drive_file_id',
+        slice.map((row) => row.drive_file_id)
+      );
     if (error) throw new Error('local database delete failed');
   }
+  return valid.length;
 }
 
-async function deleteDocuments(admin: SupabaseClient, ids: ReadonlyArray<string>): Promise<void> {
-  if (ids.length === 0) return;
-  const embeddings = await admin.from('knowledge_embeddings').delete().in('source_id', ids);
-  if (embeddings.error) throw new Error('local database delete failed');
-  const sources = await admin
-    .from('knowledge_sources')
-    .delete()
-    .in('id', ids)
-    .not('metadata->>ragbench', 'is', null);
-  if (sources.error) throw new Error('local database delete failed');
+/**
+ * Deletes document rows one by one, each only while `metadata.ragbench` still holds the exact value
+ * that validated as a bench marker. Embeddings go with the parent (ON DELETE CASCADE).
+ */
+async function deleteDocuments(
+  admin: LocalWriteClient,
+  docs: ReadonlyArray<{ id: string; metadata: Record<string, unknown> | null }>
+): Promise<number> {
+  let deleted = 0;
+  for (const doc of docs) {
+    const raw = doc.metadata?.ragbench;
+    if (documentMarker(doc.metadata) === null || typeof raw !== 'string') continue;
+    const { error } = await admin
+      .from('knowledge_sources')
+      .delete()
+      .eq('id', doc.id)
+      .eq('metadata->>ragbench', raw);
+    if (error) throw new Error('local database delete failed');
+    deleted += 1;
+  }
+  return deleted;
 }
 
-/** Deletes every bench row (any lock hash), and only bench rows. */
-export async function reset(admin: SupabaseClient): Promise<ResetResult> {
-  const notes = await benchNoteRows(admin);
-  await deleteNotes(
-    admin,
-    notes.map((row) => row.id)
-  );
-  const documents = await benchDocumentRows(admin);
-  await deleteDocuments(
-    admin,
-    documents.map((doc) => doc.id)
-  );
-  return { notes: notes.length, documents: documents.length };
+/** Deletes every bench row (any lock hash) with a valid exact marker, and only those. */
+export async function reset(admin: LocalWriteClient): Promise<ResetResult> {
+  assertLocalWriteClient(admin);
+  const notes = await deleteNotes(admin, await benchNoteRows(admin));
+  const documents = await deleteDocuments(admin, await benchDocumentRows(admin));
+  return { notes, documents };
 }
 
 export interface SeedResult {
@@ -304,22 +419,19 @@ async function pool<T>(
  * route does (`chunkDocument`, the chunk text as input).
  */
 export async function seed(
-  admin: SupabaseClient,
+  admin: LocalWriteClient,
   corpus: Corpus,
   lockHash: string,
   embed: EmbedBatchFn,
   progress?: (done: number, total: number) => void
 ): Promise<SeedResult> {
-  const prefix = driveFileIdFor(lockHash, '');
+  assertLocalWriteClient(admin);
   const existing = await benchNoteRows(admin);
-  const stale = existing.filter((row) => !row.drive_file_id.startsWith(prefix));
-  await deleteNotes(
-    admin,
-    stale.map((row) => row.id)
-  );
+  const stale = existing.filter((row) => !isCurrentMarker(row.drive_file_id, lockHash));
+  const removedStale = await deleteNotes(admin, stale);
   const current = new Map(
     existing
-      .filter((row) => row.drive_file_id.startsWith(prefix))
+      .filter((row) => isCurrentMarker(row.drive_file_id, lockHash))
       .map((row) => [row.drive_file_id, row])
   );
   const missing = corpus.notes.filter((note) => !current.has(driveFileIdFor(lockHash, note.key)));
@@ -330,7 +442,9 @@ export async function seed(
     if (error) throw new Error('local database insert failed');
   }
 
-  const rows = (await benchNoteRows(admin)).filter((row) => row.drive_file_id.startsWith(prefix));
+  const rows = (await benchNoteRows(admin)).filter((row) =>
+    isCurrentMarker(row.drive_file_id, lockHash)
+  );
   const ready = await readyIds(admin, rows);
   const outcomes: SeedResult['outcomes'] = {};
   const count = (key: keyof SeedResult['outcomes']) => {
@@ -351,14 +465,18 @@ export async function seed(
   });
 
   // Documents: replace any at another hash; insert the missing ones with their chunks.
-  const hash8 = lockHash.slice(0, 8);
+  // A current-hash document in the legacy marker format is kept (its id stays stable).
+  const prefix = driveFileIdFor(lockHash, '');
   const docs = await benchDocumentRows(admin);
   await deleteDocuments(
     admin,
-    docs.filter((doc) => doc.metadata?.ragbench !== hash8).map((doc) => doc.id)
+    docs.filter((doc) => !documentMarker(doc.metadata)?.startsWith(prefix))
   );
   const present = new Set(
-    docs.filter((doc) => doc.metadata?.ragbench === hash8).map((doc) => doc.metadata?.key)
+    docs
+      .map((doc) => documentMarker(doc.metadata))
+      .filter((marker): marker is string => marker?.startsWith(prefix) === true)
+      .map((marker) => marker.slice(prefix.length))
   );
   let documentsInserted = 0;
   for (const doc of corpus.documents.filter((d) => !present.has(d.key))) {
@@ -371,7 +489,7 @@ export async function seed(
         processing_status: 'ready',
         is_active: true,
         access_level: doc.accessLevel,
-        metadata: { ragbench: hash8, key: doc.key },
+        metadata: { ragbench: driveFileIdFor(lockHash, doc.key), key: doc.key },
       })
       .select('id')
       .single();
@@ -403,27 +521,79 @@ export async function seed(
   return {
     manifest: await loadManifest(admin, corpus, lockHash),
     inserted: missing.length,
-    removedStale: stale.length,
+    removedStale,
     outcomes,
     documentsInserted,
   };
 }
 
 /**
- * Foreign data guard: eligible, ready meeting notes that are not the bench's (another worktree's
- * fixtures). They compete in retrieval, so a baseline is refused unless this is 0.
+ * Foreign data guard: eligible, ready meeting notes that are not the current bench seed's (another
+ * worktree's fixtures, or anything without a valid current marker). They compete in retrieval, so
+ * text capture and a baseline are refused unless this is 0.
  */
-export async function foreignEligibleNotes(admin: SupabaseClient): Promise<number> {
+export async function foreignEligibleNotes(
+  admin: SupabaseClient,
+  lockHash: string
+): Promise<number> {
   const rows = await pagedSelect<NoteRow>((from, to) =>
     admin
       .from('bsb_okf_sources')
       .select('id,drive_file_id,source_modified_at,content_revision')
-      .not('drive_file_id', 'like', `${DRIVE_PREFIX}%`)
       .eq('decision', 'approved')
       .is('revoked_at', null)
       .order('id')
       .range(from, to)
   );
-  if (rows.length === 0) return 0;
-  return (await readyIds(admin, rows)).size;
+  const foreign = rows.filter((row) => !isCurrentMarker(row.drive_file_id, lockHash));
+  if (foreign.length === 0) return 0;
+  return (await readyIds(admin, foreign)).size;
+}
+
+/**
+ * Foreign knowledge documents that retrieval can return: active, with at least one embedding, and
+ * no valid current bench marker. Counted with the service-role client, so the count is a superset
+ * of what any role (admin or employee) can retrieve.
+ */
+export async function foreignEligibleDocuments(
+  admin: SupabaseClient,
+  lockHash: string
+): Promise<number> {
+  const rows = await pagedSelect<{ id: string; metadata: Record<string, unknown> | null }>(
+    (from, to) =>
+      admin
+        .from('knowledge_sources')
+        .select('id,metadata')
+        .eq('is_active', true)
+        .order('id')
+        .range(from, to)
+  );
+  let foreign = 0;
+  for (const row of rows) {
+    const marker = documentMarker(row.metadata);
+    if (marker !== null && isCurrentMarker(marker, lockHash)) continue;
+    const { count, error } = await admin
+      .from('knowledge_embeddings')
+      .select('id', { count: 'exact', head: true })
+      .eq('source_id', row.id);
+    if (error) throw new Error('local database read failed');
+    if ((count ?? 0) > 0) foreign += 1;
+  }
+  return foreign;
+}
+
+export interface ForeignSources {
+  notes: number;
+  documents: number;
+}
+
+/** Every eligible retrievable source outside the current bench seed, by kind (counts only). */
+export async function foreignEligibleSources(
+  admin: SupabaseClient,
+  lockHash: string
+): Promise<ForeignSources> {
+  return {
+    notes: await foreignEligibleNotes(admin, lockHash),
+    documents: await foreignEligibleDocuments(admin, lockHash),
+  };
 }

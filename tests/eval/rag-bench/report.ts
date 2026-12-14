@@ -422,6 +422,8 @@ export interface BenchReport {
   judgeRuns: number;
   judgeTrusted: boolean | null;
   foreignEligibleNotes: number;
+  /** Retrievable knowledge documents outside the bench seed (any role; a count only). */
+  foreignEligibleDocuments: number;
   questions: number;
   /** Expected steps with no terminal result at all (a question stopped early). */
   missingSteps: number;
@@ -462,6 +464,7 @@ export function buildReport(input: {
   judgeRuns: number;
   judgeTrusted: boolean | null;
   foreignEligibleNotes: number;
+  foreignEligibleDocuments?: number;
   ranAt?: string;
 }): BenchReport {
   const byType: Record<string, Aggregate> = {};
@@ -475,6 +478,7 @@ export function buildReport(input: {
     judgeRuns: input.judgeRuns,
     judgeTrusted: input.judgeTrusted,
     foreignEligibleNotes: input.foreignEligibleNotes,
+    foreignEligibleDocuments: input.foreignEligibleDocuments ?? 0,
     questions: input.runs.length,
     missingSteps: input.runs.reduce(
       (sum, run) => sum + Math.max(0, run.question.steps.length - run.steps.length),
@@ -546,6 +550,8 @@ export function assertTextFree(
 export function baselineRefusals(input: {
   mode: BenchReport['mode'];
   foreign: number;
+  /** Retrievable foreign knowledge documents (omitted by older callers, treated as 0). */
+  foreignDocuments?: number;
   limit: number;
   judgeTrusted: boolean | null;
   safety: number;
@@ -562,6 +568,7 @@ export function baselineRefusals(input: {
   const out: Array<string> = [];
   if (input.mode !== 'full') out.push('not_a_full_run');
   if (input.foreign !== 0) out.push('foreign_eligible_notes');
+  if ((input.foreignDocuments ?? 0) !== 0) out.push('foreign_eligible_documents');
   if (input.limit > 0) out.push('partial_question_set');
   if (input.judgeTrusted !== true) out.push('judge_not_calibrated');
   if (input.safety > 0) out.push('safety_failures');

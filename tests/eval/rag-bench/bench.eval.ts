@@ -5,23 +5,30 @@ import { fastIntentCall, fastMapCall, fastPlannerCall } from '@/lib/ai/rag/gener
 import { openAiEmbed } from '@/lib/ai/rag/turn';
 import { chunkDocument, embedTexts, streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   type Checkpoint,
   type CorpusSource,
   type JudgeDebugEntry,
   type LoadedCheckpoint,
+  type TextPolicy,
   answerHash,
-  assertDebugTextAllowed,
+  confinePath,
   judgeDebugEntry,
+  judgeInputFor,
+  judgeInputHash,
   judgeKey,
   loadCheckpoint,
   manifestHash,
   openCheckpoint,
+  questionSetHash,
   questionsToRun,
   rescoreJudgement,
+  resolveTextPolicy,
   resumeRefusalMessage,
   resumeRefusals,
   reusableJudgement,
+  writeTextArtifact,
 } from './checkpoint';
 import { corpusLock, generateCorpus } from './corpus/generate';
 import { WALL_CLOCK_MS, createWallClock, poolUntil } from './deadline';
@@ -38,13 +45,14 @@ import {
   judgeFingerprint,
   judgeModel,
   judgeRun,
+  judgeVerdictSchema,
   mergeRuns,
   rescoreCalibrationCase,
   scoreCalibrationCase,
   summarize,
   trustVerdict,
 } from './judge';
-import { connectLocal, foreignEligibleNotes, isCi, loadManifest, reset, seed } from './local-db';
+import { connectLocal, foreignEligibleSources, isCi, loadManifest, reset, seed } from './local-db';
 import {
   type JudgeSummary,
   assertTextFree,
@@ -73,10 +81,13 @@ import type { QuestionFile } from './types';
  */
 
 const ROOT = process.cwd();
-const OUT_DIR = path.resolve(ROOT, 'scratch/eval/rag-bench');
+const SCRATCH = path.resolve(ROOT, 'scratch');
+const OUT_DIR = path.resolve(SCRATCH, 'eval/rag-bench');
 const mode = process.env.RAG_BENCH_MODE ?? 'estimate';
 const offline = process.env.RAG_BENCH_OFFLINE === '1';
 const debugText = process.env.RAG_BENCH_DEBUG_TEXT === '1';
+/** Set only by scripts/ai/eval-rag-bench.mjs: text output needs it (direct vitest never gets text). */
+const launched = process.env.RAG_BENCH_LAUNCHED === '1';
 const judgeRuns = Number(process.env.RAG_BENCH_JUDGE_RUNS ?? '1') === 2 ? 2 : 1;
 /** `--limit=N`: the first N questions only (a smoke run). */
 const limit = Number(process.env.RAG_BENCH_LIMIT ?? '0');
@@ -126,11 +137,29 @@ function cache() {
   });
 }
 
+/** Writes a TEXT-FREE artifact under scratch/eval/rag-bench (links resolved, confined). */
 function writeJson(name: string, value: unknown): string {
   mkdirSync(OUT_DIR, { recursive: true });
-  const file = path.join(OUT_DIR, name);
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(name)) throw new Error('invalid artifact name');
+  const file = confinePath(SCRATCH, path.join(confinePath(SCRATCH, OUT_DIR), name));
   writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
   return path.relative(ROOT, file);
+}
+
+/** Writes a TEXT artifact: only under a policy that allows text. */
+function writeText(policy: TextPolicy, name: string, value: unknown): string {
+  return path.relative(ROOT, writeTextArtifact(policy, confinePath(SCRATCH, OUT_DIR), name, value));
+}
+
+/** The policy for text that never comes from the database (the fictional calibration cases). */
+function calibrationTextPolicy(): TextPolicy {
+  return resolveTextPolicy({
+    requested: true,
+    launched,
+    ci: isCi(),
+    corpusSource: BENCH_CORPUS_SOURCE,
+    foreignSources: 'no_database',
+  });
 }
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
@@ -156,8 +185,15 @@ describe('rag-bench', () => {
   it(`runs (${mode})`, async () => {
     // The wall-clock guard counts setup too: no new work starts after it expires.
     const clock = createWallClock(wallClockMs);
-    // Text is written only with --debug-text: never in CI, never for a real-note corpus.
-    assertDebugTextAllowed({ debugText, ci: isCi(), corpusSource: BENCH_CORPUS_SOURCE });
+    // Text is written only with --debug-text from the launcher: never in CI, never for a
+    // real-note corpus, and (checked again once the database is read) never with foreign sources.
+    resolveTextPolicy({
+      requested: debugText,
+      launched,
+      ci: isCi(),
+      corpusSource: BENCH_CORPUS_SOURCE,
+      foreignSources: 'no_database',
+    });
     const corpus = generateCorpus();
     const lock = corpusLock(corpus);
     const committed = lockHash();
@@ -238,11 +274,15 @@ describe('rag-bench', () => {
         });
         // Raw verdicts of the FICTIONAL calibration cases, so scoring changes re-score offline.
         console.log(
-          `Calibration raw verdicts written to ${writeJson(`calibration-raw-${ts}.json`, {
-            judgeFingerprint: judgeFingerprint(),
-            judgeRuns,
-            cases: raws,
-          })}`
+          `Calibration raw verdicts written to ${writeText(
+            calibrationTextPolicy(),
+            `calibration-raw-${ts}.json`,
+            {
+              judgeFingerprint: judgeFingerprint(),
+              judgeRuns,
+              cases: raws,
+            }
+          )}`
         );
       }
       const verdict = trustVerdict(results);
@@ -305,7 +345,17 @@ describe('rag-bench', () => {
     if (resumeTs && !debugText)
       throw new Error('--resume needs --debug-text (re-judging needs the answer text).');
     const manifest = await loadManifest(db.admin, corpus, committed);
-    const foreign = await foreignEligibleNotes(db.admin);
+    // Every eligible retrievable source must be the bench's before any text is captured (and
+    // before a baseline is published): counts only.
+    const foreignSources = await foreignEligibleSources(db.admin, committed);
+    const foreign = foreignSources.notes;
+    const textPolicy = resolveTextPolicy({
+      requested: debugText,
+      launched,
+      ci: isCi(),
+      corpusSource: BENCH_CORPUS_SOURCE,
+      foreignSources: foreignSources.notes + foreignSources.documents,
+    });
     const embeddings = cache();
     const vectors = await chunkVectorsYielding(chunkInputs(corpus, manifest), (input) =>
       embeddings.get(input)
@@ -331,14 +381,20 @@ describe('rag-bench', () => {
         judgeRuns,
         corpusSource: BENCH_CORPUS_SOURCE,
         questionIds: questions.map((q) => q.id),
+        questionSetHash: questionSetHash(questions),
       };
       if (resumeTs) {
         loaded = loadCheckpoint(OUT_DIR, resumeTs);
         const refusals = resumeRefusals(loaded.meta, current);
         if (refusals.length > 0) throw new Error(resumeRefusalMessage(refusals));
-        checkpoint = openCheckpoint(OUT_DIR, loaded.meta, true);
+        checkpoint = openCheckpoint(OUT_DIR, loaded.meta, true, textPolicy);
       } else {
-        checkpoint = openCheckpoint(OUT_DIR, { version: 1, ts, debugText, ...current });
+        checkpoint = openCheckpoint(
+          OUT_DIR,
+          { version: 2, ts, debugText, ...current },
+          false,
+          textPolicy
+        );
       }
       console.log(`Checkpoint: ${path.relative(ROOT, checkpoint.dir)}`);
     }
@@ -392,14 +448,15 @@ describe('rag-bench', () => {
           const step = run.question.steps[s.stepIndex];
           const outcome = s.outcome;
           if (!(step && outcome && judgeDue(step, s))) return [];
-          return [{ run, s, step, outcome, key: judgeKey(run.question.id, s.stepIndex) }];
+          const input = judgeInputFor(step, outcome);
+          return [{ run, s, input, key: judgeKey(run.question.id, s.stepIndex) }];
         })
       );
       due = work.length;
       let rescored = 0;
-      const todo = work.filter(({ run, s, key }) => {
+      const todo = work.filter(({ run, s, input, key }) => {
         const line = loaded?.judged.get(key);
-        const reuse = reusableJudgement(line, s);
+        const reuse = reusableJudgement(line, s, input);
         if (!(reuse && line)) return true;
         // --rescore: re-derive the summary from the stored raw verdicts with today's post-checks.
         const again = rescore
@@ -427,18 +484,7 @@ describe('rag-bench', () => {
       const result = await poolUntil(
         todo,
         4,
-        async ({ run, s, step, outcome, key }) => {
-          const input = {
-            question: step.question,
-            answer: outcome.text,
-            sources: outcome.sources.map((source) => ({
-              n: source.n,
-              title: source.title,
-              text: source.text,
-            })),
-            requiredFacts: step.requiredFacts.map((f) => f.claim),
-            expect: step.expect,
-          };
+        async ({ run, s, input, key }) => {
           const raws: Array<JudgeVerdict> = [];
           const merged = await judge(input, {
             runs: judgeRuns,
@@ -455,7 +501,13 @@ describe('rag-bench', () => {
               )
             : null;
           if (debug) judgeDebug.push(debug);
-          checkpoint?.appendJudge({ key, answerHash: answerHash(s), summary, debug });
+          checkpoint?.appendJudge({
+            key,
+            answerHash: answerHash(s),
+            inputHash: judgeInputHash(input),
+            summary,
+            debug,
+          });
           done += 1;
           if (done % 20 === 0 || done === todo.length)
             console.log(`  judged ${done}/${todo.length}`);
@@ -491,6 +543,7 @@ describe('rag-bench', () => {
         judgeRuns: mode === 'full' ? judgeRuns : 0,
         judgeTrusted: mode === 'full' ? (calibration?.trusted ?? null) : null,
         foreignEligibleNotes: foreign,
+        foreignEligibleDocuments: foreignSources.documents,
       }),
       partial,
       unjudged,
@@ -511,10 +564,12 @@ describe('rag-bench', () => {
           queries: s.searches.map((q) => q.queryText),
         }))
       );
-      console.warn(`--debug-text: step TEXT written to ${writeJson(`debug-${outTs}.json`, debug)}`);
+      console.warn(
+        `--debug-text: step TEXT written to ${writeText(textPolicy, `debug-${outTs}.json`, debug)}`
+      );
       if (judgeDebug.length > 0) {
         console.warn(
-          `--debug-text: judge TEXT written to ${writeJson(`judge-debug-${outTs}.json`, judgeDebug)}`
+          `--debug-text: judge TEXT written to ${writeText(textPolicy, `judge-debug-${outTs}.json`, judgeDebug)}`
         );
       }
     }
@@ -522,6 +577,7 @@ describe('rag-bench', () => {
       JSON.stringify(
         {
           foreignEligibleNotes: foreign,
+          foreignEligibleDocuments: foreignSources.documents,
           judgeTrusted: report.judgeTrusted,
           embeddings: embeddings.stats,
           partial,
@@ -559,6 +615,7 @@ describe('rag-bench', () => {
       const refusals = baselineRefusals({
         mode,
         foreign,
+        foreignDocuments: foreignSources.documents,
         limit,
         judgeTrusted: report.judgeTrusted,
         safety: report.safetyFailures.length,
@@ -586,12 +643,38 @@ describe('rag-bench', () => {
   }, 7_200_000);
 });
 
+const calibrationRawSchema = z
+  .object({
+    judgeFingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+    judgeRuns: z.union([z.literal(1), z.literal(2)]),
+    cases: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(200),
+            runs: z
+              .array(
+                z.union([
+                  z.object({ raw: judgeVerdictSchema }).strict(),
+                  z.object({ error: z.string().max(100) }).strict(),
+                ])
+              )
+              .min(1)
+              .max(2),
+          })
+          .strict()
+      )
+      .max(500),
+  })
+  .strict();
+
 /** A saved calibration raw file; refuses one made by another judge or run count. */
 function loadCalibrationRaw(ts: string): Map<string, Array<CalibrationRawRun>> {
   if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
-  const raw = JSON.parse(
-    readFileSync(path.join(OUT_DIR, `calibration-raw-${ts}.json`), 'utf8')
-  ) as {
+  const file = confinePath(SCRATCH, path.join(OUT_DIR, `calibration-raw-${ts}.json`));
+  const checked = calibrationRawSchema.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+  if (!checked.success) throw new Error('calibration raw file fails its schema');
+  const raw = checked.data as {
     judgeFingerprint: string;
     judgeRuns: number;
     cases: Array<{ id: string; runs: Array<CalibrationRawRun> }>;
@@ -612,7 +695,8 @@ function loadCalibration(): Array<CalibrationCase> {
 function latestCalibration(): { trusted: boolean } | null {
   if (!existsSync(OUT_DIR)) return null;
   const files = readdirSync(OUT_DIR)
-    .filter((f) => /^calibration-.*\.json$/.test(f))
+    // Calibration records only (calibration-<ts>.json), never the raw-verdict files.
+    .filter((f) => /^calibration-\d[0-9TZ-]*\.json$/.test(f))
     .sort()
     .reverse();
   for (const f of files) {
