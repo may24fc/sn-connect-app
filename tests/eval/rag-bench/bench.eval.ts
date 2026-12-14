@@ -1,19 +1,31 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { chunkBsbNote, embeddingInput } from '@/lib/ai/rag/bsb-chunks';
 import { fastIntentCall, fastMapCall, fastPlannerCall } from '@/lib/ai/rag/generate';
 import { openAiEmbed } from '@/lib/ai/rag/turn';
 import { chunkDocument, embedTexts, streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';
+import {
+  benchPaths,
+  calibrationCount,
+  calibrationTextPolicy,
+  chunkVectorsYielding,
+  latestCalibration,
+  loadCalibration,
+  loadCalibrationRaw,
+  loadQuestions,
+  lockHash,
+  pool,
+  stamp,
+  writeJson,
+  writeText,
+} from './bench-loaders';
 import {
   type Checkpoint,
   type CorpusSource,
   type JudgeDebugEntry,
   type LoadedCheckpoint,
-  type TextPolicy,
   answerHash,
-  confinePath,
   judgeDebugEntry,
   judgeInputFor,
   judgeInputHash,
@@ -23,14 +35,11 @@ import {
   openCheckpoint,
   questionSetHash,
   questionsToRun,
-  readJsonChecked,
-  readJsonInput,
   rescoreJudgement,
   resolveTextPolicy,
   resumeRefusalMessage,
   resumeRefusals,
   reusableJudgement,
-  writeTextArtifact,
 } from './checkpoint';
 import { corpusLock, generateCorpus } from './corpus/generate';
 import {
@@ -44,7 +53,6 @@ import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
 import {
   CALIBRATION_SCORING_VERSION,
-  type CalibrationCase,
   type CalibrationCaseResult,
   type CalibrationRawRun,
   type JudgeResult,
@@ -54,7 +62,6 @@ import {
   judgeFingerprint,
   judgeModel,
   judgeRun,
-  judgeVerdictSchema,
   mergeRuns,
   rescoreCalibrationCase,
   scoreCalibrationCase,
@@ -72,15 +79,7 @@ import {
   scoreStep,
   toBaseline,
 } from './report';
-import {
-  type BenchModels,
-  type QuestionRun,
-  chunkInputs,
-  chunkVectors,
-  judgeDue,
-  runQuestions,
-} from './runner';
-import type { QuestionFile } from './types';
+import { type BenchModels, type QuestionRun, chunkInputs, judgeDue, runQuestions } from './runner';
 
 /**
  * The rag-bench entry (`pnpm eval:rag:bench -- <flags>`, see scripts/ai/eval-rag-bench.mjs). Never
@@ -92,8 +91,8 @@ import type { QuestionFile } from './types';
  */
 
 const ROOT = process.cwd();
-const SCRATCH = path.resolve(ROOT, 'scratch');
-const OUT_DIR = path.resolve(SCRATCH, 'eval/rag-bench');
+const PATHS = benchPaths(ROOT);
+const OUT_DIR = PATHS.outDir;
 const mode = process.env.RAG_BENCH_MODE ?? 'estimate';
 const offline = process.env.RAG_BENCH_OFFLINE === '1';
 const debugText = process.env.RAG_BENCH_DEBUG_TEXT === '1';
@@ -117,20 +116,8 @@ const wallClockMs = (() => {
  */
 const BENCH_CORPUS_SOURCE: CorpusSource = 'fictional';
 
-function loadQuestions(): QuestionFile {
-  return readJsonInput(
-    path.resolve(ROOT, 'tests/eval/rag-bench/questions.json'),
-    'questions.json'
-  ) as QuestionFile;
-}
-
-function lockHash(): string {
-  return readJsonChecked(
-    path.resolve(ROOT, 'tests/eval/rag-bench/corpus.lock.json'),
-    'corpus.lock.json',
-    z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/) }).passthrough()
-  ).sha256;
-}
+/** This run's judge (fingerprint and run count): calibration files must belong to it. */
+const judgeIdentity = () => ({ fingerprint: judgeFingerprint(), runs: judgeRuns });
 
 function cache() {
   return createEmbedCache({
@@ -146,50 +133,6 @@ function cache() {
       query: pinned(openAiEmbed),
     },
   });
-}
-
-/** Writes a TEXT-FREE artifact under scratch/eval/rag-bench (links resolved, confined). */
-function writeJson(name: string, value: unknown): string {
-  mkdirSync(OUT_DIR, { recursive: true });
-  if (!/^[A-Za-z0-9._-]{1,120}$/.test(name)) throw new Error('invalid artifact name');
-  const file = confinePath(SCRATCH, path.join(confinePath(SCRATCH, OUT_DIR), name));
-  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
-  return path.relative(ROOT, file);
-}
-
-/** Writes a TEXT artifact: only under a policy that allows text. */
-function writeText(policy: TextPolicy, name: string, value: unknown): string {
-  return path.relative(ROOT, writeTextArtifact(policy, confinePath(SCRATCH, OUT_DIR), name, value));
-}
-
-/** The policy for text that never comes from the database (the fictional calibration cases). */
-function calibrationTextPolicy(): TextPolicy {
-  return resolveTextPolicy({
-    requested: true,
-    launched,
-    ci: isCi(),
-    corpusSource: BENCH_CORPUS_SOURCE,
-    foreignSources: 'no_database',
-  });
-}
-
-const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
-
-/**
- * `chunkVectors` in batches that yield to the event loop. Reading ~8k cached vectors can take
- * over a minute on a loaded machine; done synchronously, the local gateway closes the idle
- * keep-alive socket unseen and the next request reuses it ("other side closed").
- */
-async function chunkVectorsYielding(
-  inputs: ReturnType<typeof chunkInputs>,
-  lookup: (input: string) => ArrayLike<number> | null
-): Promise<ReturnType<typeof chunkVectors>> {
-  const out: ReturnType<typeof chunkVectors> = [];
-  for (let i = 0; i < inputs.length; i += 200) {
-    out.push(...chunkVectors(inputs.slice(i, i + 200), lookup));
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  return out;
 }
 
 describe('rag-bench', () => {
@@ -215,10 +158,10 @@ describe('rag-bench', () => {
     });
     const corpus = generateCorpus();
     const lock = corpusLock(corpus);
-    const committed = lockHash();
+    const committed = lockHash(ROOT);
     // The committed lock must match the generator (criterion 1); a mismatch means refresh both.
     expect(lock.sha256).toBe(committed);
-    const file = loadQuestions();
+    const file = loadQuestions(ROOT);
     const questions = limit > 0 ? file.questions.slice(0, limit) : file.questions;
     // The official OpenAI endpoint only (no OPENAI_BASE_URL or similar override).
     if (mode !== 'estimate') assertPinnedEndpoint();
@@ -251,7 +194,7 @@ describe('rag-bench', () => {
               corpus,
               questions,
               indexInputs,
-              calibrationCases: calibrationCount(),
+              calibrationCases: calibrationCount(ROOT),
               judgeRuns,
             })
           )
@@ -261,12 +204,12 @@ describe('rag-bench', () => {
     }
 
     if (mode === 'calibrate') {
-      const cases = loadCalibration();
+      const cases = loadCalibration(ROOT);
       let results: Array<CalibrationCaseResult>;
       const ts = stamp();
       if (resumeTs) {
         // Offline re-score of a saved calibration run with today's scoring: no model calls.
-        const saved = loadCalibrationRaw(resumeTs);
+        const saved = loadCalibrationRaw(PATHS, resumeTs, judgeIdentity());
         results = cases.map((testCase) => {
           const runs = saved.get(testCase.id);
           if (!runs) throw new Error('calibration raw file does not cover every case');
@@ -296,7 +239,8 @@ describe('rag-bench', () => {
         // Raw verdicts of the FICTIONAL calibration cases, so scoring changes re-score offline.
         console.log(
           `Calibration raw verdicts written to ${writeText(
-            calibrationTextPolicy(),
+            PATHS,
+            calibrationTextPolicy({ launched, ci: isCi(), corpusSource: BENCH_CORPUS_SOURCE }),
             `calibration-raw-${ts}.json`,
             {
               judgeFingerprint: judgeFingerprint(),
@@ -319,6 +263,7 @@ describe('rag-bench', () => {
       };
       console.log(
         `Calibration written to ${writeJson(
+          PATHS,
           `calibration-${ts}.json`,
           project(calibrationRecordSchema, record, 'calibration record')
         )}`
@@ -574,7 +519,7 @@ describe('rag-bench', () => {
         scoreStep(run.question, s, ctx, judged.get(judgeKey(run.question.id, s.stepIndex)) ?? null)
       )
     );
-    const calibration = mode === 'full' ? latestCalibration() : null;
+    const calibration = mode === 'full' ? latestCalibration(PATHS, judgeIdentity()) : null;
     const report = {
       ...buildReport({
         mode,
@@ -596,7 +541,7 @@ describe('rag-bench', () => {
     assertTextFree(projected, corpus, questions);
     const outTs = stamp();
     console.log(
-      `Scores written to ${writeJson(`run-${outTs}${partial ? '.partial' : ''}.json`, projected)}`
+      `Scores written to ${writeJson(PATHS, `run-${outTs}${partial ? '.partial' : ''}.json`, projected)}`
     );
     if (debugText) {
       const debug = runs.flatMap((run) =>
@@ -610,11 +555,11 @@ describe('rag-bench', () => {
         }))
       );
       console.warn(
-        `--debug-text: step TEXT written to ${writeText(textPolicy, `debug-${outTs}.json`, debug)}`
+        `--debug-text: step TEXT written to ${writeText(PATHS, textPolicy, `debug-${outTs}.json`, debug)}`
       );
       if (judgeDebug.length > 0) {
         console.warn(
-          `--debug-text: judge TEXT written to ${writeText(textPolicy, `judge-debug-${outTs}.json`, judgeDebug)}`
+          `--debug-text: judge TEXT written to ${writeText(PATHS, textPolicy, `judge-debug-${outTs}.json`, judgeDebug)}`
         );
       }
     }
@@ -688,114 +633,3 @@ describe('rag-bench', () => {
     }
   }, 7_200_000);
 });
-
-const calibrationRawSchema = z
-  .object({
-    judgeFingerprint: z.string().regex(/^[0-9a-f]{16}$/),
-    judgeRuns: z.union([z.literal(1), z.literal(2)]),
-    cases: z
-      .array(
-        z
-          .object({
-            id: z.string().min(1).max(200),
-            runs: z
-              .array(
-                z.union([
-                  z.object({ raw: judgeVerdictSchema }).strict(),
-                  z.object({ error: z.string().max(100) }).strict(),
-                ])
-              )
-              .min(1)
-              .max(2),
-          })
-          .strict()
-      )
-      .max(500),
-  })
-  .strict();
-
-/** A saved calibration raw file; refuses one made by another judge or run count. */
-function loadCalibrationRaw(ts: string): Map<string, Array<CalibrationRawRun>> {
-  if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
-  const file = confinePath(SCRATCH, path.join(OUT_DIR, `calibration-raw-${ts}.json`));
-  const raw = readJsonChecked(file, 'calibration raw file', calibrationRawSchema) as {
-    judgeFingerprint: string;
-    judgeRuns: number;
-    cases: Array<{ id: string; runs: Array<CalibrationRawRun> }>;
-  };
-  if (raw.judgeFingerprint !== judgeFingerprint() || raw.judgeRuns !== judgeRuns)
-    throw new Error('calibration raw file was made by another judge or run count');
-  return new Map(raw.cases.map((c) => [c.id, c.runs]));
-}
-
-function loadCalibration(): Array<CalibrationCase> {
-  const raw = readJsonInput(
-    path.resolve(ROOT, 'tests/eval/rag-bench/calibration.json'),
-    'calibration.json'
-  ) as { cases: Array<CalibrationCase> };
-  return raw.cases;
-}
-
-/**
- * Trust from the latest calibration record for this judge (fingerprint and run count) scored
- * under the CURRENT calibration rules. A record scored under older rules, or none at all, is not
- * evidence: untrusted with reason `calibration_outdated`.
- */
-function latestCalibration(): { trusted: boolean; reason: string | null } {
-  const outdated = { trusted: false, reason: 'calibration_outdated' };
-  if (!existsSync(OUT_DIR)) return outdated;
-  const files = readdirSync(OUT_DIR)
-    // Calibration records only (calibration-<ts>.json), never the raw-verdict files.
-    .filter((f) => /^calibration-\d[0-9TZ-]*\.json$/.test(f))
-    .sort()
-    .reverse();
-  for (const f of files) {
-    const record = readJsonInput(
-      confinePath(SCRATCH, path.join(OUT_DIR, f)),
-      'calibration record'
-    ) as {
-      judgeFingerprint?: unknown;
-      judgeRuns?: unknown;
-      scoringVersion?: unknown;
-      verdict?: { trusted?: unknown };
-    };
-    if (
-      record.judgeFingerprint === judgeFingerprint() &&
-      record.judgeRuns === judgeRuns &&
-      record.scoringVersion === CALIBRATION_SCORING_VERSION
-    ) {
-      const trusted = record.verdict?.trusted === true;
-      return { trusted, reason: trusted ? null : 'calibration_failed' };
-    }
-  }
-  return outdated;
-}
-
-async function pool<T, R>(
-  items: ReadonlyArray<T>,
-  size: number,
-  work: (item: T) => Promise<R>
-): Promise<Array<R>> {
-  const out: Array<R> = new Array(items.length);
-  let next = 0;
-  const lane = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      out[index] = await work(items[index] as T);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(size, items.length) }, lane));
-  return out;
-}
-
-function calibrationCount(): number {
-  try {
-    const raw = JSON.parse(
-      readFileSync(path.resolve(ROOT, 'tests/eval/rag-bench/calibration.json'), 'utf8')
-    ) as { cases?: Array<unknown> };
-    return raw.cases?.length ?? 30;
-  } catch {
-    return 30;
-  }
-}
