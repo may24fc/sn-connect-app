@@ -1279,15 +1279,8 @@ describe('the text policy (rule 4)', () => {
     expect(bench).not.toMatch(/writeJson\(\s*`?'?(debug|judge-debug|calibration-raw)/);
   });
 
-  it('latestCalibration ignores calibration-raw files (static regression)', () => {
-    const bench = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
-    const match = bench.match(/\.filter\(\(f\) => (\/\^calibration[^\n]*\/)\.test\(f\)\)/);
-    expect(match, 'latestCalibration filter not found').not.toBeNull();
-    const pattern = new RegExp((match?.[1] ?? '').slice(1, -1));
-    expect(pattern.test('calibration-2026-12-14T08-00-00-000Z.json')).toBe(true);
-    expect(pattern.test('calibration-raw-2026-12-14T08-00-00-000Z.json')).toBe(false);
-    expect(pattern.test('calibration-raw-x.json')).toBe(false);
-  });
+  // latestCalibration ignoring calibration-raw files is tested by behaviour in
+  // bench-loaders.test.ts ('never reads a calibration-raw file as a record').
 });
 
 describe('checkpoint integrity (rule 10)', () => {
@@ -1672,16 +1665,6 @@ describe('checkpoint integrity (rule 10)', () => {
         debug,
       };
       expect(lineInputHash(old)).toBe(judgeInputHash(base));
-    });
-  });
-
-  describe('calibration raw files', () => {
-    it('loadCalibrationRaw is confined and schema-checked (static)', () => {
-      const bench = readFileSync(path.join(__dirname, 'bench.eval.ts'), 'utf8');
-      const start = bench.indexOf('function loadCalibrationRaw');
-      expect(start).toBeGreaterThan(-1);
-      const body = bench.slice(start, start + 2500);
-      expect(body).toMatch(/confinePath|safeParse|schema/);
     });
   });
 });

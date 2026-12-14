@@ -1874,10 +1874,12 @@ describe('calibration scoring (rule 2)', () => {
     });
 
     it('refuses a calibration resume made by another judge fingerprint or run count', () => {
+      // The check itself is tested by behaviour in bench-loaders.test.ts; here, that the bench
+      // passes the REAL judge identity (fingerprint and run count) to it.
       expect(source).toMatch(
-        /raw\.judgeFingerprint !== judgeFingerprint\(\) \|\| raw\.judgeRuns !== judgeRuns\)\s*throw new Error\(/
+        /const judgeIdentity = \(\) => \(\{ fingerprint: judgeFingerprint\(\), runs: judgeRuns \}\)/
       );
-      expect(source).toMatch(/invalid calibration timestamp/);
+      expect(source).toMatch(/loadCalibrationRaw\(PATHS, resumeTs, judgeIdentity\(\)\)/);
     });
   });
 });

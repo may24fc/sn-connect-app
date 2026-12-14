@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -360,6 +361,24 @@ describe('loadCalibrationRaw', () => {
       const message = refusal(() => compile(root).loadCalibrationRaw(TS));
       expect(message).toBe('input refused: calibration raw file fails its schema');
       expect(message).not.toContain(GARBAGE_MARKER);
+    }
+  });
+
+  it('is confined to scratch: a raw file reached through a link out of it is refused', (ctx) => {
+    fresh();
+    const outside = mkdtempSync(path.join(tmpdir(), 'ragbench-loaders-out-'));
+    try {
+      writeFileSync(path.join(outside, `calibration-raw-${TS}.json`), JSON.stringify(good()));
+      mkdirSync(path.join(root, 'scratch/eval'), { recursive: true });
+      try {
+        symlinkSync(outside, path.join(root, 'scratch/eval/rag-bench'), 'junction');
+      } catch {
+        ctx.skip();
+        return;
+      }
+      expect(refusal(() => compile(root).loadCalibrationRaw(TS))).toMatch(/path refused/);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 
