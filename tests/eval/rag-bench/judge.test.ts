@@ -675,7 +675,7 @@ describe('judge (runs)', () => {
     });
     const out = await judge(input, {
       runs: 2,
-      complete: fake((n) => (n === 0 ? rawVerdict() : worse)),
+      complete: fake((n: number) => (n === 0 ? rawVerdict() : worse)),
     });
     if (!out.result.ok) throw new Error('expected ok');
     expect(out.result.verdict.requiredFacts[0]).toBe('wrong');
@@ -685,7 +685,7 @@ describe('judge (runs)', () => {
   it('turns a failure in one of two runs into an error', async () => {
     const out = await judge(input, {
       runs: 2,
-      complete: fake((n) => (n === 1 ? new CompleteJsonError('truncated') : rawVerdict())),
+      complete: fake((n: number) => (n === 1 ? new CompleteJsonError('truncated') : rawVerdict())),
     });
     expect(out.result).toEqual({ ok: false, error: 'judge_error:truncated' });
   });
