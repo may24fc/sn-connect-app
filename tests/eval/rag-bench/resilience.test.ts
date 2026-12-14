@@ -933,7 +933,9 @@ describe('checkpoint guards (verifier additions)', () => {
 
   it('loading a missing checkpoint throws with no path-wide listing', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'ragbench-ckpt-'));
-    expect(() => loadCheckpoint(dir, '2026-12-14T09-00-00-000Z')).toThrow(/no checkpoint/);
+    expect(() => loadCheckpoint(dir, '2026-12-14T09-00-00-000Z')).toThrow(
+      'input refused: no checkpoint at checkpoint-2026-12-14T09-00-00-000Z'
+    );
   });
 
   it('reports every mismatch at once, in a fixed order', () => {
@@ -1352,22 +1354,38 @@ describe('checkpoint integrity (rule 10)', () => {
       ['a v2 meta with a bad question set hash', { questionSetHash: 'zz' }],
     ])('refuses meta with %s', (_name, over) => {
       place(baseMeta(over));
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/checkpoint refused/);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(
+        'input refused: checkpoint meta.json fails its schema'
+      );
     });
 
     it('refuses a v2 meta with no question set hash', () => {
       const meta = baseMeta();
       meta.questionSetHash = undefined;
       place(meta);
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/checkpoint refused/);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(
+        'input refused: checkpoint meta.json fails its schema'
+      );
     });
 
     it('refuses meta that is not JSON, and meta whose ts is another run', () => {
       const cp = place(baseMeta());
-      writeFileSync(path.join(cp, 'meta.json'), '{not json');
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/not valid JSON/);
+      writeFileSync(path.join(cp, 'meta.json'), '{garbage_content_marker_plain_words');
+      const garbage = (() => {
+        try {
+          loadCheckpoint(dir, TS);
+        } catch (error) {
+          return (error as Error).message;
+        }
+        return '';
+      })();
+      expect(garbage).toBe('input refused: checkpoint meta.json is not valid JSON');
+      expect(garbage).not.toContain('garbage_content_marker');
+      expect(garbage).not.toContain(dir);
       place(baseMeta({ ts: '2026-12-14T11-00-00-009Z' }));
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/belongs to another run/);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(
+        'input refused: checkpoint meta.json belongs to another run'
+      );
     });
   });
 
@@ -1392,7 +1410,9 @@ describe('checkpoint integrity (rule 10)', () => {
       writeFileSync(file, `${questionLine()}\n{"questionId":"q2","ste`);
       expect(loadCheckpoint(dir, TS).questions.size).toBe(1);
       writeFileSync(file, `{"questionId":"q2","ste\n${questionLine()}\n`);
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/not valid JSON/);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(
+        'input refused: a checkpoint line is not valid JSON'
+      );
     });
 
     it.each([
@@ -1419,7 +1439,9 @@ describe('checkpoint integrity (rule 10)', () => {
     ])('refuses a question line with %s', (_name, over) => {
       const cp = place(baseMeta());
       writeFileSync(path.join(cp, 'questions.jsonl'), `${questionLine(over)}\n${questionLine()}\n`);
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/fails its schema/);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(
+        'input refused: a checkpoint line fails its schema'
+      );
     });
 
     it.each([
@@ -1438,7 +1460,9 @@ describe('checkpoint integrity (rule 10)', () => {
           ...o,
         });
       writeFileSync(path.join(cp, 'judge.jsonl'), `${line(over)}\n${line()}\n`);
-      expect(() => loadCheckpoint(dir, TS)).toThrow(/fails its schema/);
+      expect(() => loadCheckpoint(dir, TS)).toThrow(
+        'input refused: a checkpoint line fails its schema'
+      );
     });
 
     it('repairTornTail cuts a torn tail so the next append starts a fresh line', () => {

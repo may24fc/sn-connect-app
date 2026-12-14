@@ -333,6 +333,17 @@ describe('the run report schema (rule 14)', () => {
     expect(runReportSchema.safeParse({ ...base, notes: [REPORT_NOTES[0]] }).success).toBe(true);
   });
 
+  it('judgeTrustReason is a label or null, never free text', () => {
+    const base = report();
+    expect(
+      runReportSchema.safeParse({ ...base, judgeTrustReason: 'calibration_outdated' }).success
+    ).toBe(true);
+    expect(runReportSchema.safeParse({ ...base, judgeTrustReason: null }).success).toBe(true);
+    expect(
+      runReportSchema.safeParse({ ...base, judgeTrustReason: 'the calibration is old' }).success
+    ).toBe(false);
+  });
+
   it('refuses an unknown mode, a bad hash, a bad date and a bad generator version', () => {
     const base = report();
     for (const bad of [
@@ -395,6 +406,7 @@ describe('the calibration record schema (rule 14)', () => {
     judgeModel: 'test-judge',
     judgeFingerprint: HASH16,
     judgeRuns: 2,
+    scoringVersion: 2,
     verdict: {
       cases: 1,
       errors: 0,
@@ -423,6 +435,20 @@ describe('the calibration record schema (rule 14)', () => {
 
   it('accepts a well-formed record', () => {
     expect(calibrationRecordSchema.safeParse(record()).success).toBe(true);
+  });
+
+  it('requires the scoring version, as a non-negative integer', () => {
+    const { scoringVersion: _version, ...without } = record();
+    expect(calibrationRecordSchema.safeParse(without).success).toBe(false);
+    expect(calibrationRecordSchema.safeParse({ ...record(), scoringVersion: -1 }).success).toBe(
+      false
+    );
+    expect(calibrationRecordSchema.safeParse({ ...record(), scoringVersion: 1.5 }).success).toBe(
+      false
+    );
+    expect(calibrationRecordSchema.safeParse({ ...record(), scoringVersion: '2' }).success).toBe(
+      false
+    );
   });
 
   it('refuses extras, text ids, out-of-range agreement and text bar names', () => {

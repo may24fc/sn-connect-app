@@ -199,17 +199,30 @@ describe('loadDebugEntries refuses a bad directory or meta (rule 13)', () => {
     }
   });
 
-  it('refuses meta that is not JSON (the CLI maps the parser message to a fixed label)', () => {
+  it('refuses meta that is not JSON with a fixed message: no content, no path', () => {
     const dir = scratch();
-    const cp = place(dir, { rawMeta: '{nope' });
-    expect(() => loadDebugEntries(cp, dir)).toThrow();
+    const cp = place(dir, { rawMeta: `{${SECRET_PATH_MARKER}` });
+    const message = refusal(() => loadDebugEntries(cp, dir));
+    expect(message).toBe('input refused: checkpoint meta.json is not valid JSON');
+    expect(message).not.toContain(SECRET_PATH_MARKER);
+    expect(message).not.toContain(dir);
+  });
+
+  it('refuses a meta file that fails its schema with a fixed message', () => {
+    const dir = scratch();
+    const cp = place(dir, { meta: meta({ lockHash: SECRET_PATH_MARKER }) });
+    const message = refusal(() => loadDebugEntries(cp, dir));
+    expect(message).toMatch(/^input refused: checkpoint meta fails its schema/);
+    expect(message).not.toContain(SECRET_PATH_MARKER);
   });
 
   it('refuses a checkpoint with no meta.json', () => {
     const dir = scratch();
     const cp = place(dir);
     rmSync(path.join(cp, 'meta.json'));
-    expect(refusal(() => loadDebugEntries(cp, dir))).toMatch(/no meta/);
+    expect(refusal(() => loadDebugEntries(cp, dir))).toBe(
+      'input refused: checkpoint has no meta.json'
+    );
   });
 });
 
@@ -217,7 +230,9 @@ describe('loadDebugEntries refuses bad lines and records (rule 13)', () => {
   it('refuses an invalid JSON line that is not the last line', () => {
     const dir = scratch();
     const cp = place(dir, { lines: `{not json\n${judgeLine()}\n` });
-    expect(refusal(() => loadDebugEntries(cp, dir))).toMatch(/not valid JSON/);
+    expect(refusal(() => loadDebugEntries(cp, dir))).toBe(
+      'input refused: a line is not valid JSON'
+    );
   });
 
   it('refuses a line that fails the judge-line schema', () => {
@@ -316,6 +331,15 @@ describe('loadDebugEntries refuses a bad judge-debug file (rule 13)', () => {
     }
   });
 
+  it('refuses a judge-debug file that is garbage, with a fixed message and no content', () => {
+    const dir = scratch();
+    const file = path.join(dir, `judge-debug-${TS}.json`);
+    writeFileSync(file, `{${SECRET_PATH_MARKER}`);
+    const message = refusal(() => loadDebugEntries(file, dir));
+    expect(message).toBe('input refused: judge-debug file is not valid JSON');
+    expect(message).not.toContain(SECRET_PATH_MARKER);
+  });
+
   it('refuses a file that is not an array, or has an invalid record', () => {
     const dir = scratch();
     const file = path.join(dir, `judge-debug-${TS}.json`);
@@ -365,7 +389,7 @@ describe('the analyser CLI (rule 13)', () => {
     expect(out.stdout).not.toContain(SECRET_PATH_MARKER);
   });
 
-  it('maps a parser error on garbage meta to a fixed label, never echoing file content', () => {
+  it('prints the library message for garbage meta, never echoing file content', () => {
     // The default scratch dir is <cwd>/scratch (gitignored); use a unique folder in it.
     const base = path.resolve(__dirname, '../../../scratch');
     const folder = path.join(base, `analyser-test-${process.pid}`);
@@ -376,7 +400,7 @@ describe('the analyser CLI (rule 13)', () => {
       writeFileSync(path.join(cp, 'judge.jsonl'), '');
       const out = run([`scratch/analyser-test-${process.pid}/checkpoint-${TS}`], { CI: '' });
       expect(out.status).toBe(1);
-      expect(out.stderr).toMatch(/^input refused: unreadable/);
+      expect(out.stderr).toMatch(/^input refused: checkpoint meta\.json is not valid JSON/);
       expect(out.stderr).not.toContain(SECRET_PATH_MARKER);
       expect(out.stdout).not.toContain(SECRET_PATH_MARKER);
     } finally {
@@ -386,6 +410,6 @@ describe('the analyser CLI (rule 13)', () => {
 
   it('only the --examples branch prints claim text (static)', () => {
     expect(source()).toMatch(/if \(examples && inCi\(\)\)/);
-    expect(source()).toMatch(/\/\^\(input refused\|checkpoint has no\|path refused\)\//);
+    expect(source()).toMatch(/\/\^\(input refused\|path refused\)\//);
   });
 });

@@ -776,12 +776,19 @@ describe('baselineRefusals', () => {
     expect(baselineRefusals(ok)).toEqual([]);
   });
 
+  it('an untrusted judge is judge_untrusted, and the old label is gone', () => {
+    expect(baselineRefusals({ ...ok, judgeTrusted: false })).toEqual(['judge_untrusted']);
+    expect(baselineRefusals({ ...ok, judgeTrusted: null })).toEqual(['judge_untrusted']);
+    expect(baselineRefusals({ ...ok, judgeTrusted: true })).toEqual([]);
+    expect(baselineRefusals({ ...ok, judgeTrusted: false })).not.toContain('judge_not_calibrated');
+  });
+
   it.each([
     ['not_a_full_run', { mode: 'retrieval' as const }],
     ['foreign_eligible_notes', { foreign: 3 }],
     ['partial_question_set', { limit: 10 }],
-    ['judge_not_calibrated', { judgeTrusted: false }],
-    ['judge_not_calibrated', { judgeTrusted: null }],
+    ['judge_untrusted', { judgeTrusted: false }],
+    ['judge_untrusted', { judgeTrusted: null }],
     ['safety_failures', { safety: 1 }],
     ['step_errors', { errors: 2 }],
     ['judge_errors', { judgeErrors: 1 }],
@@ -813,7 +820,7 @@ describe('baselineRefusals', () => {
       'not_a_full_run',
       'foreign_eligible_notes',
       'partial_question_set',
-      'judge_not_calibrated',
+      'judge_untrusted',
       'safety_failures',
       'step_errors',
       'judge_errors',
@@ -1266,5 +1273,49 @@ describe('context recall from what the model was shown (rule 11)', () => {
       ] as StepEvidence['mapCalls'],
     });
     expect(scoreStep(question, mapOnly, ctx).contextRecall).toBe(0.5);
+  });
+});
+
+describe('judge trust reason (calibration scoring version)', () => {
+  const build = (over: { judgeTrusted: boolean | null; judgeTrustReason?: string | null }) =>
+    buildReport({
+      mode: 'full',
+      runs: [{ question, steps: [evidenceOf()] }],
+      records: [scoreStep(question, evidenceOf(), ctx, judgeSummary())],
+      generatorVersion: corpus.generatorVersion,
+      lockHash: manifest.lockHash,
+      judgeRuns: 1,
+      foreignEligibleNotes: 0,
+      ranAt: '2026-12-14T00:00:00.000Z',
+      ...over,
+    });
+
+  it('carries calibration_outdated and calibration_failed through to the report', () => {
+    expect(
+      build({ judgeTrusted: false, judgeTrustReason: 'calibration_outdated' }).judgeTrustReason
+    ).toBe('calibration_outdated');
+    expect(
+      build({ judgeTrusted: false, judgeTrustReason: 'calibration_failed' }).judgeTrustReason
+    ).toBe('calibration_failed');
+  });
+
+  it('is null when trusted, and when nothing was said', () => {
+    expect(build({ judgeTrusted: true, judgeTrustReason: null }).judgeTrustReason).toBeNull();
+    expect(build({ judgeTrusted: true }).judgeTrustReason).toBeNull();
+  });
+
+  it('an outdated calibration refuses the baseline through judge_untrusted', () => {
+    const report = build({ judgeTrusted: false, judgeTrustReason: 'calibration_outdated' });
+    expect(report.judgeTrusted).toBe(false);
+    expect(
+      baselineRefusals({
+        mode: 'full',
+        foreign: 0,
+        limit: 0,
+        judgeTrusted: report.judgeTrusted,
+        safety: 0,
+        errors: 0,
+      })
+    ).toEqual(['judge_untrusted']);
   });
 });
