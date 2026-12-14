@@ -663,7 +663,9 @@ describe('checkpoint writers project their output (rule 14)', () => {
     } = summary();
     const incomplete = refusal(() => cp.appendJudge({ ...line, summary: old } as never));
     // Whichever way the path is rendered, it names the summary and never carries a value.
-    expect(incomplete).toMatch(/^output refused: checkpoint judge line fails its schema at summary/);
+    expect(incomplete).toMatch(
+      /^output refused: checkpoint judge line fails its schema at summary/
+    );
     expect(readFileSync(path.join(cp.dir, 'judge.jsonl'), 'utf8')).toBe('');
   });
 
