@@ -181,7 +181,7 @@ Twelve lessons from the run log and the review rounds. The fixtures and examples
   scoring fix needed another paid run.
 - **What fixed it:** the raw verdict of every run is saved (`CalibrationRawRun`; `judgeDebugEntry`),
   and `rescoreJudgement` / `rescoreCalibrationCase` recompute a summary from it
-  (`checkpoint.ts:585-610`, `judge.ts:694`). Every scoring fix in this PR was applied by a
+  (`checkpoint.ts:650-675`, `judge.ts:694`). Every scoring fix in this PR was applied by a
   **zero-call rescore** of finished runs. The committed baseline is the rescore of run 11 under the
   final rules: 128 questions and 143 judgements reused, $0. Round 2 made the rescore stricter, not
   looser: a stored verdict is reused only if its input provably is the one that was judged, and
@@ -200,7 +200,7 @@ Twelve lessons from the run log and the review rounds. The fixtures and examples
   *documents*, though both are retrievable and both can sit in an answer.
 - **What fixed it:** the rule moved to the thing being protected. `seed` and `reset` accept only a
   `LocalWriteClient` that `connectLocal` issued (`local-db.ts:126-136`). Every text writer demands a
-  `TextPolicy` that only `resolveTextPolicy` can issue (`checkpoint.ts:97-148`), and that policy
+  `TextPolicy` that only `resolveTextPolicy` can issue (`checkpoint.ts:98-150`), and that policy
   counts documents as well as notes (`foreignEligibleDocuments`, `local-db.ts:627`).
 - **Takeaway:** put the check where the effect happens, so it covers every path to it, including
   ones added later. If a type can't be forged, a code review has less to look for.
@@ -212,16 +212,16 @@ Twelve lessons from the run log and the review rounds. The fixtures and examples
   minute on a loaded machine. During that time the local gateway closed the idle keep-alive socket;
   the next request (sign-in) reused it. The error looked like a network fault, one layer away from
   the cause. It was reproduced with a deliberately blocked loop of 75 seconds.
-- **What fixed it:** `chunkVectorsYielding` (`bench-loaders.ts:296-311`) loads 200 vectors at a time
+- **What fixed it:** `chunkVectorsYielding` (`bench-loaders.ts:445-460`) loads 200 vectors at a time
   and yields to the event loop between batches, so timers and sockets get to run.
 - **Takeaway:** a long synchronous loop is an outage for every socket in the process. When a
   transport error shows up right after heavy CPU work, suspect the loop, and reproduce by blocking
-  it on purpose. Test: `bench-loaders.test.ts:678`.
+  it on purpose. Test: `bench-loaders.test.ts:697`.
 
 ### 7. Every model call needs a deadline
 
-- **What happened:** run 9 stalled for two hours on one judge call that never returned, and nothing
-  had been saved.
+- **What happened:** run 9 hung on a judge call that never returned. The run log shows about 8.5
+  hours of wall time and 24 judge errors, and nothing had been saved to resume from.
 - **What fixed it:** a layered set of limits (`deadline.ts:18-22`): 240 s per model call, 900 s per
   step, 100 minutes for the run, with a write reserve so partial results can always be written.
   `withDeadline` releases the caller *even if the call ignores its abort signal*
@@ -230,7 +230,7 @@ Twelve lessons from the run log and the review rounds. The fixtures and examples
   and `--resume` continues, so a late failure now costs only the missing work.
 - **Takeaway:** a hang is a failure mode as real as an exception, and it is silent. Give every
   external call a limit that does not depend on the callee behaving, and make the work resumable,
-  so a long run is a sequence of small, saved steps. Tests: `resilience.test.ts:76-360`.
+  so a long run is a sequence of small, saved steps. Tests: `resilience.test.ts:78-382`.
 
 ### 8. Title quotes prove provenance, not facts
 
@@ -263,7 +263,7 @@ Twelve lessons from the run log and the review rounds. The fixtures and examples
   faithfulness, correctness and abstention accuracy (`report.ts:478-492`), is counted in
   `abstentionUnjudged`, and refuses the baseline (`report.ts:716-731`). A *failed turn* is a result
   of the same kind: context recall 0 where there is gold, citation-invalid, never reused on resume
-  (`checkpoint.ts:559-575`).
+  (`checkpoint.ts:624-640`).
 - **Takeaway:** every metric needs a stated meaning for "missing". If missing can mean "pass", the
   worst-performing run is the one that looks best. Tests: `report.test.ts:528-590`.
 
@@ -301,7 +301,7 @@ Twelve lessons from the run log and the review rounds. The fixtures and examples
   revisions must equal what the seed would have written, unseen sources get deterministic
   placeholder ids, and any inconsistency refuses. It earned trust by reproducing a known result:
   rescoring run 11 with it gave the then-committed baseline exactly, apart from the timestamp. From
-  then on a new checkpoint stores `manifest.json` (`checkpoint.ts:355`).
+  then on a new checkpoint stores `manifest.json` (`checkpoint.ts:413`).
 - **Takeaway:** when evidence refers to things by an id minted at run time, store the id-to-meaning
   table with the evidence. A recovery path is acceptable only if it refuses on any doubt and can be
   checked against a result you already trust.

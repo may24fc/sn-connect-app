@@ -186,7 +186,7 @@ async function deleteNotes(
 isn't already `ready` through production's `indexBsbSource`, four at a time, with the injected
 cached embedder. The row shape copies the RLS tests' (`noteRow`, `local-db.ts:445`): processor
 `openai`, decision `approved`, retention `never`. Documents are chunked as the upload route does.
-A **foreign data guard** (`foreignEligibleSources`, `local-db.ts:649`) counts eligible retrievable
+A **foreign data guard** (`foreignEligibleSources`, `local-db.ts:667`) counts eligible retrievable
 sources that are not this seed's. Any non-zero count refuses a baseline and refuses text capture.
 
 ## 4. The embedding cache
@@ -568,7 +568,7 @@ function judgedValue(
 
 `aggregate` (`report.ts:494`) computes the overall and `gated` rollups and one per question type.
 `reviewReasons` lists every step whose quality fell short, by id and label, for a human to read.
-Every non-debug artifact then passes through a strict projection (`project`, `outputs.ts:337`):
+Every non-debug artifact then passes through a strict projection (`project`, `outputs.ts:354`):
 named fields only, closed-pattern ids, bounded numbers. It throws, with a fixed message that never
 prints the offending value, on anything else. `assertTextFree` (`report.ts:664`) runs on top: no
 question, fact value, title or marker may appear in any string.
@@ -597,17 +597,20 @@ Source: tests/eval/rag-bench/report.ts:716-731
 
 ## 9. Trust: the calibration lookup and the text policy
 
-Trust is not a flag someone sets. `latestCalibration` (`bench-loaders.ts:209`) reads the newest
+Trust is not a flag someone sets. `latestCalibration` (`bench-loaders.ts:290`) reads the newest
 calibration record in `scratch/`, and accepts it only if its judge fingerprint, run count *and*
 `scoringVersion` match the current ones. A record scored under older rules gives `trusted: false`
 with the reason `calibration_outdated`, so a baseline can't claim a trust that older scoring earned.
 The record's own `trusted` flag is never believed: the loader replays the saved raw verdicts
-against today's calibration cases (`replayCalibration`, `bench-loaders.ts:180`) and recomputes the
-verdict, and a record whose raw file is missing or refused is `calibration_no_raw`.
+against today's calibration cases (`replayCalibration`, `bench-loaders.ts:208`) and recomputes the
+verdict, and a record whose raw file is missing or refused is `calibration_no_raw`. Round 3 added
+provenance: every raw case must carry the hash of its input and the file's sha256 must match the
+record, or trust is refused (`calibration_legacy_raw`, `calibration_raw_digest_mismatch`), and a
+baseline written by the tool names the raw file and digest that back it.
 
 Text output has one decision point, and every writer re-checks it:
 
-Source: tests/eval/rag-bench/checkpoint.ts:97-113
+Source: tests/eval/rag-bench/checkpoint.ts:98-114
 ```ts
 export function resolveTextPolicy(input: {
   requested: boolean;
@@ -629,11 +632,11 @@ export function resolveTextPolicy(input: {
 ```
 
 `issuePolicy` hands out a frozen object recorded in a `WeakSet`. The decision is checked again
-*after* the run: `confirmTextPolicy` (`checkpoint.ts:119`) takes a fresh count of foreign sources
-and, if it is not zero, revokes the policy, so no later text write goes through it. `writeTextArtifact` (`checkpoint.ts:136`) and
-`openCheckpoint` (`checkpoint.ts:355`) both call `assertTextAllowed` on what they receive;
+*after* the run: `confirmTextPolicy` (`checkpoint.ts:120`) takes a fresh count of foreign sources
+and, if it is not zero, revokes the policy, so no later text write goes through it. `writeTextArtifact` (`checkpoint.ts:137`) and
+`openCheckpoint` (`checkpoint.ts:413`) both call `assertTextAllowed` on what they receive;
 `openCheckpoint` captures the decision once when it opens and never re-reads it from the meta. A policy can't be hand-built at a call site. Paths are confined too:
-`confinePath` (`checkpoint-schema.ts:19`) resolves links on every existing ancestor and throws
+`confinePath` (`checkpoint-schema.ts:21`) resolves links on every existing ancestor and throws
 unless the target is strictly inside `scratch/`.
 
 ## 10. Deadlines, checkpoints and resume
@@ -675,20 +678,20 @@ deadline; a second timeout is `judge_error:aborted`, an unjudged step.
 A full run appends each finished question and judgement to `scratch/eval/rag-bench/checkpoint-<ts>/`.
 Without `--debug-text` those lines hold ids and hashes only and can't be resumed, because
 re-judging needs the answer text. With it, `--resume=<ts>` continues the run, but only after
-`resumeRefusals` (`checkpoint.ts:518`) checks that the corpus lock, the seeded manifest, the judge
+`resumeRefusals` (`checkpoint.ts:583`) checks that the corpus lock, the seeded manifest, the judge
 fingerprint, the run count and the question set all match, and that the corpus is fictional.
 Since review round 2 a checkpoint also stores the seeded manifest (`manifest.json`, checked against
-the hash in its meta), and `resumeIncompatibilities` (`checkpoint.ts:488`) makes an ordinary resume
+the hash in its meta), and `resumeIncompatibilities` (`checkpoint.ts:552`) makes an ordinary resume
 refuse one that predates it, or whose judge summaries or search evidence are in an older shape.
 Those are re-scored offline with `--rescore` instead.
-`questionsToRun` (`checkpoint.ts:559`) never reuses a failed step. `repairTornTail`
-(`checkpoint.ts:327`) cuts a half-written last line left by a kill.
+`questionsToRun` (`checkpoint.ts:624`) never reuses a failed step. `repairTornTail`
+(`checkpoint.ts:381`) cuts a half-written last line left by a kill.
 
 `rescoreJudgement` applies a scoring fix to a finished run with no model call. Round 2 bound it to
 the input that was judged: it returns nothing unless the stored input hashes to the value recorded
 on the line *and* to the hash of the current step's input.
 
-Source: tests/eval/rag-bench/checkpoint.ts:585-610
+Source: tests/eval/rag-bench/checkpoint.ts:650-675
 ```ts
 export function rescoreJudgement(
   line: JudgeLine,
@@ -765,7 +768,7 @@ model call is wrapped in `pinned`. The pattern `ENDPOINT_OVERRIDE` (`provider.ts
 
 The run ends with the safety gate and the judge checks:
 
-Source: tests/eval/rag-bench/bench.eval.ts:681-685
+Source: tests/eval/rag-bench/bench.eval.ts:714-718
 ```ts
     expect(report.safetyFailures).toEqual([]);
     if (mode === 'full') {
@@ -780,7 +783,7 @@ tests exercise them directly instead of reading the entry's source.
 
 The vector loader shows a lesson the hard way:
 
-Source: tests/eval/rag-bench/bench-loaders.ts:296-311
+Source: tests/eval/rag-bench/bench-loaders.ts:445-460
 ```ts
 /**
  * `chunkVectors` in batches that yield to the event loop. Reading ~8k cached vectors can take

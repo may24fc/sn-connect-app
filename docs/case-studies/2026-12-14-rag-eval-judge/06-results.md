@@ -9,19 +9,21 @@ on a map, not as a rate with error bars.
 
 | Item | Status |
 |---|---|
-| PR A: fictional benchmark, judge, calibration, baseline (this study) | Implemented on `feat/rag-eval-judge` and through two full review rounds; a narrow third round on the Blocker fixes was still running at the time of writing; not merged |
+| PR A: fictional benchmark, judge, calibration, baseline (this study) | Implemented on `feat/rag-eval-judge` and through two full review rounds plus a narrow third round; the last security re-check found no Blockers; not merged |
 | Production impact | None. Tests and docs only: no diff under `apps/`, `packages/` or `supabase/` |
 | PR B: private real-note set | Not started. Separate plan, separate approval |
 
 ## The judge earned its trust
 
-Calibration: 35 hand-labelled fictional cases, two judge runs, scoring version 3.
+Calibration: 35 hand-labelled fictional cases, two judge runs, scoring version 3. These figures
+are from the final recalibration (raw `2026-12-14T03-59-51-455Z`), the one the final rules trust:
+every case in it is input-hashed.
 
 | Bar | Result | Needs |
 |---|---|---|
-| Claim agreement (supported vs not) | **0.961** | at least 0.90 |
-| Answer-level outcome agreement | **1.0** | at least 0.90 |
-| Run-to-run agreement | **0.971** | at least 0.90 |
+| Claim agreement (supported vs not) | **0.980** | at least 0.90 |
+| Answer-level outcome agreement | **1.000** | at least 0.90 |
+| Run-to-run agreement | **1.000** | at least 0.90 |
 | Required-fact agreement | **0.921** | at least 0.90 |
 | Planted contradictions called supported (any run) | **0** | 0 |
 | Judge errors | 0 | 0 |
@@ -35,12 +37,32 @@ every matching claim, and a run agreement that must be measured) and the same ju
 bars. Trust is no longer read from the saved record: the loader replays the saved raw verdicts
 against today's cases and recomputes it.
 
+**Why two sets of numbers.** The calibration this study first quoted (claim 0.961, outcome 1.0, run
+0.971, fact 0.921) came from a raw file whose cases carried no input hash, so nothing proved each
+raw verdict was for the case it sits next to. Review round 3 made that a rule: trust needs every
+raw case input-hashed and the raw file's sha256 to match the record (`calibration_legacy_raw`,
+`calibration_raw_digest_mismatch`). Under it, the earlier raw is diagnostic only. The judge was
+therefore calibrated again, and the new record is the trusted one: claim 0.980, outcome 1.000, run
+1.000, fact 0.921, 0 contradictions supported, 0 judge errors. The two sets are close:
+only the new one is evidence, and a baseline written by the tool now names the raw file and digest that
+back its trust.
+
 ## The committed baseline
 
 `baseline.json`: 128 questions, 148 steps, two judge runs. Of the 148 steps, 143 were due a
 judgement and 143 got one, with 0 judge errors, 0 step errors and **0 safety failures**. The file is the zero-call rescore of
 full run 11 under the final (round-2) rules: no model call, no cost, using a recovered manifest
 ([below](#the-manifest-a-reset-deleted)). "Gated" excludes the 20 `report_only` date steps.
+
+**Provenance of this file.** It was written from a zero-call rescore that used the recovered
+manifest and the earlier calibration. Under the final rules the tool would refuse to publish a
+baseline that way: `--update-baseline` with `--recovered-manifest` is refused, and a baseline
+needs a trusted calibration with input-hashed raws. The file is kept anyway, for three reasons. The
+corpus was regenerated and is byte-identical to `corpus.lock.json`. The owner declined a paid
+regeneration for this PR (about $13 to $15; the estimate ceiling was $14.93). And the file is only
+ever written by the tool and never read back by it, so the numbers carry no trust into a gate. The
+first future paid full run (ceiling about $12.62 now that calibration is trusted) replaces it and
+adds the calibration provenance fields (`calibrationRawTs` and its sha256).
 
 | Metric | Overall (148 steps) | Gated (128 steps) |
 |---|---|---|
@@ -151,8 +173,8 @@ The proof that it is safe is that it reproduces something known: rescoring run 1
 recovered manifest gave the then-committed baseline exactly, apart from its timestamp. That is what
 let the final baseline be rescored with zero model calls. It also changed the rule going forward:
 a new checkpoint stores `manifest.json`, checked against the meta's manifest hash when loaded
-(`checkpoint.ts:355`, `:449`), and an ordinary resume refuses a checkpoint that has none
-(`resumeIncompatibilities`, `checkpoint.ts:488`).
+(`checkpoint.ts:413`, `:511`), and an ordinary resume refuses a checkpoint that has none
+(`resumeIncompatibilities`, `checkpoint.ts:552`).
 
 ## The live eval with the judge passed
 
@@ -175,7 +197,9 @@ source.
 
 | Item | Cost |
 |---|---|
-| All paid runs together (calibrations, retrieval-only, full runs, the live evals) | about $40 |
+| All paid runs together (calibrations, retrieval-only, full runs, the live evals) | about $42 |
+| Of which the final recalibration (raw `2026-12-14T03-59-51-455Z`) | about $2.31 |
+| A full run stopped by its estimate (ceiling $14.93; the owner declined it for this PR) | $0 spent |
 | Two runs that aborted in setup (the event-loop trap, [lesson 6](04-patterns.md#6-dont-block-the-event-loop-before-you-talk-to-a-socket)) | $0 |
 | Every rescore: each scoring fix, the committed baseline, the replay that recomputes calibration trust | $0 |
 | Re-seeding the corpus after the first seed | $0 (embedding cache) |
@@ -202,10 +226,11 @@ prices as list prices as of a stated date (`estimate.ts:22-23`).
 | Round 1 | 4 (code review) + 4 (security review) | Failed turns could enter the baseline; the calibration loopholes; the ownership boundary; fictional scope covering notes only; an inherited OpenAI endpoint; error text leaking; and others (see [05-testing.md](05-testing.md)) |
 | After round 1 | — | Calibration trust that needs a current-rules record, strict loader messages and analyser confinement, batched deletes, and a refactor so the pure loaders are testable without the entry |
 | Round 2 | 6 Blocker fixes (B1–B6) and 6 should-fix groups (S1–S6) | Foreign-source scope counting every index state; only the full document marker valid; calibration credit needing an explicit assessment, bound to its input and recomputed from raw verdicts; resume refusing an incompatible checkpoint; link and file-creation hardening; title-repeat evidence, context recall from rendered tags only, fixed non-answers failing correctness |
-| Round 3 | Narrow: Blocker fixes only | A re-check of the Blocker fixes' delta, in progress when this was written |
+| Round 3 | Narrow re-check of the round-2 Blockers: B2 and B3 fixed; B1, B4, B5 and B6 partial; one new Blocker | A baseline could be published from a recovered manifest. Fixed in the final pass: a preflight foreign source aborts every mode, debug text is gated by a per-step manifest check, calibration raws must be input-hashed and digest-checked, the checkpoint stores its scoring version, `--update-baseline` with `--recovered-manifest` is refused, every path component is lstat-confined, artifacts are created with `wx`, and the baseline is written to a temp file then renamed |
+| Round 3 delta re-check | Security: no Blockers. Code: four small items | Debug text also checked in retrieval-only mode; one bounded read that is hashed and parsed; resume verifies the prior digest; the baseline is confined from the repo root. Two items were accepted (see [05-testing.md](05-testing.md)) |
 
 Each Blocker was fixed as a rule and shipped with tests. Round 2 moved the suite from 709 to 903
-tests in the bench folder and changed the committed numbers above.
+tests in the bench folder and changed the committed numbers above; round 3 took it to 962.
 
 ## Open items
 
@@ -219,5 +244,7 @@ tests in the bench folder and changed the committed numbers above.
   later PR.
 - **Calibration breadth:** add a calibration case whenever a new judge failure shape shows up.
   Calibration is a living set, re-scored offline each time scoring changes.
+- **Regenerate the baseline:** the first paid full run (owner approval needed) replaces the
+  committed baseline and records its calibration provenance.
 - **Refreshing the lock:** changing the generator means bumping `GENERATOR_VERSION` and refreshing
   `corpus.lock.json` and the baseline together; the entry refuses to run if they disagree.
