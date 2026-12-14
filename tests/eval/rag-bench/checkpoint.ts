@@ -19,10 +19,11 @@ import {
   questionLineSchema,
   readJsonChecked,
   readJsonInput,
+  readJsonInputDigested,
   storedManifestSchema,
 } from './checkpoint-schema';
 
-export { confinePath, readJsonChecked, readJsonInput };
+export { confinePath, readJsonChecked, readJsonInput, readJsonInputDigested };
 import { type JudgeVerdict, mergeRuns, postCheck, summarize } from './judge';
 import type { JudgeInput } from './judge-prompt';
 import type { SeedManifest } from './local-db';

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -14,10 +14,12 @@ import { z } from 'zod';
 import {
   type CorpusSource,
   type TextPolicy,
+  assertStepSourcesSeeded,
   confinePath,
   judgeInputHash,
   readJsonChecked,
   readJsonInput,
+  readJsonInputDigested,
   resolveTextPolicy,
   writeTextArtifact,
 } from './checkpoint';
@@ -33,7 +35,7 @@ import {
   trustVerdict,
 } from './judge';
 import { TRUST_REASONS, type TrustReason } from './outputs';
-import { type chunkInputs, chunkVectors } from './runner';
+import { type QuestionRun, type chunkInputs, chunkVectors } from './runner';
 import type { QuestionFile } from './types';
 
 /**
@@ -152,9 +154,24 @@ export function loadCalibrationRawCases(
   ts: string,
   judge: JudgeIdentity
 ): Map<string, CalibrationRawCase> {
+  return readCalibrationRaw(paths, ts, judge).cases;
+}
+
+/**
+ * A calibration raw file read ONCE (bounded by the checkpoint size limit): its cases, and the
+ * sha256 of exactly the bytes they were parsed from.
+ */
+export function readCalibrationRaw(
+  paths: BenchPaths,
+  ts: string,
+  judge: JudgeIdentity
+): { cases: Map<string, CalibrationRawCase>; sha256: string } {
   if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
   const file = confinePath(paths.scratch, path.join(paths.outDir, `calibration-raw-${ts}.json`));
-  const raw = readJsonChecked(file, 'calibration raw file', calibrationRawSchema) as {
+  const read = readJsonInputDigested(file, 'calibration raw file');
+  const checked = calibrationRawSchema.safeParse(read.value);
+  if (!checked.success) throw new Error('input refused: calibration raw file fails its schema');
+  const raw = checked.data as {
     judgeFingerprint: string;
     judgeRuns: number;
     cases: Array<{ id: string; inputHash?: string; runs: Array<CalibrationRawRun> }>;
@@ -169,7 +186,7 @@ export function loadCalibrationRawCases(
       throw new Error('input refused: a calibration raw case has the wrong number of runs');
     out.set(c.id, { inputHash: c.inputHash ?? null, runs: c.runs });
   }
-  return out;
+  return { cases: out, sha256: read.sha256 };
 }
 
 /** `loadCalibrationRawCases`, runs only. */
@@ -219,11 +236,43 @@ export interface CalibrationTrust {
   rawSha256: string | null;
 }
 
-/** sha256 of a calibration raw file's bytes (confined to scratch, no links). */
-export function calibrationRawDigest(paths: BenchPaths, ts: string): string {
-  if (!/^[0-9TZ-]{10,40}$/.test(ts)) throw new Error('invalid calibration timestamp');
-  const file = confinePath(paths.scratch, path.join(paths.outDir, `calibration-raw-${ts}.json`));
-  return createHash('sha256').update(readFileSync(file)).digest('hex');
+/**
+ * sha256 of a calibration raw file's bytes (confined to scratch, no links), from the same single
+ * bounded read that parses and checks it.
+ */
+export function calibrationRawDigest(paths: BenchPaths, ts: string, judge: JudgeIdentity): string {
+  return readCalibrationRaw(paths, ts, judge).sha256;
+}
+
+/** Calibration record files (calibration-<ts>.json), newest first; never the raw-verdict files. */
+function calibrationRecordFiles(paths: BenchPaths): Array<string> {
+  if (!existsSync(paths.outDir)) return [];
+  return readdirSync(paths.outDir)
+    .filter((f) => /^calibration-\d[0-9TZ-]*\.json$/.test(f))
+    .sort()
+    .reverse();
+}
+
+/**
+ * `--calibrate --resume`: every existing record that names this raw file AND carries a digest must
+ * match the digest of the raw read now, or the resume is refused (the raw file changed since it was
+ * recorded). A record without a digest (legacy) is not evidence either way.
+ */
+export function assertResumedRawDigest(paths: BenchPaths, rawTs: string, sha256: string): void {
+  for (const f of calibrationRecordFiles(paths)) {
+    const record = readJsonInput(
+      confinePath(paths.scratch, path.join(paths.outDir, f)),
+      'calibration record'
+    ) as { rawTs?: unknown; rawSha256?: unknown };
+    if (
+      record.rawTs === rawTs &&
+      typeof record.rawSha256 === 'string' &&
+      record.rawSha256 !== sha256
+    )
+      throw new Error(
+        'input refused: calibration_raw_digest_mismatch (the raw file changed since it was recorded).'
+      );
+  }
 }
 
 /**
@@ -246,13 +295,7 @@ export function latestCalibration(paths: BenchPaths, judge: JudgeIdentity): Cali
   ): CalibrationTrust => ({ trusted: false, reason, rawTs, rawSha256 });
   const outdated = untrusted('calibration_outdated');
   const noRaw = untrusted('calibration_no_raw');
-  if (!existsSync(paths.outDir)) return outdated;
-  const files = readdirSync(paths.outDir)
-    // Calibration records only (calibration-<ts>.json), never the raw-verdict files.
-    .filter((f) => /^calibration-\d[0-9TZ-]*\.json$/.test(f))
-    .sort()
-    .reverse();
-  for (const f of files) {
+  for (const f of calibrationRecordFiles(paths)) {
     const record = readJsonInput(
       confinePath(paths.scratch, path.join(paths.outDir, f)),
       'calibration record'
@@ -274,8 +317,10 @@ export function latestCalibration(paths: BenchPaths, judge: JudgeIdentity): Cali
       let saved: Map<string, CalibrationRawCase>;
       let cases: Array<CalibrationCase>;
       try {
-        digest = calibrationRawDigest(paths, rawTs);
-        saved = loadCalibrationRawCases(paths, rawTs, judge);
+        // One bounded read: the digest covers exactly the bytes that are parsed and replayed.
+        const raw = readCalibrationRaw(paths, rawTs, judge);
+        digest = raw.sha256;
+        saved = raw.cases;
         cases = loadCalibration(paths.root);
       } catch {
         return noRaw;
@@ -314,22 +359,24 @@ export function baselinePath(root: string): string {
 }
 
 /**
- * Writes the committed baseline at its FIXED repo path only: the target must not be a link
- * (lstat), the content goes to a new temp file in the same directory ('wx'), then a rename
- * replaces the baseline in one step.
+ * Writes the committed baseline at its FIXED repo path only. Confined from the REPO ROOT: every
+ * path component from `root` down to baseline.json is lstat-ed and any link or junction refuses
+ * (as does the temp file's path); the content goes to a new temp file in the same directory
+ * ('wx'), then a rename replaces the baseline in one step.
  */
 export function writeBaseline(root: string, value: unknown): string {
-  const target = baselinePath(root);
+  const target = confinePath(root, baselinePath(root));
   const dir = path.dirname(target);
-  for (const p of [dir, target]) {
-    try {
-      if (lstatSync(p).isSymbolicLink()) throw new Error('path refused: a link in the path');
-    } catch (error) {
-      if ((error as { code?: unknown }).code !== 'ENOENT') throw error;
-      if (p === dir) throw new Error('path refused: the baseline directory is missing');
-    }
+  try {
+    lstatSync(dir);
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 'ENOENT') throw error;
+    throw new Error('path refused: the baseline directory is missing');
   }
-  const temp = path.join(dir, `.baseline.json.${process.pid}.${randomUUID()}.tmp`);
+  const temp = confinePath(
+    root,
+    path.join(dir, `.baseline.json.${process.pid}.${randomUUID()}.tmp`)
+  );
   writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' });
   try {
     renameSync(temp, target);
@@ -338,6 +385,28 @@ export function writeBaseline(root: string, value: unknown): string {
     throw error;
   }
   return path.relative(root, target);
+}
+
+/**
+ * The --debug-text step entries. EVERY step of EVERY run is checked against the seeded manifest
+ * first (any mode, fresh or resumed): one foreign source throws `ForeignSourceInStep` before any
+ * entry exists, so the caller writes nothing.
+ */
+export function debugTextEntries(
+  runs: ReadonlyArray<Pick<QuestionRun, 'steps'>>,
+  manifest: Parameters<typeof assertStepSourcesSeeded>[1]
+) {
+  for (const run of runs) assertStepSourcesSeeded(run.steps, manifest);
+  return runs.flatMap((run) =>
+    run.steps.map((s) => ({
+      questionId: s.questionId,
+      stepIndex: s.stepIndex,
+      question: s.question,
+      answer: s.outcome?.text ?? null,
+      prompts: s.streamPrompts,
+      queries: s.searches.map((q) => q.queryText),
+    }))
+  );
 }
 
 /** Writes a TEXT artifact: only under a policy that allows text. */

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -267,15 +268,40 @@ export function readJsonInput(
   what: string,
   maxBytes = MAX_CHECKPOINT_BYTES
 ): unknown {
-  let text: string;
+  return parseJsonBytes(readBoundedBytes(file, what, maxBytes), what);
+}
+
+/**
+ * ONE bounded read of a JSON input: the parsed value and the sha256 of the SAME bytes, so a
+ * digest can never describe different bytes from the ones parsed (no second, unbounded read).
+ */
+export function readJsonInputDigested(
+  file: string,
+  what: string,
+  maxBytes = MAX_CHECKPOINT_BYTES
+): { value: unknown; sha256: string } {
+  const bytes = readBoundedBytes(file, what, maxBytes);
+  return {
+    value: parseJsonBytes(bytes, what),
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function readBoundedBytes(file: string, what: string, maxBytes: number): Buffer {
   try {
     if (statSync(file).size > maxBytes) throw new Error('too large');
-    text = readFileSync(file, 'utf8');
+    const bytes = readFileSync(file);
+    // The size limit holds for the bytes actually read, not only the size stat saw.
+    if (bytes.length > maxBytes) throw new Error('too large');
+    return bytes;
   } catch {
     throw new Error(`input refused: ${what} is missing, unreadable or too large`);
   }
+}
+
+function parseJsonBytes(bytes: Buffer, what: string): unknown {
   try {
-    return JSON.parse(text);
+    return JSON.parse(bytes.toString('utf8'));
   } catch {
     throw new Error(`input refused: ${what} is not valid JSON`);
   }

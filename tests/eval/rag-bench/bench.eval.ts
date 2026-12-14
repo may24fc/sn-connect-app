@@ -5,18 +5,20 @@ import { openAiEmbed } from '@/lib/ai/rag/turn';
 import { chunkDocument, embedTexts, streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
 import {
+  assertResumedRawDigest,
   benchPaths,
   calibrationCount,
   calibrationInputHash,
   calibrationRawDigest,
   calibrationTextPolicy,
   chunkVectorsYielding,
+  debugTextEntries,
   latestCalibration,
   loadCalibration,
-  loadCalibrationRawCases,
   loadQuestions,
   lockHash,
   pool,
+  readCalibrationRaw,
   replayCalibration,
   stamp,
   writeBaseline,
@@ -30,6 +32,7 @@ import {
   type LoadedCheckpoint,
   SCORING_VERSION,
   answerHash,
+  assertStepSourcesSeeded,
   confinePath,
   confirmTextPolicy,
   incompatibleResumeMessage,
@@ -228,13 +231,16 @@ describe('rag-bench', () => {
       const cases = loadCalibration(ROOT);
       let results: Array<CalibrationCaseResult>;
       const ts = stamp();
+      let rawSha256: string;
       if (resumeTs) {
         // Offline re-score of a saved calibration run with today's scoring: no model calls.
         // Every case exactly once, the advertised run count, and (when recorded) the same input.
-        results = replayCalibration(
-          cases,
-          loadCalibrationRawCases(PATHS, resumeTs, judgeIdentity())
-        );
+        // One bounded read: the digest covers exactly the bytes replayed, and must equal the
+        // digest any earlier record of this raw file stored.
+        const raw = readCalibrationRaw(PATHS, resumeTs, judgeIdentity());
+        assertResumedRawDigest(PATHS, resumeTs, raw.sha256);
+        rawSha256 = raw.sha256;
+        results = replayCalibration(cases, raw.cases);
       } else {
         if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
         const raws: Array<{ id: string; inputHash: string; runs: Array<CalibrationRawRun> }> = [];
@@ -269,6 +275,7 @@ describe('rag-bench', () => {
             }
           )}`
         );
+        rawSha256 = calibrationRawDigest(PATHS, ts, judgeIdentity());
       }
       const verdict = trustVerdict(results, judgeRuns);
       const record = {
@@ -280,7 +287,7 @@ describe('rag-bench', () => {
         // Trust is always recomputed from this raw file; the stored verdict is a summary only.
         rawTs: resumeTs || ts,
         // The exact raw bytes this record was scored from (verified on every replay).
-        rawSha256: calibrationRawDigest(PATHS, resumeTs || ts),
+        rawSha256,
         verdict,
         // Ids, labels and counts only.
         cases: results,
@@ -464,6 +471,9 @@ describe('rag-bench', () => {
         remainingMs: clock.remainingMs,
         onQuestionRun: (run) => {
           try {
+            // --debug-text in EVERY mode (retrieval-only has no checkpoint): a step outside the
+            // seeded manifest aborts the run before any of its text can be kept.
+            if (debugText) assertStepSourcesSeeded(run.steps, manifest);
             checkpoint?.appendQuestion(run.question.id, run.steps);
           } catch (error) {
             aborted = true;
@@ -626,16 +636,9 @@ describe('rag-bench', () => {
       `Scores written to ${writeJson(PATHS, `run-${outTs}${partial ? '.partial' : ''}.json`, projected)}`
     );
     if (debugText) {
-      const debug = runs.flatMap((run) =>
-        run.steps.map((s) => ({
-          questionId: s.questionId,
-          stepIndex: s.stepIndex,
-          question: s.question,
-          answer: s.outcome?.text ?? null,
-          prompts: s.streamPrompts,
-          queries: s.searches.map((q) => q.queryText),
-        }))
-      );
+      // Every step (fresh and resumed) is checked against the manifest BEFORE either text file
+      // is written: a refusal writes nothing.
+      const debug = debugTextEntries(runs, manifest);
       console.warn(
         `--debug-text: step TEXT written to ${writeText(PATHS, textPolicy, `debug-${outTs}.json`, debug)}`
       );
