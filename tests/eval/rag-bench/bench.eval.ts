@@ -71,6 +71,7 @@ import {
 import { connectLocal, foreignEligibleSources, isCi, loadManifest, reset, seed } from './local-db';
 import { baselineSchema, calibrationRecordSchema, project, runReportSchema } from './outputs';
 import { OPENAI_PINNED_BASE_URL, assertPinnedEndpoint, pinned } from './provider';
+import { type ManifestSource, recoverManifest } from './recovered-manifest';
 import {
   type JudgeSummary,
   assertTextFree,
@@ -105,6 +106,9 @@ const updateBaseline = process.env.RAG_BENCH_UPDATE_BASELINE === '1';
 const resumeTs = process.env.RAG_BENCH_RESUME ?? '';
 /** With --resume: recompute reused judgements from their raw verdicts (no model calls). */
 const rescore = process.env.RAG_BENCH_RESCORE === '1';
+/** `recovered`: a legacy checkpoint's manifest rebuilt from its evidence (--rescore only). */
+const manifestSource: ManifestSource =
+  process.env.RAG_BENCH_MANIFEST === 'recovered' ? 'recovered' : 'seeded';
 const wallClockMs = (() => {
   const raw = Number(process.env.RAG_BENCH_WALL_MS ?? '');
   return Number.isFinite(raw) && raw > 0 ? raw : WALL_CLOCK_MS;
@@ -316,7 +320,24 @@ describe('rag-bench', () => {
     if (rescore && !resumeTs) throw new Error('--rescore needs --resume=<ts>.');
     if (resumeTs && !debugText)
       throw new Error('--resume needs --debug-text (re-judging needs the answer text).');
-    const manifest = await setup(() => loadManifest(db.admin, corpus, committed));
+    if (manifestSource === 'recovered' && !(rescore && resumeTs && mode === 'full'))
+      throw new Error('--recovered-manifest applies to a full --rescore only.');
+    // A recovered manifest comes from the checkpoint's own evidence (every check refuses on a
+    // mismatch); the database is not read for it (the seed may be gone).
+    const recovered =
+      manifestSource === 'recovered'
+        ? recoverManifest(
+            corpus,
+            committed,
+            [...loadCheckpoint(OUT_DIR, resumeTs).questions.values()].flat()
+          )
+        : null;
+    if (recovered)
+      console.log(
+        `  recovered manifest: ${recovered.seen} sources from evidence, ${recovered.placeholders} placeholders`
+      );
+    const manifest =
+      recovered?.manifest ?? (await setup(() => loadManifest(db.admin, corpus, committed)));
     // Every eligible retrievable source must be the bench's before any text is captured (and
     // before a baseline is published): counts only.
     const foreignSources = await setup(() => foreignEligibleSources(db.admin, committed));
@@ -364,7 +385,12 @@ describe('rag-bench', () => {
       };
       if (resumeTs) {
         loaded = loadCheckpoint(OUT_DIR, resumeTs);
-        const refusals = resumeRefusals(loaded.meta, current);
+        // A recovered manifest cannot reproduce the seed's hash (placeholder ids); its
+        // consistency checks stand in for the hash check.
+        const refusals = resumeRefusals(
+          loaded.meta,
+          recovered ? { ...current, manifestHash: loaded.meta.manifestHash } : current
+        );
         if (refusals.length > 0) throw new Error(resumeRefusalMessage(refusals));
         checkpoint = openCheckpoint(OUT_DIR, loaded.meta, true, textPolicy);
       } else {
@@ -533,6 +559,7 @@ describe('rag-bench', () => {
         foreignEligibleNotes: foreign,
         foreignEligibleDocuments: foreignSources.documents,
       }),
+      manifestSource,
       partial,
       unjudged,
     };

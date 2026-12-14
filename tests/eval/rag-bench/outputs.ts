@@ -160,6 +160,8 @@ export const runReportSchema = z
     judgeTrustReason: label.nullable(),
     foreignEligibleNotes: count,
     foreignEligibleDocuments: count,
+    /** `recovered`: a legacy checkpoint rescored with a manifest rebuilt from its evidence. */
+    manifestSource: z.enum(['recovered', 'seeded']).optional(),
     questions: count,
     missingSteps: count,
     overall: aggregateSchema,

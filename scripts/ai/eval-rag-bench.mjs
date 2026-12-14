@@ -10,6 +10,8 @@
 //   --calibrate --resume=<ts>  re-score calibration-raw-<ts>.json with today's scoring (no calls)
 //   --rescore                  with --resume: recompute reused judgements from their stored raw
 //                              verdicts with the current post-checks (no model calls for them)
+//   --recovered-manifest       with --rescore, for a legacy checkpoint with no stored manifest:
+//                              rebuild it from the checkpoint's evidence (consistency-checked)
 // Spends OpenAI credit in every mode but --estimate and --reset. Reads OPENAI_API_KEY from the
 // shell or apps/web/.env.local. Writes scores only, to scratch/eval/rag-bench/ (and the committed
 // baseline with --update-baseline). `--debug-text` (refused in CI) also writes step text from the
@@ -75,6 +77,10 @@ if (resume && !calibrateResume && (mode !== 'full' || !debugText)) {
   console.error('--resume continues a full run and needs --debug-text (re-judging needs text).');
   process.exit(1);
 }
+if (has('--recovered-manifest') && !has('--rescore')) {
+  console.error('--recovered-manifest applies to --rescore only.');
+  process.exit(1);
+}
 if (has('--rescore') && !resume) {
   console.error('--rescore needs --resume=<ts>.');
   process.exit(1);
@@ -97,6 +103,7 @@ const env = {
   RAG_BENCH_ESTIMATE_FOR: value('--for') ?? 'all',
   RAG_BENCH_RESUME: resume,
   RAG_BENCH_RESCORE: has('--rescore') ? '1' : '0',
+  RAG_BENCH_MANIFEST: has('--recovered-manifest') ? 'recovered' : 'seeded',
   // Text output needs this AND --debug-text; a bare RAG_BENCH_DEBUG_TEXT never enables it.
   RAG_BENCH_LAUNCHED: '1',
 };
