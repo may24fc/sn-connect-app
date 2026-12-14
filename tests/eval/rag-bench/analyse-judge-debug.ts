@@ -12,6 +12,12 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { JudgeDebugClaim, JudgeDebugEntry, JudgeLine } from './checkpoint';
+import {
+  confinePath,
+  judgeDebugEntrySchema,
+  judgeLineSchema,
+  metaSchema,
+} from './checkpoint-schema';
 import { type UncitedClass, classifyUncited, coverage, words } from './claims';
 import { normalizeForQuote } from './quote';
 
@@ -136,27 +142,75 @@ export function analyse(entries: ReadonlyArray<JudgeDebugEntry>): Analysis {
   return out;
 }
 
-/** Debug entries from a checkpoint directory (judge.jsonl) or a judge-debug-<ts>.json file. */
-export function loadDebugEntries(target: string): Array<JudgeDebugEntry> {
-  if (!existsSync(target)) throw new Error(`not found: ${target}`);
-  if (statSync(target).isDirectory()) {
-    const file = path.join(target, 'judge.jsonl');
+/** Max bytes of one analyser input (a bound, not an expected size). */
+const MAX_INPUT_BYTES = 1_000_000_000;
+
+function readBounded(file: string): string {
+  if (statSync(file).size > MAX_INPUT_BYTES) throw new Error('input refused: file too large');
+  return readFileSync(file, 'utf8');
+}
+
+/**
+ * Debug entries from a checkpoint directory (judge.jsonl) or a judge-debug-<ts>.json file. The
+ * input must resolve (links followed) inside `scratchDir`; a checkpoint must be a fictional
+ * --debug-text one whose meta belongs to it; every record must pass the strict debug schema
+ * (enums included). Anything else is refused.
+ */
+export function loadDebugEntries(
+  target: string,
+  scratchDir: string = path.resolve(process.cwd(), 'scratch')
+): Array<JudgeDebugEntry> {
+  const real = confinePath(scratchDir, target);
+  if (!existsSync(real)) throw new Error('input refused: not found');
+  const entry = (value: unknown): JudgeDebugEntry => {
+    const checked = judgeDebugEntrySchema.safeParse(value);
+    if (!checked.success) throw new Error('input refused: a debug record fails its schema');
+    return checked.data as unknown as JudgeDebugEntry;
+  };
+  if (statSync(real).isDirectory()) {
+    const ts = /^checkpoint-([0-9TZ-]{10,40})$/.exec(path.basename(real))?.[1];
+    if (!ts) throw new Error('input refused: not a checkpoint-<ts> directory');
+    const metaFile = path.join(real, 'meta.json');
+    if (!existsSync(metaFile)) throw new Error('input refused: checkpoint has no meta.json');
+    const meta = metaSchema.safeParse(JSON.parse(readBounded(metaFile)));
+    if (!meta.success || meta.data.ts !== ts)
+      throw new Error('input refused: checkpoint meta fails its schema or belongs to another run');
+    if (meta.data.corpusSource !== 'fictional' || !meta.data.debugText)
+      throw new Error('input refused: only a fictional --debug-text checkpoint can be analysed');
+    const file = path.join(real, 'judge.jsonl');
     if (!existsSync(file)) throw new Error('checkpoint has no judge.jsonl');
     const byKey = new Map<string, JudgeDebugEntry>();
-    for (const line of readFileSync(file, 'utf8').split('\n')) {
-      if (line.trim() === '') continue;
+    const lines = readBounded(file).split('\n');
+    lines.forEach((line, i) => {
+      if (line.trim() === '') return;
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(line) as JudgeLine;
-        if (parsed.debug) byKey.set(parsed.key, parsed.debug);
+        parsed = JSON.parse(line);
       } catch {
-        // A line cut short by a kill.
+        // Only the last line may be torn (a kill mid-append).
+        if (i === lines.length - 1) return;
+        throw new Error('input refused: a line is not valid JSON');
       }
-    }
+      const checked = judgeLineSchema.safeParse(parsed);
+      if (!checked.success) throw new Error('input refused: a judge line fails its schema');
+      const debug = (checked.data as unknown as JudgeLine).debug;
+      if (debug) byKey.set(checked.data.key, entry(debug));
+    });
     if (byKey.size === 0)
       throw new Error('checkpoint has no judge debug records (it was not a --debug-text run)');
     return [...byKey.values()];
   }
-  return JSON.parse(readFileSync(target, 'utf8')) as Array<JudgeDebugEntry>;
+  if (!/^judge-debug-[0-9TZ-]{10,40}\.json$/.test(path.basename(real)))
+    throw new Error('input refused: expected a judge-debug-<ts>.json file');
+  const parsed: unknown = JSON.parse(readBounded(real));
+  if (!Array.isArray(parsed) || parsed.length > 100_000)
+    throw new Error('input refused: a judge-debug file holds an array of records');
+  return parsed.map(entry);
+}
+
+function inCi(env: Record<string, string | undefined> = process.env): boolean {
+  const ci = env.CI;
+  return ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false';
 }
 
 function main(argv: ReadonlyArray<string>): void {
@@ -167,9 +221,27 @@ function main(argv: ReadonlyArray<string>): void {
     );
     process.exit(1);
   }
-  const entries = loadDebugEntries(path.resolve(target));
+  const examples = argv.includes('--examples');
+  // --examples prints claim text: never in CI.
+  if (examples && inCi()) {
+    console.error('--examples is never allowed in CI.');
+    process.exit(1);
+  }
+  let entries: Array<JudgeDebugEntry>;
+  try {
+    entries = loadDebugEntries(path.resolve(target));
+  } catch (error) {
+    // Our own messages are fixed text; anything else gets a fixed label.
+    console.error(
+      error instanceof Error &&
+        /^(input refused|checkpoint has no|path refused)/.test(error.message)
+        ? error.message
+        : 'input refused: unreadable'
+    );
+    process.exit(1);
+  }
   console.log(JSON.stringify(analyse(entries), null, 2));
-  if (!argv.includes('--examples')) return;
+  if (!examples) return;
   console.warn('--examples: claim TEXT below (fictional corpus, local terminal only)');
   let shown = 0;
   for (const entry of entries) {

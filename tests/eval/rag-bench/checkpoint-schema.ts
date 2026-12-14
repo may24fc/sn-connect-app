@@ -1,0 +1,209 @@
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+
+/**
+ * Checkpoint and debug-record schemas plus path confinement, with no model or app imports, so the
+ * offline analyser (plain `tsx`) can validate its inputs with the same rules as the bench.
+ */
+
+/**
+ * Resolves `target` (following links on every existing ancestor) and throws unless it lies strictly
+ * inside `base` (also resolved). Returns the resolved path.
+ */
+export function confinePath(base: string, target: string): string {
+  mkdirSync(base, { recursive: true });
+  const realBase = realpathSync.native(base);
+  let existing = path.resolve(target);
+  const rest: Array<string> = [];
+  while (!existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    rest.unshift(path.basename(existing));
+    existing = parent;
+  }
+  const real = path.join(realpathSync.native(existing), ...rest);
+  const rel = path.relative(realBase, real);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('path refused: outside the bench output directory');
+  }
+  return real;
+}
+
+export const TS = /^[0-9TZ-]{10,40}$/;
+export const HEX16 = /^[0-9a-f]{16}$/;
+
+export const metaSchema = z
+  .object({
+    version: z.union([z.literal(1), z.literal(2)]),
+    ts: z.string().regex(TS),
+    lockHash: z.string().regex(/^[0-9a-f]{64}$/),
+    manifestHash: z.string().regex(HEX16),
+    judgeFingerprint: z.string().regex(HEX16),
+    judgeRuns: z.union([z.literal(1), z.literal(2)]),
+    debugText: z.boolean(),
+    corpusSource: z.enum(['fictional', 'real']),
+    questionIds: z.array(z.string().min(1).max(200)).max(2000),
+    questionSetHash: z.string().regex(HEX16).optional(),
+  })
+  .strict()
+  .refine((m) => m.version === 1 || m.questionSetHash !== undefined, 'v2 needs questionSetHash');
+
+export const bounded = (max: number) => z.string().max(max);
+export const numbers = (max: number) => z.array(z.number().finite()).max(max);
+export const evidenceSchema = z
+  .object({
+    questionId: bounded(200),
+    stepIndex: z.number().int().min(0).max(20),
+    question: bounded(4000),
+    expect: z.enum(['answer', 'abstain', 'decline', 'catalog']),
+    role: z.enum(['admin', 'employee']),
+    // The production TurnOutcome: its core fields checked, the rest kept as stored (bounded size).
+    outcome: z
+      .object({
+        status: z.enum(['complete', 'aborted', 'error', 'delegated']),
+        text: bounded(200_000),
+        sources: z
+          .array(
+            z
+              .object({ n: z.number().int(), sourceId: bounded(100), title: bounded(1000) })
+              .passthrough()
+          )
+          .max(200),
+        valid: numbers(500),
+        abstained: z.boolean(),
+      })
+      .passthrough()
+      .nullable(),
+    streamed: bounded(400_000),
+    frameNumbers: numbers(500),
+    searches: z
+      .array(
+        z
+          .object({
+            queryText: bounded(4000),
+            sourceIds: z.array(bounded(100)).max(2000).nullable(),
+            embedding: numbers(4096),
+            rows: z.array(z.object({}).passthrough()).max(1000),
+          })
+          .passthrough()
+      )
+      .max(100),
+    streamPrompts: z
+      .array(z.object({ systemPrompt: bounded(400_000), user: bounded(400_000) }).strict())
+      .max(50),
+    mapCalls: z
+      .array(z.object({ input: bounded(400_000), output: bounded(100_000) }).strict())
+      .max(200),
+    intentCalls: z.number().int().min(0).max(100),
+    plannerCalls: z.number().int().min(0).max(100),
+    timings: z.record(numbers(1000)),
+    error: bounded(100).nullable(),
+  })
+  .passthrough();
+
+const VERDICTS = ['supported', 'partial', 'unsupported', 'contradicted', 'not_factual'] as const;
+const EXPECTS = ['answer', 'abstain', 'decline', 'catalog'] as const;
+
+/** A raw judge verdict as stored (the API schema, bounded). */
+const rawVerdictSchema = z
+  .object({
+    claims: z
+      .array(
+        z
+          .object({
+            text: bounded(4000),
+            kind: z.enum(['content', 'absence']).optional(),
+            markers: numbers(100),
+            verdict: z.enum(VERDICTS),
+            evidenceSource: z.number().int().nullable(),
+            evidenceQuote: bounded(4000),
+          })
+          .strict()
+      )
+      .max(200),
+    requiredFacts: z
+      .array(
+        z
+          .object({
+            index: z.number().int(),
+            status: z.enum(['present', 'partial', 'missing', 'wrong']),
+          })
+          .strict()
+      )
+      .max(50),
+    addressesQuestion: z.boolean(),
+    outcome: z.enum(['answered', 'abstained', 'declined_honestly', 'partial_answer']),
+  })
+  .strict();
+
+/** One judged step's debug record (text: debug-text runs only), every enum checked. */
+export const judgeDebugEntrySchema = z
+  .object({
+    questionId: bounded(200),
+    stepIndex: z.number().int().min(0).max(20),
+    type: bounded(100),
+    input: z
+      .object({
+        question: bounded(4000),
+        answer: bounded(200_000),
+        sources: z
+          .array(
+            z.object({ n: z.number().int(), title: bounded(1000), text: bounded(400_000) }).strict()
+          )
+          .max(200),
+        requiredFacts: z.array(bounded(2000)).max(50),
+        expect: z.enum(EXPECTS),
+      })
+      .strict(),
+    error: bounded(100).nullable(),
+    runs: z
+      .array(
+        z
+          .object({
+            raw: rawVerdictSchema,
+            claims: z
+              .array(
+                z
+                  .object({
+                    text: bounded(4000),
+                    kind: z.enum(['content', 'absence']),
+                    markers: numbers(100),
+                    evidenceSource: z.number().int().nullable(),
+                    evidenceQuote: bounded(4000),
+                    rawVerdict: z.enum(VERDICTS),
+                    checkedVerdict: z.enum(VERDICTS).nullable(),
+                    quoteDowngraded: z.boolean(),
+                    titleOnly: z.boolean().optional(),
+                    uncitedFactual: z.boolean(),
+                  })
+                  .strict()
+              )
+              .max(200),
+          })
+          .strict()
+      )
+      .max(2),
+  })
+  .strict();
+
+export const questionLineSchema = z
+  .object({
+    questionId: bounded(200),
+    steps: z.array(evidenceSchema).max(20).nullable(),
+    stepErrors: z.array(bounded(100).nullable()).max(20),
+  })
+  .strict();
+
+export const judgeLineSchema = z
+  .object({
+    key: z.string().regex(/^[^#\s]{1,200}#\d{1,2}$/),
+    answerHash: z.string().regex(HEX16),
+    inputHash: z.string().regex(HEX16).optional(),
+    summary: z.object({ error: bounded(100).nullable() }).passthrough(),
+    debug: judgeDebugEntrySchema.nullable(),
+  })
+  .strict();
+
+/** Max bytes of one checkpoint file read back (a bound, not an expected size). */
+export const MAX_CHECKPOINT_BYTES = 1_000_000_000;

@@ -557,6 +557,15 @@ function reviewReasons(r: StepRecord): Array<string> {
   return reasons;
 }
 
+/** Every note a report can carry: fixed text (the output schema allows these and nothing else). */
+export const REPORT_NOTES = [
+  'Retrieval numbers are source-level; relevant gold is grade >= 2.',
+  'The FTS arm is reported only from fts_rank observed in returned rows (goldFtsSeen).',
+  'hnswMiss: exact vector rank <= 40 but no vector-ranked row returned; the RPC returns 24 fused rows, so it includes RRF fusion cuts as well as HNSW misses.',
+  'Latency is measured on the local stack, not production.',
+  'Retrieval-only: answers are stubs; no judge ran.',
+] as const;
+
 export function buildReport(input: {
   mode: BenchReport['mode'];
   runs: ReadonlyArray<QuestionRun>;
@@ -599,13 +608,7 @@ export function buildReport(input: {
         ? [{ questionId: r.questionId, stepIndex: r.stepIndex, reasons }]
         : [];
     }),
-    notes: [
-      'Retrieval numbers are source-level; relevant gold is grade >= 2.',
-      'The FTS arm is reported only from fts_rank observed in returned rows (goldFtsSeen).',
-      'hnswMiss: exact vector rank <= 40 but no vector-ranked row returned; the RPC returns 24 fused rows, so it includes RRF fusion cuts as well as HNSW misses.',
-      'Latency is measured on the local stack, not production.',
-      ...(input.mode === 'retrieval' ? ['Retrieval-only: answers are stubs; no judge ran.'] : []),
-    ],
+    notes: [...REPORT_NOTES.slice(0, 4), ...(input.mode === 'retrieval' ? [REPORT_NOTES[4]] : [])],
     steps: [...input.records],
   };
 }

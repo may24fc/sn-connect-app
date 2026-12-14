@@ -59,6 +59,7 @@ import {
   trustVerdict,
 } from './judge';
 import { connectLocal, foreignEligibleSources, isCi, loadManifest, reset, seed } from './local-db';
+import { baselineSchema, calibrationRecordSchema, project, runReportSchema } from './outputs';
 import { OPENAI_PINNED_BASE_URL, assertPinnedEndpoint, pinned } from './provider';
 import {
   type JudgeSummary,
@@ -310,7 +311,12 @@ describe('rag-bench', () => {
         // Ids, labels and counts only.
         cases: results,
       };
-      console.log(`Calibration written to ${writeJson(`calibration-${ts}.json`, record)}`);
+      console.log(
+        `Calibration written to ${writeJson(
+          `calibration-${ts}.json`,
+          project(calibrationRecordSchema, record, 'calibration record')
+        )}`
+      );
       console.log(JSON.stringify(verdict, null, 2));
       expect(verdict.failedBars, 'judge untrusted').toEqual([]);
       return;
@@ -578,10 +584,12 @@ describe('rag-bench', () => {
       partial,
       unjudged,
     };
-    assertTextFree(report, corpus, questions);
+    // Strict projection (named fields, closed labels, bounded numbers), then the text check.
+    const projected = project(runReportSchema, report, 'run report');
+    assertTextFree(projected, corpus, questions);
     const outTs = stamp();
     console.log(
-      `Scores written to ${writeJson(`run-${outTs}${partial ? '.partial' : ''}.json`, report)}`
+      `Scores written to ${writeJson(`run-${outTs}${partial ? '.partial' : ''}.json`, projected)}`
     );
     if (debugText) {
       const debug = runs.flatMap((run) =>
@@ -660,9 +668,10 @@ describe('rag-bench', () => {
         judgeModel: judgeModel(),
         judgeFingerprint: judgeFingerprint(),
       });
-      assertTextFree(baseline, corpus, questions);
+      const projectedBaseline = project(baselineSchema, baseline, 'baseline');
+      assertTextFree(projectedBaseline, corpus, questions);
       const target = path.resolve(ROOT, 'tests/eval/rag-bench/baseline.json');
-      writeFileSync(target, `${JSON.stringify(baseline, null, 2)}\n`);
+      writeFileSync(target, `${JSON.stringify(projectedBaseline, null, 2)}\n`);
       console.log(`Baseline written to ${path.relative(ROOT, target)}`);
     }
     expect(report.safetyFailures).toEqual([]);
