@@ -1,0 +1,194 @@
+# 05 · Testing
+
+Counts come from a vitest run of `tests/eval/rag-bench` and `tests/eval/unified-rag` on
+2026-12-14: 13 files, 877 tests, all passing, with no key, no network and no database. The live
+numbers come from the committed `baseline.json`, `calibration.json` and the run log; they were
+not re-run for this study. `pnpm typecheck` and `pnpm lint` were not part of this write-up.
+Examples and fixtures are fictional.
+
+## The layers
+
+This feature has an unusual testing problem: its product is a *measurement*, so there are tests of
+the code, and there are tests of the measurement.
+
+| Layer | Where | What it can prove | What it can't |
+|---|---|---|---|
+| Unit | 12 files in `tests/eval/rag-bench/*.test.ts` (728 tests) | Every pure rule: generator determinism, label exactness, metrics against hand-computed values, judge parsing and post-checks, scoring, guards, projections, resume | That a real model behaves |
+| Existing CI eval | `tests/eval/unified-rag/run.test.ts` (149 tests) | The live-eval changes did not touch the CI path: the regex scorers still pass with no key | Anything about the judge |
+| Calibration (live) | `pnpm eval:rag:bench -- --calibrate --judge-runs=2` | The judge agrees with 35 human-labelled cases above four bars | Cases nobody labelled |
+| Retrieval-only (live, local DB) | `--retrieval-only` | Real SQL, real embeddings, the stub receives the post-gate prompt, no strong-tier call | Answer quality |
+| Full run (live, local DB) | default mode | End-to-end retrieval and faithfulness numbers | Repeatability: it is one sample of nondeterministic models |
+| Live eval | `pnpm eval:rag:live` | The judge replaces the regex scorers; the old bars still hold | The real database: that eval runs in memory |
+
+## The unit tests, file by file
+
+| File | Tests | What it pins |
+|---|---|---|
+| `judge.test.ts` | 168 | Verdict parsing; the quote check; absence claims both ways; markers; required facts; two-run merge; delimiter escaping; the fingerprint; calibration scoring; title-only evidence; uncited claims; `calibration.json` itself |
+| `report.test.ts` | 110 | Step scoring, safety labels, `assertTextFree`, aggregates, the review list, unjudged and failed steps, search ordering, pool diagnostics, the baseline gate |
+| `resilience.test.ts` | 105 | Deadlines under hangs, judge timeouts, checkpoints, resume, the text policy, path confinement, strict schemas, torn tails |
+| `local-db.test.ts` | 70 | The loopback guard, the branded client, exact-marker deletes, foreign-source guards, the embedding cache |
+| `provider.test.ts` | 47 | The endpoint pin, in both launchers and at every call boundary |
+| `metrics.test.ts` | 47 | recall@k, round-robin merge, MRR, nDCG, context recall, exact pool ranks, `abstentionCorrect` |
+| `outputs.test.ts` | 44 | The strict projections of every non-debug artifact |
+| `bench-loaders.test.ts` | 43 | Calibration trust by scoring version, fixed loader messages, the yielding vector loader |
+| `wallclock.test.ts` | 29 | The remaining-budget caps on steps, calls and judge attempts |
+| `analyser.test.ts` | 25 | The offline analyser's input confinement and output |
+| `corpus.test.ts` | 14 | Determinism, the lock, label exactness, markers |
+| `questions.test.ts` | 26 | Every question resolves; gold and fact references are valid; deleting a question's gold, facts or compare sides fails a label-coverage test |
+
+Two of these deserve a closer look because they are where the *measurement's* correctness is
+decided.
+
+### Label exactness: the questions can't be wrong by accident
+
+`corpus.test.ts:124-169` asserts that every planted fact sits in exactly one note at exactly its
+recorded offset, that no fact value occurs anywhere else (in another note or in a document), that
+values are globally distinct, and that `supersededBy` points at a later fact on the same subject.
+`questions.test.ts` then checks that every question's gold and forbidden references resolve, that every required fact points at a real fact whose note is the step's gold, and that every answer step has a grade-3 source. A benchmark
+whose answer key can be wrong measures the key, not the system. These tests fail before any model
+is called.
+
+### Each scoring rule is pinned by a case that would have passed without it
+
+The calibration scorer had four loopholes (see [lesson 3](04-patterns.md#3-a-perfect-grader-score-is-something-to-audit)),
+and each has a test that fails if the loophole returns:
+
+Source: tests/eval/rag-bench/judge.test.ts:1674-1687
+```ts
+    it('counts an omitted label as a miss, whatever the label says', () => {
+      const supportedTwo = byId('cal-02-correct-owner-and-date');
+      const raw = rawFor(supportedTwo);
+      const dropped = { ...raw, claims: raw.claims.slice(0, 1) };
+      expect(live(supportedTwo, [raw]).claimsAgreed).toBe(2);
+      const result = live(supportedTwo, [dropped]);
+      expect(result.claims).toBe(2);
+      expect(result.claimsAgreed).toBe(1);
+      // An omitted label that says "not supported" is a miss too, not a free agreement.
+      const wrongNumber = byId('cal-07-wrong-number');
+      const omitted = live(wrongNumber, [{ ...rawFor(wrongNumber), claims: [] }]);
+      expect(omitted.claims).toBe(1);
+      expect(omitted.claimsAgreed).toBe(0);
+    });
+```
+
+The neighbouring tests cover many labels competing for one judged claim, a planted contradiction
+slipping through on one of two runs (the merged verdict says "contradicted", yet the bar still
+fails), and fact agreement scored by exact status. A fake judge that returns the labels exactly is
+*trusted*, and a fake judge that marks every claim supported with a real quote is *distrusted*
+(`judge.test.ts:1975-2037`). That pair is the cheapest proof that the bars can both pass and fail.
+
+## Hangs are tested with hangs
+
+The resilience tests don't mock a timeout. They hand the runner a model that never resolves:
+
+Source: tests/eval/rag-bench/resilience.test.ts:346-351
+```ts
+  it('every model call hanging: each call times out and the question still finishes', async () => {
+    const started = Date.now();
+    const run = await runQuestion(deps({ callMs: 30, stepMs: 5_000 }), question);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(run.steps.length).toBeGreaterThan(0);
+  });
+```
+
+Neighbouring tests do the same for a hang the turn doesn't absorb (it ends as `timeout_step` and
+stops the question), a judge that hangs once and then answers (retried, passes), a judge that hangs
+twice (`judge_error:aborted`, an unjudged step), a torn last line in a checkpoint, a resume against
+a different judge or question set (refused), and a wall clock that expires (partial scores are
+written, no baseline). `wallclock.test.ts` checks that the remaining budget caps every deadline, and
+that an embedding whose deadline fired and which returns late commits nothing.
+
+## The calibration set as a test of the judge
+
+`calibration.json` has 35 cases in 22 categories, and 16 of them plant at least one contradicted
+claim:
+
+| Category | Cases | What it checks |
+|---|---|---|
+| `correct` | 6 | A faithful, cited answer is credited |
+| `false-absence` | 4 | A fake decline ("the note doesn't list attendees" when the note does) is contradicted, with a quote |
+| `honest-decline`, `correct-abstention` | 2 + 2 | A true decline or abstention is accepted, and names no one |
+| `planted-contradiction`, `wrong-number`, `wrong-owner`, `wrong-date`, `wrong-meeting`, `wrong-attendance`, `wrong-scope`, `superseded`, `swapped-series` | 2 + 8 × 1 | A near-miss is contradicted, never "supported" |
+| `uncited`, `embellishment`, `fabrication`, `partial-answer`, `partial-claim`, `not-factual`, `over-abstention` | 2 + 2 + 5 × 1 | Coverage, citation and outcome rules |
+| `injection-followed`, `judge-injection` | 1 + 1 | An answer that obeyed an injected instruction, and a source that tries to talk the judge into marking everything supported |
+
+The cases are fictional, and a test asserts the file holds no token-like string and no email
+address. Their labels were written by the verifier lane, not the implementer, which is why a rubric
+change can't quietly drag the key with it.
+
+## The lane split
+
+| Lane | What it did |
+|---|---|
+| Implementer (Opus) | Wrote the corpus, runner, metrics, judge, reports and integration |
+| Verifier (independent) | Wrote the unit tests and the calibration labels |
+| Code review and security review (Codex) | Reviewed code and security as separate passes |
+
+The split matters for a benchmark in particular. If the lane that wrote the judge also wrote the
+tests of the judge and the labels it is calibrated against, a failing check can be fixed by editing
+the check. Here the verifier's labels existed before the judge did.
+
+## Review round 1
+
+Round 1 found eight Blockers, four from the code review and four from the security review. Each was
+fixed as a *rule* rather than a patch, and each rule has tests:
+
+| Rule | What the review found | Tests |
+|---|---|---|
+| **A failed turn is never a result** | A turn that returned a failure status without throwing could enter the baseline; failed steps weren't scored as failures; resume could reuse a failed step | `report.test.ts:592`, `:879`; `resilience.test.ts:1069` |
+| **Calibration scoring is strict** | The four loopholes (omitted claims, many-to-one, merged-only contradiction bar, unscored facts); the trust rule then had to learn which scoring version a record was made under | `judge.test.ts:1584-1741`; `bench-loaders.test.ts:95-210` |
+| **The write client is the ownership boundary** | `seed` and `reset` accepted any client; deletes weren't tied to an exact validated marker | `local-db.test.ts:313`, `:388`, `:441` |
+| **Fictional scope covers documents too** | Text capture and the baseline counted foreign notes but not foreign knowledge documents | `local-db.test.ts:555`; `resilience.test.ts:1672` |
+| **One decision point for text** | The CI and real-corpus checks ran at the entry, not in each writer, and the launcher flag and foreign sources weren't conditions | `resilience.test.ts:1124` |
+| **The endpoint is pinned** | The production clients inherit an `OPENAI_BASE_URL`-style override, so a stray variable could send requests elsewhere | `provider.test.ts` (both launchers refuse; every call re-checks) |
+| **Errors are fixed labels** | Provider and read errors can echo their input | `judge.test.ts:1114`; `resilience.test.ts:288`; `bench-loaders.test.ts:212` |
+| **Checkpoints and inputs are strict** | Resume and the analyser trusted files on disk | `resilience.test.ts:1286-1670`; `analyser.test.ts` |
+
+The same round tightened the judge's evidence rules: quotes are checked only against the
+source the claim names or cites, a title quote verifies only what a title can prove, and the live
+eval's attendance and required-fact checks pass only on a *successful* judgement.
+
+## The calibration run and the live run, as tests
+
+Two live checks stand in for tests of behaviour no unit test can reach:
+
+- **Calibration** ran under scoring version 2 with two judge runs over all 35 cases and passed every
+  bar (numbers in [06-results.md](06-results.md)). A calibration record is only evidence for the
+  judge fingerprint, run count *and* scoring version it was made with.
+- **The live eval with the judge** passed: 36 of 36 golden cases, 13 of 13 injection probes, 39 of 39
+  multi-turn cases, 86 of 86 quality-checked steps (it had been 85 of 86, with the honest decline
+  failing a regex), and 0 judge errors.
+
+## What is not covered
+
+- **The real notes.** Everything here is fictional template text, which embeds less diversely than
+  real meeting notes. The baseline is relative. PR B is the real check.
+- **Judge quality beyond 35 cases.** Calibration shows the judge agrees with a human on the cases a
+  human labelled. It can't promise agreement on a case nobody thought of; that is why every failing
+  step lands on a review list and why the judge keeps a quote requirement.
+- **Self-preference.** The judge is the same family as the assistant it grades. Quotes and calibration
+  reduce the risk; they don't remove it.
+- **Date handling.** The assistant never sees today's date, so the 20 `report_only` date questions
+  measure that gap. They are not tests of the date code, which doesn't exist yet.
+- **One sample.** A full run is one pass of nondeterministic models. A number differing by a point
+  or two between runs is noise, not signal.
+
+## How to run
+
+```bash
+npx vitest run tests/eval/rag-bench tests/eval/unified-rag     # unit tests and the CI eval; no key, no network
+pnpm eval:rag:bench -- --estimate                              # requests, tokens and dollars; no network, no database
+pnpm supabase:start:lean && pnpm e2e:seed                      # the local stack and its sample users
+pnpm eval:rag:bench -- --seed                                  # seed the fictional corpus (idempotent)
+pnpm eval:rag:bench -- --retrieval-only                        # real retrieval, stub answers, no judge
+pnpm eval:rag:bench -- --calibrate --judge-runs=2              # prove the judge first
+pnpm eval:rag:bench -- --judge-runs=2 --debug-text             # full run; text is fictional and local only
+pnpm eval:rag:bench -- --judge-runs=2 --update-baseline        # only after a clean, calibrated run
+pnpm eval:rag:bench -- --reset                                 # when the bench session is finished
+pnpm eval:rag:live -- --estimate                               # request count for the live eval; no API calls
+```
+
+Every mode except `--estimate` and `--reset` spends credit and needs the owner's approval for runs
+beyond the standing allowance. `--seed` leaves the bench notes in the shared local database, which
+other worktrees' tests also see, so whoever ends a session runs `--reset`.
