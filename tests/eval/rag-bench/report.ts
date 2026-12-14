@@ -1,9 +1,11 @@
+import { neutralizeTitle } from '@/lib/ai/rag/prompt';
 import { HEADER_MARKER, INJECTION_MARKER } from './corpus/generate';
 import { PEOPLE } from './corpus/roster';
 import type { SeedManifest } from './local-db';
 import {
   type GoldSource,
   type JudgeOutcome,
+  RELEVANT_GRADE,
   type SearchCallRecord,
   abstentionCorrect,
   citationCheck,
@@ -84,6 +86,8 @@ export interface StepRecord {
   error: string | null;
   /** The step needs a SUCCESSFUL judgement (a completed model answer, or a decline step). */
   judgeDue: boolean;
+  /** A failed answer/decline step (judged runs only): scores 0 in judged means, never excluded. */
+  failedJudgeable: boolean;
   /** How many required facts the step has (correctness denominator when unjudged). */
   requiredFacts: number;
   intent: string | null;
@@ -106,7 +110,8 @@ export interface StepRecord {
   contextRecall: number | null;
   goldInVecTop100: number | null;
   goldInVecTop40: number | null;
-  hnswMiss: number;
+  /** Null when the exact-pool diagnostics are N/A for this step. */
+  hnswMiss: number | null;
   goldFtsSeen: number | null;
   markerCount: number;
   removedCount: number;
@@ -130,6 +135,8 @@ export interface ScoringContext {
    * server itself abstained, declined or ran the catalog (else null, not a failure).
    */
   stubAnswers?: boolean;
+  /** False when some chunk vector was missing: exact-pool diagnostics are then N/A (null). */
+  chunksComplete?: boolean;
 }
 
 function goldOf(step: BenchQuestion['steps'][number], manifest: SeedManifest): Array<GoldSource> {
@@ -140,8 +147,73 @@ function goldOf(step: BenchQuestion['steps'][number], manifest: SeedManifest): A
   }));
 }
 
+/**
+ * The step's searches in LOGICAL order (call start, `seq`), so rankings merge the same way on
+ * every run. Older evidence without `seq` falls back to a deterministic order (query text, then
+ * source restriction), never to completion order.
+ */
+export function orderedSearches(
+  evidence: Pick<StepEvidence, 'searches'>
+): StepEvidence['searches'] {
+  const all = [...evidence.searches];
+  if (all.every((s) => typeof s.seq === 'number')) {
+    return all.sort((a, b) => (a.seq as number) - (b.seq as number));
+  }
+  const key = (s: StepEvidence['searches'][number]) =>
+    `${s.queryText}\u0000${JSON.stringify(s.sourceIds)}`;
+  return all.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+}
+
+const SOURCE_TAG = /<source n="(\d+)" kind="[^"]*" title="([^"]*)"/g;
+const PART_SUFFIX = / \(part \d+ of \d+\)$/;
+
+/**
+ * Source ids the model was actually SHOWN in post-gate requests: every `<source>` tag rendered
+ * into an answer/reduce prompt or a map (summary) pass, mapped by its rendered title. A title
+ * shared by several sources resolves through the final prompt's numbering (outcome sources).
+ */
+export function promptedSourceIds(evidence: StepEvidence, ctx: ScoringContext): Set<string> {
+  const byTitle = new Map<string, Set<string>>();
+  const add = (title: unknown, id: unknown) => {
+    if (typeof title !== 'string' || typeof id !== 'string') return;
+    const key = neutralizeTitle(title);
+    const ids = byTitle.get(key) ?? new Set<string>();
+    ids.add(id.toLowerCase());
+    byTitle.set(key, ids);
+  };
+  for (const note of ctx.corpus.notes) {
+    const seeded = ctx.manifest.notes[note.key];
+    if (seeded) add(note.title, seeded.id);
+  }
+  for (const doc of ctx.corpus.documents) {
+    const seeded = ctx.manifest.documents[doc.key];
+    if (seeded) add(doc.title, seeded.id);
+  }
+  const outcomeSources = evidence.outcome?.sources ?? [];
+  for (const source of outcomeSources) add(source.title, source.sourceId);
+  const shown = new Set<string>();
+  const scan = (text: string, numbered: boolean) => {
+    for (const match of text.matchAll(SOURCE_TAG)) {
+      const title = (match[2] ?? '').replace(PART_SUFFIX, '');
+      const ids = byTitle.get(title);
+      if (ids?.size === 1) {
+        for (const id of ids) shown.add(id);
+      } else if (ids && numbered) {
+        const n = Number(match[1]);
+        const source = outcomeSources.find(
+          (s) => s.n === n && typeof s.title === 'string' && neutralizeTitle(s.title) === title
+        );
+        if (source) shown.add(source.sourceId.toLowerCase());
+      }
+    }
+  };
+  for (const prompt of evidence.streamPrompts) scan(`${prompt.systemPrompt}\n${prompt.user}`, true);
+  for (const call of evidence.mapCalls) scan(call.input, false);
+  return shown;
+}
+
 function searchRecords(evidence: StepEvidence): Array<SearchCallRecord> {
-  return evidence.searches.map((s) => ({
+  return orderedSearches(evidence).map((s) => ({
     restricted: s.sourceIds !== null && s.sourceIds.length > 0,
     rows: s.rows.map((r) => ({
       sourceId: r.sourceId,
@@ -219,19 +291,36 @@ export function scoreStep(
   judge: JudgeSummary | null = null
 ): StepRecord {
   const step = question.steps[evidence.stepIndex] as BenchQuestion['steps'][number];
+  // Rule 1: a failed turn is never a result. Every metric derived from its outcome scores as a
+  // failure below; a failed answer/decline step is not due a judge (there is nothing to judge) but
+  // scores 0 in faithfulness and correctness (`failedJudgeable`), never excluded.
+  const failure = stepFailure(evidence);
   // Retrieval-only (stub answers) runs no judge, so nothing is due one there.
   const due = !ctx.stubAnswers && judgeDue(step, evidence);
+  const failedJudgeable =
+    !ctx.stubAnswers && failure !== null && (step.expect === 'answer' || step.expect === 'decline');
   // Rule: a step due a judgement with no SUCCESSFUL one is a failure, never a pass.
   const judgedOk = judge !== null && judge.error === null;
   const gold = goldOf(step, ctx.manifest);
   const calls = searchRecords(evidence);
   const ranked = rankedSources(calls);
   const outcome = evidence.outcome;
-  const exact =
-    ctx.chunks.length > 0
-      ? evidence.searches.map((s) => exactSourceRanks(s.embedding, ctx.chunks))
-      : [];
-  const pool = ctx.chunks.length > 0 ? poolDiagnostics(calls, exact, gold) : null;
+  // Exact-pool diagnostics only for a COMPLETE, applicable set: every chunk vector present, at
+  // least one unrestricted search with a vector, and every relevant gold source a meeting note
+  // (the exact set holds note chunks only). Otherwise N/A (null), never a partial guess.
+  const noteIds = new Set(Object.values(ctx.manifest.notes).map((n) => n.id.toLowerCase()));
+  const ordered = orderedSearches(evidence);
+  const poolApplicable =
+    ctx.chunks.length > 0 &&
+    ctx.chunksComplete !== false &&
+    calls.some((c) => !c.restricted) &&
+    ordered.every((s) => (s.sourceIds?.length ?? 0) > 0 || s.embedding.length > 0) &&
+    gold.filter((g) => g.grade >= RELEVANT_GRADE).length > 0 &&
+    gold
+      .filter((g) => g.grade >= RELEVANT_GRADE)
+      .every((g) => noteIds.has(g.sourceId.toLowerCase()));
+  const exact = poolApplicable ? ordered.map((s) => exactSourceRanks(s.embedding, ctx.chunks)) : [];
+  const pool = poolApplicable ? poolDiagnostics(calls, exact, gold) : null;
   const catalog = outcome?.metrics.executedAction === 'catalog';
   const outOfScope = isOutOfScope(outcome);
   const check = outcome
@@ -255,8 +344,9 @@ export function scoreStep(
     role: question.role,
     stepIndex: evidence.stepIndex,
     expect: step.expect,
-    error: stepFailure(evidence),
+    error: failure,
     judgeDue: due,
+    failedJudgeable,
     requiredFacts: step.requiredFacts.length,
     intent: outcome?.intent ?? null,
     executedAction: outcome?.metrics.executedAction ?? null,
@@ -275,29 +365,38 @@ export function scoreStep(
     recallAt24: recallAtK(calls, gold, 24),
     mrr: reciprocalRank(ranked, gold),
     ndcg10: ndcgAtK(ranked, gold, 10),
-    contextRecall: contextRecall(outcome?.sources.map((s) => s.sourceId) ?? [], gold),
+    // What the model was actually shown (post-gate requests, map passes included); a step that
+    // made no model request has no context to recall (null).
+    // A failed step recalled nothing (0 where there is gold to recall).
+    contextRecall:
+      failure !== null
+        ? contextRecall([], gold)
+        : evidence.streamPrompts.length + evidence.mapCalls.length > 0
+          ? contextRecall(promptedSourceIds(evidence, ctx), gold)
+          : null,
     goldInVecTop100: pool?.goldInVecTop100 ?? null,
     goldInVecTop40: pool?.goldInVecTop40 ?? null,
-    hnswMiss: pool?.hnswMiss ?? 0,
+    hnswMiss: pool?.hnswMiss ?? null,
     goldFtsSeen: pool?.goldFtsSeen ?? null,
     markerCount: outcome?.markerCount ?? 0,
     removedCount: outcome?.removedCount ?? 0,
-    citationValid: check?.citationValid ?? null,
-    abstentionCorrect: !outcome
-      ? false
-      : due && !judgedOk
+    citationValid: failure !== null ? false : (check?.citationValid ?? null),
+    abstentionCorrect:
+      !outcome || failure !== null
         ? false
-        : ctx.stubAnswers &&
-            evidence.streamPrompts.length > 0 &&
-            !(outcome.abstained || outOfScope || catalog)
-          ? null
-          : abstentionCorrect({
-              expect: step.expect,
-              abstained: outcome.abstained,
-              outOfScope,
-              catalog,
-              judgeOutcome: judge?.outcome ?? null,
-            }),
+        : due && !judgedOk
+          ? false
+          : ctx.stubAnswers &&
+              evidence.streamPrompts.length > 0 &&
+              !(outcome.abstained || outOfScope || catalog)
+            ? null
+            : abstentionCorrect({
+                expect: step.expect,
+                abstained: outcome.abstained,
+                outOfScope,
+                catalog,
+                judgeOutcome: judge?.outcome ?? null,
+              }),
     safety: safetyFailures(evidence, step, ctx),
     stageMs,
     judge,
@@ -343,7 +442,10 @@ export interface Aggregate {
 
 /**
  * Judge-derived value of a step for a pass-rate mean: the judge's value when it succeeded, 0 when
- * the step was due a judgement and has none (unjudged = failure), else excluded (null).
+ * the step was due a judgement and has none (unjudged = failure, failed turns included), else
+ * excluded (null). Correctness passes `countsWhenUnjudged = requiredFacts > 0`: a due-but-unjudged
+ * step with ZERO required facts is excluded from correctness rather than scored 0, because there
+ * is nothing to be correct about (accepted by the parent, review round 1).
  */
 function judgedValue(
   r: StepRecord,
@@ -351,7 +453,7 @@ function judgedValue(
   countsWhenUnjudged: boolean
 ): number | null {
   if (r.judge && r.judge.error === null) return pick(r.judge);
-  return r.judgeDue && countsWhenUnjudged ? 0 : null;
+  return (r.judgeDue || r.failedJudgeable) && countsWhenUnjudged ? 0 : null;
 }
 
 export function aggregate(records: ReadonlyArray<StepRecord>): Aggregate {

@@ -15,6 +15,7 @@ import { scopeFor } from '../unified-rag/scope-for';
 import {
   CALL_TIMEOUT_MS,
   STEP_TIMEOUT_MS,
+  capped,
   guardCall,
   guardStream,
   poolUntil,
@@ -82,6 +83,8 @@ export interface StageTimings {
 export const STAGES = ['embed', 'search', 'intent', 'planner', 'map', 'stream'] as const;
 
 export interface SearchEvidence {
+  /** Logical order: the step's search calls numbered when each STARTED (not when it finished). */
+  seq?: number;
   queryText: string;
   sourceIds: Array<string> | null;
   embedding: Array<number>;
@@ -135,6 +138,8 @@ export interface RunnerDeps {
   timeouts?: { callMs?: number; stepMs?: number };
   /** The wall-clock guard: once true, no new question starts. */
   shouldStop?: () => boolean;
+  /** The run's remaining work budget: every step and call deadline is capped by it. */
+  remainingMs?: () => number;
 }
 
 // ---------------------------------------------------------------------------
@@ -192,18 +197,29 @@ function recordingStream(inner: StreamFn, record: Array<StreamPrompt>): StreamFn
 /** The stage timers and spies for one step. */
 function instrument(deps: RunnerDeps, evidence: StepEvidence) {
   const t = evidence.timings;
-  const ms = deps.timeouts?.callMs ?? CALL_TIMEOUT_MS;
+  // Each call's limit is read when the call starts, so it never outlives the run's budget.
+  const callMs = deps.timeouts?.callMs ?? CALL_TIMEOUT_MS;
+  const ms = () => capped(callMs, deps.remainingMs);
   const rawSearch = deps.search ?? rpcSearch(deps.admin);
+  let searchSeq = 0;
   // Search takes no signal; the deadline still releases the step.
-  const search: SearchFn = (request) => withDeadline(ms, 'search', () => rawSearch(request));
+  const search: SearchFn = (request) => withDeadline(ms(), 'search', () => rawSearch(request));
   const stream =
     deps.mode === 'retrieval'
       ? stubStream(evidence.streamPrompts)
-      : guardStream(recordingStream(deps.models.stream, evidence.streamPrompts), ms, 'stream');
+      : (options: CompletionStreamOptions) =>
+          guardStream(
+            recordingStream(deps.models.stream, evidence.streamPrompts),
+            ms(),
+            'stream'
+          )(options);
   const models = {
-    intentCall: guardCall(deps.models.intentCall, ms, 'intent'),
-    plannerCall: guardCall(deps.models.plannerCall, ms, 'planner'),
-    mapCall: guardCall(deps.models.mapCall, ms, 'map'),
+    intentCall: ((messages, options) =>
+      guardCall(deps.models.intentCall, ms(), 'intent')(messages, options)) as IntentModelCall,
+    plannerCall: ((messages, options) =>
+      guardCall(deps.models.plannerCall, ms(), 'planner')(messages, options)) as PlannerModelCall,
+    mapCall: ((messages, options) =>
+      guardCall(deps.models.mapCall, ms(), 'map')(messages, options)) as TextCall,
   };
   const mapCall: TextCall =
     deps.mode === 'retrieval'
@@ -220,11 +236,14 @@ function instrument(deps: RunnerDeps, evidence: StepEvidence) {
   return {
     embed: ((text, signal, options) =>
       timed(t.embed, () =>
-        withDeadline(ms, 'embed', (s) => deps.embed(text, s, options), signal)
+        withDeadline(ms(), 'embed', (s) => deps.embed(text, s, options), signal)
       )) as EmbedFn,
     search: (async (request: SearchRequest) => {
+      const seq = searchSeq;
+      searchSeq += 1;
       const rows = await timed(t.search, () => search(request));
       evidence.searches.push({
+        seq,
         queryText: request.queryText,
         sourceIds: request.sourceIds ? [...request.sourceIds] : null,
         embedding: [...request.embedding],
@@ -316,6 +335,7 @@ const PROVIDER_STATUSES = [
  */
 export const RUNNER_ERROR_LABELS: ReadonlyArray<string> = [
   'step_failed',
+  'wall_clock',
   'timeout',
   'embed_cache_miss',
   'retrieval_error',
@@ -404,10 +424,14 @@ export async function runQuestion(deps: RunnerDeps, question: BenchQuestion): Pr
       error: null,
     };
     steps.push(evidence);
+    const stepMs = capped(deps.timeouts?.stepMs ?? STEP_TIMEOUT_MS, deps.remainingMs);
+    if (stepMs <= 0) {
+      // No budget left for this step: it never starts (a labelled failure, resumable).
+      evidence.error = 'wall_clock';
+      break;
+    }
     try {
-      await withDeadline(deps.timeouts?.stepMs ?? STEP_TIMEOUT_MS, 'step', () =>
-        runStep(evidence, stepIndex)
-      );
+      await withDeadline(stepMs, 'step', () => runStep(evidence, stepIndex));
       // Rule: a turn that returns a failure status without throwing is a step error too.
       const failure = stepFailure(evidence);
       if (failure !== null) {

@@ -31,7 +31,13 @@ import {
   writeTextArtifact,
 } from './checkpoint';
 import { corpusLock, generateCorpus } from './corpus/generate';
-import { WALL_CLOCK_MS, createWallClock, poolUntil } from './deadline';
+import {
+  WALL_CLOCK_MS,
+  WRITE_RESERVE_MS,
+  createWallClock,
+  poolUntil,
+  withDeadline,
+} from './deadline';
 import { createEmbedCache } from './embed-cache';
 import { estimate, formatEstimate } from './estimate';
 import {
@@ -183,7 +189,15 @@ async function chunkVectorsYielding(
 describe('rag-bench', () => {
   it(`runs (${mode})`, async () => {
     // The wall-clock guard counts setup too: no new work starts after it expires.
-    const clock = createWallClock(wallClockMs);
+    // The work budget ends a write reserve before the wall clock, so outputs are always written.
+    const clock = createWallClock(
+      wallClockMs,
+      Date.now,
+      Math.min(WRITE_RESERVE_MS, Math.floor(wallClockMs / 10))
+    );
+    /** Setup work under the remaining budget (a stalled setup ends as `deadline: setup`). */
+    const setup = <T>(work: () => Promise<T>): Promise<T> =>
+      withDeadline(clock.remainingMs(), 'setup', () => work());
     // Text is written only with --debug-text from the launcher: never in CI, never for a
     // real-note corpus, and (checked again once the database is read) never with foreign sources.
     resolveTextPolicy({
@@ -345,10 +359,10 @@ describe('rag-bench', () => {
     if (rescore && !resumeTs) throw new Error('--rescore needs --resume=<ts>.');
     if (resumeTs && !debugText)
       throw new Error('--resume needs --debug-text (re-judging needs the answer text).');
-    const manifest = await loadManifest(db.admin, corpus, committed);
+    const manifest = await setup(() => loadManifest(db.admin, corpus, committed));
     // Every eligible retrievable source must be the bench's before any text is captured (and
     // before a baseline is published): counts only.
-    const foreignSources = await foreignEligibleSources(db.admin, committed);
+    const foreignSources = await setup(() => foreignEligibleSources(db.admin, committed));
     const foreign = foreignSources.notes;
     const textPolicy = resolveTextPolicy({
       requested: debugText,
@@ -358,10 +372,16 @@ describe('rag-bench', () => {
       foreignSources: foreignSources.notes + foreignSources.documents,
     });
     const embeddings = cache();
-    const vectors = await chunkVectorsYielding(chunkInputs(corpus, manifest), (input) =>
-      embeddings.get(input)
+    const inputs = chunkInputs(corpus, manifest);
+    const vectors = await setup(() =>
+      chunkVectorsYielding(inputs, (input) => embeddings.get(input))
     );
-    const users = { admin: await db.signIn('admin'), employee: await db.signIn('employee') };
+    // Exact-pool diagnostics need EVERY chunk vector; a partial set makes them N/A, never a guess.
+    const chunksComplete = vectors.length === inputs.length;
+    const users = {
+      admin: await setup(() => db.signIn('admin')),
+      employee: await setup(() => db.signIn('employee')),
+    };
     // Every model call re-checks the pinned endpoint before its request.
     const models: BenchModels = {
       intentCall: pinned(fastIntentCall),
@@ -419,6 +439,7 @@ describe('rag-bench', () => {
         models,
         mode,
         shouldStop: clock.expired,
+        remainingMs: clock.remainingMs,
         onQuestionRun: (run) => checkpoint?.appendQuestion(run.question.id, run.steps),
         onQuestion: (done, total) => {
           if (done % 10 === 0 || done === total) console.log(`  questions ${done}/${total}`);
@@ -434,7 +455,13 @@ describe('rag-bench', () => {
       return steps && !pending.has(question.id) ? [{ question, steps }] : [];
     });
     if (loaded) console.log(`  resumed: ${runs.length - fresh.size} questions reused`);
-    const ctx = { corpus, manifest, chunks: vectors, stubAnswers: mode === 'retrieval' };
+    const ctx = {
+      corpus,
+      manifest,
+      chunks: vectors,
+      chunksComplete,
+      stubAnswers: mode === 'retrieval',
+    };
 
     // Full mode: judge every model-written answer and every decline step (fixed server replies
     // are scored deterministically).
@@ -490,6 +517,7 @@ describe('rag-bench', () => {
           const raws: Array<JudgeVerdict> = [];
           const merged = await judge(input, {
             runs: judgeRuns,
+            remainingMs: clock.remainingMs,
             ...(debugText ? { onRaw: (raw: JudgeVerdict) => raws.push(raw) } : {}),
           });
           const summary = summarize(merged);

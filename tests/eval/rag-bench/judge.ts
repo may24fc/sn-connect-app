@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { AI_MODELS, type CompleteJsonOptions, completeJson } from '@hr-portal/ai';
 import { z } from 'zod';
 import { classifyUncited } from './claims';
-import { CALL_TIMEOUT_MS, DeadlineError, withDeadline } from './deadline';
+import { CALL_TIMEOUT_MS, DeadlineError, capped, withDeadline } from './deadline';
 import {
   EVIDENCE_QUOTE_MAX,
   JUDGE_JSON_SCHEMA,
@@ -210,7 +210,10 @@ export function postCheck(
   let unclassifiedUncited = 0;
   for (const claim of claims) {
     if (claim.verdict === 'not_factual' || claim.markers.length > 0) continue;
-    const place = input.answer === undefined ? null : classifyUncited(claim, input.answer);
+    // Without the answer text no claim can be placed in a sentence: unclassified, never counted
+    // as uncited content.
+    const place =
+      input.answer === undefined ? 'no_matching_sentence' : classifyUncited(claim, input.answer);
     if (place === 'no_matching_sentence') unclassifiedUncited += 1;
     else if (claim.kind === 'content' && place !== 'sentence_has_marker_judge_missed')
       uncitedContent += 1;
@@ -278,6 +281,8 @@ export interface JudgeCallOptions {
   signal?: AbortSignal;
   /** Per-attempt limit (default `CALL_TIMEOUT_MS`); tests inject a short one. */
   attemptTimeoutMs?: number;
+  /** The run's remaining budget: each attempt's limit is capped by it; none left = no call. */
+  remainingMs?: () => number;
   /** Debug only (`--debug-text`, scratch): receives the parsed verdict before post-checks. */
   onRaw?: (raw: JudgeVerdict) => void;
 }
@@ -295,9 +300,12 @@ export async function judgeOnce(
 ): Promise<JudgeResult> {
   // The pinned official endpoint: an endpoint override refuses the call before any request.
   const complete = options.complete ?? (pinned(completeJson) as CompleteJsonFn);
+  const limit = capped(options.attemptTimeoutMs ?? CALL_TIMEOUT_MS, options.remainingMs);
+  // No budget left: the attempt is never started (unjudged, never a late result).
+  if (limit <= 0) return { ok: false, error: JUDGE_ABORTED };
   try {
     const { value } = await withDeadline(
-      options.attemptTimeoutMs ?? CALL_TIMEOUT_MS,
+      limit,
       'judge',
       (signal) =>
         complete<JudgeVerdict>({

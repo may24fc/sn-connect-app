@@ -24,6 +24,14 @@ export class EmbedCacheMiss extends Error {
   }
 }
 
+/** A call whose deadline fired returned late: its result is dropped, nothing is committed. */
+export class EmbedAbandoned extends Error {
+  constructor() {
+    super('embedding call abandoned after its deadline');
+    this.name = 'EmbedAbandoned';
+  }
+}
+
 export function cacheKey(input: string, model: string = AI_MODELS.embedding, dims = EMBED_DIMS) {
   return createHash('sha256').update(`${model}\n${dims}\n${input}`, 'utf8').digest('hex');
 }
@@ -109,15 +117,21 @@ export function createEmbedCache(options: EmbedCacheOptions): EmbedCache {
     const keys = texts.map((text) => cacheKey(text, model, dims));
     const found = keys.map(read);
     const missing = found.flatMap((vector, i) => (vector ? [] : [i]));
-    stats.hits += texts.length - missing.length;
-    stats.misses += missing.length;
     let totalTokens = 0;
     if (missing.length > 0) {
-      if (options.offline) throw new EmbedCacheMiss();
+      if (options.offline) {
+        stats.hits += texts.length - missing.length;
+        stats.misses += missing.length;
+        throw new EmbedCacheMiss();
+      }
       const result = await options.backends.batch(
         missing.map((i) => texts[i] as string),
         { ...(signal ? { signal } : {}), ...(gate ? { gate } : {}) }
       );
+      // An abandoned attempt (its deadline fired) commits nothing: no vectors, no counters.
+      if (signal?.aborted) throw new EmbedAbandoned();
+      stats.hits += texts.length - missing.length;
+      stats.misses += missing.length;
       stats.sent += missing.length;
       stats.requests += 1;
       stats.indexTokens += result.totalTokens;
@@ -130,6 +144,8 @@ export function createEmbedCache(options: EmbedCacheOptions): EmbedCache {
     } else if (gate && !(await gate().catch(() => false))) {
       // Nothing leaves, but a closed gate still means the note changed: report it the same way.
       throw new EmbedGateClosedError();
+    } else {
+      stats.hits += texts.length;
     }
     return { embeddings: found.map((vector) => Array.from(vector as Float32Array)), totalTokens };
   };
@@ -141,9 +157,14 @@ export function createEmbedCache(options: EmbedCacheOptions): EmbedCache {
       stats.hits += 1;
       return Array.from(hit);
     }
-    stats.misses += 1;
-    if (options.offline) throw new EmbedCacheMiss();
+    if (options.offline) {
+      stats.misses += 1;
+      throw new EmbedCacheMiss();
+    }
     const vector = await options.backends.query(text, signal, embedOptions);
+    // An abandoned attempt (its deadline fired) commits nothing: no vector, no counters.
+    if (signal?.aborted) throw new EmbedAbandoned();
+    stats.misses += 1;
     stats.sent += 1;
     stats.requests += 1;
     return Array.from(write(key, vector));

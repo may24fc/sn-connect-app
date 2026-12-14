@@ -114,13 +114,34 @@ export function guardStream<O extends { signal?: AbortSignal }, E>(
   };
 }
 
-/** The run's wall clock: `expired()` once `ms` has passed since creation. */
+/** Time kept back at the end of the wall clock to write partial outputs and the checkpoint. */
+export const WRITE_RESERVE_MS = 3 * 60_000;
+
+export interface WallClock {
+  /** True once the budget (wall clock minus the write reserve) is spent: start nothing new. */
+  expired: () => boolean;
+  elapsedMs: () => number;
+  /** Milliseconds of budget left for work (never negative). */
+  remainingMs: () => number;
+}
+
+/**
+ * The run's wall clock. `remainingMs()` is the WORK budget: `ms` minus the time spent minus
+ * `reserveMs` (kept to write outputs), so every deadline derived from it ends before the writes.
+ */
 export function createWallClock(
   ms: number,
-  now: () => number = Date.now
-): { expired: () => boolean; elapsedMs: () => number } {
+  now: () => number = Date.now,
+  reserveMs = 0
+): WallClock {
   const start = now();
-  return { expired: () => now() - start >= ms, elapsedMs: () => now() - start };
+  const remainingMs = () => Math.max(0, ms - reserveMs - (now() - start));
+  return { expired: () => remainingMs() <= 0, elapsedMs: () => now() - start, remainingMs };
+}
+
+/** A per-attempt limit capped by the remaining budget (`remaining` absent = uncapped). */
+export function capped(ms: number, remaining?: () => number): number {
+  return remaining ? Math.max(0, Math.min(ms, remaining())) : ms;
 }
 
 /**
