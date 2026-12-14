@@ -337,13 +337,18 @@ export interface ResetResult {
  * markers (re-checked by the delete's own filter). Rows without a valid marker are never passed in.
  * Chunks and index state go with the parent (ON DELETE CASCADE).
  */
+/** Rows per delete request (ids plus exact markers in the URL; ~2 KB). */
+export const DELETE_BATCH = 25;
+
 async function deleteNotes(
   admin: LocalWriteClient,
   rows: ReadonlyArray<Pick<NoteRow, 'id' | 'drive_file_id'>>
 ): Promise<number> {
   const valid = rows.filter((row) => isBenchMarker(row.drive_file_id));
-  for (let i = 0; i < valid.length; i += 100) {
-    const slice = valid.slice(i, i + 100);
+  // Small batches: each delete URL carries the ids AND the exact markers (100 of each exceeded
+  // the gateway's URL limit: HTTP 414).
+  for (let i = 0; i < valid.length; i += DELETE_BATCH) {
+    const slice = valid.slice(i, i + DELETE_BATCH);
     const { error } = await admin
       .from('bsb_okf_sources')
       .delete()
