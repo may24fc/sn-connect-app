@@ -73,6 +73,9 @@ const failure = async (fn: () => Promise<unknown>): Promise<Error> => {
 };
 
 beforeEach(() => {
+  // The CI guard in connectLocal is correct and stays on: these tests run with CI unset (as on a
+  // developer machine), whatever the environment they are launched from.
+  vi.stubEnv('CI', '');
   state.env = { ...env };
   state.signInAs = vi.fn(async () => signed());
 });
@@ -190,6 +193,17 @@ describe('connectLocal().signIn', () => {
 });
 
 describe('connectLocal target validation precedes any sign-in', () => {
+  it('refuses when CI is set, before any environment is loaded or any sign-in is attempted', async () => {
+    vi.stubEnv('CI', 'true');
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const error = await failure(() => connectLocal('unused'));
+    expect(error).toBeInstanceOf(BenchTargetError);
+    expect((error as BenchTargetError).reason).toBe('ci');
+    expect(state.signInAs).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('a non-loopback environment URL is refused before the helper is touched', async () => {
     state.env = { ...env, url: 'https://example.com' };
     const fetchSpy = vi.fn();
