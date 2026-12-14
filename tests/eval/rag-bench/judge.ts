@@ -23,6 +23,7 @@ import {
   rate,
   uncitedFactualClaims,
 } from './metrics';
+import { pinned } from './provider';
 import { normalizeForQuote, titleCovers } from './quote';
 import type { JudgeSummary } from './report';
 
@@ -292,7 +293,8 @@ export async function judgeOnce(
   input: JudgeInput,
   options: JudgeCallOptions = {}
 ): Promise<JudgeResult> {
-  const complete = options.complete ?? (completeJson as CompleteJsonFn);
+  // The pinned official endpoint: an endpoint override refuses the call before any request.
+  const complete = options.complete ?? (pinned(completeJson) as CompleteJsonFn);
   try {
     const { value } = await withDeadline(
       options.attemptTimeoutMs ?? CALL_TIMEOUT_MS,

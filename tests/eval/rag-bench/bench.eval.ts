@@ -53,6 +53,7 @@ import {
   trustVerdict,
 } from './judge';
 import { connectLocal, foreignEligibleSources, isCi, loadManifest, reset, seed } from './local-db';
+import { OPENAI_PINNED_BASE_URL, assertPinnedEndpoint, pinned } from './provider';
 import {
   type JudgeSummary,
   assertTextFree,
@@ -106,8 +107,6 @@ const wallClockMs = (() => {
  */
 const BENCH_CORPUS_SOURCE: CorpusSource = 'fictional';
 
-const OPENAI_BASE_URL = 'https://api.openai.com/v1';
-
 function loadQuestions(): QuestionFile {
   return JSON.parse(
     readFileSync(path.resolve(ROOT, 'tests/eval/rag-bench/questions.json'), 'utf8')
@@ -127,12 +126,12 @@ function cache() {
     offline,
     backends: {
       batch: (texts, options) =>
-        embedTexts(texts, {
-          baseURL: OPENAI_BASE_URL,
+        pinned(embedTexts)(texts, {
+          baseURL: OPENAI_PINNED_BASE_URL,
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.gate ? { gate: options.gate } : {}),
         }),
-      query: openAiEmbed,
+      query: pinned(openAiEmbed),
     },
   });
 }
@@ -201,6 +200,8 @@ describe('rag-bench', () => {
     expect(lock.sha256).toBe(committed);
     const file = loadQuestions();
     const questions = limit > 0 ? file.questions.slice(0, limit) : file.questions;
+    // The official OpenAI endpoint only (no OPENAI_BASE_URL or similar override).
+    if (mode !== 'estimate') assertPinnedEndpoint();
 
     if (mode === 'estimate') {
       const embeddings = cache();
@@ -361,11 +362,12 @@ describe('rag-bench', () => {
       embeddings.get(input)
     );
     const users = { admin: await db.signIn('admin'), employee: await db.signIn('employee') };
+    // Every model call re-checks the pinned endpoint before its request.
     const models: BenchModels = {
-      intentCall: fastIntentCall,
-      plannerCall: fastPlannerCall,
-      stream: streamCompletion,
-      mapCall: fastMapCall,
+      intentCall: pinned(fastIntentCall),
+      plannerCall: pinned(fastPlannerCall),
+      stream: pinned(streamCompletion),
+      mapCall: pinned(fastMapCall),
     };
 
     // Full mode checkpoints every finished question and judge result (text only with

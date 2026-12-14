@@ -9,6 +9,7 @@ import type { TurnOutcome } from '@/lib/ai/rag/turn';
 import { streamCompletion } from '@hr-portal/ai';
 import { describe, expect, it } from 'vitest';
 import { judge } from '../rag-bench/judge';
+import { assertPinnedEndpoint, pinned } from '../rag-bench/provider';
 import { debugTextEnabled, debugTextPath, multiTurnDebugText } from './debug-text';
 import { KNOWLEDGE, type KnowledgeFixture, NOTES, type NoteFixture } from './fixtures';
 import golden from './golden.json';
@@ -266,6 +267,8 @@ describe('unified RAG eval (live)', () => {
       ].join('\n')
     );
     if (estimateOnly) return;
+    // The official OpenAI endpoint only; every model call below re-checks it (rag-eval-judge r1).
+    assertPinnedEndpoint();
     if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
 
     // Both worlds index the same text: embed each distinct text once.
@@ -273,14 +276,14 @@ describe('unified RAG eval (live)', () => {
     const embed = (text: string) => {
       const hit = cache.get(text);
       if (hit) return hit;
-      const pending = openAiEmbed(text);
+      const pending = pinned(openAiEmbed)(text);
       cache.set(text, pending);
       return pending;
     };
     const models: Models = {
-      stream: streamCompletion,
-      intentCall: fastIntentCall,
-      mapCall: fastMapCall,
+      stream: pinned(streamCompletion),
+      intentCall: pinned(fastIntentCall),
+      mapCall: pinned(fastMapCall),
       embed,
     };
     // Separate worlds: probe notes never reach a golden case (embeddings are cached by text).
@@ -351,11 +354,11 @@ describe('unified RAG eval (live)', () => {
             }),
             testCase,
             {
-              stream: streamCompletion,
-              mapCall: fastMapCall,
+              stream: pinned(streamCompletion),
+              mapCall: pinned(fastMapCall),
               embed,
-              intentCall: fastIntentCall,
-              plannerCall: fastPlannerCall,
+              intentCall: pinned(fastIntentCall),
+              plannerCall: pinned(fastPlannerCall),
             }
           )
         );

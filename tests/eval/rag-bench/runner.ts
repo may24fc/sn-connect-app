@@ -253,11 +253,12 @@ export const TURN_OK_STATUSES: ReadonlyArray<string> = ['complete', 'delegated']
  * outcome at all, or a failure status the turn returned without throwing (`turn_<status>`).
  */
 export function stepFailure(evidence: Pick<StepEvidence, 'error' | 'outcome'>): string | null {
-  if (evidence.error !== null) return evidence.error;
+  if (evidence.error !== null) return allowlistedLabel(evidence.error);
   const outcome = evidence.outcome;
   if (!outcome) return 'no_result';
   if (TURN_OK_STATUSES.includes(outcome.status)) return null;
-  return /^[a-z_]{1,20}$/.test(outcome.status) ? `turn_${outcome.status}` : 'turn_failed';
+  const label = `turn_${outcome.status}`;
+  return RUNNER_LABEL_SET.has(label) ? label : 'turn_failed';
 }
 
 /**
@@ -295,7 +296,47 @@ export function snapshot(evidence: StepEvidence, error: string): StepEvidence {
   };
 }
 
-/** A thrown error as a fixed label (provider text can echo the request). */
+const TIMEOUT_STAGES = ['step', 'embed', 'search', 'intent', 'planner', 'map', 'stream'] as const;
+const PROVIDER_REASONS = [
+  'empty',
+  'refused',
+  'truncated',
+  'invalid_json',
+  'invalid_shape',
+  'provider',
+  'aborted',
+] as const;
+const PROVIDER_STATUSES = [
+  400, 401, 403, 404, 408, 409, 413, 422, 429, 500, 502, 503, 504,
+] as const;
+
+/**
+ * Every label a step error can carry: a closed list (rule: no free text from a thrown error, a
+ * provider or the environment ever reaches a record).
+ */
+export const RUNNER_ERROR_LABELS: ReadonlyArray<string> = [
+  'step_failed',
+  'timeout',
+  'embed_cache_miss',
+  'retrieval_error',
+  'endpoint_override',
+  'no_result',
+  'turn_failed',
+  'turn_aborted',
+  'turn_error',
+  'provider_error_other',
+  ...TIMEOUT_STAGES.map((stage) => `timeout_${stage}`),
+  ...PROVIDER_REASONS.map((reason) => `provider_${reason}`),
+  ...PROVIDER_STATUSES.map((status) => `provider_error_${status}`),
+];
+const RUNNER_LABEL_SET = new Set(RUNNER_ERROR_LABELS);
+
+/** `label` if it is on the allowlist, else the generic 'step_failed'. */
+export function allowlistedLabel(label: string): string {
+  return RUNNER_LABEL_SET.has(label) ? label : 'step_failed';
+}
+
+/** A thrown error as a fixed, allowlisted label (provider text can echo the request). */
 export function errorLabel(error: unknown): string {
   if (typeof error === 'object' && error !== null) {
     const name = (error as { name?: unknown }).name;
@@ -303,14 +344,17 @@ export function errorLabel(error: unknown): string {
     const reason = (error as { reason?: unknown }).reason;
     if (name === 'DeadlineError') {
       const label = (error as { label?: unknown }).label;
-      return typeof label === 'string' && /^[a-z_]{1,20}$/.test(label)
-        ? `timeout_${label}`
-        : 'timeout';
+      return typeof label === 'string' ? allowlistedLabel(`timeout_${label}`) : 'timeout';
     }
     if (name === 'EmbedCacheMiss') return 'embed_cache_miss';
     if (name === 'RetrievalError') return 'retrieval_error';
-    if (name === 'CompleteJsonError' && typeof reason === 'string') return `provider_${reason}`;
-    if (typeof status === 'number' && Number.isInteger(status)) return `provider_error_${status}`;
+    if (name === 'ProviderEndpointRefused') return 'endpoint_override';
+    if (name === 'CompleteJsonError' && typeof reason === 'string')
+      return allowlistedLabel(`provider_${reason}`);
+    if (typeof status === 'number' && Number.isInteger(status)) {
+      const label = `provider_error_${status}`;
+      return RUNNER_LABEL_SET.has(label) ? label : 'provider_error_other';
+    }
   }
   return 'step_failed';
 }

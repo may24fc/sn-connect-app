@@ -14,6 +14,18 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const estimate = process.argv.includes('--estimate');
 const multiturn = process.argv.includes('--multiturn');
 const debugText = process.argv.includes('--debug-text');
+// The official OpenAI endpoint only: refuse any OPENAI_* base URL / host / endpoint / proxy override
+// (the production clients would otherwise follow OPENAI_BASE_URL). Names only; values never printed.
+const endpointOverride =
+  /^OPENAI_(?:[A-Z0-9]+_)*(?:BASE|BASE_URL|API_BASE|HOST|ENDPOINT|URL|PROXY)$/;
+if (
+  Object.keys(process.env).some(
+    (name) => endpointOverride.test(name.toUpperCase()) && (process.env[name] ?? '').trim() !== ''
+  )
+) {
+  console.error('OpenAI endpoint overrides are refused: unset the OPENAI_* base URL variables.');
+  process.exit(1);
+}
 const ci = process.env.CI;
 if (debugText && ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false') {
   console.error('--debug-text is never allowed in CI.');

@@ -17,6 +17,21 @@ import type { Corpus } from './types';
 export const DRIVE_PREFIX = 'ragbench-';
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
+/** Fixed labels for setup failures whose cause may carry external text (never printed). */
+export const STAGE_ERROR_LABELS = ['sign_in_failed', 'seed_embedding_failed'] as const;
+export type StageErrorLabel = (typeof STAGE_ERROR_LABELS)[number];
+
+export class BenchStageError extends Error {
+  constructor(readonly label: StageErrorLabel) {
+    super(
+      label === 'sign_in_failed'
+        ? 'rag-bench could not sign in a sample account; run `pnpm e2e:seed`.'
+        : 'rag-bench could not embed the bench documents.'
+    );
+    this.name = 'BenchStageError';
+  }
+}
+
 export type TargetRefusal =
   | 'ci'
   | 'not_loopback'
@@ -167,7 +182,17 @@ export async function connectLocal(root: string = process.cwd()): Promise<BenchD
   const env = loadLocalSupabaseEnv(root) as { url: string; serviceRoleKey: string };
   const admin = brandLocalClient(env.url, env.serviceRoleKey);
   const rls = await import('../../rls/local-supabase');
-  return { admin, signIn: (role) => rls.signInAs(role) };
+  return {
+    admin,
+    // The helper's own error text can carry the provider's message: a fixed label instead.
+    signIn: async (role) => {
+      try {
+        return await rls.signInAs(role);
+      } catch {
+        throw new BenchStageError('sign_in_failed');
+      }
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -501,10 +526,15 @@ export async function seed(
       sourceType: 'manual',
       title: doc.title,
     });
-    const { embeddings } = await embed(
-      chunks.map((chunk) => chunk.content),
-      {}
-    );
+    let embeddings: Array<Array<number>>;
+    try {
+      ({ embeddings } = await embed(
+        chunks.map((chunk) => chunk.content),
+        {}
+      ));
+    } catch {
+      throw new BenchStageError('seed_embedding_failed');
+    }
     const insert = await admin.from('knowledge_embeddings').insert(
       chunks.map((chunk, i) => ({
         source_id: id,
