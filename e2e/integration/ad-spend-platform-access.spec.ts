@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { type SupabaseClient, createClient } from '@supabase/supabase-js';
 import { loadLocalSupabaseEnv } from '../../scripts/e2e/local-supabase-env.mjs';
-import { expect, test } from '../fixtures';
+import { E2E_PASSWORD, expect, test } from '../fixtures';
 
 /**
  * Real-stack check of Ad Spend per-platform access against local Supabase (no API stubs).
@@ -21,7 +21,7 @@ const local = loadLocalSupabaseEnv();
 const service: SupabaseClient = createClient(local.url, local.serviceRoleKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
-const PASSWORD = process.env.E2E_SAMPLE_PASSWORD ?? 'password';
+const PASSWORD = E2E_PASSWORD;
 const RUN = Date.now().toString(36);
 const TX_PREFIX = `E2E-ADS-${RUN}`;
 
