@@ -24,10 +24,13 @@ const MONTHS = [
   'December',
 ];
 
-function adSpendResponse(year: number) {
+function adSpendResponse(year: number, noSubmitCodes: ReadonlyArray<string> = []) {
   return {
     data: {
-      platforms: PLATFORMS,
+      platforms: PLATFORMS.map((platform) => ({
+        ...platform,
+        canSubmit: !noSubmitCodes.includes(platform.code),
+      })),
       entries: [
         {
           id: 'entry-tiktok-1',
@@ -134,5 +137,57 @@ test('Ad Spend manual entry has LinkedIn and TikTok tabs matching Meta and Googl
   await expect(page.getByRole('tab', { name: 'TikTok Ads', exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('ad-spend-mobile.png'), fullPage: true });
 
+  expect(consoleErrors.filter((text) => !/401|Failed to load resource/.test(text))).toEqual([]);
+});
+
+test('Ad Spend shows an access notice instead of the quick-add form for a platform without submit access @smoke', async ({
+  page,
+}, testInfo) => {
+  const year = new Date().getFullYear();
+  const consoleErrors: Array<string> = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+
+  let postCount = 0;
+  await page.route(/\/api\/marketing\/ad-spend\?period=.*$/, (route) =>
+    route.fulfill({ status: 200, json: adSpendResponse(year, ['tiktok', 'linkedin']) })
+  );
+  await page.route(/\/api\/marketing\/ad-spend$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    postCount += 1;
+    await route.fulfill({ status: 201, json: { data: { id: 'unexpected', ok: true } } });
+  });
+
+  await loginAsSuperAdmin(page);
+  await page.goto('/admin/marketing/ad-spend', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('tab', { name: 'Manual Entry Details' }).click();
+
+  // The CSV import names the platforms it cannot accept rows for.
+  await expect(page.getByRole('note').filter({ hasText: 'You can import rows for' })).toContainText(
+    "You don't have access to add LinkedIn Ads or TikTok Ads entries."
+  );
+
+  await page.getByRole('tab', { name: 'TikTok Ads', exact: true }).click();
+  // The tab and the entries table stay visible...
+  await expect(page.getByText('TikTok Ads entries')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'TT-0001' })).toBeVisible();
+  // ...but the form is replaced by the notice.
+  await expect(
+    page.getByText("You don't have access to add TikTok Ads entries. Ask an admin to grant access.")
+  ).toBeVisible();
+  await expect(page.locator('#ad-spend-tiktok-transaction-id')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add entry' })).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath('ad-spend-tiktok-no-access.png'),
+    fullPage: true,
+  });
+
+  // A platform the user can submit for still shows the form.
+  await page.getByRole('tab', { name: 'Meta Ads', exact: true }).click();
+  await expect(page.locator('#ad-spend-meta-transaction-id')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add entry' })).toBeVisible();
+
+  expect(postCount).toBe(0);
   expect(consoleErrors.filter((text) => !/401|Failed to load resource/.test(text))).toEqual([]);
 });

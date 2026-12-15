@@ -1,15 +1,16 @@
-import { type NextRequest, NextResponse } from 'next/server';
-import { z } from 'zod';
-import { logActivity } from '@/lib/audit';
 import {
+  canWriteMarketingWorkspace,
   ensureDefaultCampaignForPlatform,
   ensureDefaultMarketingPlatforms,
-  canWriteMarketingWorkspace,
   formatMarketingCurrency,
   getMarketingAuthedContext,
   hasMarketingAccess,
   normalizeMarketingPlatformKey,
 } from '@/app/api/marketing/_lib';
+import { logActivity } from '@/lib/audit';
+import { adSpendNoSubmitAccessMessage } from '@/lib/marketing-ad-spend-access';
+import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 
 const periodQuerySchema = z.object({
   period: z.string().trim().optional(),
@@ -20,7 +21,10 @@ const invoiceUrlSchema = z
   .trim()
   .max(500, 'Invoice link is too long')
   .url('Invoice link must be a valid URL')
-  .refine((value) => /^https?:\/\//i.test(value), 'Invoice link must start with http:// or https://');
+  .refine(
+    (value) => /^https?:\/\//i.test(value),
+    'Invoice link must start with http:// or https://'
+  );
 
 const adSpendEntrySchema = z.object({
   platformId: z.string().uuid('Platform must be a valid UUID'),
@@ -57,7 +61,9 @@ function isMissingInvoiceFileNameColumnError(error: unknown): boolean {
   );
 }
 
-function buildMonthlyOverview(entries: Array<{ platformName: string; monthIndex: number; amount: number }>) {
+function buildMonthlyOverview(
+  entries: Array<{ platformName: string; monthIndex: number; amount: number }>
+) {
   const monthNames = [
     'January',
     'February',
@@ -140,12 +146,13 @@ export async function GET(request: NextRequest) {
     const canWriteWorkspace = canWriteMarketingWorkspace(auth.role, auth.workspaceAccessLevel);
 
     let allowedPlatformIds: string[] = platforms.map((platform) => platform.id);
+    let submitPlatformIds = new Set<string>(allowedPlatformIds);
     if (!canWriteWorkspace) {
+      // One read gives both the view set (can_view_overview) and the submit set (can_submit).
       const { data: grantRows, error: grantError } = await admin
         .from('marketing_access_grants')
-        .select('platform_id')
+        .select('platform_id, can_view_overview, can_submit')
         .eq('user_id', auth.user.id)
-        .eq('can_view_overview', true)
         .is('deleted_at', null);
 
       if (grantError) {
@@ -153,9 +160,17 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'Failed to load access grants' }, { status: 500 });
       }
 
-      allowedPlatformIds = (grantRows ?? [])
+      const rows = grantRows ?? [];
+      allowedPlatformIds = rows
+        .filter((row) => row.can_view_overview === true)
         .map((row) => row.platform_id)
         .filter((platformId): platformId is string => Boolean(platformId));
+      submitPlatformIds = new Set(
+        rows
+          .filter((row) => row.can_submit === true)
+          .map((row) => row.platform_id)
+          .filter((platformId): platformId is string => Boolean(platformId))
+      );
     }
 
     const buildEntriesQuery = (withInvoiceFileName: boolean) => {
@@ -171,9 +186,7 @@ export async function GET(request: NextRequest) {
         .order('entry_date', { ascending: false });
 
       if (year !== null) {
-        query = query
-          .gte('entry_date', `${year}-01-01`)
-          .lt('entry_date', `${year + 1}-01-01`);
+        query = query.gte('entry_date', `${year}-01-01`).lt('entry_date', `${year + 1}-01-01`);
       }
 
       if (allowedPlatformIds.length > 0) {
@@ -220,7 +233,9 @@ export async function GET(request: NextRequest) {
       createdAt: String(entry.created_at),
     }));
 
-    const visiblePlatforms = platforms.filter((platform) => allowedPlatformIds.includes(platform.id));
+    const visiblePlatforms = platforms.filter((platform) =>
+      allowedPlatformIds.includes(platform.id)
+    );
     const totalsByPlatform = visiblePlatforms.map((platform) => ({
       platform: platform.name,
       total: formatMarketingCurrency(
@@ -251,6 +266,7 @@ export async function GET(request: NextRequest) {
           id: platform.id,
           name: platform.name,
           code: platform.code,
+          canSubmit: submitPlatformIds.has(platform.id),
         })),
         entries,
         overview: {
@@ -314,7 +330,10 @@ export async function POST(request: NextRequest) {
       }
 
       if (!grantRow) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+        return NextResponse.json(
+          { error: adSpendNoSubmitAccessMessage([platform.name]) },
+          { status: 403 }
+        );
       }
     }
 
@@ -349,8 +368,7 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (insertError && isMissingInvoiceFileNameColumnError(insertError)) {
-      const fallbackInsertPayload = { ...entryInsertPayload };
-      delete (fallbackInsertPayload as { invoice_file_name?: string | null }).invoice_file_name;
+      const { invoice_file_name: _omitted, ...fallbackInsertPayload } = entryInsertPayload;
 
       ({ data: insertedEntry, error: insertError } = await admin
         .from('marketing_entries')
