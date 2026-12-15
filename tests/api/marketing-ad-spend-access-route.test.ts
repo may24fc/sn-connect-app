@@ -468,6 +468,35 @@ describe('POST /api/marketing/ad-spend/import access and validation', () => {
     }
   });
 
+  it('accepts a long signed https invoice link (1,200 chars) that manual entry would cap', async () => {
+    const longLink = `https://billing.example.com/invoice.pdf?sig=${'a'.repeat(1200 - 44)}`;
+    expect(longLink).toHaveLength(1200);
+    const { inserts } = mockContext({ role: 'admin' });
+    const response = await importCsv(
+      [
+        'date,platform,transactionId,amount,currency,invoiceReference',
+        `2026-11-10,meta,M-LONG-1,10,AUD,${longLink}`,
+      ].join('\n')
+    );
+    expect(response.status).toBe(200);
+    expect(inserts.map((row) => row.invoice_reference)).toEqual([longLink]);
+  });
+
+  it('refuses a javascript: link and an invoice link over 8,000 chars', async () => {
+    const tooLong = `https://billing.example.com/?sig=${'a'.repeat(8000)}`;
+    for (const invoice of ['javascript:alert(1)', tooLong]) {
+      const { inserts } = mockContext({ role: 'admin' });
+      const response = await importCsv(
+        [
+          'date,platform,transactionId,amount,currency,invoiceReference',
+          `2026-11-10,meta,M-BAD-1,10,AUD,${invoice}`,
+        ].join('\n')
+      );
+      expect(response.status).toBe(400);
+      expect(inserts).toHaveLength(0);
+    }
+  });
+
   it('accepts an empty or http(s) invoice link', async () => {
     const { inserts } = mockContext({ role: 'admin' });
     const response = await importCsv(

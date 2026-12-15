@@ -16,16 +16,28 @@ export function isAdSpendCsvPlatformCode(code: string): code is AdSpendCsvPlatfo
   return (AD_SPEND_CSV_PLATFORM_CODES as ReadonlyArray<string>).includes(code);
 }
 
-/** Invoice link rule shared by manual entry and CSV import: an http(s) URL, at most 500 chars. */
-export const adSpendInvoiceUrlSchema = z
-  .string()
-  .trim()
-  .max(500, 'Invoice link is too long')
-  .url('Invoice link must be a valid URL')
-  .refine(
-    (value) => /^https?:\/\//i.test(value),
-    'Invoice link must start with http:// or https://'
-  );
+/** An http(s) URL of at most `maxLength` characters. Only the scheme rule is shared. */
+function httpInvoiceUrlSchema(maxLength: number) {
+  return z
+    .string()
+    .trim()
+    .max(maxLength, 'Invoice link is too long')
+    .url('Invoice link must be a valid URL')
+    .refine(
+      (value) => /^https?:\/\//i.test(value),
+      'Invoice link must start with http:// or https://'
+    );
+}
+
+/** Manual-entry invoice link: http(s), at most 500 characters. */
+export const adSpendInvoiceUrlSchema = httpInvoiceUrlSchema(500);
+
+/**
+ * CSV invoice link: same http(s) rule, with a generous cap because signed billing URLs are
+ * long; the cap only keeps a single row from being unbounded.
+ */
+export const AD_SPEND_CSV_INVOICE_URL_MAX = 8000;
+export const adSpendCsvInvoiceUrlSchema = httpInvoiceUrlSchema(AD_SPEND_CSV_INVOICE_URL_MAX);
 
 type GrantRow = {
   platform_id: string | null;

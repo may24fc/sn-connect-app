@@ -8,7 +8,7 @@ import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { csvObjects } from '@/lib/finance/csv';
 import {
   AD_SPEND_CSV_PLATFORM_CODES,
-  adSpendInvoiceUrlSchema,
+  adSpendCsvInvoiceUrlSchema,
   adSpendNoSubmitAccessMessage,
   summarizeAdSpendGrants,
 } from '@/lib/marketing-ad-spend-access';
@@ -22,8 +22,8 @@ const rowSchema = z.object({
   amount: z.coerce.number().positive(),
   currency: z.literal('AUD'),
   paymentMethod: z.string().trim().max(80).optional(),
-  // Same http(s) rule as manual entry; an empty cell means no invoice link.
-  invoiceReference: z.literal('').or(adSpendInvoiceUrlSchema).optional(),
+  // Same http(s) rule as manual entry, longer cap for signed URLs; empty means no link.
+  invoiceReference: z.literal('').or(adSpendCsvInvoiceUrlSchema).optional(),
   invoiceFileName: z.string().max(255).optional(),
   notes: z.string().max(2000).optional(),
 });

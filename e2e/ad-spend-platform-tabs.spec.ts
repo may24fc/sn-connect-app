@@ -177,6 +177,28 @@ test('Ad Spend shows an access notice instead of the quick-add form for a platfo
     'false'
   );
 
+  // A non-CSV file is turned away in the browser; nothing is sent to the import route.
+  let importCalls = 0;
+  await page.route(/\/api\/marketing\/ad-spend\/import$/, async (route) => {
+    importCalls += 1;
+    await route.fulfill({
+      status: 200,
+      json: { data: { inserted: 0, duplicates: 0, errors: [] } },
+    });
+  });
+  await page
+    .getByRole('button', { name: /Import billing CSV/ })
+    .locator('input[type="file"]')
+    .setInputFiles({
+      name: 'billing.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from('not a csv'),
+    });
+  await expect(
+    page.getByText('Only CSV files can be imported. Save the billing export as .csv.')
+  ).toBeVisible();
+  expect(importCalls).toBe(0);
+
   await page.getByRole('tab', { name: 'TikTok Ads', exact: true }).click();
   // The tab and the entries table stay visible...
   await expect(page.getByRole('heading', { name: 'TikTok Ads entries' })).toBeVisible();

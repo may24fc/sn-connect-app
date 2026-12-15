@@ -1452,6 +1452,10 @@ export function MarketingAdSpendDashboard({
                 const file = files[0];
                 if (file) void importBillingCsv(file);
               }}
+              // Setting this makes the zone reject non-CSV files before anything is uploaded.
+              onFilesRejected={() =>
+                setErrorText('Only CSV files can be imported. Save the billing export as .csv.')
+              }
             />
             <p className="mt-3 text-muted-foreground">
               CSV columns: date, platform (meta/google/email/seo/linkedin/tiktok), transactionId,

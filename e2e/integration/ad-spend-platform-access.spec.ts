@@ -24,6 +24,8 @@ const service: SupabaseClient = createClient(local.url, local.serviceRoleKey, {
 const PASSWORD = E2E_PASSWORD;
 const RUN = Date.now().toString(36);
 const TX_PREFIX = `E2E-ADS-${RUN}`;
+// Matches the test budget below: a persona's first call can compile a route on the dev server.
+const REQUEST_TIMEOUT = 240_000;
 
 type Persona = 'viewOnly' | 'sfoWriter' | 'metaSubmitter';
 const PERSONAS: Record<Persona, { email: string; fullName: string }> = {
@@ -124,7 +126,9 @@ async function signIn(page: Page, email: string) {
 }
 
 async function accessFlags(request: APIRequestContext) {
-  const response = await request.get('/api/marketing/ad-spend?period=2026');
+  const response = await request.get('/api/marketing/ad-spend?period=2026', {
+    timeout: REQUEST_TIMEOUT,
+  });
   expect(response.status(), await response.text()).toBe(200);
   const body = (await response.json()) as {
     data: { platforms: Array<{ code: string; canSubmit: boolean; canImport: boolean }> };
@@ -140,6 +144,7 @@ async function accessFlags(request: APIRequestContext) {
 
 function postEntry(request: APIRequestContext, platformId: string, suffix: string) {
   return request.post('/api/marketing/ad-spend', {
+    timeout: REQUEST_TIMEOUT,
     data: {
       platformId,
       entryDate: '2026-11-05',
@@ -158,6 +163,7 @@ function importCsv(request: APIRequestContext, rows: Array<{ code: string; suffi
     rows.map((row) => `2026-11-06,${row.code},${TX_PREFIX}-${row.suffix},0.01,AUD`)
   );
   return request.post('/api/marketing/ad-spend/import', {
+    timeout: REQUEST_TIMEOUT,
     headers: { 'Content-Type': 'text/csv' },
     data: lines.join('\n'),
   });
@@ -201,16 +207,80 @@ test.describe('Ad Spend per-platform access', { tag: '@real-stack' }, () => {
   });
 
   test.afterAll(async () => {
-    await service.from('marketing_entries').delete().like('transaction_id', `${TX_PREFIX}-%`);
-    for (const id of Object.values(userIds)) {
-      if (!id) continue;
-      // audit_logs.performed_by has no ON DELETE action, so audit rows block deleteUser.
-      await service.from('audit_logs').delete().eq('performed_by', id);
-      await service.from('marketing_access_grants').delete().eq('user_id', id);
-      await service.from('workspace_access_grants').delete().eq('user_id', id);
-      await service.from('users').delete().eq('id', id);
-      await service.auth.admin.deleteUser(id);
+    const ids = Object.values(userIds).filter((id): id is string => Boolean(id));
+    const failures: string[] = [];
+    const check = (step: string, error: { message: string } | null) => {
+      if (error) failures.push(`${step}: ${error.message}`);
+    };
+    if (ids.length > 0) {
+      // Only this run's entries: created by one of our personas AND carrying the run prefix.
+      check(
+        'delete entries',
+        (
+          await service
+            .from('marketing_entries')
+            .delete()
+            .in('submitted_by', ids)
+            .like('transaction_id', `${TX_PREFIX}-%`)
+        ).error
+      );
+
+      // Campaigns the app created on a persona's behalf (ensureDefaultCampaignForPlatform):
+      // delete one nobody else uses; otherwise keep it and clear the persona reference, which
+      // would block deleteUser (created_by has no ON DELETE action).
+      const { data: campaigns, error: campaignError } = await service
+        .from('marketing_campaigns')
+        .select('id')
+        .in('created_by', ids);
+      check('list campaigns', campaignError);
+      for (const campaign of campaigns ?? []) {
+        const { count, error: countError } = await service
+          .from('marketing_entries')
+          .select('id', { count: 'exact', head: true })
+          .eq('campaign_id', campaign.id);
+        check('count campaign entries', countError);
+        if (countError) continue;
+        check(
+          'remove campaign',
+          count === 0
+            ? (await service.from('marketing_campaigns').delete().eq('id', campaign.id)).error
+            : (
+                await service
+                  .from('marketing_campaigns')
+                  .update({ created_by: null })
+                  .eq('id', campaign.id)
+              ).error
+        );
+      }
+      // Default platforms seeded during a persona's request keep the platform, drop the reference.
+      check(
+        'clear platform creator',
+        (
+          await service
+            .from('marketing_platforms')
+            .update({ created_by: null })
+            .in('created_by', ids)
+        ).error
+      );
     }
+    for (const id of ids) {
+      // audit_logs.performed_by has no ON DELETE action, so audit rows block deleteUser.
+      check(
+        'delete audit rows',
+        (await service.from('audit_logs').delete().eq('performed_by', id)).error
+      );
+      check(
+        'delete marketing grants',
+        (await service.from('marketing_access_grants').delete().eq('user_id', id)).error
+      );
+      check(
+        'delete workspace grants',
+        (await service.from('workspace_access_grants').delete().eq('user_id', id)).error
+      );
+      check('delete user row', (await service.from('users').delete().eq('id', id)).error);
+      check('delete auth user', (await service.auth.admin.deleteUser(id)).error);
+    }
+    expect(failures, 'Ad Spend fixture teardown').toEqual([]);
   });
 
   test('view-only employee cannot submit or import', async ({ page }) => {
