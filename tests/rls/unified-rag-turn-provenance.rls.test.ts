@@ -264,6 +264,7 @@ function noteSource(snapshot: Snapshot) {
     text: 'Fictional note text.',
     startOffset: 0,
     endOffset: 10,
+    sha256: 'a'.repeat(64),
   };
 }
 
@@ -434,6 +435,7 @@ describe('B2: a document summary chosen after a replayed note answer carries the
             text: 'Fictional policy text.',
             startOffset: null,
             endOffset: null,
+            sha256: 'b'.repeat(64),
           },
         ],
         citations: [{ n: 1, kind: 'knowledge', sourceId: documentId, chunkIndex: 0 }],
