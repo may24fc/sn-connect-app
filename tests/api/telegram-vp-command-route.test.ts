@@ -66,7 +66,7 @@ vi.mock('@/lib/settings/notification-preferences', () => ({
 }));
 vi.mock('@/lib/telegram-community', () => ({
   getTelegramCommunityConfig: () => ({ chatId: null }),
-  queuePendingTicketDeliveries: vi.fn(),
+  scheduleTicketDelivery: vi.fn(),
 }));
 
 import { POST } from '../../apps/web/src/app/api/webhooks/telegram/route';

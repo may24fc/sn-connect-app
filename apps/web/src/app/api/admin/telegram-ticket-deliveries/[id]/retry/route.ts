@@ -1,6 +1,16 @@
-import { inngest } from '@/lib/inngest/client';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
+import { deliverTicketEvent } from '@/lib/telegram-community';
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
+
+export const runtime = 'nodejs';
+
+const paramsSchema = z.object({ id: z.string().uuid() });
+
+/**
+ * Super-admin retry of one failed Telegram ticket delivery, delivered inline. The row is reset to
+ * `pending`, then `deliverTicketEvent` claims and posts it; a concurrent sweep cannot double-post.
+ */
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const supabase = await createSupabaseServerClient();
@@ -24,7 +34,11 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
-  const { id } = await params;
+  const parsedParams = paramsSchema.safeParse(await params);
+  if (!parsedParams.success) {
+    return NextResponse.json({ error: 'Invalid delivery id' }, { status: 400 });
+  }
+  const { id } = parsedParams.data;
   const { data: delivery, error } = await admin
     .from('telegram_ticket_delivery_events')
     .update({ status: 'pending', last_error: null })
@@ -39,9 +53,14 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       { status: 409 }
     );
 
-  await inngest.send({
-    name: 'telegram/ticket-delivery.requested',
-    data: { deliveryEventId: delivery.id },
-  });
-  return NextResponse.json({ ok: true });
+  try {
+    const outcome = await deliverTicketEvent(delivery.id);
+    return NextResponse.json({ ok: true, status: 'sent' in outcome ? 'sent' : 'skipped' });
+  } catch {
+    console.error('[Telegram Tickets] Retry delivery failed', { code: 'retry_send_failed' });
+    return NextResponse.json(
+      { error: 'Telegram delivery failed; the event can be retried again' },
+      { status: 502 }
+    );
+  }
 }

@@ -12,7 +12,8 @@ export interface SendTelegramMessageInput {
 
 async function sendTelegramMessageWithToken(
   { chatId, text, messageThreadId, replyToMessageId }: SendTelegramMessageInput,
-  tokenVariable: 'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_COMMUNITY_BOT_TOKEN'
+  tokenVariable: 'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_COMMUNITY_BOT_TOKEN',
+  timeoutMs?: number
 ): Promise<{ sent: boolean; messageId?: number; error?: string }> {
   const token = getTelegramBotToken(tokenVariable);
 
@@ -35,6 +36,7 @@ async function sendTelegramMessageWithToken(
             }
           : {}),
       }),
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
 
     if (!response.ok) {
@@ -73,8 +75,10 @@ export async function sendTelegramMessage({
   );
 }
 
+/** `timeoutMs` aborts a hung request so it resolves as `{ sent: false }` instead of hanging. */
 export async function sendCommunityTelegramMessage(
-  input: SendTelegramMessageInput
+  input: SendTelegramMessageInput,
+  options: { timeoutMs?: number } = {}
 ): Promise<{ sent: boolean; messageId?: number; error?: string }> {
-  return sendTelegramMessageWithToken(input, 'TELEGRAM_COMMUNITY_BOT_TOKEN');
+  return sendTelegramMessageWithToken(input, 'TELEGRAM_COMMUNITY_BOT_TOKEN', options.timeoutMs);
 }

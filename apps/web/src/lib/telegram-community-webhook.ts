@@ -5,7 +5,7 @@ import {
 } from '@/lib/notifications/create-notification';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { sendCommunityTelegramMessage } from '@/lib/telegram';
-import { getTelegramCommunityConfig, queuePendingTicketDeliveries } from '@/lib/telegram-community';
+import { getTelegramCommunityConfig, scheduleTicketDelivery } from '@/lib/telegram-community';
 
 export interface TelegramCommunityUpdate {
   update_id?: number;
@@ -190,9 +190,7 @@ export async function handleTelegramCommunityUpdate(
   );
   if (!result.created) return;
 
-  queuePendingTicketDeliveries(result.ticket_id).catch((queueError) =>
-    console.error('[Telegram Community] Failed to queue ticket delivery:', queueError)
-  );
+  scheduleTicketDelivery(result.ticket_id);
   const [submitterName, superAdminIds] = await Promise.all([
     getUserDisplayName(author.id),
     getUserIdsByRoles(['super_admin']),

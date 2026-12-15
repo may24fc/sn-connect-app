@@ -1,6 +1,6 @@
-import { inngest } from '@/lib/inngest/client';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { sendCommunityTelegramMessage } from '@/lib/telegram';
+import { after } from 'next/server';
 
 export const COMMUNITY_TOPIC_ENV = {
   general: 'TELEGRAM_GENERAL_IDEAS_TOPIC_ID',
@@ -24,26 +24,85 @@ export function getTelegramCommunityConfig() {
   };
 }
 
-export async function queuePendingTicketDeliveries(ticketId?: string) {
+/** Rows that reach this many attempts stay `failed` until a super-admin retries them. */
+export const TICKET_DELIVERY_MAX_ATTEMPTS = 8;
+/** Events delivered inline after one ticket save; any extras wait for the daily sweep. */
+export const INLINE_TICKET_DELIVERY_LIMIT = 10;
+/** Bounds each Telegram request so a hung call ends as a `failed` row, not a stuck `sending` one. */
+export const TICKET_DELIVERY_SEND_TIMEOUT_MS = 10_000;
+
+export interface TicketDeliveryRunResult {
+  selected: number;
+  sent: number;
+  skipped: number;
+  failed: number;
+}
+
+/**
+ * Delivers pending or failed outbox events (fewer than {@link TICKET_DELIVERY_MAX_ATTEMPTS}
+ * attempts), oldest first, one at a time. Each event is claimed atomically by
+ * `deliverTicketEvent`, so overlapping runs never post twice. A failed event is counted and the
+ * run moves on; it stops early once `deadline` (epoch ms) has passed.
+ */
+export async function deliverPendingTicketEvents(options: {
+  limit: number;
+  ticketId?: string;
+  deadline?: number;
+}): Promise<TicketDeliveryRunResult> {
   const admin = createSupabaseAdminClient();
   let query = admin
     .from('telegram_ticket_delivery_events')
     .select('id')
     .in('status', ['pending', 'failed'])
-    .lt('attempts', 8)
+    .lt('attempts', TICKET_DELIVERY_MAX_ATTEMPTS)
     .order('created_at', { ascending: true })
-    .limit(50);
-  if (ticketId) query = query.eq('ticket_id', ticketId);
+    .limit(options.limit);
+  if (options.ticketId) query = query.eq('ticket_id', options.ticketId);
   const { data, error } = await query;
-  if (error) throw error;
-  if (!data?.length) return 0;
-  await inngest.send(
-    data.map((row) => ({
-      name: 'telegram/ticket-delivery.requested' as const,
-      data: { deliveryEventId: row.id },
-    }))
-  );
-  return data.length;
+  if (error) throw new Error('Failed to load Telegram ticket delivery events');
+
+  const result: TicketDeliveryRunResult = {
+    selected: data?.length ?? 0,
+    sent: 0,
+    skipped: 0,
+    failed: 0,
+  };
+  for (const row of data ?? []) {
+    if (options.deadline !== undefined && Date.now() >= options.deadline) break;
+    try {
+      const outcome = await deliverTicketEvent(row.id);
+      if ('sent' in outcome) result.sent += 1;
+      else result.skipped += 1;
+    } catch {
+      result.failed += 1;
+    }
+  }
+  return result;
+}
+
+/**
+ * Posts a ticket's pending Telegram events after the response is sent. `after()` keeps the
+ * serverless function alive for the work; nothing here can fail or delay the caller's response.
+ * Events left undelivered are picked up by the daily `/api/cron/telegram-ticket-sweep`.
+ */
+export function scheduleTicketDelivery(ticketId: string): void {
+  try {
+    after(async () => {
+      try {
+        const result = await deliverPendingTicketEvents({
+          ticketId,
+          limit: INLINE_TICKET_DELIVERY_LIMIT,
+        });
+        if (result.failed > 0) {
+          console.error('[Telegram Tickets] Inline delivery incomplete', { failed: result.failed });
+        }
+      } catch {
+        console.error('[Telegram Tickets] Inline delivery failed');
+      }
+    });
+  } catch {
+    console.error('[Telegram Tickets] Could not schedule inline delivery');
+  }
 }
 
 const TICKET_EVENT_LABELS: Record<string, string> = {
@@ -71,9 +130,7 @@ function readString(value: unknown): string | null {
 
 function readNonZeroInteger(value: unknown): number | null {
   const parsed = typeof value === 'string' ? Number(value) : value;
-  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed !== 0
-    ? parsed
-    : null;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed !== 0 ? parsed : null;
 }
 
 function truncateSummary(summary: string): string {
@@ -166,7 +223,9 @@ export async function deliverTicketEvent(deliveryEventId: string) {
     .maybeSingle();
   if (!claimed) return { skipped: true };
 
-  const result = await sendCommunityTelegramMessage(message);
+  const result = await sendCommunityTelegramMessage(message, {
+    timeoutMs: TICKET_DELIVERY_SEND_TIMEOUT_MS,
+  });
   if (!result.sent) {
     await admin
       .from('telegram_ticket_delivery_events')

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   sendCommunityTelegramMessage: vi.fn(),
   createTicketRpc: vi.fn(),
-  queuePendingTicketDeliveries: vi.fn(),
+  scheduleTicketDelivery: vi.fn(),
   communityConfig: {
     chatId: null as string | null,
     generalTopicId: null as number | null,
@@ -40,7 +40,7 @@ vi.mock('@/lib/telegram', () => ({
 }));
 vi.mock('@/lib/telegram-community', () => ({
   getTelegramCommunityConfig: () => mocks.communityConfig,
-  queuePendingTicketDeliveries: mocks.queuePendingTicketDeliveries,
+  scheduleTicketDelivery: mocks.scheduleTicketDelivery,
 }));
 vi.mock('@/lib/notifications/create-notification', () => ({
   createNotification: vi.fn(),
@@ -58,7 +58,6 @@ describe('Telegram Community command handling', () => {
       data: [{ ticket_id: '11111111-1111-1111-1111-111111111111', created: true }],
       error: null,
     });
-    mocks.queuePendingTicketDeliveries.mockResolvedValue(1);
     mocks.communityConfig.chatId = null;
     mocks.communityConfig.generalTopicId = null;
     mocks.communityConfig.helpTopicId = null;
