@@ -1,10 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 import type { E2EOptions } from './e2e/fixtures';
+import { loadLocalSupabaseEnv } from './scripts/e2e/local-supabase-env.mjs';
 import {
   acquirePlaywrightLane,
   assertServerPortFree,
   playwrightPorts,
-  reuseExistingServer,
 } from './scripts/playwright/local-lanes';
 
 /**
@@ -13,14 +13,31 @@ import {
  * Zod validation, and RLS. Global setup aborts unless Supabase points at localhost and
  * the sample accounts (`pnpm e2e:seed`) can sign in.
  *
+ * The web server is pinned to the local Supabase stack by its launcher,
+ * scripts/e2e/start-integration-web.mjs. The specs' own clients resolve Supabase through
+ * scripts/e2e/local-supabase-env.mjs (loopback only), but `next dev` would otherwise load its own
+ * env files, and apps/web/.env.development.local outranks .env.local. The launcher validates the
+ * same settings, refuses a non-loopback URL, and starts Next with them as process env, which Next
+ * never overrides from a file. It runs however Playwright starts the server (CLI, IDE), and the
+ * keys never enter this config, so reporters cannot serialize them. The server is never reused
+ * (an existing one could be pointed anywhere, and nothing may expose its config to be probed).
+ *
  * Locally the port defaults to this worktree's integration port (CI keeps 3003) and the run
  * waits for a machine-wide lane: see scripts/playwright/local-lanes.js.
  */
 const webPort = Number(process.env.PLAYWRIGHT_INTEGRATION_PORT ?? playwrightPorts().integration);
 const baseURL = `http://localhost:${webPort}`;
 const isCI = !!process.env.CI;
+// Early abort for a doomed run, before it queues for a lane. Not the guarantee (the launcher is):
+// it only covers runs started as `playwright test`, and is skipped for `--list`, which loads this
+// config without a local stack. Values are discarded; nothing here reaches the config object.
+if (process.argv.includes('test') && !process.argv.includes('--list')) loadLocalSupabaseEnv();
 acquirePlaywrightLane({ config: 'playwright.integration.config.ts', port: webPort });
-assertServerPortFree({ port: webPort, envVar: 'PLAYWRIGHT_INTEGRATION_PORT' });
+assertServerPortFree({
+  port: webPort,
+  envVar: 'PLAYWRIGHT_INTEGRATION_PORT',
+  allowReuse: false,
+});
 
 export default defineConfig<E2EOptions>({
   testDir: './e2e/integration',
@@ -48,10 +65,10 @@ export default defineConfig<E2EOptions>({
     },
   ],
   webServer: {
-    command: 'node scripts/playwright/start-playwright-web.js',
+    command: 'node scripts/e2e/start-integration-web.mjs',
     url: `${baseURL}/login`,
-    // CI: false, as before. Locally: only with PLAYWRIGHT_REUSE_SERVER=1.
-    reuseExistingServer: reuseExistingServer(),
+    // Never reuse: only a server started by the launcher is guaranteed to carry the pinned env.
+    reuseExistingServer: false,
     timeout: 180_000,
     env: {
       PLAYWRIGHT_WEB_PORT: String(webPort),

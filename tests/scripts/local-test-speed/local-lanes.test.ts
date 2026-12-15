@@ -325,6 +325,19 @@ describe('server port ownership', () => {
     ).not.toThrow();
   });
 
+  it('ignores the reuse opt-in when the caller never allows reuse', () => {
+    expect(() =>
+      lanes.assertServerPortFree({
+        port: 3872,
+        envVar: 'X',
+        env: { PLAYWRIGHT_REUSE_SERVER: '1' },
+        argv,
+        isListening: () => true,
+        allowReuse: false,
+      })
+    ).toThrow(/Port 3872 is already in use.*PLAYWRIGHT_REUSE_SERVER is ignored/);
+  });
+
   it('never reuses a server in CI and only reuses locally on opt-in', () => {
     expect(lanes.reuseExistingServer({ CI: 'true', PLAYWRIGHT_REUSE_SERVER: '1' })).toBe(false);
     expect(lanes.reuseExistingServer({})).toBe(false);
