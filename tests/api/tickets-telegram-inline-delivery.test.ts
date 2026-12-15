@@ -112,6 +112,7 @@ describe('ticket saves deliver Telegram progress inline', () => {
     vi.clearAllMocks();
     vi.stubEnv('TELEGRAM_COMMUNITY_CHAT_ID', '-1009999999999');
     vi.stubEnv('TELEGRAM_TICKET_PROGRESS_TOPIC_ID', '42');
+    vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', 'community-bot-token-marker');
     mocks.ticketAdmin.from.mockImplementation(() => ticketsTable(ticketRow));
     mocks.sendCommunityTelegramMessage.mockResolvedValue({ sent: true, messageId: 11 });
     vi.spyOn(console, 'error').mockImplementation(() => {});

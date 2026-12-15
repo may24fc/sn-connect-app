@@ -56,6 +56,7 @@ describe('POST /api/admin/telegram-ticket-deliveries/[id]/retry', () => {
     vi.clearAllMocks();
     vi.stubEnv('TELEGRAM_COMMUNITY_CHAT_ID', '-1009999999999');
     vi.stubEnv('TELEGRAM_TICKET_PROGRESS_TOPIC_ID', '42');
+    vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', 'community-bot-token-marker');
     mocks.profile = { role: 'super_admin', status: 'active', deleted_at: null };
     mocks.getUser.mockResolvedValue({ data: { user: { id: ADMIN_ID } } });
     mocks.createSupabaseServerClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
@@ -107,6 +108,16 @@ describe('POST /api/admin/telegram-ticket-deliveries/[id]/retry', () => {
     const response = await retry('not-a-uuid');
 
     expect(response.status).toBe(400);
+    expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 and leaves the row untouched when the forum is not configured', async () => {
+    vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', '');
+
+    const response = await retry();
+
+    expect(response.status).toBe(503);
+    expect(store.rows[0]).toMatchObject({ status: 'failed', attempts: 8 });
     expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
   });
 

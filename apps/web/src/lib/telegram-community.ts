@@ -31,11 +31,62 @@ export const INLINE_TICKET_DELIVERY_LIMIT = 10;
 /** Bounds each Telegram request so a hung call ends as a `failed` row, not a stuck `sending` one. */
 export const TICKET_DELIVERY_SEND_TIMEOUT_MS = 10_000;
 
+/** A `sending` row untouched for this long is treated as a send that died mid-flight. */
+export const STALLED_SENDING_AFTER_MS = 15 * 60 * 1000;
+/** `last_error` codes written by the delivery code itself (fixed values, never Telegram text). */
+export const TICKET_DELIVERY_ERROR = {
+  unroutable: 'unroutable_event',
+  stalled: 'stalled_in_sending',
+} as const;
+
+/** Thrown, without touching any row, when the community forum is not configured. */
+export class TicketDeliveryNotConfiguredError extends Error {
+  constructor() {
+    super('Telegram ticket delivery is not configured');
+    this.name = 'TicketDeliveryNotConfiguredError';
+  }
+}
+
+/**
+ * True when the community bot token, forum chat and Ticket Progress topic are all set. While any
+ * is missing no row is claimed or charged an attempt, so nothing ages out because of config.
+ */
+export function isTicketDeliveryConfigured(): boolean {
+  const config = getTelegramCommunityConfig();
+  return Boolean(
+    config.chatId && config.progressTopicId && process.env.TELEGRAM_COMMUNITY_BOT_TOKEN?.trim()
+  );
+}
+
 export interface TicketDeliveryRunResult {
   selected: number;
   sent: number;
   skipped: number;
   failed: number;
+  /** Set when the run exited before touching any row. */
+  notConfigured?: true;
+}
+
+const EMPTY_RUN: TicketDeliveryRunResult = { selected: 0, sent: 0, skipped: 0, failed: 0 };
+
+/**
+ * Returns rows stuck in `sending` for {@link STALLED_SENDING_AFTER_MS} to `failed` so the sweep can
+ * retry them; `updated_at` is maintained by the table's trigger. The claim already counted the
+ * attempt, so a row that keeps dying still ages out at {@link TICKET_DELIVERY_MAX_ATTEMPTS}.
+ *
+ * Trade-off: if the send reached Telegram before the function died, the retry posts it a second
+ * time. A rare duplicate post is preferred over a progress update that is silently lost.
+ */
+export async function recoverStalledTicketDeliveries(now = Date.now()): Promise<number> {
+  const admin = createSupabaseAdminClient();
+  const { data, error } = await admin
+    .from('telegram_ticket_delivery_events')
+    .update({ status: 'failed', last_error: TICKET_DELIVERY_ERROR.stalled })
+    .eq('status', 'sending')
+    .lt('updated_at', new Date(now - STALLED_SENDING_AFTER_MS).toISOString())
+    .select('id');
+  if (error) throw new Error('Failed to recover stalled Telegram ticket deliveries');
+  return data?.length ?? 0;
 }
 
 /**
@@ -49,6 +100,10 @@ export async function deliverPendingTicketEvents(options: {
   ticketId?: string;
   deadline?: number;
 }): Promise<TicketDeliveryRunResult> {
+  if (!isTicketDeliveryConfigured()) {
+    console.warn('[Telegram Tickets] Delivery skipped', { code: 'not_configured' });
+    return { ...EMPTY_RUN, notConfigured: true };
+  }
   const admin = createSupabaseAdminClient();
   let query = admin
     .from('telegram_ticket_delivery_events')
@@ -201,6 +256,7 @@ export async function deliverTicketEvent(deliveryEventId: string) {
     .eq('id', deliveryEventId)
     .maybeSingle();
   if (!event || event.status === 'sent') return { skipped: true };
+  if (!isTicketDeliveryConfigured()) throw new TicketDeliveryNotConfiguredError();
 
   const message = buildTicketDeliveryMessage(
     event.event_type,
@@ -208,7 +264,21 @@ export async function deliverTicketEvent(deliveryEventId: string) {
     event.created_at,
     getTelegramCommunityConfig()
   );
-  if (!message) throw new Error('Telegram ticket delivery is not configured for this event');
+  if (!message) {
+    // Config is present, so this row itself cannot be routed (for example a resolution reply
+    // without its source message). Charge an attempt so it ages out at the attempt limit instead
+    // of holding one of the sweep's oldest-first slots forever.
+    await admin
+      .from('telegram_ticket_delivery_events')
+      .update({
+        status: 'failed',
+        attempts: Number(event.attempts ?? 0) + 1,
+        last_error: TICKET_DELIVERY_ERROR.unroutable,
+      })
+      .eq('id', event.id)
+      .in('status', ['pending', 'failed']);
+    throw new Error('Telegram ticket delivery event cannot be routed');
+  }
 
   const { data: claimed } = await admin
     .from('telegram_ticket_delivery_events')

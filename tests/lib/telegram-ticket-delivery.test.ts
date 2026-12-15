@@ -21,6 +21,7 @@ vi.mock('next/server', async (importOriginal) => ({
 import {
   INLINE_TICKET_DELIVERY_LIMIT,
   TICKET_DELIVERY_SEND_TIMEOUT_MS,
+  TicketDeliveryNotConfiguredError,
   deliverPendingTicketEvents,
   deliverTicketEvent,
   scheduleTicketDelivery,
@@ -38,6 +39,7 @@ describe('Telegram ticket delivery without Inngest', () => {
     vi.clearAllMocks();
     vi.stubEnv('TELEGRAM_COMMUNITY_CHAT_ID', '-1009999999999');
     vi.stubEnv('TELEGRAM_TICKET_PROGRESS_TOPIC_ID', '42');
+    vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', 'community-bot-token-marker');
     mocks.sendCommunityTelegramMessage.mockResolvedValue({ sent: true, messageId: 501 });
   });
 
@@ -137,6 +139,29 @@ describe('Telegram ticket delivery without Inngest', () => {
 
     expect(result).toEqual({ selected: 1, sent: 0, skipped: 0, failed: 0 });
     expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
+  });
+
+  it('exits before touching any row when the forum is not configured', async () => {
+    vi.stubEnv('TELEGRAM_COMMUNITY_CHAT_ID', '');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await deliverPendingTicketEvents({ ticketId: TICKET_A, limit: 10 });
+
+    expect(result).toEqual({ selected: 0, sent: 0, skipped: 0, failed: 0, notConfigured: true });
+    expect(mocks.createSupabaseAdminClient).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith('[Telegram Tickets] Delivery skipped', {
+      code: 'not_configured',
+    });
+    warnSpy.mockRestore();
+  });
+
+  it('never charges an attempt for missing config when called directly', async () => {
+    vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', '');
+    const store = createDeliveryStore([deliveryRow({ id: 'e1' })]);
+    useStore(store);
+
+    await expect(deliverTicketEvent('e1')).rejects.toBeInstanceOf(TicketDeliveryNotConfiguredError);
+    expect(store.rows[0]).toMatchObject({ status: 'pending', attempts: 0 });
   });
 
   describe('scheduleTicketDelivery', () => {

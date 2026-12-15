@@ -30,6 +30,7 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
     vi.stubEnv('CRON_SECRET', SECRET);
     vi.stubEnv('TELEGRAM_COMMUNITY_CHAT_ID', '-1009999999999');
     vi.stubEnv('TELEGRAM_TICKET_PROGRESS_TOPIC_ID', '42');
+    vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', 'community-bot-token-marker');
     mocks.sendCommunityTelegramMessage.mockResolvedValue({ sent: true, messageId: 9 });
     vi.spyOn(console, 'info').mockImplementation(() => {});
   });
@@ -88,6 +89,7 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
         status: 'sending',
         attempts: 1,
         created_at: '2026-12-14T00:00:00.000Z',
+        updated_at: new Date().toISOString(),
       }),
     ]);
     mocks.createSupabaseAdminClient.mockReturnValue(store.client);
@@ -100,6 +102,7 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
       sent: 50,
       skipped: 0,
       failed: 0,
+      recovered: 0,
     });
     expect(mocks.sendCommunityTelegramMessage).toHaveBeenCalledTimes(50);
     const statusOf = (id: string) => store.rows.find((row) => row.id === id)?.status;
@@ -108,6 +111,74 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
     expect(statusOf('e50')).toBe('pending');
     expect(statusOf('exhausted')).toBe('failed');
     expect(statusOf('in-flight')).toBe('sending');
+  });
+
+  it('returns rows stalled in sending for 15 minutes to failed, then retries them', async () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const store = createDeliveryStore([
+      deliveryRow({ id: 'stalled', status: 'sending', attempts: 2, updated_at: minutesAgo(16) }),
+      deliveryRow({ id: 'dead', status: 'sending', attempts: 8, updated_at: minutesAgo(60) }),
+      deliveryRow({ id: 'recent', status: 'sending', attempts: 1, updated_at: minutesAgo(5) }),
+    ]);
+    mocks.createSupabaseAdminClient.mockReturnValue(store.client);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await GET(req({ authorization: `Bearer ${SECRET}` }));
+
+    await expect(response.json()).resolves.toMatchObject({ recovered: 2, selected: 1, sent: 1 });
+    expect(warnSpy).toHaveBeenCalledWith('[Telegram Tickets] Stalled deliveries recovered', {
+      recovered: 2,
+    });
+    const rowOf = (id: string) => store.rows.find((row) => row.id === id);
+    // Recovery keeps the attempt the claim already counted; the retry adds one more.
+    expect(rowOf('stalled')).toMatchObject({ status: 'sent', attempts: 3 });
+    // A row that keeps dying ages out: recovered to failed, but past the attempt limit.
+    expect(rowOf('dead')).toMatchObject({ status: 'failed', attempts: 8 });
+    expect(rowOf('dead')?.last_error).toBe('stalled_in_sending');
+    expect(rowOf('recent')).toMatchObject({ status: 'sending', attempts: 1 });
+    expect(mocks.sendCommunityTelegramMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'TELEGRAM_COMMUNITY_CHAT_ID',
+    'TELEGRAM_TICKET_PROGRESS_TOPIC_ID',
+    'TELEGRAM_COMMUNITY_BOT_TOKEN',
+  ])('exits without touching rows when %s is missing', async (variable) => {
+    vi.stubEnv(variable, '');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await GET(req({ authorization: `Bearer ${SECRET}` }));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ skipped: 'not_configured' });
+    expect(mocks.createSupabaseAdminClient).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith('[Telegram Tickets] Sweep skipped', {
+      code: 'not_configured',
+    });
+  });
+
+  it('ages out an unroutable row: one attempt per run until it stops taking a slot', async () => {
+    const store = createDeliveryStore([
+      deliveryRow({
+        id: 'unroutable',
+        event_type: 'resolution_reply',
+        payload: { reference: 'AB12CD34', title: 'Printer offline' },
+        created_at: '2026-12-14T00:00:00.000Z',
+      }),
+    ]);
+    mocks.createSupabaseAdminClient.mockReturnValue(store.client);
+    const attemptsAfterEachRun: number[] = [];
+
+    for (let run = 0; run < 9; run += 1) {
+      await GET(req({ authorization: `Bearer ${SECRET}` }));
+      attemptsAfterEachRun.push(store.rows[0]?.attempts ?? -1);
+    }
+    const tenth = await GET(req({ authorization: `Bearer ${SECRET}` }));
+
+    expect(attemptsAfterEachRun).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 8]);
+    expect(store.rows[0]).toMatchObject({ status: 'failed', last_error: 'unroutable_event' });
+    await expect(tenth.json()).resolves.toMatchObject({ selected: 0 });
+    expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
   });
 
   it('answers 500 with a fixed message when the batch cannot be loaded', async () => {
@@ -121,7 +192,7 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({ error: 'Telegram ticket sweep failed' });
     expect(errorSpy).toHaveBeenCalledWith('[Telegram Tickets] Sweep failed', {
-      code: 'sweep_load_failed',
+      code: 'sweep_failed',
     });
   });
 });

@@ -14,6 +14,7 @@ export interface DeliveryRow {
   telegram_message_id: number | null;
   sent_at: string | null;
   created_at: string;
+  updated_at: string;
 }
 
 type Filter = (row: DeliveryRow) => boolean;
@@ -30,6 +31,7 @@ export function deliveryRow(overrides: Partial<DeliveryRow> & { id: string }): D
     sent_at: null,
     created_at: '2026-12-15T01:00:00.000Z',
     ...overrides,
+    updated_at: overrides.updated_at ?? overrides.created_at ?? '2026-12-15T01:00:00.000Z',
   };
 }
 
@@ -70,8 +72,11 @@ export function createDeliveryStore(initial: DeliveryRow[] = []) {
         filters.push((row) => values.includes(row[column]));
         return chain;
       },
-      lt: (column: keyof DeliveryRow, value: number) => {
-        filters.push((row) => Number(row[column]) < value);
+      lt: (column: keyof DeliveryRow, value: number | string) => {
+        filters.push((row) => {
+          const cell = row[column];
+          return typeof value === 'string' ? String(cell) < value : Number(cell) < value;
+        });
         return chain;
       },
       order: (_column: string, options: { ascending: boolean }) => {

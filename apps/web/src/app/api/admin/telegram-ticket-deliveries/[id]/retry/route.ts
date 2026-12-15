@@ -1,5 +1,5 @@
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
-import { deliverTicketEvent } from '@/lib/telegram-community';
+import { deliverTicketEvent, isTicketDeliveryConfigured } from '@/lib/telegram-community';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -39,6 +39,12 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ error: 'Invalid delivery id' }, { status: 400 });
   }
   const { id } = parsedParams.data;
+  if (!isTicketDeliveryConfigured()) {
+    return NextResponse.json(
+      { error: 'Telegram ticket delivery is not configured' },
+      { status: 503 }
+    );
+  }
   const { data: delivery, error } = await admin
     .from('telegram_ticket_delivery_events')
     .update({ status: 'pending', last_error: null })
