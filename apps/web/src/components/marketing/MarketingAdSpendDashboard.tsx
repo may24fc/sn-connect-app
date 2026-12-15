@@ -5,6 +5,10 @@ import { MarketingAdSpendAccessManagerDialog } from '@/components/admin/Marketin
 import { MetricsPeriodSelect } from '@/components/data-display/MetricsPeriodSelect';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePeriodRequestGuard } from '@/hooks/usePeriodRequestGuard';
+import {
+  adSpendNoSubmitAccessMessage,
+  isAdSpendCsvPlatformCode,
+} from '@/lib/marketing-ad-spend-access';
 import { yearPeriodOptions } from '@/lib/metrics-period';
 import { computeRevenueForecast } from '@/lib/revenue-forecast';
 import {
@@ -19,6 +23,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  FileDropZone,
   Input,
   PageHeader,
   Progress,
@@ -58,7 +63,17 @@ type PlatformOption = {
   id: string;
   name: string;
   code: string;
+  /** Whether the current user may add entries for this platform (from GET /api/marketing/ad-spend). */
+  canSubmit: boolean;
+  /** Whether the current user may import billing CSV rows for this platform. */
+  canImport: boolean;
 };
+
+type ManualEntryTabValue = (typeof manualEntryTabs)[number]['value'];
+
+function isManualEntryTabValue(value: string): value is ManualEntryTabValue {
+  return manualEntryTabs.some((tab) => tab.value === value);
+}
 
 type AdSpendEntry = {
   id: string;
@@ -154,19 +169,6 @@ const shortMonthNames = [
   'Nov',
   'Dec',
 ];
-
-function normalizePlatformKey(name: string): string {
-  const value = name.toLowerCase();
-
-  if (value.includes('meta')) return 'meta';
-  if (value.includes('google')) return 'google';
-  if (value.includes('email')) return 'email';
-  if (value.includes('seo')) return 'seo';
-  if (value.includes('linkedin')) return 'linkedin';
-  if (value.includes('tiktok')) return 'tiktok';
-
-  return 'meta';
-}
 
 function formatCurrency(value: number): string {
   return new Intl.NumberFormat('en-AU', {
@@ -343,13 +345,35 @@ export function MarketingAdSpendDashboard({
     });
   };
 
-  const platformLookup = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const platform of platforms) {
-      map.set(normalizePlatformKey(platform.name), platform.id);
-    }
-    return map;
-  }, [platforms]);
+  // Tabs, permissions and the submitted platform id all come from the same platform record,
+  // keyed by its code (never by a normalized display name).
+  const platformByCode = useMemo(
+    () => new Map(platforms.map((platform) => [platform.code, platform])),
+    [platforms]
+  );
+  const platformById = useMemo(
+    () => new Map(platforms.map((platform) => [platform.id, platform])),
+    [platforms]
+  );
+
+  // CSV eligibility: codes the CSV schema accepts, intersected with canImport.
+  const csvPlatforms = useMemo(
+    () => platforms.filter((platform) => isAdSpendCsvPlatformCode(platform.code)),
+    [platforms]
+  );
+  const importablePlatformNames = csvPlatforms
+    .filter((platform) => platform.canImport)
+    .map((platform) => platform.name);
+  const nonImportablePlatformNames = csvPlatforms
+    .filter((platform) => !platform.canImport)
+    .map((platform) => platform.name);
+  const canImportCsv = importablePlatformNames.length > 0;
+  const csvAccessNote =
+    csvPlatforms.length === 0 || nonImportablePlatformNames.length === 0
+      ? null
+      : canImportCsv
+        ? `You can import rows for ${importablePlatformNames.join(', ')} only. ${adSpendNoSubmitAccessMessage(nonImportablePlatformNames)}`
+        : "You don't have access to import ad spend entries. Ask an admin to grant access.";
 
   const refreshPeriodData = async () => {
     const requestedPeriod = selectedPeriod;
@@ -432,7 +456,7 @@ export function MarketingAdSpendDashboard({
     setSelectedMonthFilter('all');
   }, [selectedPeriod]);
 
-  const selectedPlatformId = platformLookup.get(manualPlatformTab) ?? '';
+  const selectedPlatformId = platformByCode.get(manualPlatformTab)?.id ?? '';
 
   const quickAddValidationError = useMemo(() => {
     if (!editingEntryId && !selectedPlatformId) {
@@ -460,8 +484,8 @@ export function MarketingAdSpendDashboard({
   }, [editingEntryId, quickAdd, selectedPlatformId]);
 
   const filteredEntries = useMemo(
-    () => entries.filter((entry) => normalizePlatformKey(entry.platformName) === manualPlatformTab),
-    [entries, manualPlatformTab]
+    () => entries.filter((entry) => entry.platformId === platformByCode.get(manualPlatformTab)?.id),
+    [entries, manualPlatformTab, platformByCode]
   );
   const manualEntriesTotalPages = Math.max(
     1,
@@ -500,10 +524,10 @@ export function MarketingAdSpendDashboard({
     () =>
       fullEntriesPlatform
         ? entries.filter(
-            (entry) => normalizePlatformKey(entry.platformName) === fullEntriesPlatform
+            (entry) => entry.platformId === platformByCode.get(fullEntriesPlatform)?.id
           )
         : [],
-    [entries, fullEntriesPlatform]
+    [entries, fullEntriesPlatform, platformByCode]
   );
 
   const filteredOverviewRows = useMemo(() => {
@@ -748,9 +772,8 @@ export function MarketingAdSpendDashboard({
   };
 
   const handleEditEntry = (entry: AdSpendEntry) => {
-    setManualPlatformTab(
-      normalizePlatformKey(entry.platformName) as (typeof manualEntryTabs)[number]['value']
-    );
+    const code = platformById.get(entry.platformId)?.code;
+    if (code && isManualEntryTabValue(code)) setManualPlatformTab(code);
     setEditingEntryId(entry.id);
     setQuickAdd({
       date: entry.entryDate,
@@ -1418,25 +1441,32 @@ export function MarketingAdSpendDashboard({
 
         <TabsContent value="manual-entry" className="space-y-6">
           <div className="rounded-lg border bg-card p-4 text-sm">
-            <label className="cursor-pointer rounded border px-3 py-2 font-medium">
-              Import billing CSV
-              <input
-                className="sr-only"
-                type="file"
-                accept=".csv,text/csv"
-                disabled={isSavingEntry}
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) void importBillingCsv(file);
-                  event.target.value = '';
-                }}
-              />
-            </label>
+            <FileDropZone
+              compact
+              accept=".csv,text/csv"
+              label="Import billing CSV"
+              hint={canImportCsv ? 'Click to choose a CSV file or drop it here' : undefined}
+              disabled={isSavingEntry || !canImportCsv}
+              isUploading={isSavingEntry}
+              onFilesSelected={(files) => {
+                const file = files[0];
+                if (file) void importBillingCsv(file);
+              }}
+              // Setting this makes the zone reject non-CSV files before anything is uploaded.
+              onFilesRejected={() =>
+                setErrorText('Only CSV files can be imported. Save the billing export as .csv.')
+              }
+            />
             <p className="mt-3 text-muted-foreground">
               CSV columns: date, platform (meta/google/email/seo/linkedin/tiktok), transactionId,
-              amount, currency (AUD). Optional: paymentMethod, invoiceReference, invoiceFileName,
-              notes. Existing platform transaction IDs are skipped.
+              amount, currency (AUD). Optional: paymentMethod, invoiceReference (http/https link),
+              invoiceFileName, notes. Existing platform transaction IDs are skipped.
             </p>
+            {csvAccessNote ? (
+              <p role="note" className="mt-2 text-amber-700 dark:text-amber-300">
+                {csvAccessNote}
+              </p>
+            ) : null}
           </div>
           <Tabs
             value={manualPlatformTab}
@@ -1626,180 +1656,199 @@ export function MarketingAdSpendDashboard({
                   </CardContent>
                 </Card>
 
-                <Card>
-                  <CardHeader className="border-b border-border bg-primary-muted/45 px-4 py-3">
-                    <CardTitle className="text-base font-semibold">
-                      {editingEntryId
-                        ? `Edit ${platform.label} entry`
-                        : `Quick add ${platform.label} entry`}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4 p-4">
-                    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={`ad-spend-${platform.value}-date`}
-                          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-                        >
-                          Date
-                        </label>
-                        <Input
-                          id={`ad-spend-${platform.value}-date`}
-                          type="date"
-                          value={quickAdd.date}
-                          onChange={(event) =>
-                            setQuickAdd((current) => ({ ...current, date: event.target.value }))
-                          }
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={`ad-spend-${platform.value}-transaction-id`}
-                          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-                        >
-                          Transaction ID
-                        </label>
-                        <Input
-                          id={`ad-spend-${platform.value}-transaction-id`}
-                          maxLength={120}
-                          type="text"
-                          value={quickAdd.transactionId}
-                          onChange={(event) =>
-                            setQuickAdd((current) => ({
-                              ...current,
-                              transactionId: event.target.value,
-                            }))
-                          }
-                          placeholder="Q2PEQ1NA-0006"
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={`ad-spend-${platform.value}-payment-method`}
-                          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-                        >
-                          Payment method
-                        </label>
-                        <Input
-                          id={`ad-spend-${platform.value}-payment-method`}
-                          maxLength={80}
-                          type="text"
-                          value={quickAdd.paymentMethod}
-                          onChange={(event) =>
-                            setQuickAdd((current) => ({
-                              ...current,
-                              paymentMethod: event.target.value,
-                            }))
-                          }
-                          placeholder="American Express 1005"
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={`ad-spend-${platform.value}-amount`}
-                          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-                        >
-                          Amount
-                        </label>
-                        <Input
-                          id={`ad-spend-${platform.value}-amount`}
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          value={quickAdd.amount}
-                          onChange={(event) =>
-                            setQuickAdd((current) => ({ ...current, amount: event.target.value }))
-                          }
-                          placeholder="0.00"
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={`ad-spend-${platform.value}-invoice-link`}
-                          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-                        >
-                          Invoice link
-                        </label>
-                        <Input
-                          id={`ad-spend-${platform.value}-invoice-link`}
-                          maxLength={2048}
-                          type="url"
-                          value={quickAdd.invoiceReference}
-                          onChange={(event) =>
-                            setQuickAdd((current) => ({
-                              ...current,
-                              invoiceReference: event.target.value,
-                            }))
-                          }
-                          placeholder="https://.../invoice.pdf"
-                          required
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label
-                          htmlFor={`ad-spend-${platform.value}-invoice-file-name`}
-                          className="text-xs font-medium uppercase tracking-wide text-zinc-500"
-                        >
-                          Invoice file name
-                        </label>
-                        <Input
-                          id={`ad-spend-${platform.value}-invoice-file-name`}
-                          maxLength={255}
-                          type="text"
-                          value={quickAdd.invoiceFileName}
-                          onChange={(event) =>
-                            setQuickAdd((current) => ({
-                              ...current,
-                              invoiceFileName: event.target.value,
-                            }))
-                          }
-                          placeholder="invoice-aug-2026.pdf"
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3">
-                      <Textarea
-                        value={quickAdd.notes}
-                        maxLength={2000}
-                        onChange={(event) =>
-                          setQuickAdd((current) => ({ ...current, notes: event.target.value }))
-                        }
-                        rows={3}
-                        placeholder="Optional notes"
-                        className="min-h-24"
-                        showCounter={false}
-                      />
-                    </div>
-
-                    {quickAddValidationError ? (
-                      <p className="text-sm text-red-600 dark:text-red-400">
-                        {quickAddValidationError}
+                {!editingEntryId && platformByCode.get(platform.value)?.canSubmit === false ? (
+                  <Card>
+                    <CardHeader className="border-b border-border bg-primary-muted/45 px-4 py-3">
+                      <CardTitle className="text-base font-semibold">
+                        {`Quick add ${platform.label} entry`}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="p-4">
+                      <p role="note" className="text-sm text-amber-700 dark:text-amber-300">
+                        {adSpendNoSubmitAccessMessage([platform.label])}
                       </p>
-                    ) : null}
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <Card>
+                    <CardHeader className="border-b border-border bg-primary-muted/45 px-4 py-3">
+                      <CardTitle className="text-base font-semibold">
+                        {editingEntryId
+                          ? `Edit ${platform.label} entry`
+                          : `Quick add ${platform.label} entry`}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-4 p-4">
+                      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
+                        <div className="space-y-2">
+                          <label
+                            htmlFor={`ad-spend-${platform.value}-date`}
+                            className="text-xs font-medium uppercase tracking-wide text-zinc-500"
+                          >
+                            Date
+                          </label>
+                          <Input
+                            id={`ad-spend-${platform.value}-date`}
+                            type="date"
+                            value={quickAdd.date}
+                            onChange={(event) =>
+                              setQuickAdd((current) => ({ ...current, date: event.target.value }))
+                            }
+                            required
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <label
+                            htmlFor={`ad-spend-${platform.value}-transaction-id`}
+                            className="text-xs font-medium uppercase tracking-wide text-zinc-500"
+                          >
+                            Transaction ID
+                          </label>
+                          <Input
+                            id={`ad-spend-${platform.value}-transaction-id`}
+                            maxLength={120}
+                            type="text"
+                            value={quickAdd.transactionId}
+                            onChange={(event) =>
+                              setQuickAdd((current) => ({
+                                ...current,
+                                transactionId: event.target.value,
+                              }))
+                            }
+                            placeholder="Q2PEQ1NA-0006"
+                            required
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <label
+                            htmlFor={`ad-spend-${platform.value}-payment-method`}
+                            className="text-xs font-medium uppercase tracking-wide text-zinc-500"
+                          >
+                            Payment method
+                          </label>
+                          <Input
+                            id={`ad-spend-${platform.value}-payment-method`}
+                            maxLength={80}
+                            type="text"
+                            value={quickAdd.paymentMethod}
+                            onChange={(event) =>
+                              setQuickAdd((current) => ({
+                                ...current,
+                                paymentMethod: event.target.value,
+                              }))
+                            }
+                            placeholder="American Express 1005"
+                            required
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <label
+                            htmlFor={`ad-spend-${platform.value}-amount`}
+                            className="text-xs font-medium uppercase tracking-wide text-zinc-500"
+                          >
+                            Amount
+                          </label>
+                          <Input
+                            id={`ad-spend-${platform.value}-amount`}
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={quickAdd.amount}
+                            onChange={(event) =>
+                              setQuickAdd((current) => ({ ...current, amount: event.target.value }))
+                            }
+                            placeholder="0.00"
+                            required
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <label
+                            htmlFor={`ad-spend-${platform.value}-invoice-link`}
+                            className="text-xs font-medium uppercase tracking-wide text-zinc-500"
+                          >
+                            Invoice link
+                          </label>
+                          <Input
+                            id={`ad-spend-${platform.value}-invoice-link`}
+                            maxLength={2048}
+                            type="url"
+                            value={quickAdd.invoiceReference}
+                            onChange={(event) =>
+                              setQuickAdd((current) => ({
+                                ...current,
+                                invoiceReference: event.target.value,
+                              }))
+                            }
+                            placeholder="https://.../invoice.pdf"
+                            required
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <label
+                            htmlFor={`ad-spend-${platform.value}-invoice-file-name`}
+                            className="text-xs font-medium uppercase tracking-wide text-zinc-500"
+                          >
+                            Invoice file name
+                          </label>
+                          <Input
+                            id={`ad-spend-${platform.value}-invoice-file-name`}
+                            maxLength={255}
+                            type="text"
+                            value={quickAdd.invoiceFileName}
+                            onChange={(event) =>
+                              setQuickAdd((current) => ({
+                                ...current,
+                                invoiceFileName: event.target.value,
+                              }))
+                            }
+                            placeholder="invoice-aug-2026.pdf"
+                            required
+                          />
+                        </div>
+                      </div>
 
-                    <div className="flex justify-end gap-2">
-                      {editingEntryId ? (
-                        <Button variant="outline" onClick={handleCancelEdit}>
-                          Cancel
-                        </Button>
+                      <div className="flex items-center justify-between gap-3">
+                        <Textarea
+                          value={quickAdd.notes}
+                          maxLength={2000}
+                          onChange={(event) =>
+                            setQuickAdd((current) => ({ ...current, notes: event.target.value }))
+                          }
+                          rows={3}
+                          placeholder="Optional notes"
+                          className="min-h-24"
+                          showCounter={false}
+                        />
+                      </div>
+
+                      {quickAddValidationError ? (
+                        <p className="text-sm text-red-600 dark:text-red-400">
+                          {quickAddValidationError}
+                        </p>
                       ) : null}
-                      <Button
-                        className="gap-2"
-                        onClick={handleAddEntry}
-                        disabled={isSavingEntry || quickAddValidationError !== null}
-                      >
-                        <TrendingUp className="h-4 w-4" />
-                        {isSavingEntry ? 'Saving…' : editingEntryId ? 'Save changes' : 'Add entry'}
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
+
+                      <div className="flex justify-end gap-2">
+                        {editingEntryId ? (
+                          <Button variant="outline" onClick={handleCancelEdit}>
+                            Cancel
+                          </Button>
+                        ) : null}
+                        <Button
+                          className="gap-2"
+                          onClick={handleAddEntry}
+                          disabled={isSavingEntry || quickAddValidationError !== null}
+                        >
+                          <TrendingUp className="h-4 w-4" />
+                          {isSavingEntry
+                            ? 'Saving…'
+                            : editingEntryId
+                              ? 'Save changes'
+                              : 'Add entry'}
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
               </TabsContent>
             ))}
           </Tabs>

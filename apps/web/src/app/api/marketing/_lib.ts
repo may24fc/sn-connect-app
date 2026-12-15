@@ -1,5 +1,5 @@
-import { normalizeDbRoleClaim } from '@/lib/auth/role';
 import { logActivity } from '@/lib/audit';
+import { normalizeDbRoleClaim } from '@/lib/auth/role';
 import { resolveAccountingSfoAccess } from '@/lib/sfo-access';
 import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server';
 
@@ -114,7 +114,7 @@ export async function resolveMarketingGrant(
     .limit(1);
 
   if (error) {
-    console.error('Failed to resolve marketing grant:', error);
+    console.error('marketing_grant_resolve_failed', { code: error.code });
     return false;
   }
 
@@ -144,7 +144,9 @@ export async function ensureDefaultMarketingPlatforms(
     throw existingError;
   }
 
-  const platformMap = new Map((existingPlatforms ?? []).map((platform) => [platform.code, platform]));
+  const platformMap = new Map(
+    (existingPlatforms ?? []).map((platform) => [platform.code, platform])
+  );
   const nextPlatforms: Array<{ id: string; name: string; code: string }> = existingPlatforms ?? [];
 
   for (const platform of defaultPlatforms) {

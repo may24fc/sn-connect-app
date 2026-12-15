@@ -1,26 +1,25 @@
-import { type NextRequest, NextResponse } from 'next/server';
-import { z } from 'zod';
-import { logActivity } from '@/lib/audit';
 import {
+  canWriteMarketingWorkspace,
   ensureDefaultCampaignForPlatform,
   ensureDefaultMarketingPlatforms,
-  canWriteMarketingWorkspace,
   formatMarketingCurrency,
   getMarketingAuthedContext,
   hasMarketingAccess,
+  isMarketingAdmin,
   normalizeMarketingPlatformKey,
 } from '@/app/api/marketing/_lib';
+import { logActivity } from '@/lib/audit';
+import {
+  adSpendInvoiceUrlSchema,
+  adSpendNoSubmitAccessMessage,
+  summarizeAdSpendGrants,
+} from '@/lib/marketing-ad-spend-access';
+import { type NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 
 const periodQuerySchema = z.object({
   period: z.string().trim().optional(),
 });
-
-const invoiceUrlSchema = z
-  .string()
-  .trim()
-  .max(500, 'Invoice link is too long')
-  .url('Invoice link must be a valid URL')
-  .refine((value) => /^https?:\/\//i.test(value), 'Invoice link must start with http:// or https://');
 
 const adSpendEntrySchema = z.object({
   platformId: z.string().uuid('Platform must be a valid UUID'),
@@ -31,7 +30,7 @@ const adSpendEntrySchema = z.object({
   amount: z.coerce.number().positive('Amount must be greater than zero'),
   transactionId: z.string().trim().min(1, 'Transaction ID is required').max(120),
   paymentMethod: z.string().trim().min(1, 'Payment method is required').max(80),
-  invoiceReference: invoiceUrlSchema,
+  invoiceReference: adSpendInvoiceUrlSchema,
   invoiceFileName: z.string().trim().min(1, 'Invoice file name is required').max(255),
   notes: z
     .string()
@@ -57,7 +56,9 @@ function isMissingInvoiceFileNameColumnError(error: unknown): boolean {
   );
 }
 
-function buildMonthlyOverview(entries: Array<{ platformName: string; monthIndex: number; amount: number }>) {
+function buildMonthlyOverview(
+  entries: Array<{ platformName: string; monthIndex: number; amount: number }>
+) {
   const monthNames = [
     'January',
     'February',
@@ -139,23 +140,33 @@ export async function GET(request: NextRequest) {
     const platforms = await ensureDefaultMarketingPlatforms(admin, auth.user.id);
     const canWriteWorkspace = canWriteMarketingWorkspace(auth.role, auth.workspaceAccessLevel);
 
-    let allowedPlatformIds: string[] = platforms.map((platform) => platform.id);
-    if (!canWriteWorkspace) {
+    const isAdmin = isMarketingAdmin(auth.role);
+    const allPlatformIds = platforms.map((platform) => platform.id);
+
+    // Admins hold every permission. Everyone else is read from one grants query: view needs
+    // can_view_overview, submit needs can_submit (or workspace write), and CSV import needs
+    // can_submit even for workspace writers, because import validation is lighter than POST.
+    let allowedPlatformIds: string[] = allPlatformIds;
+    let submitPlatformIds = new Set<string>(allPlatformIds);
+    let importPlatformIds = new Set<string>(allPlatformIds);
+    if (!isAdmin) {
       const { data: grantRows, error: grantError } = await admin
         .from('marketing_access_grants')
-        .select('platform_id')
+        .select('platform_id, can_view_overview, can_submit')
         .eq('user_id', auth.user.id)
-        .eq('can_view_overview', true)
         .is('deleted_at', null);
 
       if (grantError) {
-        console.error('Failed to load marketing grants:', grantError);
+        console.error('marketing_ad_spend_grants_lookup_failed', { code: grantError.code });
         return NextResponse.json({ error: 'Failed to load access grants' }, { status: 500 });
       }
 
-      allowedPlatformIds = (grantRows ?? [])
-        .map((row) => row.platform_id)
-        .filter((platformId): platformId is string => Boolean(platformId));
+      const grants = summarizeAdSpendGrants(grantRows ?? []);
+      importPlatformIds = grants.submitPlatformIds;
+      if (!canWriteWorkspace) {
+        allowedPlatformIds = allPlatformIds.filter((id) => grants.viewPlatformIds.has(id));
+        submitPlatformIds = grants.submitPlatformIds;
+      }
     }
 
     const buildEntriesQuery = (withInvoiceFileName: boolean) => {
@@ -171,9 +182,7 @@ export async function GET(request: NextRequest) {
         .order('entry_date', { ascending: false });
 
       if (year !== null) {
-        query = query
-          .gte('entry_date', `${year}-01-01`)
-          .lt('entry_date', `${year + 1}-01-01`);
+        query = query.gte('entry_date', `${year}-01-01`).lt('entry_date', `${year + 1}-01-01`);
       }
 
       if (allowedPlatformIds.length > 0) {
@@ -220,7 +229,9 @@ export async function GET(request: NextRequest) {
       createdAt: String(entry.created_at),
     }));
 
-    const visiblePlatforms = platforms.filter((platform) => allowedPlatformIds.includes(platform.id));
+    const visiblePlatforms = platforms.filter((platform) =>
+      allowedPlatformIds.includes(platform.id)
+    );
     const totalsByPlatform = visiblePlatforms.map((platform) => ({
       platform: platform.name,
       total: formatMarketingCurrency(
@@ -251,6 +262,8 @@ export async function GET(request: NextRequest) {
           id: platform.id,
           name: platform.name,
           code: platform.code,
+          canSubmit: submitPlatformIds.has(platform.id),
+          canImport: importPlatformIds.has(platform.id),
         })),
         entries,
         overview: {
@@ -299,22 +312,26 @@ export async function POST(request: NextRequest) {
     }
 
     if (!canWriteWorkspace) {
-      const { data: grantRow, error: grantError } = await admin
+      // At least one active matching grant; duplicate rows must not turn into a 500.
+      const { data: grantRows, error: grantError } = await admin
         .from('marketing_access_grants')
         .select('id')
         .eq('user_id', auth.user.id)
         .eq('platform_id', payload.platformId)
         .eq('can_submit', true)
         .is('deleted_at', null)
-        .maybeSingle();
+        .limit(1);
 
       if (grantError) {
-        console.error('Failed to read marketing grant for submit access:', grantError);
+        console.error('marketing_ad_spend_submit_grant_lookup_failed', { code: grantError.code });
         return NextResponse.json({ error: 'Failed to validate access' }, { status: 500 });
       }
 
-      if (!grantRow) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      if ((grantRows ?? []).length === 0) {
+        return NextResponse.json(
+          { error: adSpendNoSubmitAccessMessage([platform.name]) },
+          { status: 403 }
+        );
       }
     }
 
@@ -349,8 +366,7 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (insertError && isMissingInvoiceFileNameColumnError(insertError)) {
-      const fallbackInsertPayload = { ...entryInsertPayload };
-      delete (fallbackInsertPayload as { invoice_file_name?: string | null }).invoice_file_name;
+      const { invoice_file_name: _omitted, ...fallbackInsertPayload } = entryInsertPayload;
 
       ({ data: insertedEntry, error: insertError } = await admin
         .from('marketing_entries')
