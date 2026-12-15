@@ -4483,9 +4483,9 @@ export type Database = {
       job_applications: {
         Row: {
           ai_evaluated_at: string | null
+          ai_evaluation_generation: string | null
           ai_evaluation_model: string | null
           ai_evaluation_run_id: string | null
-          ai_evaluation_generation: string | null
           ai_evaluation_status: string
           ai_executive_summary: string | null
           ai_match_score: number | null
@@ -4510,9 +4510,9 @@ export type Database = {
         }
         Insert: {
           ai_evaluated_at?: string | null
+          ai_evaluation_generation?: string | null
           ai_evaluation_model?: string | null
           ai_evaluation_run_id?: string | null
-          ai_evaluation_generation?: string | null
           ai_evaluation_status?: string
           ai_executive_summary?: string | null
           ai_match_score?: number | null
@@ -4537,9 +4537,9 @@ export type Database = {
         }
         Update: {
           ai_evaluated_at?: string | null
+          ai_evaluation_generation?: string | null
           ai_evaluation_model?: string | null
           ai_evaluation_run_id?: string | null
-          ai_evaluation_generation?: string | null
           ai_evaluation_status?: string
           ai_executive_summary?: string | null
           ai_match_score?: number | null
@@ -14671,6 +14671,14 @@ export type Database = {
           p_actor: string
           p_action: string
           p_input?: Json
+        }
+        Returns: Json
+      }
+      set_marketing_access_grants: {
+        Args: {
+          p_user_id: string
+          p_expected_version: string
+          p_grants: Json
         }
         Returns: Json
       }

@@ -30,6 +30,7 @@ The cost is coordination. Each PR's tests run in CI against `main`, so a PR must
 
 - [AI knowledge access hardening, pattern 8](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#8-split-parallel-prs-by-attack-surface): function grants (#62) and table and storage policies (#63) shipped as separate PRs, split by urgency and surface; #63 had to drop a test that depended on #62.
 - [UHP outreach contact import, pattern 13](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#13-split-prs-by-risk-class): seven PRs by risk class; the one that mixed a parser with UI work kept the UI waiting about 3 hours, which produced the rule.
+- [Unified access manager, pattern 12](../2026-12-15-unified-access-manager/04-patterns.md#12-split-prs-by-risk-class): PR1 (migration, RPC, concurrency) takes the heavier review; PR2 (adapters over existing APIs) needs only a code review.
 
 ## References
 

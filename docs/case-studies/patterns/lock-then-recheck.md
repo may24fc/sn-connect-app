@@ -29,6 +29,7 @@ Under Postgres's default Read Committed isolation, each statement sees data comm
 ## Seen in
 
 - [UHP outreach contact import, pattern 7](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#7-lock-then-re-check-under-the-lock): undo locks the batch's clients in ID order and keeps any that gained a note, call or screenshot; child-row triggers take `FOR SHARE`. Two review rounds each found a race before this shape held.
+- [Unified access manager, pattern 2](../2026-12-15-unified-access-manager/04-patterns.md#2-lock-then-re-check-under-the-lock): a per-person advisory lock is taken before the version is re-read, because the set can insert rows and there is no row to `FOR UPDATE` for a platform the person does not yet have.
 
 ## References
 

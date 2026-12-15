@@ -24,6 +24,7 @@ On a local or offline database where nothing else is running. The setting is har
 ## Seen in
 
 - [AI knowledge access hardening, pattern 13](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#13-fail-fast-on-production-ddl-locks): both migrations set a 5-second lock timeout because they touch functions and tables on the live chat path.
+- [Unified access manager, pattern 5](../2026-12-15-unified-access-manager/04-patterns.md#5-fail-fast-on-production-ddl-locks): the migration sets a 5-second `lock_timeout` and then deliberately takes a `SHARE ROW EXCLUSIVE` table lock for its dedupe, so a busy table aborts the push instead of stalling the app.
 
 ## References
 

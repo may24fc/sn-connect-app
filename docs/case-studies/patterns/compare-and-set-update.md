@@ -36,6 +36,7 @@ const filled = !error && data.length === 1;
 ## Seen in
 
 - [UHP outreach contact import, pattern 6](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#6-compare-and-set-update-guarded-write): "Update existing" fills only blank fields, each guarded by `IS NULL`, so a teammate's edit made a second earlier is kept.
+- [Unified access manager, pattern 1](../2026-12-15-unified-access-manager/04-patterns.md#1-compare-and-set-update-as-a-version-token): the guard is a derived token (md5 of the person's rows) rather than one field, so a whole-set save across several rows still detects a concurrent change and writes nothing.
 
 ## References
 

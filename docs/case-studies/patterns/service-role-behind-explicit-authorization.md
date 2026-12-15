@@ -27,6 +27,7 @@ Whenever the user's own RLS-scoped client can do the job. That is the default, b
 
 - [AI knowledge access hardening, pattern 7](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#7-service-role-only-behind-an-explicit-server-side-check): every AI route checks the user before `getAdminClient()`; a legacy chat endpoint that writes without an ownership check is the counter-example.
 - [UHP outreach contact import, pattern 3](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#3-explicit-authorization-before-the-service-role-rls-and-triggers-for-the-direct-path): `requireUhpModule` and `canWriteUhp` gate the admin client; a provenance trigger closed a direct-write hole found in review.
+- [Unified access manager, pattern 8](../2026-12-15-unified-access-manager/04-patterns.md#8-service-role-only-behind-explicit-authorization): the admin client is kept only for reading the people view after the role check; every write goes through the RLS-scoped client, so the audit trail records the real admin.
 
 ## References
 

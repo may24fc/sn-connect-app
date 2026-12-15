@@ -190,6 +190,19 @@
         "e2e/integration/ad-spend-platform-access.spec.ts"
       ],
       "layers": ["smoke", "integration"]
+    },
+    {
+      "paths": [
+        "apps/web/src/components/access/**",
+        "apps/web/src/app/api/marketing/access-grants/**",
+        "apps/web/src/hooks/useMarketingAccess.ts",
+        "apps/web/src/components/admin/MarketingAdSpendAccessManagerDialog.tsx"
+      ],
+      "specs": [
+        "e2e/access-manager-ad-spend.spec.ts",
+        "e2e/integration/access-manager-ad-spend.spec.ts"
+      ],
+      "layers": ["smoke", "integration"]
     }
   ]
 }

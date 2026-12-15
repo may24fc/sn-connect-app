@@ -870,7 +870,6 @@ export function MarketingAdSpendDashboard({
         <MarketingAdSpendAccessManagerDialog
           open={showGrantAccess}
           onOpenChange={setShowGrantAccess}
-          platforms={platforms}
         />
       ) : null}
 

@@ -27,6 +27,7 @@ Documentation-only or clearly non-security changes.
 ## Seen in
 
 - [AI knowledge access hardening, pattern 9](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#9-security-review-as-a-separate-agent-lane): Codex's Should-fixes added two missed functions and the NULL, inactive and deleted fixtures; its one Blocker was stale (already fixed on `main`) but carried the feature's key insight.
+- [Unified access manager, pattern 11](../2026-12-15-unified-access-manager/04-patterns.md#11-security-review-as-a-separate-agent-lane): both independent Codex reviewers found the same two Blockers (a race in the migration's own dedupe, and writers that bypassed the RPC's lock); a second round found an offset-paging shift.
 
 ## References
 
