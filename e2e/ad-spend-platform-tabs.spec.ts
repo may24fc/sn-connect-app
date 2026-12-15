@@ -170,7 +170,7 @@ test('Ad Spend shows an access notice instead of the quick-add form for a platfo
 
   await page.getByRole('tab', { name: 'TikTok Ads', exact: true }).click();
   // The tab and the entries table stay visible...
-  await expect(page.getByText('TikTok Ads entries')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'TikTok Ads entries' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'TT-0001' })).toBeVisible();
   // ...but the form is replaced by the notice.
   await expect(
