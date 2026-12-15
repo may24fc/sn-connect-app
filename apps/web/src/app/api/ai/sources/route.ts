@@ -1,4 +1,5 @@
 import { insertAuditRow } from '@/lib/audit';
+import { HIDE_DRIVE_PLACEHOLDERS } from '@/lib/drive-sync/placeholder';
 import { createKnowledgeSourceSchema, knowledgeSourceFiltersSchema } from '@/lib/schemas/ai.schema';
 import { type NextRequest, NextResponse } from 'next/server';
 import { getAdminClient, getAuthedSupabase, isAiAdmin } from '../_lib';
@@ -62,6 +63,7 @@ export async function GET(request: NextRequest) {
       .from('knowledge_sources')
       .select('*', { count: 'exact' })
       .is('deleted_at', null)
+      .or(HIDE_DRIVE_PLACEHOLDERS)
       .order(filters.sortBy, { ascending: filters.sortOrder === 'asc' });
 
     if (filters.search) {
@@ -84,7 +86,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to fetch knowledge sources' }, { status: 500 });
     }
 
-    const transformed = (data ?? []).map((row) => toKnowledgeSource(row as Record<string, unknown>));
+    const transformed = (data ?? []).map((row) =>
+      toKnowledgeSource(row as Record<string, unknown>)
+    );
 
     return NextResponse.json({
       data: transformed,
@@ -156,7 +160,10 @@ export async function POST(request: NextRequest) {
       metadata: { title: payload.title, source_type: payload.sourceType },
     });
 
-    return NextResponse.json({ data: toKnowledgeSource(data as Record<string, unknown>) }, { status: 201 });
+    return NextResponse.json(
+      { data: toKnowledgeSource(data as Record<string, unknown>) },
+      { status: 201 }
+    );
   } catch (error) {
     console.error('Unexpected error in POST /api/ai/sources:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
