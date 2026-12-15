@@ -264,6 +264,7 @@ function noteSource(snapshot: Snapshot) {
     text: 'Fictional note text.',
     startOffset: 0,
     endOffset: 10,
+    sha256: 'a'.repeat(64),
   };
 }
 
@@ -434,6 +435,7 @@ describe('B2: a document summary chosen after a replayed note answer carries the
             text: 'Fictional policy text.',
             startOffset: null,
             endOffset: null,
+            sha256: 'b'.repeat(64),
           },
         ],
         citations: [{ n: 1, kind: 'knowledge', sourceId: documentId, chunkIndex: 0 }],
@@ -578,7 +580,9 @@ describe('X2: a server-rendered list after a replayed note answer, through the r
         consumeBsbLimit: async () => true,
       },
       {
-        question: 'what notes are there?',
+        // Must be a bare collection request (`isBareCollectionRequest`, review r5): any other
+        // wording coerces the planner's catalog to an answer, which never reaches `fixed`.
+        question: 'what meeting notes do you have?',
         history: ['What was decided at the 12 Example St meeting?'],
         conversation: {
           cited: [],
@@ -608,6 +612,8 @@ describe('X2: a server-rendered list after a replayed note answer, through the r
     // Non-vacuous: the note was replayed, the plan ran, and the catalog saw the new revision.
     expect(outcome.metrics.replayedNoteAnswers).toBe(1);
     expect(outcome.metrics.planAction).toBe('catalog');
+    expect(outcome.metrics.catalogCoerced).toBe(false);
+    expect(outcome.status).toBe('complete');
     expect(outcome.metrics.provenanceConflict).toBe(true);
     expect(JSON.stringify(events)).not.toContain(title);
     expect(outcome.text).toBe(WITHHELD_REPLY);
