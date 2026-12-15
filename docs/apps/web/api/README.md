@@ -507,7 +507,7 @@ Query parameters:
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/api/webhooks/wise` | HMAC signature | Wise payment gateway webhook receiver |
-| `POST` | `/api/webhooks/drive` | Service key | Google Drive watch notification receiver |
+| `POST` | `/api/webhooks/drive` | `x-goog-channel-token` = `GOOGLE_DRIVE_WEBHOOK_TOKEN` (`403` otherwise) | Google Drive push notifications. Checks the Doc's stored, unexpired channel (`drive_watch_channels`) and a newer `x-goog-message-number`, queues a sync for content changes, then advances the message number. A failed queue returns `503` so Google redelivers; every other authenticated outcome returns the same `200 {"ok":true}` |
 
 > Webhook endpoints validate request authenticity via HMAC signature / service key — not user sessions.
 
@@ -581,6 +581,8 @@ Query parameters:
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/api/cron/probation-check` | Service / admin | Run scheduled probation status check |
+| `GET` | `/api/cron/drive-watch-renew` | `Authorization: Bearer $CRON_SECRET` | Daily (01:00 UTC): renews every `GOOGLE_DRIVE_WATCH_FILE_IDS` push channel at the 24 h maximum under a per-file lease, stores the new channel, then stops the old one (failed stops are retried next run). The daily poll covers any gap. `/api/internal/renew-drive-watches` (GET/POST, `GOOGLE_DRIVE_WATCH_RENEW_SECRET` or `CRON_SECRET`; used by `pnpm drive:watch`) renews only channels within 6 h of expiry unless `?force=1` |
+| `GET` | `/api/cron/drive-doc-sync` | `Authorization: Bearer $CRON_SECRET` | Daily (02:00 UTC) fallback for missed pushes: checks each Doc separately, least recently checked first, and queues it when its Drive revision differs from the stored source, when a Doc revoked by the pipeline is readable again (`access_restored`), or when the source has been `indexing` for over 30 minutes (eligible again at the next poll). Stops queuing after a 40 s budget (`deferred`; those lead the next run). Trashed or unshared Docs are deactivated. `?force=1` re-syncs all through `process-drive-doc-forced`. Returns file ids and reason codes only |
 | `GET` | `/api/cron/uhp-staging-sweep` | `Authorization: Bearer $CRON_SECRET` | Daily (03:30 UTC): delete UHP screenshot uploads staged under `<user id>/uhp/` in `upload-staging` that are older than 24 h. Unscoped staged objects are never touched. Returns counts only (`foldersScanned`, `candidates`, `deleted`, `failed`, `capped`); writes one `audit_logs` row per run |
 
 > Internal cron endpoint triggered by scheduled jobs.
@@ -606,6 +608,8 @@ Query parameters:
 | `PUT` | `/api/inngest` | Inngest SDK | Inngest registration endpoint |
 
 > Managed by the Inngest SDK `serve()` handler. Used for background job processing.
+>
+> **`process-drive-doc`** (`drive/document.updated`): debounced 3 min per file (max wait 15 min); **`process-drive-doc-forced`** (`drive/document.force-sync`) has no debounce. Both share one run per file at a time. Step 1 reads Drive metadata only and ends the run when the stored source already has that `modifiedTime`, is `ready` and was not revoked; otherwise, before any export, it calls `ensure_drive_knowledge_source` (creating an empty, inactive `drive_pending` placeholder on a first sync; never searched, hidden from `GET /api/ai/sources`) and returns the source's revocation fence. Step 2 exports, re-checks freshness, chunks, embeds, writes the chunks to `knowledge_embeddings_staging` under its run id (service-role only, never searched) and publishes them with `publish_knowledge_staging` (one transaction: lock the source and the run's staged rows, check the fence, replace its `knowledge_embeddings` rows with exactly that run, raising if the copied count differs, clear the run's staging, mark `ready`), so no Doc text or vectors enter Inngest state and search never sees a partial index. A Doc cleared to near-empty text publishes an empty index. Deterministic failures (unsupported MIME type, missing credentials, Doc over 300,000 characters, SQLSTATE 22xxx/23xxx) record `drive_watch_channels.last_sync_error_code` and throw `NonRetriableError`; 404, 403 `insufficientPermissions` or a trashed Doc deactivate the source and move its fence, so an in-flight run's publish is refused (`sync_fenced`). Publish reactivates only a Doc the pipeline switched off, never one an admin did. A published source keeps serving after a failed re-sync.
 
 ---
 

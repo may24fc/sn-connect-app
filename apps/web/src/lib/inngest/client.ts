@@ -18,16 +18,16 @@ type Events = {
   };
   'drive/document.updated': {
     data: {
-      /** Google Drive file ID extracted from the resource URI. */
+      /** Google Drive file ID (from the stored watch channel, or the configured poll list). */
       fileId: string;
-      /** Google opaque resource identifier (x-goog-resource-id). */
-      resourceId: string;
-      /** Notification state: "update", "change", etc. */
-      resourceState: string;
-      /** Channel ID set when the watch was created. */
-      channelId: string;
-      /** ISO-8601 timestamp of when the webhook was received. */
-      timestamp: string;
+      /** What queued it: a push notification or the daily poll. */
+      trigger: 'push' | 'poll';
+    };
+  };
+  /** Forced re-sync of one Doc; handled by a function without debounce. */
+  'drive/document.force-sync': {
+    data: {
+      fileId: string;
     };
   };
   'ats/resume.upload': {

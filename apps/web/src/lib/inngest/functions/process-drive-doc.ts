@@ -1,239 +1,119 @@
-import { insertAuditRow } from '@/lib/audit';
-import { generateBatchEmbeddings } from '@hr-portal/ai';
-import { chunkText } from '@hr-portal/ai/drive-chunking';
+import { createDriveClient, isDriveFileId } from '@/lib/drive-sync/google';
+import {
+  DriveSyncError,
+  type EmbedFn,
+  checkRevision,
+  recordSyncFailure,
+  syncDocument,
+} from '@/lib/drive-sync/sync';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
+import { embedTexts } from '@hr-portal/ai';
+import { NonRetriableError } from 'inngest';
+import { z } from 'zod';
 import { inngest } from '../client';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const eventData = z.object({ fileId: z.string().refine(isDriveFileId) });
+
+const embedChunks: EmbedFn = async (texts) => {
+  const { embeddings, totalTokens } = await embedTexts(texts);
+  return { embeddings, totalTokens };
+};
+
+/**
+ * One run per Doc at a time across both functions below: the key is shared at env scope, so a
+ * forced sync never runs beside a debounced one for the same file.
+ */
+const PER_FILE_CONCURRENCY = {
+  key: '"drive-doc:" + event.data.fileId',
+  limit: 1,
+  scope: 'env' as const,
+};
+
+/**
+ * Runs one step body. A deterministic failure is recorded and ends the run without retries; a
+ * transient one is retried by Inngest. Errors carry the code only, never Google or DB messages.
+ */
+async function guarded<T>(fileId: string, body: () => Promise<T>): Promise<T> {
+  try {
+    return await body();
+  } catch (error) {
+    const failure =
+      error instanceof DriveSyncError ? error : new DriveSyncError('db_unavailable', true);
+    if (!failure.retriable) {
+      // A fenced run is stale: the revocation that moved the fence already recorded the state.
+      if (failure.code !== 'sync_fenced')
+        await recordSyncFailure(createSupabaseAdminClient(), fileId, failure.code);
+      console.warn('[drive-sync] sync failed', { code: failure.code });
+      throw new NonRetriableError(failure.code);
+    }
+    throw new Error(failure.code);
+  }
 }
 
-function buildDriveMetadata({
-  existingMetadata,
-  fileId,
-  modifiedTime,
-  syncedAt,
-}: {
-  existingMetadata: unknown;
-  fileId: string;
-  modifiedTime: string;
-  syncedAt: string;
-}): Record<string, unknown> {
-  return {
-    ...(isRecord(existingMetadata) ? existingMetadata : {}),
-    google_drive_file_id: fileId,
-    google_drive_modified_time: modifiedTime,
-    google_drive_synced_at: syncedAt,
-  };
+function parseFileId(data: unknown): string {
+  const parsed = eventData.safeParse(data);
+  if (!parsed.success) throw new NonRetriableError('invalid_event');
+  return parsed.data.fileId;
 }
 
+/** Step 1: metadata only; an unchanged revision ends the run (about 2 executions). */
+function checkStep(fileId: string, force: boolean) {
+  return guarded(fileId, () =>
+    checkRevision({ admin: createSupabaseAdminClient(), drive: createDriveClient, fileId, force })
+  );
+}
+
+/**
+ * Step 2: export, chunk, embed, stage and publish, returning a label and counts only. It re-checks
+ * freshness itself, so two queued runs never index the same revision twice, and publishes only
+ * while the revocation fence still has the value step 1 read (else `sync_fenced`, not retried).
+ */
+function syncStep(fileId: string, force: boolean, fence: number) {
+  return guarded(fileId, () =>
+    syncDocument({
+      admin: createSupabaseAdminClient(),
+      drive: createDriveClient,
+      fileId,
+      embed: embedChunks,
+      force,
+      fence,
+    })
+  );
+}
+
+/**
+ * Push and poll syncs. Edit bursts coalesce: debounce keyed by file runs once after 3 quiet
+ * minutes (at most 15 minutes after the first event).
+ */
 export const processDriveDoc = inngest.createFunction(
   {
     id: 'process-drive-doc',
     retries: 3,
-    throttle: { limit: 5, period: '1m' },
+    debounce: { key: 'event.data.fileId', period: '3m', timeout: '15m' },
+    concurrency: PER_FILE_CONCURRENCY,
   },
   { event: 'drive/document.updated' },
   async ({ event, step }) => {
-    const { fileId } = event.data;
+    const fileId = parseFileId(event.data);
+    const revision = await step.run('check-revision', () => checkStep(fileId, false));
+    if (revision.action === 'unchanged') return { status: 'unchanged' as const };
+    return step.run('sync-document', () => syncStep(fileId, false, revision.fence));
+  }
+);
 
-    const docText = await step.run('fetch-google-doc', async () => {
-      const { google } = await import('googleapis');
-      const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-      const privateKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?.replace(
-        /\\n/g,
-        '\n',
-      );
-
-      if (!clientEmail || !privateKey) {
-        throw new Error('Missing GOOGLE_SERVICE_ACCOUNT_EMAIL or GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY');
-      }
-
-      const auth = new google.auth.GoogleAuth({
-        credentials: {
-          client_email: clientEmail,
-          private_key: privateKey,
-        },
-        scopes: ['https://www.googleapis.com/auth/drive.readonly'],
-      });
-
-      const drive = google.drive({ version: 'v3', auth });
-
-      const meta = await drive.files.get({
-        fileId,
-        fields: 'id,name,mimeType,modifiedTime',
-      });
-
-      const mimeType = meta.data.mimeType ?? '';
-
-      if (mimeType !== 'application/vnd.google-apps.document') {
-        throw new Error(
-          `Unsupported MIME type: ${mimeType}. Only Google Docs are supported.`,
-        );
-      }
-
-      const exported = await drive.files.export({
-        fileId,
-        mimeType: 'text/plain',
-      });
-
-      const text =
-        typeof exported.data === 'string'
-          ? exported.data
-          : String(exported.data ?? '');
-
-      return {
-        text,
-        title: meta.data.name ?? `Google Doc ${fileId}`,
-        modifiedTime: meta.data.modifiedTime ?? new Date().toISOString(),
-      };
-    });
-
-    if (!docText.text || docText.text.trim().length < 20) {
-      return { status: 'skipped', reason: 'Document text too short' };
-    }
-
-    const chunks = await step.run('chunk-text', () => {
-      return chunkText(docText.text, { chunkSize: 1000, overlap: 200 });
-    });
-
-    if (chunks.length === 0) {
-      return { status: 'skipped', reason: 'No chunks produced' };
-    }
-
-    const batchResult = await step.run('generate-embeddings', async () => {
-      return generateBatchEmbeddings(chunks.map((c) => c.text));
-    });
-
-    const result = await step.run('upsert-vectors', async () => {
-      const supabase = createSupabaseAdminClient();
-      const syncedAt = new Date().toISOString();
-
-      const { data: existingSource } = await supabase
-        .from('knowledge_sources')
-        .select('id, metadata')
-        .eq('metadata->>google_drive_file_id', fileId)
-        .is('deleted_at', null)
-        .maybeSingle();
-
-      let sourceId: string;
-
-      if (existingSource) {
-        sourceId = existingSource.id;
-        const { error: updateError } = await supabase
-          .from('knowledge_sources')
-          .update({
-            title: docText.title,
-            content: docText.text,
-            processing_status: 'indexing',
-            metadata: buildDriveMetadata({
-              existingMetadata: existingSource.metadata,
-              fileId,
-              modifiedTime: docText.modifiedTime,
-              syncedAt,
-            }),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', sourceId);
-
-        if (updateError)
-          throw new Error(`Failed to update source: ${updateError.message}`);
-      } else {
-        const { data: newSource, error: insertError } = await supabase
-          .from('knowledge_sources')
-          .insert({
-            title: docText.title,
-            source_type: 'url',
-            url: `https://docs.google.com/document/d/${fileId}`,
-            content: docText.text,
-            is_active: true,
-            processing_status: 'indexing',
-            access_level: 'all',
-            metadata: buildDriveMetadata({
-              existingMetadata: null,
-              fileId,
-              modifiedTime: docText.modifiedTime,
-              syncedAt,
-            }),
-          })
-          .select('id')
-          .single();
-
-        if (insertError || !newSource) {
-          throw new Error(
-            `Failed to create source: ${insertError?.message}`,
-          );
-        }
-        sourceId = newSource.id;
-      }
-
-      const { error: deleteError } = await supabase
-        .from('knowledge_embeddings')
-        .delete()
-        .eq('source_id', sourceId);
-
-      if (deleteError)
-        throw new Error(
-          `Failed to delete old embeddings: ${deleteError.message}`,
-        );
-
-      const rows = chunks
-        .map((chunk, i) => {
-          const embeddingResult = batchResult.results[i];
-          if (!embeddingResult || embeddingResult.embedding.length === 0)
-            return null;
-          return {
-            source_id: sourceId,
-            chunk_index: chunk.index,
-            chunk_text: chunk.text,
-            embedding: JSON.stringify(embeddingResult.embedding),
-            metadata: {
-              startOffset: chunk.startOffset,
-              endOffset: chunk.endOffset,
-              google_drive_file_id: fileId,
-            },
-          };
-        })
-        .filter((row): row is NonNullable<typeof row> => row !== null);
-
-      if (rows.length > 0) {
-        const { error: embedError } = await supabase
-          .from('knowledge_embeddings')
-          .insert(rows);
-
-        if (embedError)
-          throw new Error(
-            `Failed to insert embeddings: ${embedError.message}`,
-          );
-      }
-
-      await supabase
-        .from('knowledge_sources')
-        .update({ processing_status: 'ready' })
-        .eq('id', sourceId);
-
-      await insertAuditRow(supabase, {
-        table_name: 'knowledge_sources',
-        record_id: sourceId,
-        operation: 'UPDATE',
-        action: 'drive_document_sync',
-        metadata: {
-          google_drive_file_id: fileId,
-          title: docText.title,
-          chunks_count: rows.length,
-          total_tokens: batchResult.totalTokens,
-        },
-      });
-
-      return { sourceId, chunksInserted: rows.length };
-    });
-
-    return {
-      status: 'processed',
-      fileId,
-      title: docText.title,
-      sourceId: result.sourceId,
-      chunksInserted: result.chunksInserted,
-    };
+/** Forced re-sync (`?force=1` on the poll). No debounce, so a push event cannot swallow it. */
+export const processDriveDocForced = inngest.createFunction(
+  {
+    id: 'process-drive-doc-forced',
+    retries: 3,
+    concurrency: PER_FILE_CONCURRENCY,
   },
+  { event: 'drive/document.force-sync' },
+  async ({ event, step }) => {
+    const fileId = parseFileId(event.data);
+    const revision = await step.run('check-revision', () => checkStep(fileId, true));
+    // A forced check always returns 'sync'; the guard narrows the type.
+    if (revision.action === 'unchanged') return { status: 'unchanged' as const };
+    return step.run('sync-document', () => syncStep(fileId, true, revision.fence));
+  }
 );

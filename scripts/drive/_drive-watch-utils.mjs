@@ -1,10 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
 import { google } from 'googleapis';
-
-export const FILES_WATCH_MAX_HOURS = 24;
 
 export function loadWebEnv() {
   try {
@@ -20,7 +17,7 @@ export function loadWebEnv() {
       if (eqIdx === -1) continue;
 
       const key = trimmed.slice(0, eqIdx).trim();
-      let raw = trimmed.slice(eqIdx + 1).trim();
+      const raw = trimmed.slice(eqIdx + 1).trim();
       let value;
 
       if (raw.startsWith('"') || raw.startsWith("'")) {
@@ -41,15 +38,6 @@ export function loadWebEnv() {
   }
 }
 
-export function resolveExpirationHours(rawValue) {
-  const requestedHours = Number(rawValue ?? String(FILES_WATCH_MAX_HOURS));
-  if (!Number.isFinite(requestedHours) || requestedHours <= 0) {
-    return FILES_WATCH_MAX_HOURS;
-  }
-
-  return Math.min(requestedHours, FILES_WATCH_MAX_HOURS);
-}
-
 export function getDriveClient() {
   const auth = new google.auth.GoogleAuth({
     credentials: {
@@ -62,54 +50,48 @@ export function getDriveClient() {
   return google.drive({ version: 'v3', auth });
 }
 
-export function getWebhookAddress() {
-  const baseUrl = process.env.WEBHOOK_BASE_URL?.trim();
-
-  if (!baseUrl) {
-    throw new Error('Missing WEBHOOK_BASE_URL. Google Drive watches require a public HTTPS webhook URL.');
+/**
+ * Renews the configured Drive watches through the app's own route, which stores each channel in
+ * drive_watch_channels and stops the previous one. Registering a channel directly from a script
+ * would not be stored, so the webhook would ignore it and the old channel would never be stopped.
+ * Prints counts only.
+ */
+export async function renewThroughApp({ force }) {
+  const baseUrl = process.env.WEBHOOK_BASE_URL?.trim().replace(/\/$/, '');
+  const secret = process.env.GOOGLE_DRIVE_WATCH_RENEW_SECRET ?? process.env.CRON_SECRET;
+  if (!baseUrl?.startsWith('https://')) {
+    console.error('drive_watch_failed: WEBHOOK_BASE_URL must be the public https:// app URL.');
+    process.exit(1);
   }
-
-  if (!baseUrl.startsWith('https://')) {
-    throw new Error(
-      `Invalid WEBHOOK_BASE_URL: ${baseUrl}. Google Drive watches require a public HTTPS webhook URL.`
+  if (!secret) {
+    console.error('drive_watch_failed: set GOOGLE_DRIVE_WATCH_RENEW_SECRET or CRON_SECRET.');
+    process.exit(1);
+  }
+  let response;
+  try {
+    response = await fetch(
+      `${baseUrl}/api/internal/renew-drive-watches${force ? '?force=1' : ''}`,
+      { method: 'POST', headers: { authorization: `Bearer ${secret}` } }
     );
+  } catch {
+    console.error('drive_watch_failed: network_error');
+    process.exit(1);
   }
-
-  return `${baseUrl}/api/webhooks/drive`;
-}
-
-export async function registerFileWatch({ drive, fileId, expirationHours }) {
-  const channelId = `drive-watch-${fileId}-${randomUUID().slice(0, 8)}`;
-  const expirationMs = expirationHours * 60 * 60 * 1000;
-  const address = getWebhookAddress();
-
-  const response = await drive.files.watch({
-    fileId,
-    requestBody: {
-      id: channelId,
-      type: 'web_hook',
-      address,
-      token: process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN,
-      expiration: String(Date.now() + expirationMs),
-    },
-  });
-
-  return {
-    channelId: response.data.id,
-    resourceId: response.data.resourceId,
-    expiration: new Date(Number(response.data.expiration)).toISOString(),
-  };
-}
-
-export function parseWatchFileIds(argv) {
-  const explicitIds = argv.filter((value) => !value.startsWith('--'));
-  if (explicitIds.length > 0) {
-    return explicitIds;
+  let body = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
   }
-
-  const envValue = process.env.GOOGLE_DRIVE_WATCH_FILE_IDS ?? '';
-  return envValue
-    .split(/[\s,]+/)
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const counts = body && typeof body === 'object' ? body : {};
+  console.log(
+    JSON.stringify({
+      status: response.status,
+      renewed: counts.renewed ?? null,
+      kept: counts.kept ?? null,
+      busy: counts.busy ?? null,
+      failed: counts.failed ?? null,
+    })
+  );
+  if (!response.ok) process.exit(1);
 }
