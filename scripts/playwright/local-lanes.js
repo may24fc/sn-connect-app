@@ -341,7 +341,9 @@ for (const host of hosts) {
 /**
  * Local runs never reuse a server they didn't start: a listener on the port could belong to another
  * checkout (a port-hash collision) or another auth mode. Fails with the port and the fix instead.
- * PLAYWRIGHT_REUSE_SERVER=1 opts back into reuse for a server you started yourself.
+ * PLAYWRIGHT_REUSE_SERVER=1 opts back into reuse for a server you started yourself, unless the
+ * caller passes `allowReuse: false` (the real-stack config, which must start its own server so it
+ * can pin the Supabase settings).
  */
 function assertServerPortFree({
   port,
@@ -349,13 +351,17 @@ function assertServerPortFree({
   env = process.env,
   argv = process.argv,
   isListening = isPortListening,
+  allowReuse = true,
 }) {
   if (env.CI || env.TEST_WORKER_INDEX !== undefined || env.PLAYWRIGHT_PORT_CHECKED) return;
   if (!argv.includes('test') || argv.includes('--list')) return;
-  if (env.PLAYWRIGHT_REUSE_SERVER === '1') return;
+  if (allowReuse && env.PLAYWRIGHT_REUSE_SERVER === '1') return;
   if (isListening(port)) {
+    const optIn = allowReuse
+      ? ', or set PLAYWRIGHT_REUSE_SERVER=1 to reuse a server you started from this checkout'
+      : '. This config always starts its own server, so PLAYWRIGHT_REUSE_SERVER is ignored';
     throw new Error(
-      `[playwright-port] Port ${port} is already in use, and local runs don't reuse a server they didn't start (it may belong to another checkout or auth mode). Stop it (\`pnpm dev:cleanup\` shows who owns it), set ${envVar} to a free port, or set PLAYWRIGHT_REUSE_SERVER=1 to reuse a server you started from this checkout.`
+      `[playwright-port] Port ${port} is already in use, and local runs don't reuse a server they didn't start (it may belong to another checkout or auth mode). Stop it (\`pnpm dev:cleanup\` shows who owns it) or set ${envVar} to a free port${optIn}.`
     );
   }
   env.PLAYWRIGHT_PORT_CHECKED = String(port);
