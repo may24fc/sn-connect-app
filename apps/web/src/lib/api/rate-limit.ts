@@ -26,6 +26,10 @@ export const RATE_LIMITS = {
   bulkImports: { scope: 'bulk_imports', capacity: 20, windowSeconds: 60 * 60 },
   outboundMessages: { scope: 'outbound_messages', capacity: 30, windowSeconds: 60 * 60 },
   uploads: { scope: 'uploads', capacity: 120, windowSeconds: 60 * 60 },
+  /** Inline Telegram ticket-progress delivery after a ticket save, per acting user. */
+  ticketTelegramInline: { scope: 'ticket_telegram_inline', capacity: 10, windowSeconds: 60 },
+  /** Shared by every ticket-progress send on the community bot (one fixed subject). */
+  telegramCommunityBot: { scope: 'telegram_community_bot', capacity: 20, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitPolicy>;
 
 export interface RateLimitResult {

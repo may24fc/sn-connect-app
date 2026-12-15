@@ -39,7 +39,7 @@ flowchart LR
   U -- Apply --> T[PATCH ticket fields, audit, Telegram outbox]
 ```
 
-Why Inngest rather than n8n: n8n cannot see repository context or the RLS-scoped database without new exposed endpoints, while Inngest already exists with typed events, retries, and a sweep cron pattern ([deliver-telegram-ticket.ts](../../../apps/web/src/lib/inngest/functions/deliver-telegram-ticket.ts)). Ticket creation remains fast because the event send is fire-and-forget, like the existing outbox queue.
+Why Inngest rather than n8n: n8n cannot see repository context or the RLS-scoped database without new exposed endpoints, while Inngest already exists with typed events and retries. Ticket creation remains fast because the event send is fire-and-forget. (The Telegram ticket outbox no longer uses Inngest: it delivers inline after the response with `after()` in [telegram-community.ts](../../../apps/web/src/lib/telegram-community.ts), backed by the daily [telegram-ticket-sweep cron](../../../apps/web/src/app/api/cron/telegram-ticket-sweep/route.ts).)
 
 ## Suggestion Contents
 
@@ -83,7 +83,7 @@ Do not: edit applied migrations, use the admin client without a role check, log 
 ### 2. Trigger
 
 - Add `'tickets/ai-suggestion.requested': { data: { ticketId: string; trigger: 'created' | 'regenerate' | 'sweep' } }` to [inngest/client.ts](../../../apps/web/src/lib/inngest/client.ts).
-- Send it after a successful insert in `POST /api/tickets` and after `result.created` in the Telegram webhook (non-blocking `.catch`, matching `queuePendingTicketDeliveries`).
+- Send it after a successful insert in `POST /api/tickets` and after `result.created` in the Telegram webhook (non-blocking `.catch`; it must never fail or delay the ticket save).
 - Feature flag `TICKET_AI_ENABLED` (server env, default off) so the code can deploy dark.
 
 ### 3. Inngest function `generate-ticket-ai-suggestion`

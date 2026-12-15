@@ -14,20 +14,23 @@ import {
   ticketStatusSchema,
   ticketTeamSchema,
 } from '@/lib/schemas/ticket.schema';
+import { scheduleTicketDelivery } from '@/lib/telegram-community';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
-  getDisplayName,
-  getEmployeeProfilesByUserId,
-  getUserAvatarsByUserId,
-  getTicketAuthedContext,
-  getTicketWriteErrorMessage,
-  isAdminRole,
-  isSuperAdminRole,
   TICKET_COLUMNS,
   type TicketRow,
+  getDisplayName,
+  getEmployeeProfilesByUserId,
+  getTicketAuthedContext,
+  getTicketWriteErrorMessage,
+  getUserAvatarsByUserId,
+  isAdminRole,
+  isSuperAdminRole,
 } from './_lib';
-import { queuePendingTicketDeliveries } from '@/lib/telegram-community';
+
+/** Leaves room for the inline Telegram delivery `after()` task (20 s budget). */
+export const maxDuration = 30;
 
 /** Treats `?team=` (empty) as "no filter", as the route always has. */
 const optionalFilter = <T extends z.ZodTypeAny>(schema: T) =>
@@ -263,9 +266,7 @@ export const POST = withRoute(
       },
     });
 
-    queuePendingTicketDeliveries(data.id).catch((queueError) =>
-      console.error('[Tickets] Failed to queue Telegram outbox:', queueError)
-    );
+    scheduleTicketDelivery(data.id, user.id);
 
     return NextResponse.json({ data }, { status: 201 });
   }

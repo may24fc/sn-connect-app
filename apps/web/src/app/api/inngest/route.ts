@@ -1,17 +1,16 @@
-import { serve } from 'inngest/next';
 import { inngest } from '@/lib/inngest/client';
-import { processDriveDoc } from '@/lib/inngest/functions/process-drive-doc';
-import { processBsbIntake } from '@/lib/inngest/functions/process-bsb-intake';
-import { indexBsbSourceFunction } from '@/lib/inngest/functions/index-bsb-source';
 import { bsbErasureSweep } from '@/lib/inngest/functions/bsb-erasure-sweep';
+import { deliverFivePercentSummary } from '@/lib/inngest/functions/deliver-five-percent-summary';
+import { evaluateResume } from '@/lib/inngest/functions/evaluate-resume';
+import { indexBsbSourceFunction } from '@/lib/inngest/functions/index-bsb-source';
 import { parseResume } from '@/lib/inngest/functions/parse-resume';
 import { parseResumeLegacy } from '@/lib/inngest/functions/parse-resume-legacy';
-import { evaluateResume } from '@/lib/inngest/functions/evaluate-resume';
-import { processProjectIntake } from '@/lib/inngest/functions/process-project-intake';
+import { processBsbIntake } from '@/lib/inngest/functions/process-bsb-intake';
+import { processDriveDoc } from '@/lib/inngest/functions/process-drive-doc';
 import { processExpenseReceipt } from '@/lib/inngest/functions/process-expense-receipt';
-import { deliverFivePercentSummary } from '@/lib/inngest/functions/deliver-five-percent-summary';
+import { processProjectIntake } from '@/lib/inngest/functions/process-project-intake';
 import { remindFivePercentCommitments } from '@/lib/inngest/functions/remind-five-percent-commitments';
-import { deliverTelegramTicket, sweepTelegramTicketDeliveries } from '@/lib/inngest/functions/deliver-telegram-ticket';
+import { serve } from 'inngest/next';
 
 export const runtime = 'nodejs';
 
@@ -29,7 +28,5 @@ export const { GET, POST, PUT } = serve({
     processExpenseReceipt,
     deliverFivePercentSummary,
     remindFivePercentCommitments,
-    deliverTelegramTicket,
-    sweepTelegramTicketDeliveries,
   ],
 });

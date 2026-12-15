@@ -3,10 +3,14 @@ import { HttpError, withRoute } from '@/lib/api/route';
 import { logActivity } from '@/lib/audit';
 import { createNotification, getUserDisplayName } from '@/lib/notifications/create-notification';
 import { ticketUpdateSchema } from '@/lib/schemas/ticket.schema';
-import { queuePendingTicketDeliveries } from '@/lib/telegram-community';
+import { scheduleTicketDelivery } from '@/lib/telegram-community';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  TICKET_COLUMNS,
+  type TicketRow,
+  type TicketStatus,
+  type TicketTeam,
   canAccessTicket,
   canWorkAssignedTicket,
   getDisplayName,
@@ -14,12 +18,11 @@ import {
   getTicketAuthedContext,
   getTicketWriteErrorMessage,
   isSuperAdminRole,
-  TICKET_COLUMNS,
-  type TicketRow,
-  type TicketStatus,
-  type TicketTeam,
   validateTicketAssignee,
 } from '../_lib';
+
+/** Leaves room for the inline Telegram delivery `after()` task (20 s budget). */
+export const maxDuration = 30;
 
 const ticketParams = z.object({ id: z.string().uuid() });
 const ticketNotFound = { status: 404, error: 'Ticket not found' };
@@ -256,9 +259,7 @@ export const PATCH = withRoute(
       },
     });
 
-    queuePendingTicketDeliveries(ticket.id).catch((queueError) =>
-      console.error('[Tickets] Failed to queue Telegram outbox:', queueError)
-    );
+    scheduleTicketDelivery(ticket.id, user.id);
 
     const profilesByUserId = await getEmployeeProfilesByUserId(
       supabaseAdmin,
