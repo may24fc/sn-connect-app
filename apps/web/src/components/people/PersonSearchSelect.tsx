@@ -1,16 +1,9 @@
 'use client';
 
-import { type DirectoryEntry, useDirectory } from '@/hooks/useDirectory';
-import {
-  Button,
-  Input,
-  PersonMeta,
-  Skeleton,
-  UserAvatar,
-  formatPersonRole,
-} from '@hr-portal/ui';
+import { type DirectoryEntry, type DirectoryFilters, useDirectory } from '@/hooks/useDirectory';
+import { Button, Input, PersonMeta, Skeleton, UserAvatar, formatPersonRole } from '@hr-portal/ui';
 import { Search, X } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useRef, useState } from 'react';
 
 const RESULT_PAGE_SIZE = 25;
 
@@ -26,6 +19,10 @@ interface PersonSearchSelectProps {
   roles?: Array<string>;
   emptyLabel?: string;
   disabled?: boolean;
+  /** Extra directory filters for eligibility, e.g. `{ status: 'active' }` or a department. */
+  filters?: Pick<DirectoryFilters, 'status' | 'department' | 'departments'> | undefined;
+  /** Called with the chosen directory entry, so callers can show the person without a refetch. */
+  onSelectEntry?: (entry: DirectoryEntry) => void;
 }
 
 function PersonRow({ entry }: { entry: DirectoryEntry }): ReactNode {
@@ -52,9 +49,12 @@ export function PersonSearchSelect({
   roles,
   emptyLabel = 'Not assigned',
   disabled = false,
+  filters,
+  onSelectEntry,
 }: PersonSearchSelectProps): ReactNode {
   const [isSearching, setIsSearching] = useState(false);
   const [search, setSearch] = useState('');
+  const toggleRef = useRef<HTMLButtonElement>(null);
 
   const selectedQuery = useDirectory(
     { userIds: value ? [value] : [], page: 1, pageSize: 1 },
@@ -68,6 +68,7 @@ export function PersonSearchSelect({
     {
       ...(search.trim() ? { search: search.trim() } : {}),
       ...(roles?.length ? { roles } : {}),
+      ...(filters ?? {}),
       page: 1,
       pageSize: RESULT_PAGE_SIZE,
       excludeTerminated: true,
@@ -84,10 +85,14 @@ export function PersonSearchSelect({
   );
   const total = resultsQuery.data?.pagination?.total ?? 0;
 
-  const choose = (userId: string | null): void => {
+  const choose = (userId: string | null, entry?: DirectoryEntry): void => {
+    if (entry) onSelectEntry?.(entry);
     onChange(userId);
     setIsSearching(false);
     setSearch('');
+    // The focused search input or result is about to unmount: keep keyboard users on
+    // the toggle. A caller may move focus on from there (e.g. to a row it just added).
+    toggleRef.current?.focus();
   };
 
   return (
@@ -117,6 +122,7 @@ export function PersonSearchSelect({
             </Button>
           ) : null}
           <Button
+            ref={toggleRef}
             type="button"
             variant="outline"
             size="sm"
@@ -160,7 +166,7 @@ export function PersonSearchSelect({
                   key={entry.user_id}
                   type="button"
                   className="flex w-full items-center rounded-md px-2 py-1.5 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => choose(entry.user_id)}
+                  onClick={() => choose(entry.user_id, entry)}
                 >
                   <PersonRow entry={entry} />
                 </button>

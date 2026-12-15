@@ -33,6 +33,7 @@ Trivial, non-security refactors, where a red run adds ceremony without informati
 ## Seen in
 
 - [AI knowledge access hardening, pattern 5](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#5-red-green-security-tests): both fixes were run red then green; the red run after review showed the old policy also exposed NULL-level sources to employees.
+- [Unified access manager, pattern 10](../2026-12-15-unified-access-manager/04-patterns.md#10-red-green-security-tests): a lock-ordered mixed-writer race fails with the person-lock trigger disabled (both writers succeed and the revoked grant returns) and passes with it.
 
 ## References
 

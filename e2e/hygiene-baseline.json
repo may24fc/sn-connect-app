@@ -2,7 +2,6 @@
   "legacySpecs": [
     "e2e/account-inventory.spec.ts",
     "e2e/ad-spend-platform-tabs.spec.ts",
-    "e2e/admin-announcements.spec.ts",
     "e2e/admin-onboarding-viewer.spec.ts",
     "e2e/admin-resources.spec.ts",
     "e2e/auth-email-confirmation.spec.ts",
@@ -18,7 +17,6 @@
     "e2e/leadership-account-classification.spec.ts",
     "e2e/leadership-profile-setup.spec.ts",
     "e2e/leadership-smoke.spec.ts",
-    "e2e/marketing-reports-pagination.spec.ts",
     "e2e/milestone-checklist-completion.spec.ts",
     "e2e/notification-error-toasts.spec.ts",
     "e2e/offboarding-create-error-toast.spec.ts",
@@ -40,7 +38,6 @@
     "e2e/tour-ui-burst-close.spec.ts",
     "e2e/uhp-custom-date-range.spec.ts",
     "e2e/uhp-volume-points-quarter.spec.ts",
-    "e2e/uhp-wellness-evaluation.spec.ts",
     "e2e/ui-consistency.spec.ts",
     "e2e/web-ui-audit.spec.ts",
     "e2e/work-tracker-experience.spec.ts",

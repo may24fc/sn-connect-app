@@ -1,7 +1,7 @@
 'use client';
 
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
-import { Check, ChevronRight, Circle } from 'lucide-react';
+import { Check, ChevronRight, Circle, Minus } from 'lucide-react';
 import * as React from 'react';
 import { cn } from '../utils/cn';
 
@@ -108,8 +108,13 @@ const DropdownMenuCheckboxItem = React.forwardRef<
     {...props}
   >
     <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
+      {/* `checked="indeterminate"` (a partial "Select all") shows a minus; aria-checked is "mixed". */}
       <DropdownMenuPrimitive.ItemIndicator>
-        <Check className="h-3.5 w-3.5" />
+        {checked === 'indeterminate' ? (
+          <Minus className="h-3.5 w-3.5" aria-hidden />
+        ) : (
+          <Check className="h-3.5 w-3.5" />
+        )}
       </DropdownMenuPrimitive.ItemIndicator>
     </span>
     {children}

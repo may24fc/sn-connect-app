@@ -1,88 +1,89 @@
+import { getMarketingAuthedContext, isMarketingAdmin } from '@/app/api/marketing/_lib';
+import {
+  type MarketingAccessPerson,
+  type MarketingAccessSaveReceipt,
+  loadMarketingAccessPeople,
+} from '@/app/api/marketing/access-grants/_people';
+import { internalErrorResponse } from '@/lib/api/responses';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getMarketingAuthedContext, isMarketingAdmin } from '@/app/api/marketing/_lib';
-import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
-const grantSchema = z.object({
-  userId: z.string().uuid('User id must be a valid UUID'),
-  platformId: z.string().uuid('Platform id must be a valid UUID'),
-  canSubmit: z.boolean().optional().default(true),
-  canViewOverview: z.boolean().optional().default(true),
-});
+/**
+ * Marketing (Ad Spend) access grants, admin only.
+ *
+ * - GET: the people view (every active platform and everyone holding a grant on one).
+ * - PUT: sets one person's full set of platform grants in one transaction.
+ *
+ * Every write goes through `set_marketing_access_grants`; the per-platform POST and
+ * DELETE were removed once the access manager stopped using them (nothing else did).
+ */
 
-const revokeGrantSchema = z.object({
-  userId: z.string().uuid('User id must be a valid UUID'),
-  platformId: z.string().uuid('Platform id must be a valid UUID'),
-});
+/** UUIDs are compared and stored lowercase, so case never defeats the duplicate check. */
+const uuid = (message: string) =>
+  z
+    .string()
+    .uuid(message)
+    .transform((value) => value.toLowerCase());
 
-async function listMarketingAccessGrants(
-  admin: ReturnType<typeof createSupabaseAdminClient>,
-  platformId?: string
-) {
-  let grantQuery = admin
-    .from('marketing_access_grants')
-    .select('id, user_id, platform_id, can_submit, can_view_overview, created_at, marketing_platforms(name)')
-    .is('deleted_at', null)
-    .order('created_at', { ascending: false });
+/** One person's full set of grants on active platforms. `grants: []` removes all of them. */
+const setGrantsSchema = z
+  .object({
+    userId: uuid('User id must be a valid UUID'),
+    expectedVersion: z.string().regex(/^[0-9a-f]{32}$/, 'Version must be a 32-character hex token'),
+    grants: z
+      .array(
+        z
+          .object({
+            platformId: uuid('Platform id must be a valid UUID'),
+            canSubmit: z.boolean(),
+            canViewOverview: z.boolean(),
+          })
+          .strict()
+      )
+      .max(100, 'At most 100 platforms per save')
+      .refine(
+        (grants) => new Set(grants.map((grant) => grant.platformId)).size === grants.length,
+        'Each platform can appear only once'
+      ),
+  })
+  .strict();
 
-  if (platformId) {
-    grantQuery = grantQuery.eq('platform_id', platformId);
-  }
+const setGrantsResultSchema = z.union([
+  z.object({ error: z.string() }),
+  z.object({
+    version: z.string(),
+    grants: z.array(
+      z.object({ platform_id: z.string(), can_submit: z.boolean(), can_view_overview: z.boolean() })
+    ),
+  }),
+]);
 
-  const { data: grantRows, error: grantError } = await grantQuery;
+const STALE_MESSAGE = "Someone else changed this person's access. Review it and save again.";
 
-  if (grantError) {
-    throw grantError;
-  }
+/** RPC business results that are not a success, as HTTP responses. */
+const SET_GRANTS_ERRORS: Record<string, { status: number; error: string }> = {
+  stale: { status: 409, error: STALE_MESSAGE },
+  invalid_request: { status: 400, error: 'Invalid request body' },
+  unknown_scope: { status: 400, error: 'One of the platforms is no longer available.' },
+  empty_permissions: {
+    status: 400,
+    error: 'Turn on at least one permission for each platform you add or change.',
+  },
+  user_not_found: { status: 404, error: 'User not found' },
+};
 
-  const grants = grantRows ?? [];
-  const userIds = [...new Set(grants.map((grant) => grant.user_id).filter(Boolean))];
+/**
+ * Database errors that mean another writer got there first, so nothing was written:
+ * a unique violation (a concurrent insert won the index) or a deadlock with a direct
+ * write on the same row (Postgres aborted this transaction).
+ */
+const CONFLICT_CODES = new Set(['23505', '40P01']);
 
-  const { data: users, error: usersError } = await admin
-    .from('users')
-    .select('id, role')
-    .in('id', userIds.length > 0 ? userIds : ['00000000-0000-0000-0000-000000000000'])
-    .is('deleted_at', null);
-
-  if (usersError) {
-    throw usersError;
-  }
-
-  const { data: directoryRows, error: directoryError } = await admin
-    .from('employee_directory')
-    .select('user_id, full_name, email, position, department_name, avatar_url')
-    .in('user_id', userIds.length > 0 ? userIds : ['00000000-0000-0000-0000-000000000000']);
-
-  if (directoryError) {
-    throw directoryError;
-  }
-
-  const roleByUserId = new Map((users ?? []).map((user) => [user.id, user.role]));
-  const directoryByUserId = new Map(
-    (directoryRows ?? []).map((row) => [row.user_id, row] as const)
-  );
-
-  return grants.map((grant) => {
-    const profile = directoryByUserId.get(grant.user_id);
-    return {
-      id: grant.id,
-      userId: grant.user_id,
-      platformId: grant.platform_id,
-      platformName: (grant.marketing_platforms as { name?: string } | null)?.name ?? 'Unknown platform',
-      canSubmit: Boolean(grant.can_submit),
-      canViewOverview: Boolean(grant.can_view_overview),
-      role: roleByUserId.get(grant.user_id) ?? null,
-      fullName: profile?.full_name ?? null,
-      email: profile?.email ?? null,
-      position: profile?.position ?? null,
-      departmentName: profile?.department_name ?? null,
-      avatarUrl: profile?.avatar_url ?? null,
-      createdAt: grant.created_at,
-    };
-  });
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null && 'code' in error ? error.code : 'exception';
 }
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
     const auth = await getMarketingAuthedContext();
 
@@ -94,21 +95,22 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const admin = auth.supabaseAdmin;
-    const platformIdParam = request.nextUrl.searchParams.get('platformId');
-    const platformId = platformIdParam && z.string().uuid().safeParse(platformIdParam).success
-      ? platformIdParam
-      : undefined;
-    const data = await listMarketingAccessGrants(admin, platformId);
-
-    return NextResponse.json({ data });
+    return NextResponse.json({ data: await loadMarketingAccessPeople(auth.supabaseAdmin) });
   } catch (error) {
-    console.error('Unexpected error in GET /api/marketing/access-grants:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return internalErrorResponse('marketing_access_grants_get_failed', { code: errorCode(error) });
   }
 }
 
-export async function POST(request: NextRequest) {
+/**
+ * Sets one person's grants on every active platform in one transaction
+ * (`set_marketing_access_grants`, SECURITY INVOKER through the RLS-scoped client).
+ * The body carries the version the admin loaded; a concurrent change returns 409.
+ *
+ * The response's `receipt` is what the transaction committed. `person` (name, role,
+ * and so on) is read afterwards for display only: if that read fails the save still
+ * succeeded, so the response is still 200 with `person: null`.
+ */
+export async function PUT(request: NextRequest) {
   try {
     const auth = await getMarketingAuthedContext();
 
@@ -120,7 +122,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const parsed = grantSchema.safeParse(await request.json().catch(() => ({})));
+    const parsed = setGrantsSchema.safeParse(await request.json().catch(() => ({})));
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },
@@ -129,127 +131,70 @@ export async function POST(request: NextRequest) {
     }
 
     const payload = parsed.data;
-    const admin = auth.supabaseAdmin;
-
-    const { data: targetUser, error: targetUserError } = await admin
-      .from('users')
-      .select('id, role, deleted_at')
-      .eq('id', payload.userId)
-      .is('deleted_at', null)
-      .maybeSingle();
-
-    if (targetUserError) {
-      console.error('Failed to validate marketing access user:', targetUserError);
-      return NextResponse.json({ error: 'Failed to validate user' }, { status: 500 });
-    }
-
-    if (!targetUser) {
-      return NextResponse.json({ error: 'User not found' }, { status: 404 });
-    }
-
-    const { data: platform, error: platformError } = await admin
-      .from('marketing_platforms')
-      .select('id, name')
-      .eq('id', payload.platformId)
-      .is('deleted_at', null)
-      .maybeSingle();
-
-    if (platformError) {
-      console.error('Failed to load marketing platform:', platformError);
-      return NextResponse.json({ error: 'Failed to validate platform' }, { status: 500 });
-    }
-
-    if (!platform) {
-      return NextResponse.json({ error: 'Platform not found' }, { status: 404 });
-    }
-
-    const { data: existingGrant, error: existingGrantError } = await admin
-      .from('marketing_access_grants')
-      .select('id')
-      .eq('user_id', payload.userId)
-      .eq('platform_id', payload.platformId)
-      .is('deleted_at', null)
-      .maybeSingle();
-
-    if (existingGrantError) {
-      console.error('Failed to check marketing grant existence:', existingGrantError);
-      return NextResponse.json({ error: 'Failed to validate grant state' }, { status: 500 });
-    }
-
-    if (existingGrant) {
-      return NextResponse.json({ error: 'Grant already exists for this user and platform' }, { status: 409 });
-    }
-
-    const { data: insertedGrant, error: insertError } = await admin
-      .from('marketing_access_grants')
-      .insert({
-        user_id: payload.userId,
-        platform_id: payload.platformId,
-        can_submit: payload.canSubmit,
-        can_view_overview: payload.canViewOverview,
-        created_by: auth.user.id,
-      })
-      .select('id, user_id, platform_id, can_submit, can_view_overview, created_at')
-      .single();
-
-    if (insertError || !insertedGrant) {
-      console.error('Failed to create marketing access grant:', insertError);
-      return NextResponse.json({ error: 'Failed to create grant' }, { status: 500 });
-    }
-
-    return NextResponse.json(
+    const { data: rpcData, error: rpcError } = await auth.supabase.rpc(
+      'set_marketing_access_grants',
       {
-        data: await listMarketingAccessGrants(admin, payload.platformId),
-      },
-      { status: 201 }
+        p_user_id: payload.userId,
+        p_expected_version: payload.expectedVersion,
+        p_grants: payload.grants.map((grant) => ({
+          platform_id: grant.platformId,
+          can_submit: grant.canSubmit,
+          can_view_overview: grant.canViewOverview,
+        })),
+      }
     );
-  } catch (error) {
-    console.error('Unexpected error in POST /api/marketing/access-grants:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
-  }
-}
 
-export async function DELETE(request: NextRequest) {
-  try {
-    const auth = await getMarketingAuthedContext();
-
-    if (!auth.ok) {
-      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    if (rpcError) {
+      if (rpcError.code === '42501') {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      if (CONFLICT_CODES.has(rpcError.code)) {
+        return NextResponse.json({ error: STALE_MESSAGE, code: 'stale' }, { status: 409 });
+      }
+      return internalErrorResponse('marketing_access_grants_set_failed', { code: rpcError.code });
     }
 
-    if (!isMarketingAdmin(auth.role)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    const result = setGrantsResultSchema.safeParse(rpcData);
+    if (!result.success) {
+      return internalErrorResponse('marketing_access_grants_set_unexpected_result', {
+        code: 'unexpected_result',
+      });
     }
 
-    const parsed = revokeGrantSchema.safeParse(await request.json().catch(() => ({})));
-    if (!parsed.success) {
+    if ('error' in result.data) {
+      const mapped = SET_GRANTS_ERRORS[result.data.error];
+      if (!mapped) {
+        return internalErrorResponse('marketing_access_grants_set_failed', {
+          code: 'unknown_rpc_error',
+        });
+      }
       return NextResponse.json(
-        { error: 'Invalid request body', details: parsed.error.flatten() },
-        { status: 400 }
+        { error: mapped.error, code: result.data.error },
+        { status: mapped.status }
       );
     }
 
-    const payload = parsed.data;
-    const admin = auth.supabaseAdmin;
-    const deletedAt = new Date().toISOString();
+    // Committed. Nothing below may turn this into a failure.
+    const receipt: MarketingAccessSaveReceipt = {
+      userId: payload.userId,
+      version: result.data.version,
+      grants: result.data.grants.map((grant) => ({
+        scopeId: grant.platform_id,
+        canSubmit: grant.can_submit,
+        canViewOverview: grant.can_view_overview,
+      })),
+    };
 
-    const { data: grant, error: revokeError } = await admin
-      .from('marketing_access_grants')
-      .update({ deleted_at: deletedAt, updated_at: deletedAt })
-      .eq('user_id', payload.userId)
-      .eq('platform_id', payload.platformId)
-      .is('deleted_at', null)
-      .select('id')
-      .maybeSingle();
-
-    if (revokeError || !grant) {
-      console.error('Failed to revoke marketing access grant:', revokeError);
-      return NextResponse.json({ error: 'Failed to revoke grant' }, { status: 500 });
+    let person: MarketingAccessPerson | null = null;
+    try {
+      const { people } = await loadMarketingAccessPeople(auth.supabaseAdmin, payload.userId);
+      person = people[0] ?? null;
+    } catch (error) {
+      console.error('marketing_access_grants_person_reload_failed', { code: errorCode(error) });
     }
 
-    return NextResponse.json({ data: await listMarketingAccessGrants(admin, payload.platformId) });
+    return NextResponse.json({ data: { receipt, person } });
   } catch (error) {
-    console.error('Unexpected error in DELETE /api/marketing/access-grants:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return internalErrorResponse('marketing_access_grants_put_failed', { code: errorCode(error) });
   }
 }

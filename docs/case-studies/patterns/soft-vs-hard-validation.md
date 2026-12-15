@@ -36,6 +36,7 @@ Treating a guess as a hard rule means one false positive disables the whole acti
 ## Seen in
 
 - [UHP outreach contact import, pattern 10](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#10-soft-validation-versus-hard-validation): before #61 one strict email failure disabled Import for the whole batch; emails are now warnings with a "Keep this email" toggle.
+- [Unified access manager, pattern 13](../2026-12-15-unified-access-manager/04-patterns.md#13-soft-versus-hard-validation): an untouched legacy both-off scope is flagged and saved unchanged; a new or edited one is blocked, in the UI and in the RPC.
 
 ## References
 

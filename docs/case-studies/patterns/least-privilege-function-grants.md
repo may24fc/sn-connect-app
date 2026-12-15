@@ -33,6 +33,7 @@ GRANT EXECUTE ON FUNCTION public.search_documents(vector, int) TO service_role;
 ## Seen in
 
 - [AI knowledge access hardening, pattern 1](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#1-least-privilege-function-grants): five AI retrieval, cache and version functions were callable by signed-out visitors; the fix made them server-only.
+- [Unified access manager, pattern 6](../2026-12-15-unified-access-manager/04-patterns.md#6-least-privilege-function-grants): `set_marketing_access_grants` and its trigger function are revoked from `PUBLIC` and `anon`; the RPC is granted to `authenticated` only, and a test reads `has_function_privilege`.
 
 ## References
 

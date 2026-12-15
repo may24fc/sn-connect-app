@@ -32,6 +32,7 @@ Never skip the decision for personal or restricted data. For non-sensitive data,
 
 - [AI knowledge access hardening, pattern 12](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#12-ai-trace-and-log-hygiene): when tracing is on, the chat route records the question, retrieved chunk text, full prompt and answer; left as an open follow-up.
 - [UHP outreach contact import, pattern 15](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#15-counts-only-audit-and-logging): import and undo audit rows hold counts and IDs; the sheet parser logs only `error.name`; the sweep logs counts.
+- [Unified access manager, pattern 14](../2026-12-15-unified-access-manager/04-patterns.md#14-counts-only-logging-and-trace-hygiene): the audit row holds ids and booleans only, and the route logs a fixed event name and a SQLSTATE.
 
 ## References
 

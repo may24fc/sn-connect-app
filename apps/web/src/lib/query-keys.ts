@@ -398,7 +398,8 @@ export const queryKeys = {
     user: (userId: string) => [...queryKeys.unifiedChat.all, userId] as const,
     conversations: (userId: string) =>
       [...queryKeys.unifiedChat.user(userId), 'conversations'] as const,
-    messagesFamily: (userId: string) => [...queryKeys.unifiedChat.user(userId), 'messages'] as const,
+    messagesFamily: (userId: string) =>
+      [...queryKeys.unifiedChat.user(userId), 'messages'] as const,
     messages: (userId: string, context: string, id: string) =>
       [...queryKeys.unifiedChat.messagesFamily(userId), context, id] as const,
   },
@@ -438,7 +439,8 @@ export const queryKeys = {
     individual: (employeeId: string) =>
       [...queryKeys.performance.all, 'individual', employeeId] as const,
     team: () => [...queryKeys.performance.all, 'team'] as const,
-    fivePercentCommitments: () => [...queryKeys.performance.all, 'five-percent-commitments'] as const,
+    fivePercentCommitments: () =>
+      [...queryKeys.performance.all, 'five-percent-commitments'] as const,
     insights: {
       all: () => [...queryKeys.performance.all, 'insights'] as const,
       conversations: (evaluationKind: string) =>
@@ -679,6 +681,8 @@ export const queryKeys = {
     adSpend: {
       all: () => [...queryKeys.marketing.all, 'ad-spend'] as const,
       access: () => [...queryKeys.marketing.adSpend.all(), 'access'] as const,
+      /** The admin people view of every platform grant (`GET /api/marketing/access-grants?view=people`). */
+      accessGrants: () => [...queryKeys.marketing.adSpend.all(), 'access-grants'] as const,
     },
   },
 

@@ -29,6 +29,7 @@ When one layer is unreachable by untrusted callers, for example an internal tabl
 
 - [AI knowledge access hardening, pattern 3](../2026-12-10-ai-knowledge-access-hardening/04-patterns.md#3-defense-in-depth-enforce-the-rule-in-the-database-and-the-app): the admin-only knowledge rule lived only in the app; the fix added the same rule as RLS on the knowledge tables.
 - [UHP outreach contact import, pattern 3](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#3-explicit-authorization-before-the-service-role-rls-and-triggers-for-the-direct-path): writes go through the service role after an app check; RLS and a provenance trigger protect the direct PostgREST path.
+- [Unified access manager, pattern 7](../2026-12-15-unified-access-manager/04-patterns.md#7-defense-in-depth-enforce-access-in-the-database-and-the-app): the route's admin check, the RPC's `42501`, and RLS each say the same thing, with a test at every level.
 
 ## References
 

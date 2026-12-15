@@ -28,6 +28,7 @@ Purely internal calls between trusted modules in the same process, where TypeScr
 ## Seen in
 
 - [UHP outreach contact import, pattern 2](../2026-12-09-uhp-outreach-contact-import/04-patterns.md#2-schema-first-validation-at-every-boundary): one schema module covers the check and commit bodies, the path parameter, the staging scope and the sweep's cursor file; the import grid reuses the commit schema's field shapes.
+- [Unified access manager, pattern 9](../2026-12-15-unified-access-manager/04-patterns.md#9-schema-first-validation-at-every-boundary): a strict Zod schema at the route and the same shape rules inside the RPC, which is also reachable through `/rpc/`; the RPC's reply is parsed too.
 
 ## References
 
