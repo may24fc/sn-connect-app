@@ -176,6 +176,10 @@ const message = (names: string) =>
   `You don't have access to add ${names} entries. Ask an admin to grant access.`;
 
 test.describe('Ad Spend per-platform access', { tag: '@real-stack' }, () => {
+  // Each persona's first calls compile the ad-spend routes on the dev server; see
+  // e2e/sfo-workspace-navigation.spec.ts for the same allowance.
+  test.setTimeout(240_000);
+
   // The routes answer 403 on purpose in these checks.
   test.use({
     allowedResponses: [/^403 POST \/api\/marketing\/ad-spend(\/import)?$/],
