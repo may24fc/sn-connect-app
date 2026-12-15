@@ -1,8 +1,11 @@
 import {
-  handleTelegramCommunityUpdate,
   type TelegramCommunityUpdate,
+  handleTelegramCommunityUpdate,
 } from '@/lib/telegram-community-webhook';
 import { NextResponse } from 'next/server';
+
+/** Leaves room for the inline Telegram delivery `after()` task (20 s budget). */
+export const maxDuration = 30;
 
 function authorizeCommunityWebhook(secretHeader: string | null) {
   const expectedSecret = process.env.TELEGRAM_COMMUNITY_WEBHOOK_SECRET?.trim();

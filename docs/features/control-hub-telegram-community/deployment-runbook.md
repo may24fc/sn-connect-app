@@ -35,9 +35,13 @@ Production rollout is not part of the local implementation. Use this runbook onl
 
 ## Operations and troubleshooting
 
-- Failed ticket posts remain in `telegram_ticket_delivery_events`; Inngest retries and the ten-minute sweep requeues pending/failed rows. A super-admin may retry a failed row through `POST /api/admin/telegram-ticket-deliveries/<id>/retry`.
+- Ticket progress posts do not use Inngest. A ticket save delivers that ticket's pending rows inline after the response (`after()`, at most 3 rows within 20 s, 10 per user per minute). Every send also draws on a shared bot budget of 20 per minute. Over either budget, rows stay `pending` with no attempt charged.
+- The daily Vercel cron `/api/cron/telegram-ticket-sweep` (22:00 UTC, `CRON_SECRET`) is the backstop. It first returns rows stuck in `sending` for 15 minutes (by `updated_at`) to `failed` with `last_error = stalled_in_sending`, then retries up to 50 `pending`/`failed` rows with fewer than 8 attempts, oldest first. It starts no row after 35 s of its 60 s limit. A recovered row may be posted twice if the lost send had reached Telegram; that is preferred over losing it.
+- Automatic paths stop at 8 attempts. A Telegram 429 (`telegram_rate_limited`) refunds its attempt. A row that cannot be routed (`unroutable_event`) is charged one attempt per run, so it ages out. When the bot token, forum chat or progress topic is missing, every path exits without touching rows (`not_configured`).
+- `last_error` holds a fixed code only (`telegram_http_4xx`, `telegram_http_5xx`, `telegram_rate_limited`, `telegram_timeout`, `telegram_network`, `stalled_in_sending`, `unroutable_event`), never Telegram's response text.
+- A super-admin may retry a `failed` row, including one past 8 attempts, through `POST /api/admin/telegram-ticket-deliveries/<id>/retry`. It claims and sends in one step. `409` means the row is not `failed` or is already being handled; a `500` with code `sent_unrecorded` means the post went out but was not recorded, so do not retry it.
 - Recognition periods record `status`, `last_error`, reviewer, publisher, and Telegram message ID. A failed period must be reviewed/approved again before an explicit retry.
-- `publishing` and `sending` are claim states that prevent concurrent duplicate sends. Investigate a long-lived claim before changing it manually.
+- `publishing` and `sending` are claim states that prevent concurrent duplicate sends. The ticket sweep recovers a `sending` row after 15 minutes; investigate a long-lived recognition `publishing` claim before changing it manually.
 - If `/ticket` is ignored, verify the webhook secret, forum chat ID, topic ID, bot privacy mode, and both users’ `telegram_account_links` rows.
 - Do not paste client details, performance answers, ticket descriptions, or negative employee information into edited public recognition copy.
 

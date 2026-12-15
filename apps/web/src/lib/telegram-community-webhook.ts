@@ -190,7 +190,7 @@ export async function handleTelegramCommunityUpdate(
   );
   if (!result.created) return;
 
-  scheduleTicketDelivery(result.ticket_id);
+  scheduleTicketDelivery(result.ticket_id, converter.id);
   const [submitterName, superAdminIds] = await Promise.all([
     getUserDisplayName(author.id),
     getUserIdsByRoles(['super_admin']),

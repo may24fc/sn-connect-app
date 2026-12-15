@@ -29,6 +29,9 @@ import {
   isSuperAdminRole,
 } from './_lib';
 
+/** Leaves room for the inline Telegram delivery `after()` task (20 s budget). */
+export const maxDuration = 30;
+
 /** Treats `?team=` (empty) as "no filter", as the route always has. */
 const optionalFilter = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
@@ -263,7 +266,7 @@ export const POST = withRoute(
       },
     });
 
-    scheduleTicketDelivery(data.id);
+    scheduleTicketDelivery(data.id, user.id);
 
     return NextResponse.json({ data }, { status: 201 });
   }

@@ -6,6 +6,7 @@ import { createDeliveryStore, deliveryRow } from '../fixtures/telegram-delivery-
 const mocks = vi.hoisted(() => ({
   createSupabaseAdminClient: vi.fn(),
   sendCommunityTelegramMessage: vi.fn(),
+  consumeRateLimit: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -13,6 +14,10 @@ vi.mock('@/lib/supabase/server', () => ({
 }));
 vi.mock('@/lib/telegram', () => ({
   sendCommunityTelegramMessage: mocks.sendCommunityTelegramMessage,
+}));
+vi.mock('@/lib/api/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/rate-limit')>()),
+  consumeRateLimit: mocks.consumeRateLimit,
 }));
 
 import { GET } from '@/app/api/cron/telegram-ticket-sweep/route';
@@ -32,6 +37,7 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
     vi.stubEnv('TELEGRAM_TICKET_PROGRESS_TOPIC_ID', '42');
     vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', 'community-bot-token-marker');
     mocks.sendCommunityTelegramMessage.mockResolvedValue({ sent: true, messageId: 9 });
+    mocks.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     vi.spyOn(console, 'info').mockImplementation(() => {});
   });
 
@@ -102,6 +108,7 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
       sent: 50,
       skipped: 0,
       failed: 0,
+      deferred: 0,
       recovered: 0,
     });
     expect(mocks.sendCommunityTelegramMessage).toHaveBeenCalledTimes(50);
@@ -179,6 +186,48 @@ describe('GET /api/cron/telegram-ticket-sweep', () => {
     expect(store.rows[0]).toMatchObject({ status: 'failed', last_error: 'unroutable_event' });
     await expect(tenth.json()).resolves.toMatchObject({ selected: 0 });
     expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
+  });
+
+  it('stops at the shared bot budget and leaves the rest pending for the next run', async () => {
+    const store = createDeliveryStore(
+      Array.from({ length: 30 }, (_, index) =>
+        deliveryRow({ id: `e${index}`, ticket_id: randomUUID() })
+      )
+    );
+    mocks.createSupabaseAdminClient.mockReturnValue(store.client);
+    let budget = 20;
+    mocks.consumeRateLimit.mockImplementation(async () => {
+      budget -= 1;
+      return { allowed: budget >= 0, retryAfterSeconds: budget >= 0 ? 0 : 3 };
+    });
+
+    const response = await GET(req({ authorization: `Bearer ${SECRET}` }));
+
+    await expect(response.json()).resolves.toMatchObject({ selected: 30, sent: 20, deferred: 10 });
+    expect(store.rows.filter((row) => row.status === 'pending' && row.attempts === 0)).toHaveLength(
+      10
+    );
+  });
+
+  it('starts no row after 35 s, and every started row finishes inside the budget', async () => {
+    const store = createDeliveryStore(
+      Array.from({ length: 10 }, (_, index) =>
+        deliveryRow({ id: `e${index}`, ticket_id: randomUUID() })
+      )
+    );
+    mocks.createSupabaseAdminClient.mockReturnValue(store.client);
+    // Each Telegram call takes 12 s on a fake clock: rows start at 0, 12, 24 and 36 s.
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    mocks.sendCommunityTelegramMessage.mockImplementation(async () => {
+      clock += 12_000;
+      return { sent: true, messageId: 9 };
+    });
+
+    const response = await GET(req({ authorization: `Bearer ${SECRET}` }));
+
+    await expect(response.json()).resolves.toMatchObject({ sent: 3, deferred: 7 });
+    expect(store.rows.filter((row) => row.status === 'sending')).toHaveLength(0);
   });
 
   it('answers 500 with a fixed message when the batch cannot be loaded', async () => {

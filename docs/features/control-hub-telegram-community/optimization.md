@@ -22,7 +22,7 @@ The v1 design prioritizes delivery reliability, privacy, and auditable decisions
 ### Implemented — Durable ticket delivery
 
 - Problem/evidence: Telegram can fail after a ticket database mutation succeeds.
-- Solution: the ticket trigger writes an idempotent outbox event in the ticket transaction; immediate Inngest dispatch and a ten-minute sweep retry failed/pending rows.
+- Solution: the ticket trigger writes an idempotent outbox event in the ticket transaction. Since 2026-12-15 the ticket save delivers it inline with `after()` (3 rows, 20 s, per-user and shared-bot rate limits), and a daily Vercel cron (22:00 UTC) recovers rows stuck in `sending` for 15 minutes and retries `pending`/`failed` rows below 8 attempts. Claims are compare-and-set on `attempts`, and completion writes are fenced by the claimed `attempts` value, so overlapping workers never double-record. Inngest is no longer involved; the ten-minute Inngest sweep used about 9,000 executions a month.
 - Validation: local migrations applied; new integration functions are clean under schema lint; duplicate-safe claims are enforced before ticket and recognition delivery.
 
 ### Implemented — Recognition privacy boundary
@@ -68,7 +68,7 @@ The v1 design prioritizes delivery reliability, privacy, and auditable decisions
 flowchart LR
   A[Telegram post or portal ticket] --> B[Control Hub ticket]
   B --> C[Database outbox]
-  C --> D[Inngest delivery]
+  C --> D[Inline after() delivery + daily sweep cron]
   D --> E[Ticket Progress Feed]
 
   F[Projects / PA / UHP / deadlines / nominations] --> G[Private HR evidence pool]
@@ -78,6 +78,7 @@ flowchart LR
 
 ## Change Log
 
+- 2026-12-15: Moved ticket progress delivery off Inngest (free-plan execution limit reached): inline `after()` delivery, a daily sweep cron with 15-minute stale `sending` recovery, compare-and-set claims with an 8-attempt cap, fenced completion writes, fixed `last_error` codes, and per-user and shared-bot rate limits. No latency improvement is claimed.
 - 2026-11-10: Implemented the HR recognition monitoring redesign and corrected the approved-draft/publication trust boundary. No latency improvement is claimed.
 - 2026-11-10: Removed the accidental Monday-only access restriction from the Recognition Review workspace while retaining Monday generation and publication scheduling. No latency improvement is claimed.
 

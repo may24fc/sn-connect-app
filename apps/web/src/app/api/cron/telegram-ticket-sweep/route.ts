@@ -1,5 +1,6 @@
 import { isAuthorizedCronRequest } from '@/lib/storage/uhp-staging-sweep';
 import {
+  consumeBotSendBudget,
   deliverPendingTicketEvents,
   isTicketDeliveryConfigured,
   recoverStalledTicketDeliveries,
@@ -11,13 +12,15 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
-/** Rows attempted per run, oldest first. */
+/** Rows considered per run, oldest first; the shared bot budget (20 a minute) sends fewer. */
 const TICKET_SWEEP_BATCH_LIMIT = 50;
+/** No new row starts after this, measured from the start of the request. */
+const STOP_STARTING_ROWS_MS = 35_000;
 /**
- * No new row starts after this budget. Each Telegram send is capped at 10 s, so the last row
- * still finishes inside `maxDuration`.
+ * Hard end for any step, inside the 60 s `maxDuration`. A step only starts with room for one
+ * capped send (10 s) and its completion write, so a row begun at 35 s ends by about 50 s.
  */
-const SWEEP_TIME_BUDGET_MS = 40_000;
+const WORK_DEADLINE_MS = 55_000;
 
 /** The cron sends no query parameters; anything else is rejected. */
 const querySchema = z.object({}).strict();
@@ -42,11 +45,16 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const deadline = Date.now() + SWEEP_TIME_BUDGET_MS;
-    const recovered = await recoverStalledTicketDeliveries();
+    const started = Date.now();
+    const recovered = await recoverStalledTicketDeliveries(started);
     if (recovered > 0)
       console.warn('[Telegram Tickets] Stalled deliveries recovered', { recovered });
-    const result = await deliverPendingTicketEvents({ limit: TICKET_SWEEP_BATCH_LIMIT, deadline });
+    const result = await deliverPendingTicketEvents({
+      limit: TICKET_SWEEP_BATCH_LIMIT,
+      startBefore: started + STOP_STARTING_ROWS_MS,
+      deadline: started + WORK_DEADLINE_MS,
+      sendGate: consumeBotSendBudget,
+    });
     console.info('[Telegram Tickets] Sweep complete', { ...result, recovered });
     return NextResponse.json({ ...result, recovered });
   } catch {

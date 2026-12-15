@@ -1,3 +1,4 @@
+import { RATE_LIMITS, consumeRateLimit } from '@/lib/api/rate-limit';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { sendCommunityTelegramMessage } from '@/lib/telegram';
 import { after } from 'next/server';
@@ -24,16 +25,33 @@ export function getTelegramCommunityConfig() {
   };
 }
 
-/** Rows that reach this many attempts stay `failed` until a super-admin retries them. */
+type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
+
+const DELIVERY_TABLE = 'telegram_ticket_delivery_events';
+
+/** Rows reaching this many attempts are left to a super-admin retry; automatic paths skip them. */
 export const TICKET_DELIVERY_MAX_ATTEMPTS = 8;
-/** Events delivered inline after one ticket save; any extras wait for the daily sweep. */
-export const INLINE_TICKET_DELIVERY_LIMIT = 10;
+/** Rows delivered inline after one ticket save; any extras wait for the daily sweep. */
+export const INLINE_TICKET_DELIVERY_LIMIT = 3;
+/** Total time the inline `after()` task may spend; the ticket routes allow 30 s. */
+export const INLINE_TICKET_DELIVERY_BUDGET_MS = 20_000;
 /** Bounds each Telegram request so a hung call ends as a `failed` row, not a stuck `sending` one. */
 export const TICKET_DELIVERY_SEND_TIMEOUT_MS = 10_000;
-
+/** Time kept back after a send for the completion write and its retries. */
+const COMPLETION_RESERVE_MS = 3_000;
+/** No row is read or claimed with less than this left: one send plus its completion write. */
+export const MIN_ROW_BUDGET_MS = TICKET_DELIVERY_SEND_TIMEOUT_MS + COMPLETION_RESERVE_MS + 1_000;
+/** Extra tries of the `sent` write after Telegram accepted the post. */
+const SENT_WRITE_RETRIES = 2;
 /** A `sending` row untouched for this long is treated as a send that died mid-flight. */
 export const STALLED_SENDING_AFTER_MS = 15 * 60 * 1000;
-/** `last_error` codes written by the delivery code itself (fixed values, never Telegram text). */
+/** Subject of the shared bot budget (one bucket for every sender of ticket progress posts). */
+const BOT_BUDGET_SUBJECT = 'telegram_community_bot';
+
+/**
+ * `last_error` codes written by the delivery code itself. Send failures store the sender's fixed
+ * code (`telegram_http_4xx`, `telegram_timeout`, ...); raw Telegram text is never stored.
+ */
 export const TICKET_DELIVERY_ERROR = {
   unroutable: 'unroutable_event',
   stalled: 'stalled_in_sending',
@@ -58,20 +76,218 @@ export function isTicketDeliveryConfigured(): boolean {
   );
 }
 
-export interface TicketDeliveryRunResult {
-  selected: number;
-  sent: number;
-  skipped: number;
-  failed: number;
-  /** Set when the run exited before touching any row. */
-  notConfigured?: true;
-}
+/**
+ * Result of one delivery attempt. Only `sent` means the row was recorded as delivered.
+ * - `already_done`: the row is missing or already `sent`.
+ * - `not_retryable`: a manual retry found the row in a state other than `failed`.
+ * - `lost_claim`: another worker changed the row first (compare-and-set matched no row).
+ * - `superseded`: Telegram accepted the post, but the row was recovered and re-claimed meanwhile,
+ *   so the fenced completion write matched no row and left the newer claim alone.
+ * - `send_failed` / `rate_limited`: Telegram refused; the row is `failed` (429 refunds the attempt).
+ * - `sent_unrecorded`: Telegram accepted the post, but the `sent` write kept failing.
+ * - `bot_budget_exhausted` / `out_of_time`: stopped before claiming; the row is untouched.
+ */
+export type TicketDeliveryOutcome =
+  | 'sent'
+  | 'already_done'
+  | 'not_retryable'
+  | 'lost_claim'
+  | 'superseded'
+  | 'send_failed'
+  | 'rate_limited'
+  | 'unroutable'
+  | 'sent_unrecorded'
+  | 'db_error'
+  | 'bot_budget_exhausted'
+  | 'out_of_time';
 
-const EMPTY_RUN: TicketDeliveryRunResult = { selected: 0, sent: 0, skipped: 0, failed: 0 };
+export type ClaimResult = 'claimed' | 'lost' | 'error';
+export type CompletionResult = 'written' | 'fenced' | 'error';
 
 /**
- * Returns rows stuck in `sending` for {@link STALLED_SENDING_AFTER_MS} to `failed` so the sweep can
- * retry them; `updated_at` is maintained by the table's trigger. The claim already counted the
+ * Claims one row in a single compare-and-set: it matches only while `attempts` still equals the
+ * value the caller read, and writes that value + 1, so two workers can never both claim it and no
+ * increment is lost. Automatic paths take `pending` or `failed` rows below the attempt cap; a
+ * manual (super-admin) retry takes only a `failed` row and overrides the cap.
+ */
+export async function claimTicketDelivery(
+  admin: AdminClient,
+  input: { id: string; observedAttempts: number; manual?: boolean | undefined }
+): Promise<ClaimResult> {
+  const update = admin
+    .from(DELIVERY_TABLE)
+    .update({ status: 'sending', attempts: input.observedAttempts + 1, last_error: null })
+    .eq('id', input.id)
+    .eq('attempts', input.observedAttempts);
+  const guarded = input.manual
+    ? update.eq('status', 'failed')
+    : update.in('status', ['pending', 'failed']).lt('attempts', TICKET_DELIVERY_MAX_ATTEMPTS);
+  const { data, error } = await guarded.select('id').maybeSingle();
+  if (error) return 'error';
+  return data ? 'claimed' : 'lost';
+}
+
+/**
+ * Finishes a claimed row. The claimed `attempts` value is the fencing token: the write matches only
+ * while the row is still `sending` at that value, so a worker that resumes after its row was
+ * recovered and re-claimed changes nothing, and can never overwrite a later `sent`.
+ */
+export async function completeTicketDelivery(
+  admin: AdminClient,
+  input: { id: string; claimedAttempts: number },
+  values: {
+    status: 'sent' | 'failed';
+    attempts?: number;
+    last_error: string | null;
+    telegram_message_id?: number | null;
+    sent_at?: string;
+  }
+): Promise<CompletionResult> {
+  const { data, error } = await admin
+    .from(DELIVERY_TABLE)
+    .update(values)
+    .eq('id', input.id)
+    .eq('status', 'sending')
+    .eq('attempts', input.claimedAttempts)
+    .select('id')
+    .maybeSingle();
+  if (error) return 'error';
+  return data ? 'written' : 'fenced';
+}
+
+function remaining(deadline: number): number {
+  return deadline - Date.now();
+}
+
+function logDelivery(event: string, code: string): void {
+  console.error(`[Telegram Tickets] ${event}`, { code });
+}
+
+/** Consumes one send from the shared bot budget (Telegram allows about 20 posts a minute). */
+export async function consumeBotSendBudget(): Promise<boolean> {
+  const result = await consumeRateLimit(RATE_LIMITS.telegramCommunityBot, BOT_BUDGET_SUBJECT);
+  return result.allowed;
+}
+
+/**
+ * Delivers one outbox row: read, claim (compare-and-set), send, fenced completion. Every write is
+ * checked. `deadline` (epoch ms) bounds the whole call: no read or claim starts without time for a
+ * send and its completion write. `sendGate` is asked just before the claim; when it refuses, the
+ * row is left untouched with no attempt charged.
+ */
+export async function deliverTicketEvent(
+  deliveryEventId: string,
+  options: {
+    manual?: boolean | undefined;
+    deadline?: number | undefined;
+    sendGate?: (() => Promise<boolean>) | undefined;
+  } = {}
+): Promise<TicketDeliveryOutcome> {
+  const deadline = options.deadline ?? Number.POSITIVE_INFINITY;
+  if (!isTicketDeliveryConfigured()) throw new TicketDeliveryNotConfiguredError();
+  if (remaining(deadline) < MIN_ROW_BUDGET_MS) return 'out_of_time';
+
+  const admin = createSupabaseAdminClient();
+  const { data: event, error: readError } = await admin
+    .from(DELIVERY_TABLE)
+    .select('id, event_type, payload, created_at, status, attempts')
+    .eq('id', deliveryEventId)
+    .maybeSingle();
+  if (readError) {
+    logDelivery('Delivery read failed', 'read_failed');
+    return 'db_error';
+  }
+  if (!event || event.status === 'sent') return 'already_done';
+  if (options.manual && event.status !== 'failed') return 'not_retryable';
+  const observedAttempts = Number(event.attempts ?? 0);
+
+  const message = buildTicketDeliveryMessage(
+    event.event_type,
+    (event.payload ?? {}) as Record<string, unknown>,
+    event.created_at,
+    getTelegramCommunityConfig()
+  );
+  if (!message) {
+    // Config is present, so this row itself cannot be routed (for example a resolution reply
+    // without its source message). Charge an attempt, compare-and-set like the claim, so it ages
+    // out at the attempt cap instead of holding one of the sweep's oldest-first slots forever.
+    const update = admin
+      .from(DELIVERY_TABLE)
+      .update({
+        status: 'failed',
+        attempts: observedAttempts + 1,
+        last_error: TICKET_DELIVERY_ERROR.unroutable,
+      })
+      .eq('id', event.id)
+      .eq('attempts', observedAttempts);
+    const guarded = options.manual
+      ? update.eq('status', 'failed')
+      : update.in('status', ['pending', 'failed']).lt('attempts', TICKET_DELIVERY_MAX_ATTEMPTS);
+    const { error } = await guarded.select('id').maybeSingle();
+    if (error) {
+      logDelivery('Unroutable mark failed', 'unroutable_write_failed');
+      return 'db_error';
+    }
+    return 'unroutable';
+  }
+
+  if (options.sendGate && !(await options.sendGate())) return 'bot_budget_exhausted';
+  if (remaining(deadline) < MIN_ROW_BUDGET_MS) return 'out_of_time';
+
+  const claim = await claimTicketDelivery(admin, {
+    id: event.id,
+    observedAttempts,
+    manual: options.manual,
+  });
+  if (claim === 'error') {
+    logDelivery('Delivery claim failed', 'claim_failed');
+    return 'db_error';
+  }
+  if (claim === 'lost') return 'lost_claim';
+  const fence = { id: event.id, claimedAttempts: observedAttempts + 1 };
+
+  // A timeout is ambiguous: Telegram may have accepted the post before the abort. The row is then
+  // marked failed and retried, which can post it twice; that is preferred over losing it.
+  const result = await sendCommunityTelegramMessage(message, {
+    timeoutMs: TICKET_DELIVERY_SEND_TIMEOUT_MS,
+  });
+
+  if (!result.sent) {
+    const code = result.error ?? 'telegram_send_failed';
+    const rateLimited = code === 'telegram_rate_limited';
+    // A 429 is not final: refund the attempt so Telegram's throttling never ages a row out.
+    const written = await completeTicketDelivery(admin, fence, {
+      status: 'failed',
+      last_error: code,
+      ...(rateLimited ? { attempts: observedAttempts } : {}),
+    });
+    if (written === 'error') logDelivery('Failure not recorded', 'failure_write_failed');
+    return rateLimited ? 'rate_limited' : 'send_failed';
+  }
+
+  const sentValues = {
+    status: 'sent' as const,
+    telegram_message_id: result.messageId ?? null,
+    sent_at: new Date().toISOString(),
+    last_error: null,
+  };
+  for (let attempt = 0; attempt <= SENT_WRITE_RETRIES; attempt += 1) {
+    if (attempt > 0 && remaining(deadline) <= 0) break;
+    const written = await completeTicketDelivery(admin, fence, sentValues);
+    if (written === 'written') return 'sent';
+    if (written === 'fenced') {
+      logDelivery('Sent after the row was re-claimed', 'superseded');
+      return 'superseded';
+    }
+  }
+  // The row stays `sending`; stale recovery will retry it, so this post may appear twice.
+  logDelivery('Sent but not recorded', 'sent_unrecorded');
+  return 'sent_unrecorded';
+}
+
+/**
+ * Returns rows stuck in `sending` for {@link STALLED_SENDING_AFTER_MS} to `failed` so they can be
+ * retried; `updated_at` is maintained by the table's trigger. The claim already counted the
  * attempt, so a row that keeps dying still ages out at {@link TICKET_DELIVERY_MAX_ATTEMPTS}.
  *
  * Trade-off: if the send reached Telegram before the function died, the retry posts it a second
@@ -80,7 +296,7 @@ const EMPTY_RUN: TicketDeliveryRunResult = { selected: 0, sent: 0, skipped: 0, f
 export async function recoverStalledTicketDeliveries(now = Date.now()): Promise<number> {
   const admin = createSupabaseAdminClient();
   const { data, error } = await admin
-    .from('telegram_ticket_delivery_events')
+    .from(DELIVERY_TABLE)
     .update({ status: 'failed', last_error: TICKET_DELIVERY_ERROR.stalled })
     .eq('status', 'sending')
     .lt('updated_at', new Date(now - STALLED_SENDING_AFTER_MS).toISOString())
@@ -89,16 +305,36 @@ export async function recoverStalledTicketDeliveries(now = Date.now()): Promise<
   return data?.length ?? 0;
 }
 
+export interface TicketDeliveryRunResult {
+  selected: number;
+  sent: number;
+  skipped: number;
+  failed: number;
+  /** Rows left for a later run because of rate limits or the time budget (no attempt charged). */
+  deferred: number;
+  /** Set when the run exited before touching any row. */
+  notConfigured?: true;
+}
+
+const EMPTY_RUN: TicketDeliveryRunResult = {
+  selected: 0,
+  sent: 0,
+  skipped: 0,
+  failed: 0,
+  deferred: 0,
+};
+
 /**
- * Delivers pending or failed outbox events (fewer than {@link TICKET_DELIVERY_MAX_ATTEMPTS}
- * attempts), oldest first, one at a time. Each event is claimed atomically by
- * `deliverTicketEvent`, so overlapping runs never post twice. A failed event is counted and the
- * run moves on; it stops early once `deadline` (epoch ms) has passed.
+ * Delivers pending or failed rows below the attempt cap, oldest first, one at a time. A failed row
+ * is counted and the run moves on; a rate limit or the budget stops the run and leaves the rest.
+ * No row starts after `startBefore`, and no step starts without enough time before `deadline`.
  */
 export async function deliverPendingTicketEvents(options: {
   limit: number;
+  deadline: number;
+  startBefore?: number;
   ticketId?: string;
-  deadline?: number;
+  sendGate?: () => Promise<boolean>;
 }): Promise<TicketDeliveryRunResult> {
   if (!isTicketDeliveryConfigured()) {
     console.warn('[Telegram Tickets] Delivery skipped', { code: 'not_configured' });
@@ -106,7 +342,7 @@ export async function deliverPendingTicketEvents(options: {
   }
   const admin = createSupabaseAdminClient();
   let query = admin
-    .from('telegram_ticket_delivery_events')
+    .from(DELIVERY_TABLE)
     .select('id')
     .in('status', ['pending', 'failed'])
     .lt('attempts', TICKET_DELIVERY_MAX_ATTEMPTS)
@@ -116,19 +352,41 @@ export async function deliverPendingTicketEvents(options: {
   const { data, error } = await query;
   if (error) throw new Error('Failed to load Telegram ticket delivery events');
 
-  const result: TicketDeliveryRunResult = {
-    selected: data?.length ?? 0,
-    sent: 0,
-    skipped: 0,
-    failed: 0,
-  };
-  for (const row of data ?? []) {
-    if (options.deadline !== undefined && Date.now() >= options.deadline) break;
+  const rows = data ?? [];
+  const result: TicketDeliveryRunResult = { ...EMPTY_RUN, selected: rows.length };
+  const startBefore = options.startBefore ?? options.deadline;
+  for (const [index, row] of rows.entries()) {
+    if (Date.now() >= startBefore) {
+      result.deferred += rows.length - index;
+      break;
+    }
+    let outcome: TicketDeliveryOutcome;
     try {
-      const outcome = await deliverTicketEvent(row.id);
-      if ('sent' in outcome) result.sent += 1;
-      else result.skipped += 1;
+      outcome = await deliverTicketEvent(row.id, {
+        deadline: options.deadline,
+        sendGate: options.sendGate,
+      });
     } catch {
+      result.failed += 1;
+      continue;
+    }
+    if (outcome === 'sent') {
+      result.sent += 1;
+    } else if (
+      outcome === 'rate_limited' ||
+      outcome === 'bot_budget_exhausted' ||
+      outcome === 'out_of_time'
+    ) {
+      result.deferred += rows.length - index;
+      break;
+    } else if (
+      outcome === 'already_done' ||
+      outcome === 'lost_claim' ||
+      outcome === 'superseded' ||
+      outcome === 'not_retryable'
+    ) {
+      result.skipped += 1;
+    } else {
       result.failed += 1;
     }
   }
@@ -137,19 +395,37 @@ export async function deliverPendingTicketEvents(options: {
 
 /**
  * Posts a ticket's pending Telegram events after the response is sent. `after()` keeps the
- * serverless function alive for the work; nothing here can fail or delay the caller's response.
- * Events left undelivered are picked up by the daily `/api/cron/telegram-ticket-sweep`.
+ * serverless function alive for the work (at most {@link INLINE_TICKET_DELIVERY_LIMIT} rows within
+ * {@link INLINE_TICKET_DELIVERY_BUDGET_MS}); nothing here can fail or delay the caller's response.
+ * `actorId` draws on a per-user budget and every send on the shared bot budget; over either, the
+ * rows stay `pending` with no attempt charged for the daily `/api/cron/telegram-ticket-sweep`.
  */
-export function scheduleTicketDelivery(ticketId: string): void {
+export function scheduleTicketDelivery(ticketId: string, actorId: string): void {
   try {
     after(async () => {
       try {
+        if (!isTicketDeliveryConfigured()) {
+          console.warn('[Telegram Tickets] Delivery skipped', { code: 'not_configured' });
+          return;
+        }
+        const budget = await consumeRateLimit(RATE_LIMITS.ticketTelegramInline, actorId);
+        if (!budget.allowed) {
+          console.warn('[Telegram Tickets] Inline delivery deferred', {
+            code: 'user_budget_exhausted',
+          });
+          return;
+        }
         const result = await deliverPendingTicketEvents({
           ticketId,
           limit: INLINE_TICKET_DELIVERY_LIMIT,
+          deadline: Date.now() + INLINE_TICKET_DELIVERY_BUDGET_MS,
+          sendGate: consumeBotSendBudget,
         });
-        if (result.failed > 0) {
-          console.error('[Telegram Tickets] Inline delivery incomplete', { failed: result.failed });
+        if (result.failed > 0 || result.deferred > 0) {
+          console.warn('[Telegram Tickets] Inline delivery incomplete', {
+            failed: result.failed,
+            deferred: result.deferred,
+          });
         }
       } catch {
         console.error('[Telegram Tickets] Inline delivery failed');
@@ -246,71 +522,4 @@ export function buildTicketDeliveryMessage(
       .filter((line): line is string => line !== null)
       .join('\n'),
   };
-}
-
-export async function deliverTicketEvent(deliveryEventId: string) {
-  const admin = createSupabaseAdminClient();
-  const { data: event } = await admin
-    .from('telegram_ticket_delivery_events')
-    .select('*')
-    .eq('id', deliveryEventId)
-    .maybeSingle();
-  if (!event || event.status === 'sent') return { skipped: true };
-  if (!isTicketDeliveryConfigured()) throw new TicketDeliveryNotConfiguredError();
-
-  const message = buildTicketDeliveryMessage(
-    event.event_type,
-    (event.payload ?? {}) as Record<string, unknown>,
-    event.created_at,
-    getTelegramCommunityConfig()
-  );
-  if (!message) {
-    // Config is present, so this row itself cannot be routed (for example a resolution reply
-    // without its source message). Charge an attempt so it ages out at the attempt limit instead
-    // of holding one of the sweep's oldest-first slots forever.
-    await admin
-      .from('telegram_ticket_delivery_events')
-      .update({
-        status: 'failed',
-        attempts: Number(event.attempts ?? 0) + 1,
-        last_error: TICKET_DELIVERY_ERROR.unroutable,
-      })
-      .eq('id', event.id)
-      .in('status', ['pending', 'failed']);
-    throw new Error('Telegram ticket delivery event cannot be routed');
-  }
-
-  const { data: claimed } = await admin
-    .from('telegram_ticket_delivery_events')
-    .update({
-      status: 'sending',
-      attempts: Number(event.attempts ?? 0) + 1,
-      last_error: null,
-    })
-    .eq('id', event.id)
-    .in('status', ['pending', 'failed'])
-    .select('id')
-    .maybeSingle();
-  if (!claimed) return { skipped: true };
-
-  const result = await sendCommunityTelegramMessage(message, {
-    timeoutMs: TICKET_DELIVERY_SEND_TIMEOUT_MS,
-  });
-  if (!result.sent) {
-    await admin
-      .from('telegram_ticket_delivery_events')
-      .update({ status: 'failed', last_error: result.error ?? 'Unknown Telegram error' })
-      .eq('id', event.id);
-    throw new Error(result.error ?? 'Telegram delivery failed');
-  }
-  await admin
-    .from('telegram_ticket_delivery_events')
-    .update({
-      status: 'sent',
-      telegram_message_id: result.messageId ?? null,
-      sent_at: new Date().toISOString(),
-      last_error: null,
-    })
-    .eq('id', event.id);
-  return { sent: true };
 }

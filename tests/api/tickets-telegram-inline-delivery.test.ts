@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   after: vi.fn(),
   createSupabaseAdminClient: vi.fn(),
   sendCommunityTelegramMessage: vi.fn(),
+  consumeRateLimit: vi.fn(),
   ticketAdmin: { from: vi.fn() },
 }));
 
@@ -22,6 +23,10 @@ vi.mock('@/lib/supabase/server', () => ({
 }));
 vi.mock('@/lib/telegram', () => ({
   sendCommunityTelegramMessage: mocks.sendCommunityTelegramMessage,
+}));
+vi.mock('@/lib/api/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/rate-limit')>()),
+  consumeRateLimit: mocks.consumeRateLimit,
 }));
 vi.mock('@/lib/audit', () => ({ logActivity: vi.fn() }));
 vi.mock('@/lib/notifications/create-notification', () => ({
@@ -46,6 +51,7 @@ vi.mock('@/app/api/tickets/_lib', async (importOriginal) => ({
 
 import { PATCH } from '@/app/api/tickets/[id]/route';
 import { POST } from '@/app/api/tickets/route';
+import { RATE_LIMITS } from '@/lib/api/rate-limit';
 
 const ticketRow = {
   id: TICKET_ID,
@@ -115,6 +121,7 @@ describe('ticket saves deliver Telegram progress inline', () => {
     vi.stubEnv('TELEGRAM_COMMUNITY_BOT_TOKEN', 'community-bot-token-marker');
     mocks.ticketAdmin.from.mockImplementation(() => ticketsTable(ticketRow));
     mocks.sendCommunityTelegramMessage.mockResolvedValue({ sent: true, messageId: 11 });
+    mocks.consumeRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -139,6 +146,7 @@ describe('ticket saves deliver Telegram progress inline', () => {
     await runAfterTask();
     expect(mocks.sendCommunityTelegramMessage).toHaveBeenCalledTimes(1);
     expect(store.rows[0]?.status).toBe('sent');
+    expect(mocks.consumeRateLimit).toHaveBeenCalledWith(RATE_LIMITS.ticketTelegramInline, ALEX_ID);
   });
 
   it.each([

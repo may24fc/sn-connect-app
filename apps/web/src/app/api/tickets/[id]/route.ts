@@ -21,6 +21,9 @@ import {
   validateTicketAssignee,
 } from '../_lib';
 
+/** Leaves room for the inline Telegram delivery `after()` task (20 s budget). */
+export const maxDuration = 30;
+
 const ticketParams = z.object({ id: z.string().uuid() });
 const ticketNotFound = { status: 404, error: 'Ticket not found' };
 
@@ -256,7 +259,7 @@ export const PATCH = withRoute(
       },
     });
 
-    scheduleTicketDelivery(ticket.id);
+    scheduleTicketDelivery(ticket.id, user.id);
 
     const profilesByUserId = await getEmployeeProfilesByUserId(
       supabaseAdmin,

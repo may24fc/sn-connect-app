@@ -38,6 +38,8 @@ export function deliveryRow(overrides: Partial<DeliveryRow> & { id: string }): D
 export function createDeliveryStore(initial: DeliveryRow[] = []) {
   const rows = initial.map((row) => ({ ...row }));
   let failNextSelect = false;
+  const updateFailures: Array<{ match: (values: Partial<DeliveryRow>) => boolean; left: number }> =
+    [];
 
   function builder() {
     const filters: Filter[] = [];
@@ -50,11 +52,24 @@ export function createDeliveryStore(initial: DeliveryRow[] = []) {
         failNextSelect = false;
         return { data: null, error: { code: 'XX000', message: 'boom' } };
       }
+      if (updateValues) {
+        const values = updateValues;
+        const failure = updateFailures.find((entry) => entry.left > 0 && entry.match(values));
+        if (failure) {
+          failure.left -= 1;
+          return { data: null, error: { code: '57014', message: 'statement timeout' } };
+        }
+      }
       const matched = rows
         .filter((row) => filters.every((filter) => filter(row)))
         .sort((a, b) => (ascending ? 1 : -1) * a.created_at.localeCompare(b.created_at))
         .slice(0, limit);
-      if (updateValues) for (const row of matched) Object.assign(row, updateValues);
+      // Like the table's BEFORE UPDATE trigger, every write bumps `updated_at`.
+      if (updateValues) {
+        for (const row of matched) {
+          Object.assign(row, updateValues, { updated_at: new Date().toISOString() });
+        }
+      }
       return { data: matched.map((row) => ({ ...row })), error: null };
     };
 
@@ -110,6 +125,10 @@ export function createDeliveryStore(initial: DeliveryRow[] = []) {
     },
     failNextSelect: () => {
       failNextSelect = true;
+    },
+    /** The next `times` updates whose values satisfy `match` fail with a database error. */
+    failUpdates: (match: (values: Partial<DeliveryRow>) => boolean, times: number) => {
+      updateFailures.push({ match, left: times });
     },
   };
 }
