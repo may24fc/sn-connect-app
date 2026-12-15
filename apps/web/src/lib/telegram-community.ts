@@ -39,8 +39,10 @@ export const INLINE_TICKET_DELIVERY_BUDGET_MS = 20_000;
 export const TICKET_DELIVERY_SEND_TIMEOUT_MS = 10_000;
 /** Time kept back after a send for the completion write and its retries. */
 const COMPLETION_RESERVE_MS = 3_000;
+/** A send only starts with this much left: the capped send plus its completion write. */
+export const SEND_RESERVE_MS = TICKET_DELIVERY_SEND_TIMEOUT_MS + COMPLETION_RESERVE_MS;
 /** No row is read or claimed with less than this left: one send plus its completion write. */
-export const MIN_ROW_BUDGET_MS = TICKET_DELIVERY_SEND_TIMEOUT_MS + COMPLETION_RESERVE_MS + 1_000;
+export const MIN_ROW_BUDGET_MS = SEND_RESERVE_MS + 1_000;
 /** Extra tries of the `sent` write after Telegram accepted the post. */
 const SENT_WRITE_RETRIES = 2;
 /** A `sending` row untouched for this long is treated as a send that died mid-flight. */
@@ -84,8 +86,11 @@ export function isTicketDeliveryConfigured(): boolean {
  * - `superseded`: Telegram accepted the post, but the row was recovered and re-claimed meanwhile,
  *   so the fenced completion write matched no row and left the newer claim alone.
  * - `send_failed` / `rate_limited`: Telegram refused; the row is `failed` (429 refunds the attempt).
+ * - `outcome_unrecorded`: the claim was taken but its `failed`, refund or release write errored or
+ *   matched no row. The row stays `sending` until stale recovery returns it to `failed`.
  * - `sent_unrecorded`: Telegram accepted the post, but the `sent` write kept failing.
- * - `bot_budget_exhausted` / `out_of_time`: stopped before claiming; the row is untouched.
+ * - `destination_throttled`: skipped, untouched, because its chat answered 429 earlier this run.
+ * - `bot_budget_exhausted` / `out_of_time`: stopped before sending; no attempt charged.
  */
 export type TicketDeliveryOutcome =
   | 'sent'
@@ -95,6 +100,8 @@ export type TicketDeliveryOutcome =
   | 'superseded'
   | 'send_failed'
   | 'rate_limited'
+  | 'outcome_unrecorded'
+  | 'destination_throttled'
   | 'unroutable'
   | 'sent_unrecorded'
   | 'db_error'
@@ -136,7 +143,7 @@ export async function completeTicketDelivery(
   admin: AdminClient,
   input: { id: string; claimedAttempts: number },
   values: {
-    status: 'sent' | 'failed';
+    status: 'sent' | 'failed' | 'pending';
     attempts?: number;
     last_error: string | null;
     telegram_message_id?: number | null;
@@ -173,7 +180,8 @@ export async function consumeBotSendBudget(): Promise<boolean> {
  * Delivers one outbox row: read, claim (compare-and-set), send, fenced completion. Every write is
  * checked. `deadline` (epoch ms) bounds the whole call: no read or claim starts without time for a
  * send and its completion write. `sendGate` is asked just before the claim; when it refuses, the
- * row is left untouched with no attempt charged.
+ * row is left untouched with no attempt charged. `throttledChats` is shared across one run: a row
+ * bound for a chat that answered 429 is skipped untouched, and a 429 adds its chat to the set.
  */
 export async function deliverTicketEvent(
   deliveryEventId: string,
@@ -181,6 +189,7 @@ export async function deliverTicketEvent(
     manual?: boolean | undefined;
     deadline?: number | undefined;
     sendGate?: (() => Promise<boolean>) | undefined;
+    throttledChats?: Set<string> | undefined;
   } = {}
 ): Promise<TicketDeliveryOutcome> {
   const deadline = options.deadline ?? Number.POSITIVE_INFINITY;
@@ -190,7 +199,7 @@ export async function deliverTicketEvent(
   const admin = createSupabaseAdminClient();
   const { data: event, error: readError } = await admin
     .from(DELIVERY_TABLE)
-    .select('id, event_type, payload, created_at, status, attempts')
+    .select('id, event_type, payload, created_at, status, attempts, last_error')
     .eq('id', deliveryEventId)
     .maybeSingle();
   if (readError) {
@@ -231,6 +240,7 @@ export async function deliverTicketEvent(
     return 'unroutable';
   }
 
+  if (options.throttledChats?.has(message.chatId)) return 'destination_throttled';
   if (options.sendGate && !(await options.sendGate())) return 'bot_budget_exhausted';
   if (remaining(deadline) < MIN_ROW_BUDGET_MS) return 'out_of_time';
 
@@ -245,6 +255,23 @@ export async function deliverTicketEvent(
   }
   if (claim === 'lost') return 'lost_claim';
   const fence = { id: event.id, claimedAttempts: observedAttempts + 1 };
+  // Restores the row as it was before the claim, attempt not charged. If this write fails the row
+  // stays `sending` for stale recovery; a row claimed at attempt 8 then lands at the cap, which a
+  // super-admin retry can still override.
+  const refund = (lastError: string | null) =>
+    completeTicketDelivery(admin, fence, {
+      status: event.status === 'pending' ? 'pending' : 'failed',
+      attempts: observedAttempts,
+      last_error: lastError,
+    });
+
+  // The claim itself took time: never start a send that cannot finish and be recorded.
+  if (remaining(deadline) < SEND_RESERVE_MS) {
+    const released = await refund(event.last_error ?? null);
+    if (released === 'written') return 'out_of_time';
+    logDelivery('Claim release not recorded', 'release_write_failed');
+    return 'outcome_unrecorded';
+  }
 
   // A timeout is ambiguous: Telegram may have accepted the post before the abort. The row is then
   // marked failed and retried, which can post it twice; that is preferred over losing it.
@@ -255,13 +282,16 @@ export async function deliverTicketEvent(
   if (!result.sent) {
     const code = result.error ?? 'telegram_send_failed';
     const rateLimited = code === 'telegram_rate_limited';
-    // A 429 is not final: refund the attempt so Telegram's throttling never ages a row out.
-    const written = await completeTicketDelivery(admin, fence, {
-      status: 'failed',
-      last_error: code,
-      ...(rateLimited ? { attempts: observedAttempts } : {}),
-    });
-    if (written === 'error') logDelivery('Failure not recorded', 'failure_write_failed');
+    // A 429 is not final: refund the attempt so Telegram's throttling never ages a row out, and
+    // skip this chat for the rest of the run so other destinations still get their posts.
+    if (rateLimited) options.throttledChats?.add(message.chatId);
+    const written = rateLimited
+      ? await refund(code)
+      : await completeTicketDelivery(admin, fence, { status: 'failed', last_error: code });
+    if (written !== 'written') {
+      logDelivery('Failure not recorded', 'failure_write_failed');
+      return 'outcome_unrecorded';
+    }
     return rateLimited ? 'rate_limited' : 'send_failed';
   }
 
@@ -326,7 +356,8 @@ const EMPTY_RUN: TicketDeliveryRunResult = {
 
 /**
  * Delivers pending or failed rows below the attempt cap, oldest first, one at a time. A failed row
- * is counted and the run moves on; a rate limit or the budget stops the run and leaves the rest.
+ * is counted and the run moves on. A Telegram 429 defers that row and every later row for the same
+ * chat, while other chats continue; the shared bot budget or the time budget stops the run.
  * No row starts after `startBefore`, and no step starts without enough time before `deadline`.
  */
 export async function deliverPendingTicketEvents(options: {
@@ -355,6 +386,7 @@ export async function deliverPendingTicketEvents(options: {
   const rows = data ?? [];
   const result: TicketDeliveryRunResult = { ...EMPTY_RUN, selected: rows.length };
   const startBefore = options.startBefore ?? options.deadline;
+  const throttledChats = new Set<string>();
   for (const [index, row] of rows.entries()) {
     if (Date.now() >= startBefore) {
       result.deferred += rows.length - index;
@@ -365,6 +397,7 @@ export async function deliverPendingTicketEvents(options: {
       outcome = await deliverTicketEvent(row.id, {
         deadline: options.deadline,
         sendGate: options.sendGate,
+        throttledChats,
       });
     } catch {
       result.failed += 1;
@@ -372,11 +405,9 @@ export async function deliverPendingTicketEvents(options: {
     }
     if (outcome === 'sent') {
       result.sent += 1;
-    } else if (
-      outcome === 'rate_limited' ||
-      outcome === 'bot_budget_exhausted' ||
-      outcome === 'out_of_time'
-    ) {
+    } else if (outcome === 'rate_limited' || outcome === 'destination_throttled') {
+      result.deferred += 1;
+    } else if (outcome === 'bot_budget_exhausted' || outcome === 'out_of_time') {
       result.deferred += rows.length - index;
       break;
     } else if (
@@ -408,6 +439,8 @@ export function scheduleTicketDelivery(ticketId: string, actorId: string): void 
           console.warn('[Telegram Tickets] Delivery skipped', { code: 'not_configured' });
           return;
         }
+        // The budget starts before the limiter call, so its latency counts against the 20 s.
+        const deadline = Date.now() + INLINE_TICKET_DELIVERY_BUDGET_MS;
         const budget = await consumeRateLimit(RATE_LIMITS.ticketTelegramInline, actorId);
         if (!budget.allowed) {
           console.warn('[Telegram Tickets] Inline delivery deferred', {
@@ -418,7 +451,7 @@ export function scheduleTicketDelivery(ticketId: string, actorId: string): void 
         const result = await deliverPendingTicketEvents({
           ticketId,
           limit: INLINE_TICKET_DELIVERY_LIMIT,
-          deadline: Date.now() + INLINE_TICKET_DELIVERY_BUDGET_MS,
+          deadline,
           sendGate: consumeBotSendBudget,
         });
         if (result.failed > 0 || result.deferred > 0) {

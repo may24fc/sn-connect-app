@@ -320,7 +320,7 @@ describe('Telegram ticket delivery without Inngest', () => {
       });
     });
 
-    it('logs a failed failure-write by code and still reports send_failed', async () => {
+    it('reports outcome_unrecorded, not send_failed, when the failed write errors', async () => {
       const store = createDeliveryStore([deliveryRow({ id: 'e1' })]);
       store.failUpdates((values) => values.status === 'failed', 1);
       useStore(store);
@@ -329,10 +329,93 @@ describe('Telegram ticket delivery without Inngest', () => {
         error: 'telegram_http_5xx',
       });
 
-      expect(await deliverTicketEvent('e1')).toBe('send_failed');
+      expect(await deliverTicketEvent('e1')).toBe('outcome_unrecorded');
+      expect(store.rows[0]).toMatchObject({ status: 'sending', attempts: 1 });
       expect(console.error).toHaveBeenCalledWith('[Telegram Tickets] Failure not recorded', {
         code: 'failure_write_failed',
       });
+    });
+
+    it('reports outcome_unrecorded when the failed write matches no row', async () => {
+      const store = createDeliveryStore([deliveryRow({ id: 'e1' })]);
+      useStore(store);
+      mocks.sendCommunityTelegramMessage.mockImplementation(async () => {
+        // Meanwhile the row was recovered and re-claimed by another worker.
+        Object.assign(store.rows[0]!, { status: 'sending', attempts: 2 });
+        return { sent: false, error: 'telegram_http_5xx' };
+      });
+
+      expect(await deliverTicketEvent('e1')).toBe('outcome_unrecorded');
+      expect(store.rows[0]).toMatchObject({ status: 'sending', attempts: 2, last_error: null });
+    });
+
+    it('reports outcome_unrecorded, not rate_limited, when the 429 refund write errors', async () => {
+      const store = createDeliveryStore([deliveryRow({ id: 'e1' })]);
+      store.failUpdates((values) => values.last_error === 'telegram_rate_limited', 1);
+      useStore(store);
+      mocks.sendCommunityTelegramMessage.mockResolvedValue({
+        sent: false,
+        error: 'telegram_rate_limited',
+      });
+
+      expect(await deliverTicketEvent('e1')).toBe('outcome_unrecorded');
+    });
+  });
+
+  describe('post-claim time check (S3)', () => {
+    it('releases the claim without sending when the claim used up the reserve', async () => {
+      const store = createDeliveryStore([
+        deliveryRow({ id: 'e1', status: 'failed', attempts: 4, last_error: 'telegram_http_5xx' }),
+      ]);
+      useStore(store);
+      let clock = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      // The claim write is slow: 2 s pass while it runs.
+      store.onUpdate((values) => {
+        if (values.status === 'sending') clock += 2_000;
+      });
+
+      // 14.5 s passes the pre-claim check (14 s); 12.5 s left after the claim is below 13 s.
+      const outcome = await deliverTicketEvent('e1', { deadline: clock + 14_500 });
+
+      expect(outcome).toBe('out_of_time');
+      expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
+      expect(store.rows[0]).toMatchObject({
+        status: 'failed',
+        attempts: 4,
+        last_error: 'telegram_http_5xx',
+      });
+    });
+
+    it('restores a pending row to pending when released', async () => {
+      const store = createDeliveryStore([deliveryRow({ id: 'e1' })]);
+      useStore(store);
+      let clock = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      store.onUpdate((values) => {
+        if (values.status === 'sending') clock += 2_000;
+      });
+
+      expect(await deliverTicketEvent('e1', { deadline: clock + 14_500 })).toBe('out_of_time');
+      expect(store.rows[0]).toMatchObject({ status: 'pending', attempts: 0 });
+    });
+
+    it('starts the inline budget before the per-user limiter call', async () => {
+      const store = createDeliveryStore([deliveryRow({ id: 'e1' })]);
+      useStore(store);
+      let clock = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      mocks.consumeRateLimit.mockImplementation(async (policy) => {
+        // A slow limiter call eats 15 of the 20 s inline budget.
+        if (policy === RATE_LIMITS.ticketTelegramInline) clock += 15_000;
+        return { allowed: true, retryAfterSeconds: 0 };
+      });
+
+      scheduleTicketDelivery(TICKET_A, ALEX_ID);
+      await (mocks.after.mock.calls[0]?.[0] as () => Promise<void>)();
+
+      expect(mocks.sendCommunityTelegramMessage).not.toHaveBeenCalled();
+      expect(store.rows[0]).toMatchObject({ status: 'pending', attempts: 0 });
     });
   });
 
@@ -360,7 +443,7 @@ describe('Telegram ticket delivery without Inngest', () => {
   });
 
   describe('rate limits', () => {
-    it('treats a Telegram 429 as non-final: attempt refunded, run stops, rest deferred', async () => {
+    it('treats a Telegram 429 as non-final: attempt refunded, same-chat rows deferred', async () => {
       const store = createDeliveryStore([
         deliveryRow({ id: 'e1', attempts: 3, status: 'failed' }),
         deliveryRow({ id: 'e2', created_at: '2026-12-15T02:00:00.000Z' }),
@@ -381,6 +464,47 @@ describe('Telegram ticket delivery without Inngest', () => {
       });
       expect(store.rows[1]).toMatchObject({ status: 'pending', attempts: 0 });
       expect(mocks.sendCommunityTelegramMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips only the throttled chat: a 429 on chat X still lets chat Y deliver', async () => {
+      const replyTo = (id: string, created_at: string) =>
+        deliveryRow({
+          id,
+          created_at,
+          event_type: 'resolution_reply',
+          payload: {
+            reference: 'AB12CD34',
+            title: 'Printer offline',
+            resolutionSummary: 'Replaced the toner.',
+            chatId: -1001111111111,
+            sourceMessageId: 55,
+          },
+        });
+      const store = createDeliveryStore([
+        replyTo('a-chat-x', '2026-12-15T01:00:00.000Z'),
+        deliveryRow({ id: 'b-chat-y', created_at: '2026-12-15T01:01:00.000Z' }),
+        replyTo('c-chat-x', '2026-12-15T01:02:00.000Z'),
+      ]);
+      useStore(store);
+      mocks.sendCommunityTelegramMessage.mockImplementation(async (message: { chatId: string }) =>
+        message.chatId === '-1001111111111'
+          ? { sent: false, error: 'telegram_rate_limited', retryAfterSeconds: 30 }
+          : { sent: true, messageId: 600 }
+      );
+
+      const result = await deliverPendingTicketEvents({ limit: 10, deadline: FAR() });
+
+      expect(result).toMatchObject({ selected: 3, sent: 1, failed: 0, deferred: 2 });
+      const rowOf = (id: string) => store.rows.find((row) => row.id === id);
+      expect(rowOf('a-chat-x')).toMatchObject({
+        status: 'pending',
+        attempts: 0,
+        last_error: 'telegram_rate_limited',
+      });
+      expect(rowOf('b-chat-y')).toMatchObject({ status: 'sent', telegram_message_id: 600 });
+      // The later chat-X row is skipped untouched: no second request to a throttled chat.
+      expect(rowOf('c-chat-x')).toMatchObject({ status: 'pending', attempts: 0, last_error: null });
+      expect(mocks.sendCommunityTelegramMessage).toHaveBeenCalledTimes(2);
     });
 
     it('leaves rows untouched when the shared bot budget is spent', async () => {

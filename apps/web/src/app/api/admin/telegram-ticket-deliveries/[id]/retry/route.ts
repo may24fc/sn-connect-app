@@ -30,6 +30,15 @@ const RETRY_RESPONSES: Record<
     status: 429,
     error: 'Telegram is rate limiting posts; try again in a minute',
   },
+  outcome_unrecorded: {
+    status: 500,
+    error: 'Status not recorded; it will be recovered automatically, do not retry yet',
+  },
+  // Not reachable for a single-row retry (no shared throttle set), mapped for completeness.
+  destination_throttled: {
+    status: 429,
+    error: 'Telegram is rate limiting posts; try again in a minute',
+  },
   unroutable: { status: 422, error: 'This event cannot be routed to Telegram' },
   sent_unrecorded: {
     status: 500,
@@ -92,7 +101,12 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   }
 
   if (outcome === 'sent') return NextResponse.json({ ok: true, status: 'sent' });
-  if (outcome === 'send_failed' || outcome === 'sent_unrecorded' || outcome === 'db_error') {
+  if (
+    outcome === 'send_failed' ||
+    outcome === 'sent_unrecorded' ||
+    outcome === 'outcome_unrecorded' ||
+    outcome === 'db_error'
+  ) {
     console.error('[Telegram Tickets] Retry delivery failed', { code: outcome });
   }
   const { status, error } = RETRY_RESPONSES[outcome];

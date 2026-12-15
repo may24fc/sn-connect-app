@@ -26,6 +26,27 @@ export interface TelegramSendResult {
   sent: boolean;
   messageId?: number;
   error?: TelegramSendErrorCode;
+  /** On a 429: Telegram's `parameters.retry_after`, in seconds, when it is a sane number. */
+  retryAfterSeconds?: number;
+}
+
+/** Reads only `parameters.retry_after` from a 429 body; nothing else from the body is kept. */
+async function readRetryAfter(response: Response): Promise<number | undefined> {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body !== 'object' || body === null || !('parameters' in body)) return undefined;
+    const parameters: unknown = body.parameters;
+    if (typeof parameters !== 'object' || parameters === null) return undefined;
+    const retryAfter: unknown = 'retry_after' in parameters ? parameters.retry_after : undefined;
+    return typeof retryAfter === 'number' &&
+      Number.isFinite(retryAfter) &&
+      retryAfter >= 0 &&
+      retryAfter <= 86_400
+      ? retryAfter
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function httpErrorCode(status: number): TelegramSendErrorCode {
@@ -81,6 +102,17 @@ async function sendTelegramMessageWithToken(
 
   if (!response.ok) {
     const code = httpErrorCode(response.status);
+    if (code === 'telegram_rate_limited') {
+      const retryAfterSeconds = await readRetryAfter(response);
+      console.error('[Telegram] Send failed', {
+        status: response.status,
+        code,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      });
+      return retryAfterSeconds !== undefined
+        ? { sent: false, error: code, retryAfterSeconds }
+        : { sent: false, error: code };
+    }
     // The body can echo chat ids or message text, so it is discarded unread.
     await response.body?.cancel().catch(() => undefined);
     console.error('[Telegram] Send failed', { status: response.status, code });

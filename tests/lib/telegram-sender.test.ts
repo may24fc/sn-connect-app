@@ -64,6 +64,43 @@ describe('Telegram sender: fixed codes, redacted logs', () => {
     expectNothingSensitiveLogged();
   });
 
+  it('reads only retry_after from a 429 body and never logs the body', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error_code: 429,
+          description: `Too Many Requests: retry after 7 in chat ${CHAT_ID} (Jordan Blake)`,
+          parameters: { retry_after: 7 },
+        }),
+        { status: 429 }
+      )
+    );
+
+    const result = await sendCommunityTelegramMessage(message);
+
+    expect(result).toEqual({ sent: false, error: 'telegram_rate_limited', retryAfterSeconds: 7 });
+    expect(console.error).toHaveBeenCalledWith('[Telegram] Send failed', {
+      status: 429,
+      code: 'telegram_rate_limited',
+      retryAfterSeconds: 7,
+    });
+    expectNothingSensitiveLogged();
+  });
+
+  it.each([
+    ['a string', { parameters: { retry_after: '7' } }],
+    ['a negative number', { parameters: { retry_after: -1 } }],
+    ['missing parameters', { ok: false }],
+  ])('ignores retry_after when it is %s', async (_label, body) => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(body), { status: 429 }));
+
+    expect(await sendCommunityTelegramMessage(message)).toEqual({
+      sent: false,
+      error: 'telegram_rate_limited',
+    });
+  });
+
   it('logs a network error by code only, never its message or the token-bearing URL', async () => {
     fetchMock.mockRejectedValue(
       new TypeError(`fetch failed: https://api.telegram.org/bot${TOKEN}/sendMessage`)

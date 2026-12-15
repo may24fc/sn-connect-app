@@ -38,6 +38,7 @@ export function deliveryRow(overrides: Partial<DeliveryRow> & { id: string }): D
 export function createDeliveryStore(initial: DeliveryRow[] = []) {
   const rows = initial.map((row) => ({ ...row }));
   let failNextSelect = false;
+  const updateHooks: Array<(values: Partial<DeliveryRow>) => void> = [];
   const updateFailures: Array<{ match: (values: Partial<DeliveryRow>) => boolean; left: number }> =
     [];
 
@@ -54,6 +55,7 @@ export function createDeliveryStore(initial: DeliveryRow[] = []) {
       }
       if (updateValues) {
         const values = updateValues;
+        for (const hook of updateHooks) hook(values);
         const failure = updateFailures.find((entry) => entry.left > 0 && entry.match(values));
         if (failure) {
           failure.left -= 1;
@@ -125,6 +127,10 @@ export function createDeliveryStore(initial: DeliveryRow[] = []) {
     },
     failNextSelect: () => {
       failNextSelect = true;
+    },
+    /** Runs before every update is applied (for example to move a fake clock). */
+    onUpdate: (hook: (values: Partial<DeliveryRow>) => void) => {
+      updateHooks.push(hook);
     },
     /** The next `times` updates whose values satisfy `match` fail with a database error. */
     failUpdates: (match: (values: Partial<DeliveryRow>) => boolean, times: number) => {

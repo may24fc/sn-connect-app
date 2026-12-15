@@ -201,6 +201,24 @@ describe('POST /api/admin/telegram-ticket-deliveries/[id]/retry', () => {
     expect(body.error).toContain('Do not retry');
   });
 
+  it('answers 500 "do not retry yet" when the failure itself cannot be recorded', async () => {
+    store.failUpdates((values) => values.status === 'failed', 1);
+    mocks.sendCommunityTelegramMessage.mockResolvedValue({
+      sent: false,
+      error: 'telegram_http_5xx',
+    });
+
+    const response = await retry();
+    const body = (await response.json()) as { error: string; code: string };
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({
+      code: 'outcome_unrecorded',
+      error: 'Status not recorded; it will be recovered automatically, do not retry yet',
+    });
+    expect(store.rows[0]).toMatchObject({ status: 'sending', attempts: 9 });
+  });
+
   it('recovers an interrupted retry at attempts = 8 instead of stranding the row (B1)', async () => {
     const hung = deferred<{ sent: boolean }>();
     mocks.sendCommunityTelegramMessage.mockImplementationOnce(() => hung.promise);
