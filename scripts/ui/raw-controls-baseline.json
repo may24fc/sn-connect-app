@@ -58,7 +58,6 @@
     "apps/web/src/components/finance/FinanceExpenseCorrection.tsx": 3,
     "apps/web/src/components/finance/FinancePropertiesPanel.tsx": 28,
     "apps/web/src/components/finance/FinanceWiseBatches.tsx": 4,
-    "apps/web/src/components/marketing/MarketingAdSpendDashboard.tsx": 1,
     "apps/web/src/components/modals/MondayCommitmentModal.tsx": 2,
     "apps/web/src/components/people/PersonSearchSelect.tsx": 1,
     "apps/web/src/components/performance/insights/InsightConversationList.tsx": 1,

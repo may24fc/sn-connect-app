@@ -177,6 +177,19 @@
       ],
       "specs": ["e2e/optimistic-concurrent-deletes.spec.ts"],
       "layers": ["smoke"]
+    },
+    {
+      "paths": [
+        "apps/web/src/app/api/marketing/_lib.ts",
+        "apps/web/src/app/api/marketing/ad-spend/**",
+        "apps/web/src/components/marketing/MarketingAdSpendDashboard.tsx",
+        "apps/web/src/lib/marketing-ad-spend-access.ts"
+      ],
+      "specs": [
+        "e2e/ad-spend-platform-tabs.spec.ts",
+        "e2e/integration/ad-spend-platform-access.spec.ts"
+      ],
+      "layers": ["smoke", "integration"]
     }
   ]
 }

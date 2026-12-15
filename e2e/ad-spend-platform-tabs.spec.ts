@@ -24,12 +24,17 @@ const MONTHS = [
   'December',
 ];
 
-function adSpendResponse(year: number, noSubmitCodes: ReadonlyArray<string> = []) {
+function adSpendResponse(
+  year: number,
+  noSubmitCodes: ReadonlyArray<string> = [],
+  noImportCodes: ReadonlyArray<string> = noSubmitCodes
+) {
   return {
     data: {
       platforms: PLATFORMS.map((platform) => ({
         ...platform,
         canSubmit: !noSubmitCodes.includes(platform.code),
+        canImport: !noImportCodes.includes(platform.code),
       })),
       entries: [
         {
@@ -163,9 +168,13 @@ test('Ad Spend shows an access notice instead of the quick-add form for a platfo
   await page.goto('/admin/marketing/ad-spend', { waitUntil: 'domcontentloaded' });
   await page.getByRole('tab', { name: 'Manual Entry Details' }).click();
 
-  // The CSV import names the platforms it cannot accept rows for.
+  // The CSV import names the platforms it cannot accept rows for, and stays usable.
   await expect(page.getByRole('note').filter({ hasText: 'You can import rows for' })).toContainText(
     "You don't have access to add LinkedIn Ads or TikTok Ads entries."
+  );
+  await expect(page.getByRole('button', { name: /Import billing CSV/ })).toHaveAttribute(
+    'aria-disabled',
+    'false'
   );
 
   await page.getByRole('tab', { name: 'TikTok Ads', exact: true }).click();
@@ -190,4 +199,32 @@ test('Ad Spend shows an access notice instead of the quick-add form for a platfo
 
   expect(postCount).toBe(0);
   expect(consoleErrors.filter((text) => !/401|Failed to load resource/.test(text))).toEqual([]);
+});
+
+test('Ad Spend disables the CSV import when no platform allows import, keeping manual entry', async ({
+  page,
+}) => {
+  const year = new Date().getFullYear();
+  const allCodes = PLATFORMS.map((platform) => platform.code);
+  await page.route(/\/api\/marketing\/ad-spend\?period=.*$/, (route) =>
+    // A workspace writer without grants: submit everywhere, import nowhere.
+    route.fulfill({ status: 200, json: adSpendResponse(year, [], allCodes) })
+  );
+
+  await loginAsSuperAdmin(page);
+  await page.goto('/admin/marketing/ad-spend', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('tab', { name: 'Manual Entry Details' }).click();
+
+  const dropZone = page.getByRole('button', { name: /Import billing CSV/ });
+  await expect(dropZone).toHaveAttribute('aria-disabled', 'true');
+  await expect(dropZone).toHaveAttribute('tabindex', '-1');
+  await expect(
+    page.getByText(
+      "You don't have access to import ad spend entries. Ask an admin to grant access."
+    )
+  ).toBeVisible();
+
+  await page.getByRole('tab', { name: 'TikTok Ads', exact: true }).click();
+  await expect(page.locator('#ad-spend-tiktok-transaction-id')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add entry' })).toBeVisible();
 });

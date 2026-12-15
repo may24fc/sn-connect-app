@@ -1,23 +1,29 @@
 import {
-  canWriteMarketingWorkspace,
   ensureDefaultCampaignForPlatform,
   ensureDefaultMarketingPlatforms,
   getMarketingAuthedContext,
+  isMarketingAdmin,
 } from '@/app/api/marketing/_lib';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { csvObjects } from '@/lib/finance/csv';
-import { adSpendNoSubmitAccessMessage } from '@/lib/marketing-ad-spend-access';
+import {
+  AD_SPEND_CSV_PLATFORM_CODES,
+  adSpendInvoiceUrlSchema,
+  adSpendNoSubmitAccessMessage,
+  summarizeAdSpendGrants,
+} from '@/lib/marketing-ad-spend-access';
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 
 const rowSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  platform: z.enum(['meta', 'google', 'email', 'seo', 'linkedin', 'tiktok']),
+  platform: z.enum(AD_SPEND_CSV_PLATFORM_CODES),
   transactionId: z.string().trim().min(1).max(120),
   amount: z.coerce.number().positive(),
   currency: z.literal('AUD'),
   paymentMethod: z.string().trim().max(80).optional(),
-  invoiceReference: z.string().url().optional().or(z.literal('')),
+  // Same http(s) rule as manual entry; an empty cell means no invoice link.
+  invoiceReference: z.literal('').or(adSpendInvoiceUrlSchema).optional(),
   invoiceFileName: z.string().max(255).optional(),
   notes: z.string().max(2000).optional(),
 });
@@ -43,43 +49,38 @@ export async function POST(request: NextRequest) {
     .filter((item) => !item.result.success)
     .map((item) => ({
       row: item.index,
-      error: 'Invalid date, platform, transaction ID, amount, or currency (AUD required)',
+      error:
+        'Invalid date, platform, transaction ID, amount, currency (AUD required), or invoice link (http/https URL)',
     }));
   if (invalid.length)
     return NextResponse.json({ error: 'CSV has invalid rows', rows: invalid }, { status: 400 });
   const admin = auth.supabaseAdmin;
   const platforms = await ensureDefaultMarketingPlatforms(admin, auth.user.id);
   const platformByCode = new Map(platforms.map((item) => [item.code, item]));
-  // Same rule as the single-entry POST: workspace writers submit everywhere, others need a can_submit grant.
-  const canWriteWorkspace = canWriteMarketingWorkspace(auth.role, auth.workspaceAccessLevel);
+  // Import requires an admin or an active can_submit grant for EVERY row's platform. Workspace
+  // write access alone is not enough: CSV rows carry less invoice detail than a manual entry.
+  const isAdmin = isMarketingAdmin(auth.role);
   let allowed = new Set<string>();
-  if (!canWriteWorkspace) {
+  if (!isAdmin) {
     const { data: grants, error: grantError } = await admin
       .from('marketing_access_grants')
-      .select('platform_id')
+      .select('platform_id, can_submit')
       .eq('user_id', auth.user.id)
       .eq('can_submit', true)
       .is('deleted_at', null);
     if (grantError) {
-      console.error('Failed to read marketing grants for import:', grantError);
+      console.error('marketing_ad_spend_import_grants_lookup_failed', { code: grantError.code });
       return NextResponse.json({ error: 'Failed to validate access' }, { status: 500 });
     }
-    allowed = new Set((grants ?? []).map((item) => item.platform_id));
+    allowed = summarizeAdSpendGrants(grants ?? []).submitPlatformIds;
   }
   const validRows = parsed.map((item) => ({ row: item.index, data: item.result.data! }));
-  if (validRows.some((item) => !platformByCode.get(item.data.platform)))
-    return NextResponse.json({ error: 'One or more platforms are not available' }, { status: 400 });
-  if (!canWriteWorkspace) {
-    const deniedNames = validRows
-      .map((item) => platformByCode.get(item.data.platform)!)
-      .filter((platform) => !allowed.has(platform.id))
-      .map((platform) => platform.name);
-    if (deniedNames.length)
-      return NextResponse.json(
-        { error: adSpendNoSubmitAccessMessage(deniedNames) },
-        { status: 403 }
-      );
-  }
+  const deniedNames = validRows
+    .map((item) => ({ code: item.data.platform, platform: platformByCode.get(item.data.platform) }))
+    .filter(({ platform }) => !platform || (!isAdmin && !allowed.has(platform.id)))
+    .map(({ code, platform }) => platform?.name ?? code);
+  if (deniedNames.length)
+    return NextResponse.json({ error: adSpendNoSubmitAccessMessage(deniedNames) }, { status: 403 });
   let inserted = 0;
   let duplicates = 0;
   const errors: Array<{ row: number; error: string }> = [];

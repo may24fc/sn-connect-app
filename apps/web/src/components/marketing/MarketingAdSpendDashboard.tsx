@@ -5,7 +5,10 @@ import { MarketingAdSpendAccessManagerDialog } from '@/components/admin/Marketin
 import { MetricsPeriodSelect } from '@/components/data-display/MetricsPeriodSelect';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePeriodRequestGuard } from '@/hooks/usePeriodRequestGuard';
-import { adSpendNoSubmitAccessMessage } from '@/lib/marketing-ad-spend-access';
+import {
+  adSpendNoSubmitAccessMessage,
+  isAdSpendCsvPlatformCode,
+} from '@/lib/marketing-ad-spend-access';
 import { yearPeriodOptions } from '@/lib/metrics-period';
 import { computeRevenueForecast } from '@/lib/revenue-forecast';
 import {
@@ -20,6 +23,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  FileDropZone,
   Input,
   PageHeader,
   Progress,
@@ -61,7 +65,15 @@ type PlatformOption = {
   code: string;
   /** Whether the current user may add entries for this platform (from GET /api/marketing/ad-spend). */
   canSubmit: boolean;
+  /** Whether the current user may import billing CSV rows for this platform. */
+  canImport: boolean;
 };
+
+type ManualEntryTabValue = (typeof manualEntryTabs)[number]['value'];
+
+function isManualEntryTabValue(value: string): value is ManualEntryTabValue {
+  return manualEntryTabs.some((tab) => tab.value === value);
+}
 
 type AdSpendEntry = {
   id: string;
@@ -157,19 +169,6 @@ const shortMonthNames = [
   'Nov',
   'Dec',
 ];
-
-function normalizePlatformKey(name: string): string {
-  const value = name.toLowerCase();
-
-  if (value.includes('meta')) return 'meta';
-  if (value.includes('google')) return 'google';
-  if (value.includes('email')) return 'email';
-  if (value.includes('seo')) return 'seo';
-  if (value.includes('linkedin')) return 'linkedin';
-  if (value.includes('tiktok')) return 'tiktok';
-
-  return 'meta';
-}
 
 function formatCurrency(value: number): string {
   return new Intl.NumberFormat('en-AU', {
@@ -346,29 +345,35 @@ export function MarketingAdSpendDashboard({
     });
   };
 
-  const platformLookup = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const platform of platforms) {
-      map.set(normalizePlatformKey(platform.name), platform.id);
-    }
-    return map;
-  }, [platforms]);
+  // Tabs, permissions and the submitted platform id all come from the same platform record,
+  // keyed by its code (never by a normalized display name).
+  const platformByCode = useMemo(
+    () => new Map(platforms.map((platform) => [platform.code, platform])),
+    [platforms]
+  );
+  const platformById = useMemo(
+    () => new Map(platforms.map((platform) => [platform.id, platform])),
+    [platforms]
+  );
 
-  // Tab keys for loaded platforms the user cannot add entries to (hard permission).
-  const noSubmitPlatformKeys = useMemo(
-    () =>
-      new Set(
-        platforms
-          .filter((platform) => platform.canSubmit === false)
-          .map((platform) => normalizePlatformKey(platform.name))
-      ),
+  // CSV eligibility: codes the CSV schema accepts, intersected with canImport.
+  const csvPlatforms = useMemo(
+    () => platforms.filter((platform) => isAdSpendCsvPlatformCode(platform.code)),
     [platforms]
   );
-  const submittablePlatformNames = useMemo(
-    () => platforms.filter((platform) => platform.canSubmit).map((platform) => platform.name),
-    [platforms]
-  );
-  const canImportCsv = platforms.length > 0 && submittablePlatformNames.length > 0;
+  const importablePlatformNames = csvPlatforms
+    .filter((platform) => platform.canImport)
+    .map((platform) => platform.name);
+  const nonImportablePlatformNames = csvPlatforms
+    .filter((platform) => !platform.canImport)
+    .map((platform) => platform.name);
+  const canImportCsv = importablePlatformNames.length > 0;
+  const csvAccessNote =
+    csvPlatforms.length === 0 || nonImportablePlatformNames.length === 0
+      ? null
+      : canImportCsv
+        ? `You can import rows for ${importablePlatformNames.join(', ')} only. ${adSpendNoSubmitAccessMessage(nonImportablePlatformNames)}`
+        : "You don't have access to import ad spend entries. Ask an admin to grant access.";
 
   const refreshPeriodData = async () => {
     const requestedPeriod = selectedPeriod;
@@ -451,7 +456,7 @@ export function MarketingAdSpendDashboard({
     setSelectedMonthFilter('all');
   }, [selectedPeriod]);
 
-  const selectedPlatformId = platformLookup.get(manualPlatformTab) ?? '';
+  const selectedPlatformId = platformByCode.get(manualPlatformTab)?.id ?? '';
 
   const quickAddValidationError = useMemo(() => {
     if (!editingEntryId && !selectedPlatformId) {
@@ -479,8 +484,8 @@ export function MarketingAdSpendDashboard({
   }, [editingEntryId, quickAdd, selectedPlatformId]);
 
   const filteredEntries = useMemo(
-    () => entries.filter((entry) => normalizePlatformKey(entry.platformName) === manualPlatformTab),
-    [entries, manualPlatformTab]
+    () => entries.filter((entry) => entry.platformId === platformByCode.get(manualPlatformTab)?.id),
+    [entries, manualPlatformTab, platformByCode]
   );
   const manualEntriesTotalPages = Math.max(
     1,
@@ -519,10 +524,10 @@ export function MarketingAdSpendDashboard({
     () =>
       fullEntriesPlatform
         ? entries.filter(
-            (entry) => normalizePlatformKey(entry.platformName) === fullEntriesPlatform
+            (entry) => entry.platformId === platformByCode.get(fullEntriesPlatform)?.id
           )
         : [],
-    [entries, fullEntriesPlatform]
+    [entries, fullEntriesPlatform, platformByCode]
   );
 
   const filteredOverviewRows = useMemo(() => {
@@ -767,9 +772,8 @@ export function MarketingAdSpendDashboard({
   };
 
   const handleEditEntry = (entry: AdSpendEntry) => {
-    setManualPlatformTab(
-      normalizePlatformKey(entry.platformName) as (typeof manualEntryTabs)[number]['value']
-    );
+    const code = platformById.get(entry.platformId)?.code;
+    if (code && isManualEntryTabValue(code)) setManualPlatformTab(code);
     setEditingEntryId(entry.id);
     setQuickAdd({
       date: entry.entryDate,
@@ -1437,38 +1441,26 @@ export function MarketingAdSpendDashboard({
 
         <TabsContent value="manual-entry" className="space-y-6">
           <div className="rounded-lg border bg-card p-4 text-sm">
-            <label
-              className={
-                canImportCsv
-                  ? 'cursor-pointer rounded border px-3 py-2 font-medium'
-                  : 'cursor-not-allowed rounded border px-3 py-2 font-medium opacity-50'
-              }
-            >
-              Import billing CSV
-              <input
-                className="sr-only"
-                type="file"
-                accept=".csv,text/csv"
-                disabled={isSavingEntry || !canImportCsv}
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) void importBillingCsv(file);
-                  event.target.value = '';
-                }}
-              />
-            </label>
+            <FileDropZone
+              compact
+              accept=".csv,text/csv"
+              label="Import billing CSV"
+              hint={canImportCsv ? 'Click to choose a CSV file or drop it here' : undefined}
+              disabled={isSavingEntry || !canImportCsv}
+              isUploading={isSavingEntry}
+              onFilesSelected={(files) => {
+                const file = files[0];
+                if (file) void importBillingCsv(file);
+              }}
+            />
             <p className="mt-3 text-muted-foreground">
               CSV columns: date, platform (meta/google/email/seo/linkedin/tiktok), transactionId,
-              amount, currency (AUD). Optional: paymentMethod, invoiceReference, invoiceFileName,
-              notes. Existing platform transaction IDs are skipped.
+              amount, currency (AUD). Optional: paymentMethod, invoiceReference (http/https link),
+              invoiceFileName, notes. Existing platform transaction IDs are skipped.
             </p>
-            {platforms.length > 0 && noSubmitPlatformKeys.size > 0 ? (
+            {csvAccessNote ? (
               <p role="note" className="mt-2 text-amber-700 dark:text-amber-300">
-                {canImportCsv
-                  ? `You can import rows for ${submittablePlatformNames.join(', ')} only. ${adSpendNoSubmitAccessMessage(
-                      platforms.filter((item) => !item.canSubmit).map((item) => item.name)
-                    )}`
-                  : `You don't have access to import ad spend entries. Ask an admin to grant access.`}
+                {csvAccessNote}
               </p>
             ) : null}
           </div>
@@ -1660,7 +1652,7 @@ export function MarketingAdSpendDashboard({
                   </CardContent>
                 </Card>
 
-                {!editingEntryId && noSubmitPlatformKeys.has(platform.value) ? (
+                {!editingEntryId && platformByCode.get(platform.value)?.canSubmit === false ? (
                   <Card>
                     <CardHeader className="border-b border-border bg-primary-muted/45 px-4 py-3">
                       <CardTitle className="text-base font-semibold">
