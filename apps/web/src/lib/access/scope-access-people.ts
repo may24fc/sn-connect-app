@@ -28,9 +28,8 @@ export interface ScopeAccessPerson<TScope extends string = string> {
 
 export interface ScopeAccessPeople<TScope extends string = string> {
   scopes: Array<ScopeAccessScope<TScope>>;
+  /** Every current grant holder, never capped: an admin must be able to revoke anyone. */
   people: Array<ScopeAccessPerson<TScope>>;
-  /** True when more than `SCOPE_ACCESS_MAX_PEOPLE` people hold access and the rest were left out. */
-  truncated: boolean;
 }
 
 /** What a PUT committed: the RPC's own result, independent of any later read. */
@@ -59,8 +58,6 @@ export interface ScopeAccessPageCursor {
 /**
  * Reads one keyset page of active grant rows ordered by `(user_id, id)`, strictly after
  * `after` in that order, at most `limit` rows, and only `onlyUserId`'s rows when given.
- * Ordering by person keeps each person's rows together, so a cap on people never cuts
- * one person's grants in half.
  */
 export type ScopeAccessPageReader = (options: {
   after: ScopeAccessPageCursor | null;
@@ -68,8 +65,13 @@ export type ScopeAccessPageReader = (options: {
   onlyUserId?: string;
 }) => Promise<Array<ScopeAccessGrantRow>>;
 
-/** The people view lists at most this many people; `truncated` says when more exist. */
-export const SCOPE_ACCESS_MAX_PEOPLE = 500;
+/**
+ * A safety bound on the keyset reads, not a cap on people: 200 pages of 1,000 rows is
+ * 200,000 active grant rows, far beyond any real workforce (each person holds at most one
+ * row per scope). Reaching it throws instead of returning a partial list, because a holder
+ * left out of the view could not be revoked from the dialog.
+ */
+export const SCOPE_GRANT_MAX_PAGES = 200;
 
 /** Keeps PostgREST `in.(...)` URLs well under the local 8 KB limit. */
 const ID_BATCH_SIZE = 40;
@@ -137,26 +139,23 @@ async function loadProfiles(admin: AdminClient, userIds: ReadonlyArray<string>) 
   return { roles, profiles };
 }
 
+function isAfter(row: ScopeAccessGrantRow, cursor: ScopeAccessPageCursor): boolean {
+  const byUser = byteOrder(row.userId, cursor.userId);
+  return byUser > 0 || (byUser === 0 && byteOrder(row.id, cursor.id) > 0);
+}
+
 /**
- * Active grant rows for at most `maxPeople` people, read in keyset pages ordered by
- * `(user_id, id)`, so a row revoked between requests cannot shift a page and skip
- * another, and the view never silently stops at the max-rows limit. Reading stops as
- * soon as a person beyond the cap appears (every earlier person's rows are then
- * complete), or after a page bound derived from the cap: each person has at most one
- * active row per scope (the unique indexes), so `maxPeople + 1` people fit in
- * `ceil((maxPeople + 1) * scopeCount / pageSize)` pages.
+ * Every active grant row, read in keyset pages ordered by `(user_id, id)`, so a row
+ * revoked between requests cannot shift a page and skip another, and the view never
+ * silently stops at the max-rows limit. A reader that does not advance the cursor, or more
+ * than `maxPages` full pages, throws: the caller answers 500 rather than a partial list.
  */
-async function loadCappedRows(
+async function loadAllRows(
   readPage: ScopeAccessPageReader,
-  options: { maxPeople: number; scopeCount: number; onlyUserId?: string }
-): Promise<{ rows: Array<ScopeAccessGrantRow>; truncated: boolean }> {
-  const { maxPeople, scopeCount, onlyUserId } = options;
-  const maxPages = Math.max(
-    1,
-    Math.ceil(((maxPeople + 1) * Math.max(scopeCount, 1)) / SCOPE_GRANT_PAGE_SIZE)
-  );
+  options: { maxPages: number; onlyUserId?: string }
+): Promise<Array<ScopeAccessGrantRow>> {
+  const { maxPages, onlyUserId } = options;
   const rows: Array<ScopeAccessGrantRow> = [];
-  const people = new Set<string>();
   let after: ScopeAccessPageCursor | null = null;
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
     const page = await readPage({
@@ -165,30 +164,24 @@ async function loadCappedRows(
       ...(onlyUserId ? { onlyUserId } : {}),
     });
     for (const row of page) {
-      if (!people.has(row.userId)) {
-        if (people.size >= maxPeople) {
-          return { rows, truncated: true };
-        }
-        people.add(row.userId);
+      if (after && !isAfter(row, after)) {
+        throw new Error('scope_access_page_not_advancing');
       }
       rows.push(row);
     }
     const last = page.at(-1);
     if (page.length < SCOPE_GRANT_PAGE_SIZE || !last) {
-      return { rows, truncated: false };
+      return rows;
     }
     after = { userId: last.userId, id: last.id };
   }
-  // The bound was reached with a full last page: the last person may be incomplete,
-  // so leave them out rather than show a partial set.
-  const lastUser = rows.at(-1)?.userId;
-  return { rows: rows.filter((row) => row.userId !== lastUser), truncated: true };
+  throw new Error('scope_access_page_bound_reached');
 }
 
 /**
- * The people view: every scope, and every person holding at least one active grant (at
- * most `maxPeople`, default `SCOPE_ACCESS_MAX_PEOPLE`; `truncated` says when more exist),
- * with their version token. Rows whose scope is not in `scopes` are skipped (the CHECK
+ * The people view: every scope, and every person holding at least one active grant, with
+ * their version token. Holders are never capped; candidates to add come from the paged
+ * person search, not from this payload. Rows whose scope is not in `scopes` are skipped (the CHECK
  * constraints make that impossible today). With `onlyUserId`, the result holds exactly
  * that person, even when they hold no grants.
  *
@@ -199,15 +192,14 @@ export async function loadScopeAccessPeople<TScope extends string>(options: {
   scopes: ReadonlyArray<ScopeAccessScope<TScope>>;
   readPage: ScopeAccessPageReader;
   onlyUserId?: string;
-  maxPeople?: number;
+  maxPages?: number;
 }): Promise<ScopeAccessPeople<TScope>> {
-  const { admin, scopes, readPage, onlyUserId, maxPeople = SCOPE_ACCESS_MAX_PEOPLE } = options;
+  const { admin, scopes, readPage, onlyUserId, maxPages = SCOPE_GRANT_MAX_PAGES } = options;
   const scopeOrder = new Map<string, number>(scopes.map((scope, index) => [scope.id, index]));
   const isScope = (value: string): value is TScope => scopeOrder.has(value);
 
-  const { rows: grantRows, truncated } = await loadCappedRows(readPage, {
-    maxPeople: onlyUserId ? 1 : maxPeople,
-    scopeCount: scopes.length,
+  const grantRows = await loadAllRows(readPage, {
+    maxPages,
     ...(onlyUserId ? { onlyUserId } : {}),
   });
   const rowsByUser = new Map<string, Array<ScopeAccessVersionRow>>();
@@ -243,5 +235,5 @@ export async function loadScopeAccessPeople<TScope extends string>(options: {
   });
 
   people.sort((a, b) => a.fullName.localeCompare(b.fullName));
-  return { scopes: [...scopes], people, truncated };
+  return { scopes: [...scopes], people };
 }

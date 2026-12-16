@@ -24,10 +24,15 @@ const SET_SCOPES_ERRORS: Record<string, { status: number; error: string }> = {
 
 /**
  * Database errors meaning another writer got there first, so nothing was written: a
- * unique violation (a concurrent insert won the index) or a deadlock with a direct write
- * on the same row (Postgres aborted this transaction).
+ * unique violation (a concurrent insert won the index), a deadlock with a direct write on
+ * the same row (Postgres aborted this transaction), or `55000` from the grant-row trigger
+ * (the row was already revoked or otherwise changed under this write; migration
+ * 20261216100000).
  */
-export const CONFLICT_CODES = new Set(['23505', '40P01']);
+export const CONFLICT_CODES = new Set(['23505', '40P01', '55000']);
+
+/** The write triggers' refusal of a caller that is not an admin or a trusted server role. */
+export const PERMISSION_DENIED_CODE = '42501';
 
 const setScopesResultSchema = z.union([
   z.object({ error: z.string() }),
@@ -53,13 +58,16 @@ export function parseAccessView(
 
 /**
  * A database error from a retained per-scope POST or DELETE, as a response: another
- * writer winning (unique violation or deadlock) is 409; anything else is a generic 500
- * logged by code only (a 23505 detail, for one, contains ids).
+ * writer winning (`CONFLICT_CODES`) is 409, a permission refusal is 403, and anything else
+ * is a generic 500 logged by code only (a 23505 detail, for one, contains ids).
  */
 export function legacyWriteErrorResponse(
   context: string,
   error: { code?: string } | null
 ): NextResponse {
+  if (error?.code === PERMISSION_DENIED_CODE) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
   if (error?.code && CONFLICT_CODES.has(error.code)) {
     return NextResponse.json(
       { error: SCOPE_ACCESS_STALE_MESSAGE, code: 'conflict' },
@@ -140,7 +148,7 @@ export async function handleSetScopesPut<
   });
 
   if (rpcError) {
-    if (rpcError.code === '42501') {
+    if (rpcError.code === PERMISSION_DENIED_CODE) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
     if (rpcError.code && CONFLICT_CODES.has(rpcError.code)) {

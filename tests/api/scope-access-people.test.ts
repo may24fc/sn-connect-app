@@ -124,66 +124,67 @@ describe('loadScopeAccessPeople', () => {
     expect(readPage.mock.calls[1]?.[0]).toMatchObject({
       after: { userId: ALEX, id: `row-${String(SCOPE_GRANT_PAGE_SIZE - 1).padStart(5, '0')}` },
     });
-    expect(result.truncated).toBe(false);
     expect(result.people.map((p) => p.fullName)).toEqual(['Alex Rivera', 'Jordan Blake']);
   });
 
-  it('caps the people and says so, keeping every listed person complete', async () => {
+  it('returns every holder past 500 people, including one sorted last, with a revocable version', async () => {
+    // 600 holders; Sam's id sorts after everyone else's, so Sam is on the last page and
+    // would be the first person a cap left out.
+    const SAM = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
     const rows: Array<ScopeAccessGrantRow> = [
-      { id: 'a1', userId: ALEX, scope: 'client_tracker' },
-      { id: 'a2', userId: ALEX, scope: 'volume_points' },
-      { id: 'j1', userId: JORDAN, scope: 'portal_reminders' },
-      { id: 'c1', userId: CASEY, scope: 'client_tracker' },
+      ...Array.from({ length: 600 }, (_unused, index) => {
+        const userId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+        return [
+          { id: `a-${index}`, userId, scope: 'client_tracker' },
+          { id: `b-${index}`, userId, scope: 'volume_points' },
+        ];
+      }).flat(),
+      { id: 's2', userId: SAM, scope: 'volume_points' },
+      { id: 's1', userId: SAM, scope: 'client_tracker' },
     ];
-    const result = await loadScopeAccessPeople({
-      admin: adminClient(),
-      scopes: SCOPES,
-      readPage: pager(rows),
-      maxPeople: 2,
-    });
-    expect(result.truncated).toBe(true);
-    // The first two people in (user id) order, each with all of their grants.
-    expect(result.people.map((p) => p.userId).sort()).toEqual([ALEX, JORDAN]);
-    expect(result.people.find((p) => p.userId === ALEX)?.grants).toEqual([
-      { scopeId: 'client_tracker' },
-      { scopeId: 'volume_points' },
-    ]);
+    const readPage = pager(rows);
+    const result = await loadScopeAccessPeople({ admin: adminClient(), scopes: SCOPES, readPage });
+
+    // 1,202 rows: one full page, then a short second page that ends the read.
+    expect(readPage).toHaveBeenCalledTimes(2);
+    expect(result.people).toHaveLength(601);
+    expect(result).not.toHaveProperty('truncated');
+    const sam = result.people.find((person) => person.userId === SAM);
+    expect(sam?.grants).toEqual([{ scopeId: 'client_tracker' }, { scopeId: 'volume_points' }]);
+    // The token set_*_access_grants compares against, so a revoke from the dialog is accepted.
+    expect(sam?.version).toBe(md5('s1:client_tracker,s2:volume_points'));
   });
 
-  it('is not truncated at exactly the cap', async () => {
-    const rows: Array<ScopeAccessGrantRow> = [
-      { id: 'a1', userId: ALEX, scope: 'client_tracker' },
-      { id: 'j1', userId: JORDAN, scope: 'portal_reminders' },
-    ];
-    const result = await loadScopeAccessPeople({
-      admin: adminClient(),
-      scopes: SCOPES,
-      readPage: pager(rows),
-      maxPeople: 2,
-    });
-    expect(result.truncated).toBe(false);
-    expect(result.people).toHaveLength(2);
+  it('throws at the page bound instead of returning a partial list', async () => {
+    let next = 0;
+    const readPage = vi.fn(async () =>
+      Array.from({ length: SCOPE_GRANT_PAGE_SIZE }, () => {
+        next += 1;
+        return {
+          id: 'row',
+          userId: `00000000-0000-4000-8000-${String(next).padStart(12, '0')}`,
+          scope: 'client_tracker',
+        };
+      })
+    );
+    await expect(
+      loadScopeAccessPeople({ admin: adminClient(), scopes: SCOPES, readPage, maxPages: 3 })
+    ).rejects.toThrow('scope_access_page_bound_reached');
+    expect(readPage).toHaveBeenCalledTimes(3);
   });
 
-  it('stops after a bounded number of pages and leaves out a possibly partial last person', async () => {
-    // A misbehaving reader that always returns a full page for new people: the loader
-    // must still stop (maxPeople 1, 3 scopes -> ceil(2 * 3 / 1000) = 1 page).
+  it('throws when a reader returns rows that do not advance the cursor', async () => {
     const readPage = vi.fn(async () =>
       Array.from({ length: SCOPE_GRANT_PAGE_SIZE }, (_unused, index) => ({
-        id: `x${index}`,
+        id: `x${String(index).padStart(4, '0')}`,
         userId: ALEX,
         scope: 'client_tracker',
       }))
     );
-    const result = await loadScopeAccessPeople({
-      admin: adminClient(),
-      scopes: SCOPES,
-      readPage,
-      maxPeople: 1,
-    });
-    expect(readPage).toHaveBeenCalledTimes(1);
-    expect(result.truncated).toBe(true);
-    expect(result.people).toEqual([]);
+    await expect(
+      loadScopeAccessPeople({ admin: adminClient(), scopes: SCOPES, readPage })
+    ).rejects.toThrow('scope_access_page_not_advancing');
+    expect(readPage).toHaveBeenCalledTimes(2);
   });
 
   it('lists grants in scope order and sorts people by name', async () => {
@@ -192,13 +193,12 @@ describe('loadScopeAccessPeople', () => {
       { id: 'r2', userId: JORDAN, scope: 'client_tracker' },
       { id: 'r3', userId: CASEY, scope: 'portal_reminders' },
     ]);
-    const { scopes, people, truncated } = await loadScopeAccessPeople({
+    const { scopes, people } = await loadScopeAccessPeople({
       admin: adminClient(),
       scopes: SCOPES,
       readPage,
     });
     expect(scopes).toEqual(SCOPES);
-    expect(truncated).toBe(false);
     expect(people.map((p) => p.fullName)).toEqual(['Casey Morgan', 'Jordan Blake']);
     expect(people[1]?.grants).toEqual([
       { scopeId: 'client_tracker' },

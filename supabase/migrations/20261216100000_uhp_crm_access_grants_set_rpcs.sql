@@ -10,32 +10,50 @@
 --   idx_crm_access_grants_user_tracker_active (user_id, tracker) WHERE deleted_at IS NULL
 -- so there is no dedupe and no new index, and no table lock is needed.
 --
+-- 0) access_grants_writer_is_trusted(): who may write these tables at all: an
+--    admin (auth.uid() with the admin role), the service role (JWT role
+--    service_role, e.g. the routes' admin client, whose auth.uid() is NULL), or a
+--    direct database session (no JWT claims and not PostgREST's authenticator
+--    login, e.g. migrations and maintenance). Everyone else, anonymous callers
+--    included, is refused by both triggers below with 42501 BEFORE any lock is
+--    taken or any account is read, so the error never depends on whether the
+--    target account exists. anon also loses INSERT/UPDATE/DELETE on both tables,
+--    and anon and authenticated lose TRUNCATE (it skips row triggers and RLS).
 -- 1) access_grants_person_lock(<scope column>): a BEFORE row trigger on both tables.
---    a) Grants are immutable apart from soft-deletion: an UPDATE may not change the
---       person or the scope, nor bring a soft-deleted row back. A re-grant is a new
---       row with a new id, so a person's id-based version token never repeats.
---    b) For admins, the service role and direct database sessions it takes the
---       per-person advisory lock the set RPCs take first ('<table>:' || user_id), so
---       every writer serialises per person and nothing can interleave between an RPC's
---       version check and its writes (re-entrant inside the RPC). A signed-in
---       non-admin takes no lock: RLS refuses the write after the BEFORE triggers.
---    A direct UPDATE locks its row before this trigger runs, so it can deadlock with
---    an RPC save on the same row; Postgres aborts one of them (40P01), nothing is
---    half-applied, and the routes report a conflict (409).
+--    a) The only UPDATE allowed is a revoke: an active row (deleted_at NULL) gets a
+--       deleted_at, and nothing else changes except updated_at. Moving a row,
+--       changing its scope, id, granted_by or created_at, reactivating it, or
+--       touching a revoked row raises 55000. A re-grant is a new row with a new id,
+--       so a person's id-based version token never repeats.
+--    b) It takes the per-person advisory lock the set RPCs take first
+--       ('<table>:' || user_id), so every writer serialises per person and nothing
+--       can interleave between an RPC's version check and its writes (re-entrant
+--       inside the RPC). A direct UPDATE locks its row before this trigger runs, so
+--       it can deadlock with an RPC save on the same row; Postgres aborts one of them
+--       (40P01), nothing is half-applied, and the routes report a conflict (409).
 -- 2) crm_department_is_marketing(text): the ONE definition of the CRM department
 --    rule (owner decisions 2026-12-15 and 2026-12-16): the trimmed department name
 --    contains "marketing", case-insensitive. The owner accepted that this admits
 --    names such as "Sales and Marketing Operations".
+--    crm_directory_department(...) reproduces how public.employee_directory
+--    (20261202000002) derives department_name from its three sources.
 -- 3) crm_access_grants_require_eligible(): a BEFORE INSERT OR UPDATE trigger that
---    refuses any new active CRM grant (insert, or an update that would reactivate or
---    move a row) unless the person is an active employee or associate in Marketing.
---    It is the write boundary: the set RPC, the legacy POST (service role) and a
---    direct PostgREST write by an admin all pass through it. It reads the person
---    with FOR SHARE row locks (users, their department, employees, internships) in
---    the writer's transaction, so a department transfer, role or status change
---    cannot commit between the check and the insert. Soft-deletes, deletes and
---    existing grants are never checked. Errors: UA404 (no such active account),
---    UA422 (not eligible).
+--    refuses any new active CRM grant unless the person is an active employee or
+--    associate in Marketing. It is the write boundary: the set RPC, the legacy POST
+--    (service role) and a direct PostgREST write by an admin all pass through it.
+--    The decision uses ONLY values returned by its locking reads, in the writer's
+--    transaction (no later unlocked read):
+--      users row FOR UPDATE: role, status, account kind, department_id. FOR UPDATE
+--        also conflicts with the FOR KEY SHARE lock a foreign-key check takes, so
+--        no new employees row for this person can be inserted until we commit;
+--      the department row FOR SHARE (soft-deleted or not): its name;
+--      every employees row of the person FOR UPDATE (live or soft-deleted): their
+--        department; this also blocks new internships for them (same FK rule);
+--      every internships row of those employees FOR SHARE: status and department.
+--    So nothing the decision depends on, nor any new row that could change it, can
+--    commit until the grant does; an uncommitted change makes the grant wait and
+--    then read the committed values. Soft-deletes, deletes and existing grants are
+--    never checked. Errors: UA404 (no such active account), UA422 (not eligible).
 -- 4) set_uhp_access_grants(p_user_id, p_expected_version, p_modules)
 -- 5) set_crm_access_grants(p_user_id, p_expected_version, p_trackers)
 --    Each sets one person's full set of active grants in one transaction. Both are
@@ -73,51 +91,88 @@ BEGIN;
 -- Fail fast on a production push rather than queueing behind a long transaction.
 SET LOCAL lock_timeout = '5s';
 
--- 1) Row guard shared by both tables. TG_ARGV[0] is the scope column.
+-- 0) Who may write the grant tables (see the header).
+CREATE OR REPLACE FUNCTION public.access_grants_writer_is_trusted()
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_jwt_role text := auth.role();
+  v_has_claims boolean :=
+    NULLIF(current_setting('request.jwt.claims', true), '') IS NOT NULL
+    OR NULLIF(current_setting('request.jwt.claim.role', true), '') IS NOT NULL;
+BEGIN
+  IF v_actor IS NOT NULL THEN
+    RETURN public.user_has_any_role(v_actor, ARRAY['admin', 'super_admin']::user_role[]);
+  END IF;
+  IF v_jwt_role = 'service_role' THEN
+    RETURN true;
+  END IF;
+  -- No user and no service JWT: only a direct database session, never a request
+  -- that came in through PostgREST (which always logs in as authenticator).
+  RETURN NOT v_has_claims AND session_user <> 'authenticator';
+END;
+$$;
+
+-- Every API role may run it: it only answers "may I write the grant tables?" about the
+-- caller, and the triggers call it as the writer (person_lock is SECURITY INVOKER).
+REVOKE ALL ON FUNCTION public.access_grants_writer_is_trusted() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.access_grants_writer_is_trusted() TO anon, authenticated, service_role;
+
+COMMENT ON FUNCTION public.access_grants_writer_is_trusted() IS
+  'True for an admin, the service role, or a direct database session (not PostgREST). Used by the access grant triggers to refuse everyone else before any lock or read.';
+
+REVOKE INSERT, UPDATE, DELETE ON public.uhp_access_grants FROM anon;
+REVOKE INSERT, UPDATE, DELETE ON public.crm_access_grants FROM anon;
+-- TRUNCATE skips row triggers and RLS, so no API role keeps it (PostgREST cannot
+-- issue it; this only closes the door for any other path).
+REVOKE TRUNCATE ON public.uhp_access_grants FROM anon, authenticated;
+REVOKE TRUNCATE ON public.crm_access_grants FROM anon, authenticated;
+
+-- 1) Row guard shared by both tables. TG_ARGV[0] is the scope column (documentation
+--    only: every column except deleted_at and updated_at is compared).
 CREATE OR REPLACE FUNCTION public.access_grants_person_lock()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
-DECLARE
-  v_scope_column text := TG_ARGV[0];
-  v_actor uuid := auth.uid();
 BEGIN
-  -- a) Immutable apart from soft-deletion.
+  -- Refuse untrusted writers first: no lock, no read, the same error for any target.
+  IF NOT public.access_grants_writer_is_trusted() THEN
+    RAISE EXCEPTION 'permission denied for table %', TG_TABLE_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- a) The only allowed UPDATE is a revoke of an active row.
   IF TG_OP = 'UPDATE' AND (
-    NEW.user_id IS DISTINCT FROM OLD.user_id
-    OR (to_jsonb(NEW) ->> v_scope_column) IS DISTINCT FROM (to_jsonb(OLD) ->> v_scope_column)
-    OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL)
+    OLD.deleted_at IS NOT NULL
+    OR NEW.deleted_at IS NULL
+    OR (to_jsonb(NEW) - 'deleted_at' - 'updated_at')
+       IS DISTINCT FROM (to_jsonb(OLD) - 'deleted_at' - 'updated_at')
   ) THEN
-    RAISE EXCEPTION 'Access grants cannot be moved or reactivated; grant again with a new row'
+    RAISE EXCEPTION 'An access grant can only be revoked; grant again with a new row'
       USING ERRCODE = '55000';
   END IF;
 
-  -- b) A signed-in non-admin is refused by RLS after this trigger: take no lock.
-  IF v_actor IS NOT NULL
-    AND NOT public.user_has_any_role(v_actor, ARRAY['admin', 'super_admin']::user_role[]) THEN
+  -- b) Per-person lock. An UPDATE cannot change user_id (a), so OLD.user_id is the person.
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    PERFORM pg_advisory_xact_lock(
+      hashtextextended(TG_TABLE_NAME || ':' || OLD.user_id::text, 0)
+    );
     IF TG_OP = 'DELETE' THEN
       RETURN OLD;
     END IF;
     RETURN NEW;
   END IF;
 
-  IF TG_OP IN ('UPDATE', 'DELETE') THEN
-    PERFORM pg_advisory_xact_lock(
-      hashtextextended(TG_TABLE_NAME || ':' || OLD.user_id::text, 0)
-    );
-  END IF;
-
-  IF TG_OP = 'INSERT' THEN
-    PERFORM pg_advisory_xact_lock(
-      hashtextextended(TG_TABLE_NAME || ':' || NEW.user_id::text, 0)
-    );
-  END IF;
-
-  IF TG_OP = 'DELETE' THEN
-    RETURN OLD;
-  END IF;
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended(TG_TABLE_NAME || ':' || NEW.user_id::text, 0)
+  );
   RETURN NEW;
 END;
 $$;
@@ -126,7 +181,7 @@ REVOKE ALL ON FUNCTION public.access_grants_person_lock() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.access_grants_person_lock() FROM anon;
 
 COMMENT ON FUNCTION public.access_grants_person_lock() IS
-  'BEFORE row trigger for per-person access grant tables (argument: the scope column). Refuses updates that move or reactivate a grant, and for admins, the service role and direct sessions takes the advisory lock hashtextextended(<table> || '':'' || user_id, 0) that the table''s set_*_access_grants RPC takes, so every writer serialises per person.';
+  'BEFORE row trigger for per-person access grant tables. Refuses untrusted writers (42501) before anything else, allows an UPDATE only as a revoke of an active row (else 55000), and takes the advisory lock hashtextextended(<table> || '':'' || user_id, 0) that the table''s set_*_access_grants RPC takes, so every writer serialises per person.';
 
 DROP TRIGGER IF EXISTS trg_uhp_access_grants_person_lock ON public.uhp_access_grants;
 CREATE TRIGGER trg_uhp_access_grants_person_lock
@@ -158,10 +213,47 @@ REVOKE ALL ON FUNCTION public.crm_department_is_marketing(text) FROM authenticat
 COMMENT ON FUNCTION public.crm_department_is_marketing(text) IS
   'The CRM access department rule (owner decisions 2026-12-15 and 2026-12-16): true when the trimmed department name contains "marketing", case-insensitive. Used only by crm_access_grants_require_eligible.';
 
+-- The directory's department_name for one (account department, employee
+-- department, internship department) combination, exactly as
+-- public.employee_directory (20261202000002) computes it. Keep in step with that view.
+CREATE OR REPLACE FUNCTION public.crm_directory_department(
+  p_account_department text,
+  p_employee_department text,
+  p_internship_department text
+)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT COALESCE(
+    CASE
+      WHEN p_account_department IN ('SFO', 'Property Development', 'SN International Group', 'Property Investment', 'Others')
+        THEN NULL
+      ELSE p_account_department
+    END,
+    CASE
+      WHEN p_employee_department IN ('SFO', 'Property Development', 'SN International Group', 'Property Investment', 'Others', 'Unassigned', 'Assigned Department')
+        THEN NULL
+      ELSE NULLIF(BTRIM(p_employee_department), '')
+    END,
+    CASE
+      WHEN p_internship_department IN ('SFO', 'Property Development', 'SN International Group', 'Property Investment', 'Others', 'Unassigned', 'Assigned Department')
+        THEN NULL
+      ELSE NULLIF(BTRIM(p_internship_department), '')
+    END
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.crm_directory_department(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.crm_directory_department(text, text, text) FROM anon;
+REVOKE ALL ON FUNCTION public.crm_directory_department(text, text, text) FROM authenticated;
+
 -- 3) CRM eligibility at the write boundary. SECURITY DEFINER so it can read and
 --    row-lock the person's account, employee and internship rows whatever the
---    caller's RLS (it returns nothing and only raises). Callers cannot run it
---    directly: it is a trigger function.
+--    caller's RLS (it returns nothing and only raises, and refuses untrusted
+--    writers before reading anything). Callers cannot run it directly: it is a
+--    trigger function.
 CREATE OR REPLACE FUNCTION public.crm_access_grants_require_eligible()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -169,14 +261,28 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_actor uuid := auth.uid();
   v_role text;
   v_status text;
+  v_account_kind text;
   v_deleted_at timestamptz;
   v_department_id uuid;
+  v_department_name text;
+  v_department_deleted_at timestamptz;
+  v_employee record;
+  v_internship record;
+  v_employee_rows integer := 0;
+  v_active_internships integer;
+  v_eligible boolean := false;
 BEGIN
-  -- Only a row that becomes active for a person and tracker is checked: an insert,
-  -- or an update that reactivates or moves a row (access_grants_person_lock already
+  -- Refuse untrusted writers first: no lock, no read, the same error for any target.
+  -- (access_grants_person_lock, which fires first, refuses them too.)
+  IF NOT public.access_grants_writer_is_trusted() THEN
+    RAISE EXCEPTION 'permission denied for table %', TG_TABLE_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- Only a row that becomes active for a person and tracker is checked: an insert, or
+  -- an update that would reactivate or move a row (access_grants_person_lock already
   -- refuses those; this stays correct if that rule is ever relaxed).
   IF NEW.deleted_at IS NOT NULL THEN
     RETURN NEW;
@@ -188,42 +294,73 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- A signed-in non-admin is refused by RLS after this trigger: read nothing.
-  IF v_actor IS NOT NULL
-    AND NOT public.user_has_any_role(v_actor, ARRAY['admin', 'super_admin']::user_role[]) THEN
-    RETURN NEW;
-  END IF;
-
-  -- Lock the person, then everything the directory derives the department from,
-  -- so none of it can change until this transaction ends. FOR SHARE waits for an
-  -- uncommitted change and then reads the committed row.
-  SELECT u.role::text, u.status::text, u.deleted_at, u.department_id
-  INTO v_role, v_status, v_deleted_at, v_department_id
+  -- Every value below comes from a locking read (see the header), never a later read.
+  SELECT u.role::text, u.status::text, u.account_kind::text, u.deleted_at, u.department_id
+  INTO v_role, v_status, v_account_kind, v_deleted_at, v_department_id
   FROM public.users u
   WHERE u.id = NEW.user_id
-  FOR SHARE;
+  FOR UPDATE;
 
   IF NOT FOUND OR v_deleted_at IS NOT NULL THEN
     RAISE EXCEPTION 'CRM access target not found'
       USING ERRCODE = 'UA404';
   END IF;
 
-  PERFORM 1 FROM public.departments d WHERE d.id = v_department_id FOR SHARE;
-  PERFORM 1 FROM public.employees e WHERE e.user_id = NEW.user_id FOR SHARE;
-  PERFORM 1
-  FROM public.internships i
-  JOIN public.employees e ON e.id = i.employee_id
-  WHERE e.user_id = NEW.user_id
-  FOR SHARE OF i;
+  IF v_department_id IS NOT NULL THEN
+    SELECT d.name, d.deleted_at
+    INTO v_department_name, v_department_deleted_at
+    FROM public.departments d
+    WHERE d.id = v_department_id
+    FOR SHARE;
+    IF v_department_deleted_at IS NOT NULL THEN
+      v_department_name := NULL;
+    END IF;
+  END IF;
 
-  IF v_role NOT IN ('employee', 'associate')
+  -- The directory has one row per live employee row and active internship (or one
+  -- row with no employee). Eligible when any of those rows is Marketing.
+  FOR v_employee IN
+    SELECT e.id, e.department, e.deleted_at
+    FROM public.employees e
+    WHERE e.user_id = NEW.user_id
+    ORDER BY e.id
+    FOR UPDATE
+  LOOP
+    v_employee_rows := v_employee_rows + 1;
+    v_active_internships := 0;
+    FOR v_internship IN
+      SELECT i.department, i.status::text AS status
+      FROM public.internships i
+      WHERE i.employee_id = v_employee.id
+      ORDER BY i.id
+      FOR SHARE
+    LOOP
+      IF v_employee.deleted_at IS NULL AND v_internship.status = 'active' THEN
+        v_active_internships := v_active_internships + 1;
+        IF public.crm_department_is_marketing(public.crm_directory_department(
+          v_department_name, v_employee.department, v_internship.department)) THEN
+          v_eligible := true;
+        END IF;
+      END IF;
+    END LOOP;
+    IF v_employee.deleted_at IS NULL
+      AND v_active_internships = 0
+      AND public.crm_department_is_marketing(public.crm_directory_department(
+        v_department_name, v_employee.department, NULL)) THEN
+      v_eligible := true;
+    END IF;
+  END LOOP;
+
+  IF v_employee_rows = 0
+    AND public.crm_department_is_marketing(public.crm_directory_department(
+      v_department_name, NULL, NULL)) THEN
+    v_eligible := true;
+  END IF;
+
+  IF v_account_kind IS DISTINCT FROM 'workforce'
+    OR v_role NOT IN ('employee', 'associate')
     OR v_status IN ('terminated', 'inactive')
-    OR NOT EXISTS (
-      SELECT 1
-      FROM public.employee_directory d
-      WHERE d.user_id = NEW.user_id
-        AND public.crm_department_is_marketing(d.department_name)
-    ) THEN
+    OR NOT v_eligible THEN
     RAISE EXCEPTION 'CRM access target is not eligible'
       USING ERRCODE = 'UA422';
   END IF;
@@ -237,7 +374,7 @@ REVOKE ALL ON FUNCTION public.crm_access_grants_require_eligible() FROM anon;
 REVOKE ALL ON FUNCTION public.crm_access_grants_require_eligible() FROM authenticated;
 
 COMMENT ON FUNCTION public.crm_access_grants_require_eligible() IS
-  'BEFORE INSERT OR UPDATE trigger on crm_access_grants: a new active grant requires an active employee or associate in Marketing (crm_department_is_marketing), read under FOR SHARE row locks. Raises UA404 (no such active account) or UA422 (not eligible).';
+  'BEFORE INSERT OR UPDATE trigger on crm_access_grants: a new active grant requires an active workforce employee or associate in Marketing (crm_department_is_marketing over crm_directory_department), decided only from rows it has locked (users and employees FOR UPDATE, department and internships FOR SHARE). Raises 42501 (untrusted writer), UA404 (no such active account) or UA422 (not eligible).';
 
 -- Named to sort after trg_crm_access_grants_person_lock, so the person lock is
 -- taken first (triggers fire in name order).

@@ -354,13 +354,16 @@ describe.each([UHP, CRM])('$name access-grants route', (feature) => {
       expect(response.status).toBe(403);
     });
 
-    it.each(['23505', '40P01'])('maps %s (another writer won) to 409 stale', async (code) => {
-      feature.signedInAs('admin');
-      rpc.mockResolvedValue({ data: null, error: { code, message: 'conflict' } });
-      const response = await put(validBody());
-      expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({ code: 'stale' });
-    });
+    it.each(['23505', '40P01', '55000'])(
+      'maps %s (another writer won) to 409 stale',
+      async (code) => {
+        feature.signedInAs('admin');
+        rpc.mockResolvedValue({ data: null, error: { code, message: 'conflict' } });
+        const response = await put(validBody());
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ code: 'stale' });
+      }
+    );
 
     it('maps any other database error to a generic 500, logging only the code', async () => {
       feature.signedInAs('admin');
@@ -495,11 +498,19 @@ describe('CRM POST: eligibility comes from the database trigger', () => {
     expect(await response.json()).toEqual(body);
   });
 
-  it('maps a deadlock (40P01) to 409', async () => {
+  it.each(['40P01', '55000'])('maps %s (another writer won) to 409', async (code) => {
     CRM.signedInAs('admin');
-    withInsertResult({ data: null, error: { code: '40P01', message: 'deadlock' } });
+    withInsertResult({ data: null, error: { code, message: 'conflict' } });
     const response = await post({ userId: ALEX, tracker: 'meta_leads' });
     expect(response.status).toBe(409);
+  });
+
+  it('maps the write trigger refusal (42501) to 403', async () => {
+    CRM.signedInAs('admin');
+    withInsertResult({ data: null, error: { code: '42501', message: 'permission denied' } });
+    const response = await post({ userId: ALEX, tracker: 'meta_leads' });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Forbidden' });
   });
 
   it('logs any other insert error by code only', async () => {
@@ -528,12 +539,18 @@ describe('CRM DELETE: conflicts and missing grants', () => {
     vi.mocked(createSupabaseAdminClient).mockReturnValue({ from: client.from } as never);
   }
 
-  it.each(['40P01', '23505'])('maps %s to 409', async (code) => {
+  it.each(['40P01', '23505', '55000'])('maps %s to 409', async (code) => {
     CRM.signedInAs('admin');
     withUpdateResult({ data: null, error: { code, message: `detail ${ALEX}` } });
     const response = await del();
     expect(response.status).toBe(409);
     expect(loggedText()).not.toContain(ALEX);
+  });
+
+  it('maps the write trigger refusal (42501) to 403', async () => {
+    CRM.signedInAs('admin');
+    withUpdateResult({ data: null, error: { code: '42501', message: 'permission denied' } });
+    expect((await del()).status).toBe(403);
   });
 
   it('returns 404 when there is no active grant', async () => {
@@ -581,7 +598,7 @@ describe('UHP POST and DELETE (retained per-module handlers)', () => {
     ]);
   });
 
-  it.each(['23505', '40P01'])('POST maps %s to 409', async (code) => {
+  it.each(['23505', '40P01', '55000'])('POST maps %s to 409', async (code) => {
     UHP.signedInAs('admin');
     useAdmin(
       chainClient({
@@ -594,7 +611,7 @@ describe('UHP POST and DELETE (retained per-module handlers)', () => {
     expect(loggedText()).not.toContain(ALEX);
   });
 
-  it.each(['23505', '40P01'])('DELETE maps %s to 409', async (code) => {
+  it.each(['23505', '40P01', '55000'])('DELETE maps %s to 409', async (code) => {
     UHP.signedInAs('admin');
     useAdmin(
       chainClient({
@@ -603,6 +620,15 @@ describe('UHP POST and DELETE (retained per-module handlers)', () => {
     );
     const response = await uhpRoute.DELETE(request(UHP.url, 'DELETE', body));
     expect(response.status).toBe(409);
+  });
+
+  it('POST and DELETE map the write trigger refusal (42501) to 403', async () => {
+    UHP.signedInAs('admin');
+    const denied = { data: null, error: { code: '42501', message: 'permission denied' } };
+    useAdmin(chainClient({ 'users:select': activeEmployee, 'uhp_access_grants:insert': denied }));
+    expect((await uhpRoute.POST(request(UHP.url, 'POST', body))).status).toBe(403);
+    useAdmin(chainClient({ 'uhp_access_grants:update': denied }));
+    expect((await uhpRoute.DELETE(request(UHP.url, 'DELETE', body))).status).toBe(403);
   });
 
   it('DELETE returns 404 when there is no active grant, and 500 (code only) on another error', async () => {

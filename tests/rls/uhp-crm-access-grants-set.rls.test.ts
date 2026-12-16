@@ -65,6 +65,8 @@ let digitalMarketingDepartment = '';
 let salesMarketingDepartment = '';
 const createdDepartmentIds: Array<string> = [];
 const createdUserIds: Array<string> = [];
+const createdEmployeeIds: Array<string> = [];
+const createdInternshipIds: Array<string> = [];
 const sql = SqlSession.open();
 
 function must<T>(result: { data: T | null; error: { message: string } | null }): T {
@@ -266,6 +268,44 @@ async function waitForWaitersOrSettled(
   throw new Error(`fewer than ${count} lock waiters appeared and nothing settled`);
 }
 
+function firstUuid(out: string, what: string): string {
+  const id = out
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => UUID_RE.test(line));
+  if (!id) throw new Error(`${what} returned no id: ${out}`);
+  return id;
+}
+
+/** An HR employees row for a scratch user (as postgres; the directory reads its department). */
+async function newEmployeeRow(userId: string, department: string): Promise<string> {
+  const { out } = await sql.run(
+    `INSERT INTO public.employees (user_id, employee_number, first_name, last_name, date_hired, employment_type, work_arrangement, department) VALUES ('${userId}', 'RLS-${tag}-${randomUUID().slice(0, 8)}', 'Sam', 'Rivera', current_date, 'regular', 'full_time', '${department}') RETURNING id;`
+  );
+  const id = firstUuid(out, 'employee insert');
+  createdEmployeeIds.push(id);
+  return id;
+}
+
+/**
+ * Runs `statement` in a transaction that is always rolled back, as the database role a
+ * PostgREST request would use, with that request's JWT claims. Returns "ok" or
+ * "<SQLSTATE> <message>". `setup` runs first as postgres inside the same transaction.
+ */
+async function probeAsRequest(
+  dbRole: 'anon' | 'authenticated',
+  claims: Record<string, unknown>,
+  statement: string,
+  setup = ''
+): Promise<string> {
+  const { err } = await sql.run(
+    `BEGIN; ${setup} SET LOCAL ROLE ${dbRole}; SELECT set_config('request.jwt.claims', '${JSON.stringify(claims)}', true); DO $probe$ BEGIN ${statement}; RAISE NOTICE 'probe=ok'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'probe=% %', SQLSTATE, SQLERRM; END $probe$; ROLLBACK;`
+  );
+  const match = err.match(/probe=(.*)$/m);
+  if (!match?.[1]) throw new Error(`probe produced no result: ${err}`);
+  return match[1].trim();
+}
+
 beforeAll(async () => {
   admin = await signInAs('admin');
   employee = await signInAs('employee');
@@ -287,6 +327,13 @@ afterAll(async () => {
       await service.from('uhp_access_grants').delete().in('user_id', createdUserIds);
       await service.from('crm_access_grants').delete().in('user_id', createdUserIds);
       await service.from('users').update({ department_id: null }).in('id', createdUserIds);
+    }
+    const hrIds = [...createdInternshipIds, ...createdEmployeeIds];
+    if (hrIds.length) {
+      const list = hrIds.map((id) => `'${id}'`).join(',');
+      await sql.run(
+        `DELETE FROM public.internships WHERE employee_id IN (${createdEmployeeIds.map((id) => `'${id}'`).join(',') || 'NULL'}); DELETE FROM public.employees WHERE id IN (${createdEmployeeIds.map((id) => `'${id}'`).join(',') || 'NULL'}); DELETE FROM public.audit_logs WHERE table_name IN ('employees', 'internships') AND record_id IN (${list});`
+      );
     }
     for (const id of createdUserIds) await service.auth.admin.deleteUser(id);
     if (createdDepartmentIds.length) {
@@ -854,6 +901,159 @@ describe('crm_access_grants: eligibility is enforced at the write boundary (ever
       if (!released) await sql.run('ROLLBACK;');
     }
   });
+
+  it('a new internship for the person waits for an in-flight grant to commit', async () => {
+    const target = await newUser();
+    const employeeId = await newEmployeeRow(target.id, 'Marketing');
+    // The grant's trigger holds the employees row FOR UPDATE, which conflicts with the
+    // FOR KEY SHARE lock the internships foreign-key check needs.
+    await sql.run(
+      `BEGIN; INSERT INTO public.crm_access_grants (user_id, tracker) VALUES ('${target.id}', 'meta_leads');`
+    );
+    let released = false;
+    try {
+      const internship = service
+        .from('internships')
+        .insert({
+          employee_id: employeeId,
+          start_date: '2026-12-01',
+          end_date: '2027-03-01',
+          department: 'Finance',
+        })
+        .select('id')
+        .single()
+        .then((response) => response);
+      expect(await waitForWaitersOrSettled('internships', 1, internship)).toBe('waiting');
+      await sql.run('COMMIT;');
+      released = true;
+      const inserted = await internship;
+      expect(inserted.error).toBeNull();
+      createdInternshipIds.push((inserted.data as { id: string }).id);
+      expect(await activeScopes(CRM, target.id)).toEqual(['meta_leads']);
+    } finally {
+      if (!released) await sql.run('ROLLBACK;');
+    }
+  });
+
+  it('an internship committing while a grant waits is read under lock and decides it', async () => {
+    // No account department and an excluded employee department: not in Marketing until
+    // the Marketing internship commits (the directory then shows "Marketing").
+    const target = await newUser({ department: 'none' });
+    const employeeId = await newEmployeeRow(target.id, 'Unassigned');
+    expect(await callSet(CRM, admin.client, target.id, EMPTY_VERSION, ['meta_leads'])).toEqual({
+      result: { error: 'ineligible_user' },
+      error: null,
+    });
+
+    const { out } = await sql.run(
+      `BEGIN; INSERT INTO public.internships (employee_id, start_date, end_date, department) VALUES ('${employeeId}', '2026-12-01', '2027-03-01', 'Marketing') RETURNING id;`
+    );
+    createdInternshipIds.push(firstUuid(out, 'internship insert'));
+    let released = false;
+    try {
+      const save = callSet(CRM, admin.client, target.id, EMPTY_VERSION, ['meta_leads']);
+      expect(await waitForWaitersOrSettled('crm_access_grants', 1, save)).toBe('waiting');
+      await sql.run('COMMIT;');
+      released = true;
+      const { result, error } = await save;
+      expect(error).toBeNull();
+      expect(result).toMatchObject({ scopes: ['meta_leads'] });
+    } finally {
+      if (!released) await sql.run('ROLLBACK;');
+    }
+  });
+});
+
+describe.each([UHP, CRM])('$table: only admins and server roles may write', (feature) => {
+  const [scopeA] = feature.scopes;
+  const insert = (userId: string) =>
+    `INSERT INTO public.${feature.table} (user_id, ${feature.column}) VALUES ('${userId}', '${scopeA}')`;
+
+  it('anon (PostgREST) gets the same refusal for an existing account and a random id', async () => {
+    const existing = await newUser();
+    const anon = anonClient();
+    const results = [];
+    for (const userId of [existing.id, randomUUID()]) {
+      const { error } = await anon
+        .from(feature.table)
+        .insert({ user_id: userId, [feature.column]: scopeA });
+      results.push({ code: error?.code, message: error?.message });
+    }
+    expect(results[0]?.code).toBe('42501');
+    expect(results[1]).toEqual(results[0]);
+    expect(await allRows(feature, existing.id)).toEqual([]);
+  });
+
+  it('has no INSERT, UPDATE, DELETE or TRUNCATE for anon, nor TRUNCATE for authenticated', async () => {
+    const { out } = await sql.run(
+      `SELECT has_table_privilege('anon', 'public.${feature.table}', 'INSERT,UPDATE,DELETE,TRUNCATE'), has_table_privilege('authenticated', 'public.${feature.table}', 'TRUNCATE');`
+    );
+    expect(out.split('\n').pop()).toBe('f|f');
+  });
+
+  it('the trigger refuses an anonymous writer before reading anything, whatever the target', async () => {
+    const existing = await newUser();
+    // Even with INSERT granted back to anon (inside a rolled-back transaction), and for a
+    // signed-in request with no user id, the error is identical for both targets.
+    const grantBack = `GRANT INSERT ON public.${feature.table} TO anon;`;
+    for (const [dbRole, claims, setup] of [
+      ['anon', { role: 'anon' }, grantBack],
+      ['authenticated', { role: 'authenticated' }, ''],
+    ] as const) {
+      const forExisting = await probeAsRequest(dbRole, claims, insert(existing.id), setup);
+      const forRandom = await probeAsRequest(dbRole, claims, insert(randomUUID()), setup);
+      expect(forExisting).toBe(`42501 permission denied for table ${feature.table}`);
+      expect(forRandom).toBe(forExisting);
+    }
+  });
+
+  it('a service-role JWT and an admin still write', async () => {
+    const target = await newUser();
+    const viaService = await service
+      .from(feature.table)
+      .insert({ user_id: target.id, [feature.column]: scopeA })
+      .select('id')
+      .single();
+    expect(viaService.error).toBeNull();
+    const revoke = await admin.client
+      .from(feature.table)
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', (viaService.data as { id: string }).id)
+      .select('id');
+    expect(revoke.error).toBeNull();
+    expect(revoke.data).toHaveLength(1);
+    const viaAdmin = await admin.client
+      .from(feature.table)
+      .insert({ user_id: target.id, [feature.column]: scopeA });
+    expect(viaAdmin.error).toBeNull();
+    expect(await activeScopes(feature, target.id)).toEqual([scopeA]);
+  });
+});
+
+describe('crm_access_grants_require_eligible: refuses an anonymous writer on its own', () => {
+  it('gives 42501 for an existing account and a random id (never UA404 vs UA422)', async () => {
+    const existing = await newUser({ department: 'other' });
+    // Only the eligibility trigger, on a rolled-back temp table with the same columns: no
+    // lock on the shared crm_access_grants table, and person_lock cannot answer first.
+    const setup =
+      'CREATE TEMP TABLE crm_probe (user_id uuid, tracker text, deleted_at timestamptz) ON COMMIT DROP; CREATE TRIGGER crm_probe_eligible BEFORE INSERT ON crm_probe FOR EACH ROW EXECUTE FUNCTION public.crm_access_grants_require_eligible(); GRANT INSERT ON crm_probe TO authenticated;';
+    const insert = (userId: string) =>
+      `INSERT INTO pg_temp.crm_probe (user_id, tracker) VALUES ('${userId}', 'meta_leads')`;
+    const forExisting = await probeAsRequest(
+      'authenticated',
+      { role: 'authenticated' },
+      insert(existing.id),
+      setup
+    );
+    const forRandom = await probeAsRequest(
+      'authenticated',
+      { role: 'authenticated' },
+      insert(randomUUID()),
+      setup
+    );
+    expect(forExisting).toBe('42501 permission denied for table crm_probe');
+    expect(forRandom).toBe(forExisting);
+  });
 });
 
 describe.each([UHP, CRM])('$table: rows are immutable apart from soft-deletion', (feature) => {
@@ -886,6 +1086,46 @@ describe.each([UHP, CRM])('$table: rows are immutable apart from soft-deletion',
       expect(error?.code).toBe('55000');
     }
     expect(await activeScopes(feature, target.id)).toEqual([scopeB]);
+    expect(await allRows(feature, other.id)).toEqual([]);
+  });
+
+  it('allows only a revoke: any other column change, or touching a revoked row, is 55000', async () => {
+    const target = await newUser();
+    const other = await newUser();
+    const activeId = await seedGrant(feature, target.id, scopeA);
+    const revokedId = await seedGrant(feature, target.id, scopeB);
+    must(
+      await service
+        .from(feature.table)
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', revokedId)
+        .select('id')
+        .single()
+    );
+    const before = await allRows(feature, target.id);
+
+    const changes: Array<[string, Record<string, unknown>]> = [
+      [activeId, { granted_by: other.id }],
+      [activeId, { created_at: '2020-01-01T00:00:00Z' }],
+      [activeId, { id: randomUUID() }],
+      [activeId, { updated_at: new Date().toISOString() }],
+      [revokedId, { deleted_at: new Date(Date.now() + 60_000).toISOString() }],
+      [revokedId, { updated_at: new Date().toISOString() }],
+    ];
+    // The service role is trusted, so only the row rule can refuse these.
+    for (const [id, values] of changes) {
+      const { error } = await service.from(feature.table).update(values).eq('id', id);
+      expect({ values, code: error?.code }).toEqual({ values, code: '55000' });
+    }
+    expect(await allRows(feature, target.id)).toEqual(before);
+
+    const revoke = await service
+      .from(feature.table)
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', activeId)
+      .select('id');
+    expect(revoke.error).toBeNull();
+    expect(await activeScopes(feature, target.id)).toEqual([]);
     expect(await allRows(feature, other.id)).toEqual([]);
   });
 

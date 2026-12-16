@@ -198,3 +198,14 @@ The security review blocked the first PR3 commit on three points, all fixed in o
 
 After the round: RLS 70 tests (from 41), route 103 (from 89), people view 9 (from 6).
 
+### PR3 review round 2
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| Blocker: an anonymous caller could learn whether an account exists and is eligible (`UA404`/`UA422` from a `BEFORE` trigger) | Both triggers refuse untrusted writers with `42501` before any lock or read; anon loses write and `TRUNCATE` privileges | Identical errors for a real account and a random id (anon over PostgREST, and trigger-level probes); the round-1 function answered `UA422` |
+| B2: a new internship or employee row could commit between the check and the grant | Eligibility is decided only from locking reads of the base tables; `FOR UPDATE` on the account and employee rows blocks new HR rows that reference them | Two internship race tests, red on the round-1 function |
+| B1 hardening | Only a revoke may update a grant row | Six refused updates, one allowed revoke |
+| Blocker: a grant holder past the 500 cap could not be revoked | No cap on holders; a safety bound throws instead | 601 holders, the last one present with a valid version |
+
+After the round: RLS 83 tests (from 70), route 112 (from 103), people view 9 (three cap tests replaced).
+
