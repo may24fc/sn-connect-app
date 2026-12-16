@@ -19,7 +19,7 @@ This directory contains automated workflows for continuous integration, deployme
 - **Test**: Executes unit tests with coverage reporting
 - **Build Packages**: Builds shared packages with caching
 - **Build Web**: Builds the Next.js web application (`NODE_OPTIONS=--max-old-space-size=4096`). Push and manual dispatch only; PRs are built by the Vercel preview checks
-- **E2E and RLS**: RLS tests, `@smoke` UI specs, and real-stack specs on a fresh local Supabase. Push and manual dispatch only (about 22 min); PR-time evidence is local Playwright verification plus the Vercel preview
+- **E2E and RLS**: two parallel suites, each on its own fresh local Supabase: `rls-smoke` (RLS tests and `@smoke` UI specs, about 15 min) and `real-stack` (real-stack specs, about 30-40 min). Push and manual dispatch only; PR-time evidence is local Playwright verification plus the Vercel preview
 - **Security**: Runs the pnpm production dependency audit; dependency review is paused until GitHub recognizes the repository dependency graph
 - **CI Success**: Aggregates all job results and provides summary. On PRs, the skipped Build Web and E2E jobs count as passing; on push they must succeed
 

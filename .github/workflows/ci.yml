@@ -208,16 +208,22 @@ jobs:
   #   - RLS tests (tests/rls) with real user sessions
   #   - @smoke UI specs with mock auth (UI-only evidence)
   #   - real-stack specs (e2e/integration) with real auth, API routes, and RLS
-  # Post-merge safety net only (about 40 min): PR-time evidence is the local Playwright
-  # verification required by AGENTS.md plus the Vercel preview. Keep @smoke to critical
-  # flows: on 2026-12-16 tagging a whole 27-test spec pushed this job past its old 45-min cap.
+  # Post-merge safety net only: PR-time evidence is the local Playwright verification
+  # required by AGENTS.md plus the Vercel preview. Keep @smoke to critical flows.
+  # Two parallel suites, each on its own fresh stack: `rls-smoke` (about 15 min) and
+  # `real-stack` (about 30-40 min under `next dev`). Run serially they outgrew one 60-min
+  # job on 2026-12-16. `needs.e2e.result` fails if either suite fails.
   e2e:
-    name: E2E and RLS
+    name: E2E and RLS (${{ matrix.suite }})
     if: github.event_name != 'pull_request'
     # Pinned: ubuntu-latest (26.04) is not supported by the repo's Playwright version.
     runs-on: ubuntu-24.04
     needs: [quality]
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rls-smoke, real-stack]
 
     steps:
       - name: Checkout code
@@ -258,14 +264,17 @@ jobs:
         run: pnpm e2e:seed
 
       - name: RLS tests
+        if: matrix.suite == 'rls-smoke'
         run: pnpm test:rls
 
       - name: UI smoke specs (mock auth)
+        if: matrix.suite == 'rls-smoke'
         run: pnpm test:e2e:smoke
         env:
           CI: true
 
       - name: Real-stack specs
+        if: matrix.suite == 'real-stack'
         run: pnpm test:e2e:integration
         env:
           CI: true
@@ -274,7 +283,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: playwright-reports
+          name: playwright-reports-${{ matrix.suite }}
           path: |
             playwright-report/
             playwright-report-integration/
