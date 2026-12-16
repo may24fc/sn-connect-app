@@ -664,8 +664,8 @@ export const queryKeys = {
   crm: {
     all: ['crm'] as const,
     access: () => [...queryKeys.crm.all, 'access'] as const,
-    accessGrants: (tracker?: 'meta_leads' | 'google_ads_leads' | 'sn_tech_inquiries') =>
-      [...queryKeys.crm.all, 'access-grants', tracker ?? 'all'] as const,
+    /** Admin access manager: every tracker and everyone holding one. */
+    accessPeople: () => [...queryKeys.crm.all, 'access-grants', 'people'] as const,
     sfo: {
       all: () => [...queryKeys.crm.all, 'sfo'] as const,
       list: (filters: CrmSfoFilters) => [...queryKeys.crm.sfo.all(), 'list', filters] as const,
@@ -703,9 +703,8 @@ export const queryKeys = {
   uhp: {
     all: ['uhp'] as const,
     access: () => [...queryKeys.uhp.all, 'access'] as const,
-    accessGrantsAll: () => [...queryKeys.uhp.all, 'access-grants'] as const,
-    accessGrants: (module?: 'client_tracker' | 'portal_reminders' | 'volume_points') =>
-      [...queryKeys.uhp.accessGrantsAll(), module ?? 'all'] as const,
+    /** Admin access manager: every module and everyone holding one. */
+    accessPeople: () => [...queryKeys.uhp.all, 'access-grants', 'people'] as const,
     /** Outreach Tracker client lists for every filter combination. */
     clientsAll: () => [...queryKeys.uhp.all, 'clients'] as const,
     clients: (filters?: Record<string, string>) =>

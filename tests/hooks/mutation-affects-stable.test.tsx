@@ -1,9 +1,7 @@
 import { useDeleteTaskProof } from '@/hooks/useTaskProofs';
-import { useRevokeUhpAccess } from '@/hooks/useUhpAccess';
 import { isQueryKeyBusy } from '@/lib/mutation-helpers';
 import { createQueryClient } from '@/lib/query-client';
 import { queryKeys } from '@/lib/query-keys';
-import type { UhpModule } from '@/lib/uhp';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -65,30 +63,5 @@ describe('meta.affects stays stable when props change mid-flight (S4)', () => {
       await pending;
     });
     expect(isQueryKeyBusy(client, queryKeys.tasks.proofs('task-a'))).toBe(false);
-  });
-
-  it('a UHP access revoke keeps its original module busy after the module changes', async () => {
-    const client = createQueryClient();
-    const release = holdFetch();
-    const { result, rerender } = renderHook(
-      ({ module }: { module: UhpModule }) => useRevokeUhpAccess(module),
-      { initialProps: { module: 'volume_points' as UhpModule }, wrapper: wrapper(client) }
-    );
-
-    let pending!: Promise<unknown>;
-    act(() => {
-      pending = result.current.mutateAsync('user-1');
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    rerender({ module: 'client_tracker' });
-    expect(isQueryKeyBusy(client, queryKeys.uhp.accessGrants('volume_points'))).toBe(true);
-
-    await act(async () => {
-      release();
-      await pending.catch(() => undefined);
-    });
-    expect(isQueryKeyBusy(client, queryKeys.uhp.accessGrants('volume_points'))).toBe(false);
   });
 });

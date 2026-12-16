@@ -1,289 +1,90 @@
 'use client';
 
-import { DirectoryResultsHint } from '@/components/admin/DirectoryResultsHint';
-import { useDirectory } from '@/hooks/useDirectory';
+import {
+  type AccessGrantsState,
+  type AccessManagerAdapter,
+  AccessManagerDialog,
+  type AccessSaveInput,
+} from '@/components/access/AccessManagerDialog';
 import {
   type CrmTrackerKey,
-  useCrmAccessGrants,
-  useGrantCrmAccess,
-  useRevokeCrmAccess,
+  refreshCrmAccessPeople,
+  useCrmAccessPeople,
+  useSetCrmAccessGrants,
 } from '@/hooks/useCrmAccess';
-import {
-  Badge,
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  Input,
-  PersonIdentity,
-  useToast,
-} from '@hr-portal/ui';
-import { AlertCircle, Loader2, Search, ShieldCheck, ShieldX, UserPlus, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { isCrmMarketingDepartment } from '@/lib/access/department-rules';
+import { Button } from '@hr-portal/ui';
+import { useQueryClient } from '@tanstack/react-query';
+import { UserPlus } from 'lucide-react';
+import { type ReactNode, useCallback, useState } from 'react';
+
+function useCrmAccessGrantsState(enabled: boolean): AccessGrantsState {
+  const query = useCrmAccessPeople(enabled);
+  const client = useQueryClient();
+  // True only when this reload's own fetch succeeded.
+  const reload = useCallback(() => refreshCrmAccessPeople(client), [client]);
+  return { data: query.data, isLoading: query.isLoading, error: query.error, reload };
+}
+
+function useCrmAccessSave(): (input: AccessSaveInput) => Promise<void> {
+  const { mutateAsync } = useSetCrmAccessGrants();
+  // A 409 rejects with AccessConflictError from the hook, already refreshed (or not).
+  return useCallback(
+    async (input: AccessSaveInput) => {
+      await mutateAsync({
+        userId: input.userId,
+        expectedVersion: input.expectedVersion,
+        scopes: input.scopeIds as Array<CrmTrackerKey>,
+      });
+    },
+    [mutateAsync]
+  );
+}
+
+/**
+ * CRM: per-tracker access (Meta Leads, Google Ads Leads, SN Tech Inquiries), no flags.
+ * Only Marketing employees and associates can be added; the server enforces the same rule
+ * (`set_crm_access_grants`), and removing access always works.
+ */
+export const crmAccessAdapter: AccessManagerAdapter = {
+  title: 'Manage CRM access',
+  description: 'Choose the CRM trackers each Marketing team member can use.',
+  subject: 'CRM access',
+  inlineSubject: 'CRM access',
+  noun: { singular: 'tracker', plural: 'trackers' },
+  eligibility: {
+    roles: ['employee', 'associate'],
+    // Pre-filters the picker with the server's rule (`crm_department_is_marketing`, a
+    // substring match); the crm_access_grants trigger decides.
+    accept: (entry) => isCrmMarketingDepartment(entry.department_name),
+  },
+  useGrants: useCrmAccessGrantsState,
+  useSave: useCrmAccessSave,
+};
 
 interface CrmAccessManagerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  tracker: CrmTrackerKey;
-  label: string;
-}
-
-const MARKETING_DEPARTMENT = 'marketing';
-
-function isMarketingDepartment(value: string | null | undefined): boolean {
-  return typeof value === 'string' && value.trim().toLowerCase().includes(MARKETING_DEPARTMENT);
-}
-
-function formatRole(role: string | null): string {
-  if (!role) {
-    return 'Unknown role';
-  }
-
-  return role
-    .split('_')
-    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-    .join(' ');
 }
 
 export function CrmAccessManagerDialog({
   open,
   onOpenChange,
-  tracker,
-  label,
-}: CrmAccessManagerDialogProps) {
-  const { addToast } = useToast();
-  const [search, setSearch] = useState('');
-
-  const directoryQuery = useDirectory({
-    search,
-    roles: ['employee', 'associate'],
-    sortBy: 'full_name',
-    sortOrder: 'asc',
-    page: 1,
-    pageSize: 100,
-  });
-  const grantsQuery = useCrmAccessGrants(tracker, open);
-  const grantAccess = useGrantCrmAccess(tracker);
-  const revokeAccess = useRevokeCrmAccess(tracker);
-
-  const grants = grantsQuery.data?.data ?? [];
-  const grantedUserIds = useMemo(() => new Set(grants.map((grant) => grant.userId)), [grants]);
-
-  const candidates = useMemo(() => {
-    return (directoryQuery.data?.data ?? []).filter(
-      (entry) =>
-        isMarketingDepartment(entry.department_name) && !grantedUserIds.has(entry.user_id)
-    );
-  }, [directoryQuery.data?.data, grantedUserIds]);
-
-  const isLoading = directoryQuery.isLoading || grantsQuery.isLoading;
-
-  async function handleGrant(userId: string, fullName: string) {
-    try {
-      await grantAccess.mutateAsync(userId);
-      addToast({
-        variant: 'success',
-        title: `${label} access granted`,
-        description: `${fullName} can now access ${label}.`,
-      });
-    } catch (error) {
-      addToast({
-        variant: 'error',
-        title: 'Failed to grant CRM access',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    }
-  }
-
-  async function handleRevoke(userId: string, fullName: string) {
-    try {
-      await revokeAccess.mutateAsync(userId);
-      addToast({
-        variant: 'default',
-        title: `${label} access revoked`,
-        description: `${fullName} no longer has access to ${label}.`,
-      });
-    } catch (error) {
-      addToast({
-        variant: 'error',
-        title: 'Failed to revoke CRM access',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-3xl overflow-hidden">
-        <DialogHeader>
-          <DialogTitle>Manage {label} access</DialogTitle>
-          <DialogDescription>
-            Grant Marketing employee or associate accounts access to this specific CRM tracker without changing their primary role.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="max-h-[calc(85vh-7rem)] space-y-6 overflow-y-auto pr-1">
-          <section className="space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Current members</h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  These users can access only the {label} tracker.
-                </p>
-              </div>
-              <Badge variant="outline">{grants.length} active</Badge>
-            </div>
-
-            {grants.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border px-4 py-6 text-sm text-zinc-500 dark:text-zinc-400">
-                No delegates for this tracker yet.
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {grants.map((grant) => {
-                  const fullName = grant.fullName ?? grant.email ?? 'Unknown user';
-
-                  return (
-                    <div
-                      key={grant.userId}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/70 px-4 py-3"
-                    >
-                      <PersonIdentity
-                        name={fullName}
-                        avatarUrl={grant.avatarUrl}
-                        meta={[grant.email ?? 'No email', formatRole(grant.role), grant.position]}
-                        nameClassName="text-zinc-900 dark:text-zinc-50"
-                      />
-
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleRevoke(grant.userId, fullName)}
-                        disabled={revokeAccess.isPending}
-                      >
-                        {revokeAccess.isPending ? (
-                          <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                        ) : (
-                          <ShieldX className="mr-1.5 h-4 w-4" />
-                        )}
-                        Revoke
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className="space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Grant access</h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Search existing Marketing employee and associate accounts, then grant access to {label}.
-              </p>
-            </div>
-
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-              <Input
-                value={search}
-              maxLength={200}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search by name, email, or role"
-                className="pl-10"
-              />
-            </div>
-
-            {isLoading ? (
-              <div className="flex min-h-32 items-center justify-center rounded-lg border border-border text-sm text-zinc-500 dark:text-zinc-400">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Loading eligible users...
-              </div>
-            ) : directoryQuery.isError || grantsQuery.isError ? (
-              <div className="flex min-h-32 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-4 text-sm text-red-600 dark:border-red-900/50 dark:bg-red-950/20 dark:text-red-300">
-                <AlertCircle className="mr-2 h-4 w-4" />
-                {(directoryQuery.error instanceof Error && directoryQuery.error.message) ||
-                  (grantsQuery.error instanceof Error && grantsQuery.error.message) ||
-                  'Failed to load CRM access data.'}
-              </div>
-            ) : candidates.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border px-4 py-6 text-sm text-zinc-500 dark:text-zinc-400">
-                {search
-                  ? 'No matching Marketing employee or associate accounts found.'
-                  : 'Everyone in the current Marketing result set already has access to this tracker.'}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {candidates.map((candidate) => {
-                  const fullName = candidate.full_name || candidate.email || 'Unknown user';
-
-                  return (
-                    <div
-                      key={candidate.user_id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/70 px-4 py-3"
-                    >
-                      <PersonIdentity
-                        name={fullName}
-                        avatarUrl={candidate.avatar_url}
-                        meta={[candidate.email ?? 'No email', formatRole(candidate.role), candidate.position]}
-                        nameClassName="text-zinc-900 dark:text-zinc-50"
-                      />
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => void handleGrant(candidate.user_id, fullName)}
-                        disabled={grantAccess.isPending}
-                        className="bg-slate-900 text-white hover:bg-slate-800"
-                      >
-                        {grantAccess.isPending ? (
-                          <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                        ) : (
-                          <ShieldCheck className="mr-1.5 h-4 w-4" />
-                        )}
-                        Grant access
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <DirectoryResultsHint
-              shownCount={candidates.length}
-              totalCount={directoryQuery.data?.pagination?.total}
-              loadedCount={directoryQuery.data?.data?.length ?? 0}
-              hasSearch={search.trim().length > 0}
-            />
-          </section>
-
-          <div className="rounded-lg border border-border bg-zinc-50 px-4 py-3 text-xs text-zinc-500 dark:bg-zinc-900/40 dark:text-zinc-400">
-            <div className="flex items-start gap-2">
-              <Users className="mt-0.5 h-4 w-4 flex-shrink-0" />
-              <p>
-                CRM delegates keep their existing employee or associate role outside this tracker. This grant only unlocks the selected CRM workflow.
-              </p>
-            </div>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
+}: CrmAccessManagerDialogProps): ReactNode {
+  return <AccessManagerDialog adapter={crmAccessAdapter} open={open} onOpenChange={onOpenChange} />;
 }
 
-export function CrmAccessManagerButton({ tracker, label }: { tracker: CrmTrackerKey; label: string }) {
+/** Opens the CRM access manager with all three trackers. Render it for admins only. */
+export function CrmAccessManagerButton(): ReactNode {
   const [open, setOpen] = useState(false);
 
   return (
     <>
       <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
         <UserPlus className="mr-1.5 h-4 w-4" />
-        {label} access
+        Manage CRM access
       </Button>
-      <CrmAccessManagerDialog open={open} onOpenChange={setOpen} tracker={tracker} label={label} />
+      <CrmAccessManagerDialog open={open} onOpenChange={setOpen} />
     </>
   );
 }

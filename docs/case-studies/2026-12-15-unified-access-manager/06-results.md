@@ -158,3 +158,54 @@ subject wording. The browser spec (`e2e/access-manager-single-scope.spec.ts`) is
 - **A stale pointer in the migration's header.** Its comment says the token is also computed in
   `.../access-grants/people.ts`; the file is `_people.ts`. A comment-only fix for the implementer
   lane, since this study changes no source or migration.
+
+## PR3: UHP and CRM
+
+Status as of 2026-12-16: implemented on `feat/access-manager-uhp-crm` and applied to the **local**
+database only. Reviews, the verifier's browser specs and the production migration are still to come.
+
+| | Before | After |
+|---|---|---|
+| UHP access | Three dialogs, one per module page, each granting one module per click; revoke was optimistic | One dialog with all three modules; a save sets the person's whole set in one transaction; server-confirmed |
+| CRM access | Three per-tracker dialogs; the buttons showed for grant holders, whose request was refused | One "Manage CRM access" dialog on every tab, admins only |
+| CRM department rule | In the picker only | Enforced by `set_crm_access_grants` and the CRM `POST` when access is added (422); removal always works |
+| Concurrent edits | Last writer wins (UHP had no 409 at all) | Version token and per-person lock; the second save returns 409 and writes nothing |
+| Direct writers | Unsynchronised | A `BEFORE` row trigger on both tables takes the same per-person lock |
+| Audit for a save | One row per grant or revoke from the route, through the service role | One summary row by the real admin, scope keys only, only when something changed |
+
+Tests added in PR3, all run on 2026-12-16:
+
+| Layer | File | Count | Result |
+|---|---|---|---|
+| RLS | `tests/rls/uhp-crm-access-grants-set.rls.test.ts` | 41 | 41 passed after the migration; 41 of 41 failed before it |
+| RLS, mixed-writer race | the two "direct revoke racing an RPC save" cases | 2 | fail with the two new triggers disabled (both writers succeed and the revoked grant comes back); pass with them on |
+| Route | `tests/api/uhp-crm-access-grants-route.test.ts` | 89 | passed |
+| People view and token | `tests/api/scope-access-people.test.ts` | 6 | passed |
+
+The non-Marketing cases are in the RLS suite: an employee outside Marketing, or with no department,
+is refused on add (`ineligible_user`, nothing written, no audit row), and an admin can still remove
+that person's existing tracker or save it unchanged.
+
+### PR3 review round 1
+
+The security review blocked the first PR3 commit on three points, all fixed in one round:
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| B1: an admin could bypass the CRM Marketing rule by writing the table directly | A `BEFORE INSERT OR UPDATE` trigger enforces eligibility for every writer | RLS cases for a direct admin insert, a service-role insert and an unknown account; soft-deletes and deletes of legacy grants still work |
+| B2: a department transfer could commit between the check and the insert | The trigger reads the person under `FOR SHARE` row locks | Two race tests (transfer during a grant, grant during a transfer), both red with the locks removed |
+| B3: two copies of the department rule | One SQL function; the owner then chose a substring match (2026-12-16) | Function cases for accepted and rejected names |
+
+After the round: RLS 70 tests (from 41), route 103 (from 89), people view 9 (from 6).
+
+### PR3 review round 2
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| Blocker: an anonymous caller could learn whether an account exists and is eligible (`UA404`/`UA422` from a `BEFORE` trigger) | Both triggers refuse untrusted writers with `42501` before any lock or read; anon loses write and `TRUNCATE` privileges | Identical errors for a real account and a random id (anon over PostgREST, and trigger-level probes); the round-1 function answered `UA422` |
+| B2: a new internship or employee row could commit between the check and the grant | Eligibility is decided only from locking reads of the base tables; `FOR UPDATE` on the account and employee rows blocks new HR rows that reference them | Two internship race tests, red on the round-1 function |
+| B1 hardening | Only a revoke may update a grant row | Six refused updates, one allowed revoke |
+| Blocker: a grant holder past the 500 cap could not be revoked | No cap on holders; a safety bound throws instead | 601 holders, the last one present with a valid version |
+
+After the round: RLS 83 tests (from 70), route 112 (from 103), people view 9 (three cap tests replaced).
+

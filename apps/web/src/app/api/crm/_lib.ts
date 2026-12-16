@@ -56,7 +56,7 @@ async function resolveCrmGrants(
     .is('deleted_at', null);
 
   if (error) {
-    console.error('Failed to resolve CRM grants:', error);
+    console.error('[api] crm_grants_resolve_failed', { code: error.code });
     return [];
   }
 
@@ -255,7 +255,9 @@ export async function getCrmAuthedContext(): Promise<
       },
     };
   } catch (error) {
-    console.error('Failed to initialize CRM auth context:', error);
+    console.error('[api] crm_auth_context_failed', {
+      code: typeof error === 'object' && error !== null && 'code' in error ? error.code : 'exception',
+    });
     return { ok: false, status: 500, error: 'Failed to initialize request context' };
   }
 }
