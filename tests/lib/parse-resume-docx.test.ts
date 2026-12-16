@@ -97,8 +97,9 @@ beforeEach(() => {
   mocks.release.mockResolvedValue(true);
 });
 
-describe('parse-resume with a .docx', () => {
-  it('parses a real Word résumé through the Worker', async () => {
+// Each real Word read starts a child process that loads mammoth and jszip.
+describe('parse-resume with a .docx', { timeout: 30_000 }, () => {
+  it('parses a real Word résumé through its child process', async () => {
     const doc = new Document({ sections: [{ children: [new Paragraph(RESUME_LINE)] }] });
     const { result, step: s } = await run(new Uint8Array(await Packer.toBuffer(doc)));
 

@@ -259,11 +259,13 @@ export async function POST(request: NextRequest) {
     // The bytes must be the type the extension claims before anything is stored. A .docx is
     // read here too, in a resource-limited Worker (package within the inflate budget, then
     // mammoth), so a file that cannot be read is a 400 that leaves no file and no row behind.
+    // A client that goes away stops its extraction (it is answered `unavailable`).
     const fileBuffer = await file.arrayBuffer();
     let docxText: { text: string; truncated: boolean } | null = null;
     if (sourceType === 'docx') {
       const extraction = await extractDocxText(new Uint8Array(fileBuffer), {
         timeoutMs: DOCX_EXTRACTION_TIMEOUT_MS,
+        signal: request.signal,
       });
       if (!extraction.ok) {
         // `unavailable` is the server's state (worker busy or broken), not the file's: retry later.

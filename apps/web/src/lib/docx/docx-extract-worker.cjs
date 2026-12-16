@@ -1,18 +1,30 @@
 'use strict';
 
 /**
- * Reads the text of an untrusted .docx inside a `worker_threads` Worker.
+ * Reads the text of an untrusted .docx: a child process, and inside it a Worker thread that parses.
  *
  * Plain CommonJS on purpose: Node loads this file at runtime from the deployed function, outside
- * the Next.js bundle. `extract-docx-text.server.ts` starts it with a heap cap (`resourceLimits`)
- * and terminates it at a deadline. mammoth parses the XML with xmldom, whose memory and CPU cost
- * no byte budget can bound (a few KiB of compressed XML can need gigabytes, and one element with
- * many attributes is quadratic), so the parse must run where it can be killed.
+ * the Next.js bundle. mammoth parses the XML with xmldom, whose memory and CPU cost no byte budget
+ * can bound (a few KiB of compressed XML can need gigabytes, and one element with many attributes
+ * is quadratic), so the parse must run where it can be capped and killed.
+ *
+ * Two layers, because neither is enough alone:
+ * - The child process (`runChild`) is started by `extract-docx-text.server.ts` clean: no
+ *   command-line flags and a minimal environment, so no V8 heap flag from the host (`next dev`'s
+ *   --max-old-space-size, NODE_OPTIONS) reaches it. Those flags are process-wide and override a
+ *   Worker's `resourceLimits`, which is why the Worker can't live in the host. The child is what
+ *   the host kills at its deadline, and it ends itself at its own deadline or when the host is gone.
+ * - The Worker (`runParser`) has `resourceLimits`. When it runs out of heap only the Worker dies,
+ *   with ERR_WORKER_OUT_OF_MEMORY; the child stays healthy and reports `out_of_memory` itself,
+ *   instead of the whole process aborting and the host guessing why from its exit.
  *
  * Imported directly only by unit tests; the app never loads it in-process.
  */
 
-const { isMainThread, parentPort, workerData } = require('node:worker_threads');
+const CHILD_ROLE = 'docx-extract-child';
+/** workerData.role of the parse Worker the child starts from this same file. */
+const PARSE_ROLE = 'docx-parse';
+const MIB = 1024 * 1024;
 
 const CENTRAL_FILE_HEADER = 0x02014b50; // PK\x01\x02
 const END_OF_CENTRAL_DIRECTORY = 0x06054b50; // PK\x05\x06
@@ -109,7 +121,7 @@ function inflateWithinBudget(entry, entryLimit, totalRemaining) {
  * ZIP with `[Content_Types].xml` and `word/document.xml`, and no entry or total that inflates
  * past its budget. Returns the first problem, or `null` when none of those budgets is exceeded.
  * This bounds the inflated bytes only, not the cost of parsing the XML afterwards: that is
- * bounded by running this whole file in a Worker with a heap cap and a deadline.
+ * bounded by running it in a Worker with a heap cap, in a child process with a deadline.
  */
 async function checkDocxPackage(bytes, limits) {
   const records = countCentralDirectoryRecords(bytes, limits.maxEntries);
@@ -176,30 +188,166 @@ async function extractDocx(bytes, options) {
   return { ok: true, text: truncated ? text.slice(0, options.maxTextLength) : text, truncated };
 }
 
-if (!isMainThread && parentPort && workerData && workerData.task === 'docx-extract') {
-  let ready = false;
+function isPositiveFinite(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Fail closed: true unless both configured limits and the heap V8 actually gave this Worker are
+ * finite and positive, and that heap is within what the limits allow. V8 sizes a Worker's heap at
+ * old + 1.5 x young; this allows old + 2 x young. Anything else (a limit missing, NaN or zero, or
+ * a heap flag that reached the child and overrode `resourceLimits`) means the parse would not be
+ * bounded, so nothing is read.
+ */
+function heapUncapped(limits, heapSizeLimitBytes) {
+  if (typeof limits !== 'object' || limits === null) return true;
+  const old = limits.maxOldGenerationSizeMb;
+  const young = limits.maxYoungGenerationSizeMb;
+  if (!(isPositiveFinite(old) && isPositiveFinite(young))) return true;
+  if (!isPositiveFinite(heapSizeLimitBytes)) return true;
+  return heapSizeLimitBytes > (old + 2 * young) * MIB;
+}
+
+/**
+ * How the child ends when no result was sent. The host only needs "no result"; the codes tell
+ * tests (and anyone reading an exit status) which guard fired.
+ */
+const EXIT_CODES = {
+  /** Its own deadline passed: the host should have killed it before. */
+  deadline: 70,
+  /** The IPC channel closed or the parent changed: the host is gone. */
+  parentGone: 71,
+  /** Started by a process other than the host named on its command line: does no work. */
+  wrongParent: 72,
+};
+
+/** Without a usable deadline from the host, the child still ends within this. */
+const FALLBACK_DEADLINE_MS = 30_000;
+const PARENT_POLL_MS = 250;
+
+/**
+ * The parse Worker. Checks its own heap before loading any package, says it is ready once the
+ * packages load, then parses the one task it is sent. Every message is `{ type, ... }`.
+ */
+function runParser(heapLimits) {
+  const { parentPort } = require('node:worker_threads');
+  const post = (result) => parentPort.postMessage({ type: 'result', result });
+  const v8 = require('node:v8');
+  if (heapUncapped(heapLimits, v8.getHeapStatistics().heap_size_limit)) {
+    // The host's fault, not the document's: reported as unavailable.
+    post({ ok: false, reason: 'heap_uncapped' });
+    return;
+  }
   try {
     loadPackage('jszip');
     loadPackage('mammoth');
-    ready = true;
   } catch {
     // Not the document's fault (a broken deployment): the host reports it as unavailable.
-    parentPort.postMessage({ ok: false, reason: 'worker_unavailable' });
+    post({ ok: false, reason: 'worker_unavailable' });
+    return;
   }
-  if (ready) runTask();
+  parentPort.postMessage({ type: 'ready' });
+  parentPort.once('message', (task) => {
+    extractDocx(task.bytes, task).then(
+      post,
+      // Never forward the error: its message can quote document content.
+      () => post({ ok: false, reason: 'extraction_failed' })
+    );
+  });
 }
 
-function runTask() {
-  extractDocx(workerData.bytes, workerData).then(
-    (message) => parentPort.postMessage(message),
-    // Never forward the error: its message can quote document content.
-    () => parentPort.postMessage({ ok: false, reason: 'extraction_failed' })
+/**
+ * The child's main thread: `node docx-extract-worker.cjs <role> <host pid> <deadline ms>
+ * <old MiB> <young MiB>`. It never parses, so its timers keep running whatever the Worker does.
+ */
+function runChild(argv) {
+  const hostPid = Number(argv[3]);
+  if (!(Number.isInteger(hostPid) && hostPid > 0 && process.ppid === hostPid)) {
+    process.exit(EXIT_CODES.wrongParent);
+  }
+  const deadlineMs = Number(argv[4]);
+  setTimeout(
+    () => process.exit(EXIT_CODES.deadline),
+    isPositiveFinite(deadlineMs) ? deadlineMs : FALLBACK_DEADLINE_MS
   );
+  // On Linux a child outlives its parent unless something ends it (Windows puts it in the
+  // parent's job object). Either signal is enough; both are checked.
+  process.on('disconnect', () => process.exit(EXIT_CODES.parentGone));
+  setInterval(() => {
+    if (process.ppid !== hostPid) process.exit(EXIT_CODES.parentGone);
+  }, PARENT_POLL_MS);
+
+  let sent = false;
+  /** One result, then the child exits by itself; the host kills it if it does not. */
+  const finish = (result) => {
+    if (sent) return;
+    sent = true;
+    process.send({ type: 'result', ...result }, () => process.exit(0));
+  };
+
+  const heapLimits = {
+    maxOldGenerationSizeMb: Number(argv[5]),
+    maxYoungGenerationSizeMb: Number(argv[6]),
+  };
+  if (
+    !(
+      isPositiveFinite(heapLimits.maxOldGenerationSizeMb) &&
+      isPositiveFinite(heapLimits.maxYoungGenerationSizeMb)
+    )
+  ) {
+    finish({ ok: false, reason: 'heap_uncapped' });
+    return;
+  }
+
+  const { Worker } = require('node:worker_threads');
+  let worker;
+  try {
+    worker = new Worker(__filename, {
+      workerData: { role: PARSE_ROLE, heapLimits },
+      resourceLimits: heapLimits,
+    });
+  } catch {
+    finish({ ok: false, reason: 'worker_crashed' });
+    return;
+  }
+  worker.on('message', (message) => {
+    if (message?.type === 'ready') process.send({ type: 'ready' });
+    else if (message?.type === 'result') finish(message.result);
+  });
+  // Out of heap ends only the Worker. Any other error or exit without a result is not blamed
+  // on the document. The error itself is never forwarded: it can quote document content.
+  worker.on('error', (error) => {
+    const outOfMemory = error?.code === 'ERR_WORKER_OUT_OF_MEMORY';
+    finish({ ok: false, reason: outOfMemory ? 'out_of_memory' : 'worker_crashed' });
+  });
+  worker.on('exit', () => finish({ ok: false, reason: 'worker_crashed' }));
+  process.once('message', (task) => {
+    const bytes = task?.bytes;
+    const whole =
+      bytes instanceof Uint8Array &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength;
+    worker.postMessage(task, whole ? [bytes.buffer] : []);
+  });
+}
+
+const { isMainThread, workerData } = require('node:worker_threads');
+if (!isMainThread && workerData?.role === PARSE_ROLE) {
+  runParser(workerData.heapLimits);
+} else if (
+  require.main === module &&
+  process.argv[2] === CHILD_ROLE &&
+  typeof process.send === 'function'
+) {
+  runChild(process.argv);
 }
 
 module.exports = {
+  CHILD_ROLE,
+  EXIT_CODES,
   checkDocxPackage,
   countCentralDirectoryRecords,
   extractDocx,
+  heapUncapped,
   normalizeExtractedText,
 };
