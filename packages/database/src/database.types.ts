@@ -2418,6 +2418,51 @@ export type Database = {
           },
         ]
       }
+      drive_watch_channels: {
+        Row: {
+          channel_id: string | null
+          created_at: string
+          expires_at: string | null
+          file_id: string
+          last_checked_at: string | null
+          last_message_number: number
+          last_sync_error_at: string | null
+          last_sync_error_code: string | null
+          pending_stops: Json
+          renewal_claimed_until: string | null
+          resource_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          channel_id?: string | null
+          created_at?: string
+          expires_at?: string | null
+          file_id: string
+          last_checked_at?: string | null
+          last_message_number?: number
+          last_sync_error_at?: string | null
+          last_sync_error_code?: string | null
+          pending_stops?: Json
+          renewal_claimed_until?: string | null
+          resource_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          channel_id?: string | null
+          created_at?: string
+          expires_at?: string | null
+          file_id?: string
+          last_checked_at?: string | null
+          last_message_number?: number
+          last_sync_error_at?: string | null
+          last_sync_error_code?: string | null
+          pending_stops?: Json
+          renewal_claimed_until?: string | null
+          resource_id?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       employee_banking_info: {
         Row: {
           account_holder_name: string
@@ -4722,10 +4767,48 @@ export type Database = {
           },
         ]
       }
+      knowledge_embeddings_staging: {
+        Row: {
+          chunk_index: number
+          chunk_text: string
+          created_at: string
+          embedding: string
+          metadata: Json
+          run_id: string
+          source_id: string
+        }
+        Insert: {
+          chunk_index: number
+          chunk_text: string
+          created_at?: string
+          embedding: string
+          metadata?: Json
+          run_id: string
+          source_id: string
+        }
+        Update: {
+          chunk_index?: number
+          chunk_text?: string
+          created_at?: string
+          embedding?: string
+          metadata?: Json
+          run_id?: string
+          source_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "knowledge_embeddings_staging_source_id_fkey"
+            columns: ["source_id"]
+            isOneToOne: false
+            referencedRelation: "knowledge_sources"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       knowledge_source_versions: {
         Row: {
           change_summary: string | null
-          changed_by: string
+          changed_by: string | null
           content: string
           created_at: string
           id: string
@@ -4736,7 +4819,7 @@ export type Database = {
         }
         Insert: {
           change_summary?: string | null
-          changed_by: string
+          changed_by?: string | null
           content: string
           created_at?: string
           id?: string
@@ -4747,7 +4830,7 @@ export type Database = {
         }
         Update: {
           change_summary?: string | null
-          changed_by?: string
+          changed_by?: string | null
           content?: string
           created_at?: string
           id?: string
@@ -4796,6 +4879,8 @@ export type Database = {
           current_version: number | null
           deleted_at: string | null
           description: string | null
+          drive_inactive_reason: string | null
+          drive_sync_fence: number
           file_name: string | null
           file_path: string | null
           file_size: number | null
@@ -4818,6 +4903,8 @@ export type Database = {
           current_version?: number | null
           deleted_at?: string | null
           description?: string | null
+          drive_inactive_reason?: string | null
+          drive_sync_fence?: number
           file_name?: string | null
           file_path?: string | null
           file_size?: number | null
@@ -4840,6 +4927,8 @@ export type Database = {
           current_version?: number | null
           deleted_at?: string | null
           description?: string | null
+          drive_inactive_reason?: string | null
+          drive_sync_fence?: number
           file_name?: string | null
           file_path?: string | null
           file_size?: number | null
@@ -13701,6 +13790,13 @@ export type Database = {
         }
         Returns: undefined
       }
+      claim_drive_channel_renewal: {
+        Args: {
+          p_file_id: string
+          p_lease_seconds: number
+        }
+        Returns: boolean
+      }
       claim_inquiry_deduplication_key: {
         Args: {
           p_fingerprint: string
@@ -13861,6 +13957,13 @@ export type Database = {
         }
         Returns: boolean
       }
+      discard_knowledge_staging: {
+        Args: {
+          p_source_id: string
+          p_run_id: string
+        }
+        Returns: number
+      }
       disconnect_telegram_account: {
         Args: {
           p_user_id: string
@@ -13873,6 +13976,34 @@ export type Database = {
           p_giver_user_id: string
         }
         Returns: undefined
+      }
+      drive_channel_advance: {
+        Args: {
+          p_channel_id: string
+          p_resource_id: string
+          p_message_number: number
+        }
+        Returns: boolean
+      }
+      drive_channel_check: {
+        Args: {
+          p_channel_id: string
+          p_resource_id: string
+          p_message_number: number
+        }
+        Returns: {
+          file_id: string
+          verdict: string
+        }[]
+      }
+      ensure_drive_knowledge_source: {
+        Args: {
+          p_drive_file_id: string
+        }
+        Returns: {
+          source_id: string
+          fence: number
+        }[]
       }
       finance_expense_filtered_totals: {
         Args: {
@@ -14420,6 +14551,20 @@ export type Database = {
           replayed: boolean
         }[]
       }
+      publish_knowledge_staging: {
+        Args: {
+          p_source_id: string
+          p_run_id: string
+          p_expected_fence: number
+          p_expected_chunks: number
+          p_title: string
+          p_content: string
+          p_drive_file_id: string
+          p_modified_time: string
+          p_synced_at: string
+        }
+        Returns: string
+      }
       purge_deleted_performance_insight_conversations: {
         Args: {
           p_retention?: unknown
@@ -14623,6 +14768,8 @@ export type Database = {
           current_version: number | null
           deleted_at: string | null
           description: string | null
+          drive_inactive_reason: string | null
+          drive_sync_fence: number
           file_name: string | null
           file_path: string | null
           file_size: number | null
@@ -14647,6 +14794,20 @@ export type Database = {
         }
         Returns: Json
       }
+      revoke_drive_knowledge_source: {
+        Args: {
+          p_drive_file_id: string
+        }
+        Returns: number
+      }
+      set_crm_access_grants: {
+        Args: {
+          p_user_id: string
+          p_expected_version: string
+          p_trackers: string[]
+        }
+        Returns: Json
+      }
       set_marketing_access_grants: {
         Args: {
           p_user_id: string
@@ -14668,6 +14829,14 @@ export type Database = {
           p_project_id: string
           p_actor: string
           p_target: string
+        }
+        Returns: Json
+      }
+      set_uhp_access_grants: {
+        Args: {
+          p_user_id: string
+          p_expected_version: string
+          p_modules: string[]
         }
         Returns: Json
       }

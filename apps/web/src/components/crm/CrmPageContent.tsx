@@ -3,6 +3,7 @@
 import { ConfirmActionDialog } from '@/components/ConfirmActionDialog';
 import { CrmAccessManagerButton } from '@/components/admin/CrmAccessManagerDialog';
 import { CRMInteractionPanel, type PipelineContext } from '@/components/crm/CRMInteractionPanel';
+import { useAuth } from '@/contexts/AuthContext';
 import { TrackerPagination } from '@/components/data-display/TrackerPagination';
 import {
   type SfoLeadInput,
@@ -226,6 +227,9 @@ export function CrmPageContent({
   readOnly?: boolean;
 }): ReactNode {
   const { addToast } = useToast();
+  const { user } = useAuth();
+  // Only admins manage CRM access; grant holders never see the button (its API is admin-only).
+  const canManageAccess = user?.role === 'admin' || user?.role === 'super_admin';
   // Determine which tabs to show. If `allowedTrackers` is provided (non-admin users),
   // only show the corresponding tracker tabs. Admins pass `undefined` and see all tabs.
   const allowedTabs: CrmTab[] = (allowedTrackers && allowedTrackers.length > 0)
@@ -721,7 +725,7 @@ export function CrmPageContent({
             </Select>
             </div>
 
-            <CrmAccessManagerButton tracker="meta_leads" label="Meta Leads" />
+            {canManageAccess ? <CrmAccessManagerButton /> : null}
           </div>
 
           {renderSfoContent('Meta Leads')}
@@ -757,7 +761,7 @@ export function CrmPageContent({
             </Select>
             </div>
 
-            <CrmAccessManagerButton tracker="google_ads_leads" label="Google Ads Leads" />
+            {canManageAccess ? <CrmAccessManagerButton /> : null}
           </div>
 
           {renderSfoContent('Google Ads Leads')}
@@ -793,7 +797,7 @@ export function CrmPageContent({
             </Select>
             </div>
 
-            <CrmAccessManagerButton tracker="sn_tech_inquiries" label="SN Tech Inquiries" />
+            {canManageAccess ? <CrmAccessManagerButton /> : null}
           </div>
 
           {techInquiriesQuery.isLoading ? (

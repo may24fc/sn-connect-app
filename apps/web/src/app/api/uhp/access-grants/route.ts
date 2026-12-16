@@ -1,3 +1,6 @@
+import { loadUhpAccessPeople } from '@/app/api/uhp/access-grants/_people';
+import { errorCode, handleSetScopesPut } from '@/lib/access/scope-access-route';
+import { internalErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { uhpAccessGrantSchema } from '@/lib/schemas/uhp.schema';
 import { UHP_MODULE_VALUES, type UhpModule } from '@/lib/uhp';
@@ -68,11 +71,23 @@ function parseModule(value: string | null): UhpModule | undefined {
   return UHP_MODULE_VALUES.includes(value as UhpModule) ? (value as UhpModule) : undefined;
 }
 
+/**
+ * Admin only.
+ * - `?view=people`: every module and everyone holding one, for the access manager.
+ * - otherwise (`?module=` optional): the per-module grant list (kept for existing callers).
+ */
 export async function GET(request: NextRequest) {
   const auth = await getUhpAuthedContext();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   if (!isUhpAdmin(auth.context.role))
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  if (request.nextUrl.searchParams.get('view') === 'people') {
+    try {
+      return NextResponse.json({ data: await loadUhpAccessPeople(auth.context.admin) });
+    } catch (error) {
+      return internalErrorResponse('uhp_access_people_get_failed', { code: errorCode(error) });
+    }
+  }
   try {
     const result = await listGrants(parseModule(request.nextUrl.searchParams.get('module')));
     return NextResponse.json({ data: result.ok ? result.data : [] });
@@ -171,4 +186,33 @@ export async function DELETE(request: NextRequest) {
   });
   const grants = await listGrants(parsed.data.module);
   return NextResponse.json({ data: grants.ok ? grants.data : [] });
+}
+
+/**
+ * Sets one person's full set of UHP modules in one transaction (`set_uhp_access_grants`,
+ * SECURITY INVOKER through the RLS-scoped client) against the version the admin loaded.
+ * A concurrent change returns 409 and writes nothing.
+ */
+export async function PUT(request: NextRequest) {
+  try {
+    const auth = await getUhpAuthedContext();
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    if (!isUhpAdmin(auth.context.role))
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    const { supabase, admin } = auth.context;
+    return await handleSetScopesPut({
+      request,
+      scopeValues: UHP_MODULE_VALUES,
+      logContext: 'uhp_access_grants',
+      callRpc: (input) =>
+        supabase.rpc('set_uhp_access_grants', {
+          p_user_id: input.userId,
+          p_expected_version: input.expectedVersion,
+          p_modules: input.scopes,
+        }),
+      loadPerson: async (userId) => (await loadUhpAccessPeople(admin, userId)).people[0] ?? null,
+    });
+  } catch (error) {
+    return internalErrorResponse('uhp_access_grants_put_failed', { code: errorCode(error) });
+  }
 }

@@ -158,3 +158,31 @@ subject wording. The browser spec (`e2e/access-manager-single-scope.spec.ts`) is
 - **A stale pointer in the migration's header.** Its comment says the token is also computed in
   `.../access-grants/people.ts`; the file is `_people.ts`. A comment-only fix for the implementer
   lane, since this study changes no source or migration.
+
+## PR3: UHP and CRM
+
+Status as of 2026-12-16: implemented on `feat/access-manager-uhp-crm` and applied to the **local**
+database only. Reviews, the verifier's browser specs and the production migration are still to come.
+
+| | Before | After |
+|---|---|---|
+| UHP access | Three dialogs, one per module page, each granting one module per click; revoke was optimistic | One dialog with all three modules; a save sets the person's whole set in one transaction; server-confirmed |
+| CRM access | Three per-tracker dialogs; the buttons showed for grant holders, whose request was refused | One "Manage CRM access" dialog on every tab, admins only |
+| CRM department rule | In the picker only | Enforced by `set_crm_access_grants` and the CRM `POST` when access is added (422); removal always works |
+| Concurrent edits | Last writer wins (UHP had no 409 at all) | Version token and per-person lock; the second save returns 409 and writes nothing |
+| Direct writers | Unsynchronised | A `BEFORE` row trigger on both tables takes the same per-person lock |
+| Audit for a save | One row per grant or revoke from the route, through the service role | One summary row by the real admin, scope keys only, only when something changed |
+
+Tests added in PR3, all run on 2026-12-16:
+
+| Layer | File | Count | Result |
+|---|---|---|---|
+| RLS | `tests/rls/uhp-crm-access-grants-set.rls.test.ts` | 41 | 41 passed after the migration; 41 of 41 failed before it |
+| RLS, mixed-writer race | the two "direct revoke racing an RPC save" cases | 2 | fail with the two new triggers disabled (both writers succeed and the revoked grant comes back); pass with them on |
+| Route | `tests/api/uhp-crm-access-grants-route.test.ts` | 89 | passed |
+| People view and token | `tests/api/scope-access-people.test.ts` | 6 | passed |
+
+The non-Marketing cases are in the RLS suite: an employee outside Marketing, or with no department,
+is refused on add (`ineligible_user`, nothing written, no audit row), and an admin can still remove
+that person's existing tracker or save it unchanged.
+

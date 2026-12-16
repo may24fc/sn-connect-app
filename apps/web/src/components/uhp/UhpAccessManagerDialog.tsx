@@ -1,163 +1,77 @@
 'use client';
 
-import { useDirectory } from '@/hooks/useDirectory';
-import { useGrantUhpAccess, useRevokeUhpAccess, useUhpAccessGrants } from '@/hooks/useUhpAccess';
-import type { UhpModule } from '@/lib/uhp';
 import {
-  Badge,
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  Input,
-  useToast,
-} from '@hr-portal/ui';
-import { Loader2, Search, ShieldCheck, ShieldX, UserPlus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+  type AccessGrantsState,
+  type AccessManagerAdapter,
+  AccessManagerDialog,
+  type AccessSaveInput,
+} from '@/components/access/AccessManagerDialog';
+import {
+  refreshUhpAccessPeople,
+  useSetUhpAccessGrants,
+  useUhpAccessPeople,
+} from '@/hooks/useUhpAccess';
+import type { UhpModule } from '@/lib/uhp';
+import { Button } from '@hr-portal/ui';
+import { useQueryClient } from '@tanstack/react-query';
+import { UserPlus } from 'lucide-react';
+import { type ReactNode, useCallback, useState } from 'react';
 
-interface Props {
+function useUhpAccessGrantsState(enabled: boolean): AccessGrantsState {
+  const query = useUhpAccessPeople(enabled);
+  const client = useQueryClient();
+  // True only when this reload's own fetch succeeded.
+  const reload = useCallback(() => refreshUhpAccessPeople(client), [client]);
+  return { data: query.data, isLoading: query.isLoading, error: query.error, reload };
+}
+
+function useUhpAccessSave(): (input: AccessSaveInput) => Promise<void> {
+  const { mutateAsync } = useSetUhpAccessGrants();
+  // A 409 rejects with AccessConflictError from the hook, already refreshed (or not).
+  return useCallback(
+    async (input: AccessSaveInput) => {
+      await mutateAsync({
+        userId: input.userId,
+        expectedVersion: input.expectedVersion,
+        scopes: input.scopeIds as Array<UhpModule>,
+      });
+    },
+    [mutateAsync]
+  );
+}
+
+/** UHP: per-module access (Outreach Tracker, Portal Reminders, Volume Points), no flags. */
+export const uhpAccessAdapter: AccessManagerAdapter = {
+  title: 'Manage UHP access',
+  description: 'Choose the UHP workspace areas each person can use.',
+  subject: 'UHP access',
+  noun: { singular: 'area', plural: 'areas' },
+  eligibility: {
+    roles: ['employee', 'associate'],
+    // Mirrors the server rule: not terminated or inactive.
+    filters: { status: 'active,on_leave,pending_onboarding,awaiting_approval' },
+  },
+  useGrants: useUhpAccessGrantsState,
+  useSave: useUhpAccessSave,
+};
+
+interface UhpAccessManagerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  module: UhpModule;
-  label: string;
 }
 
-export function UhpAccessManagerDialog({ open, onOpenChange, module, label }: Props) {
-  const { addToast } = useToast();
-  const [search, setSearch] = useState('');
-  const directory = useDirectory({
-    search,
-    roles: ['employee', 'associate'],
-    excludeTerminated: true,
-    sortBy: 'full_name',
-    sortOrder: 'asc',
-    page: 1,
-    pageSize: 100,
-  });
-  const grantsQuery = useUhpAccessGrants(module, open);
-  const grantAccess = useGrantUhpAccess(module);
-  const revokeAccess = useRevokeUhpAccess(module);
-  const grants = grantsQuery.data?.data ?? [];
-  const grantedIds = useMemo(() => new Set(grants.map((grant) => grant.userId)), [grants]);
-  const candidates = useMemo(
-    () => (directory.data?.data ?? []).filter((entry) => !grantedIds.has(entry.user_id)),
-    [directory.data?.data, grantedIds]
-  );
-  const pending = grantAccess.isPending || revokeAccess.isPending;
-
-  async function changeAccess(userId: string, fullName: string, shouldGrant: boolean) {
-    try {
-      await (shouldGrant ? grantAccess.mutateAsync(userId) : revokeAccess.mutateAsync(userId));
-      addToast({
-        variant: 'success',
-        title: `${label} access ${shouldGrant ? 'granted' : 'revoked'}`,
-        description: fullName,
-      });
-    } catch (error) {
-      addToast({
-        variant: 'error',
-        title: 'Could not update UHP access',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Manage {label} access</DialogTitle>
-          <DialogDescription>
-            Grant this module to active employees and associates. Admins always have access.
-          </DialogDescription>
-        </DialogHeader>
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Current members</h3>
-            <Badge variant="outline">{grants.length} active</Badge>
-          </div>
-          {grants.length === 0 ? (
-            <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-              No delegated members yet.
-            </p>
-          ) : (
-            grants.map((item) => (
-              <div
-                key={item.userId}
-                className="flex items-center justify-between rounded-md border p-3"
-              >
-                <div>
-                  <p className="text-sm font-medium">{item.fullName}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {item.position ?? item.role ?? 'UHP member'}
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() => void changeAccess(item.userId, item.fullName, false)}
-                >
-                  <ShieldX className="mr-2 h-4 w-4" /> Revoke
-                </Button>
-              </div>
-            ))
-          )}
-        </section>
-        <section className="mt-5 space-y-3">
-          <h3 className="text-sm font-semibold">Grant access</h3>
-          <div className="relative">
-            <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={search}
-              maxLength={200}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search employees and associates"
-              className="pl-9"
-            />
-          </div>
-          {directory.isLoading || grantsQuery.isLoading ? (
-            <p className="p-6 text-center text-sm text-muted-foreground">
-              <Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
-              Loading accounts...
-            </p>
-          ) : candidates.length === 0 ? (
-            <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-              No eligible accounts found.
-            </p>
-          ) : (
-            candidates.slice(0, 50).map((item) => {
-              const fullName = item.full_name || item.email || 'UHP member';
-              return (
-                <div
-                  key={item.user_id}
-                  className="flex items-center justify-between rounded-md border p-3"
-                >
-                  <div>
-                    <p className="text-sm font-medium">{fullName}</p>
-                    <p className="text-xs text-muted-foreground">{item.position ?? item.role}</p>
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={pending}
-                    onClick={() => void changeAccess(item.user_id, fullName, true)}
-                  >
-                    <ShieldCheck className="mr-2 h-4 w-4" />
-                    Grant
-                  </Button>
-                </div>
-              );
-            })
-          )}
-        </section>
-      </DialogContent>
-    </Dialog>
-  );
+export function UhpAccessManagerDialog({
+  open,
+  onOpenChange,
+}: UhpAccessManagerDialogProps): ReactNode {
+  return <AccessManagerDialog adapter={uhpAccessAdapter} open={open} onOpenChange={onOpenChange} />;
 }
 
-export function UhpAccessManagerButton({ module, label }: { module: UhpModule; label: string }) {
+/**
+ * Opens the UHP access manager, which covers every module. `module` and `label` say which
+ * page the button sits on; the dialog no longer depends on them.
+ */
+export function UhpAccessManagerButton(_props: { module?: UhpModule; label?: string }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -165,7 +79,7 @@ export function UhpAccessManagerButton({ module, label }: { module: UhpModule; l
         <UserPlus className="mr-2 h-4 w-4" />
         Manage access
       </Button>
-      <UhpAccessManagerDialog open={open} onOpenChange={setOpen} module={module} label={label} />
+      <UhpAccessManagerDialog open={open} onOpenChange={setOpen} />
     </>
   );
 }

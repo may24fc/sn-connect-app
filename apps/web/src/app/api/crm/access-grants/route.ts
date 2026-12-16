@@ -1,6 +1,9 @@
+import { isMarketingDepartment, loadCrmAccessPeople } from '@/app/api/crm/access-grants/_people';
+import { errorCode, handleSetScopesPut } from '@/lib/access/scope-access-route';
+import { internalErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
-import { NextRequest, NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   CRM_TRACKER_VALUES,
@@ -23,6 +26,11 @@ function getTrackerQueryParam(value: string | null): CrmTrackerKey | null {
   return CRM_TRACKER_VALUES.includes(value as CrmTrackerKey) ? (value as CrmTrackerKey) : null;
 }
 
+/**
+ * Admin only.
+ * - `?view=people`: every tracker and everyone holding one, for the access manager.
+ * - otherwise (`?tracker=` optional): the per-tracker grant list (kept for existing callers).
+ */
 export async function GET(request: NextRequest) {
   try {
     const auth = await getCrmAuthedContext();
@@ -33,6 +41,14 @@ export async function GET(request: NextRequest) {
 
     if (!isCrmAdmin(auth.context.role)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    if (request.nextUrl.searchParams.get('view') === 'people') {
+      try {
+        return NextResponse.json({ data: await loadCrmAccessPeople(auth.context.supabaseAdmin) });
+      } catch (error) {
+        return internalErrorResponse('crm_access_people_get_failed', { code: errorCode(error) });
+      }
     }
 
     const tracker = getTrackerQueryParam(request.nextUrl.searchParams.get('tracker'));
@@ -60,7 +76,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },
-        { status: 400 },
+        { status: 400 }
       );
     }
 
@@ -85,7 +101,28 @@ export async function POST(request: NextRequest) {
     if (!['employee', 'associate'].includes(targetUser.role)) {
       return NextResponse.json(
         { error: 'Only employee or associate users can receive CRM access grants' },
-        { status: 400 },
+        { status: 400 }
+      );
+    }
+
+    // Marketing department only (owner decision 2026-12-15), the same rule as the picker
+    // and set_crm_access_grants. Existing grants are untouched, and DELETE always works.
+    const { data: directoryEntry, error: directoryError } = await admin
+      .from('employee_directory')
+      .select('department_name')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (directoryError) {
+      return internalErrorResponse('crm_access_grant_department_check_failed', {
+        code: directoryError.code,
+      });
+    }
+
+    if (!isMarketingDepartment(directoryEntry?.department_name)) {
+      return NextResponse.json(
+        { error: "This person can't be given access.", code: 'ineligible_user' },
+        { status: 422 }
       );
     }
 
@@ -98,7 +135,10 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (existingGrant?.id) {
-      return NextResponse.json({ error: 'CRM access is already granted for this user and tracker' }, { status: 409 });
+      return NextResponse.json(
+        { error: 'CRM access is already granted for this user and tracker' },
+        { status: 409 }
+      );
     }
 
     const { data: insertedGrant, error: insertError } = await admin
@@ -147,7 +187,7 @@ export async function DELETE(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid request body', details: parsed.error.flatten() },
-        { status: 400 },
+        { status: 400 }
       );
     }
 
@@ -181,5 +221,42 @@ export async function DELETE(request: NextRequest) {
   } catch (error) {
     console.error('Unexpected error in DELETE /api/crm/access-grants:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
+
+/**
+ * Sets one person's full set of CRM trackers in one transaction (`set_crm_access_grants`,
+ * SECURITY INVOKER through the RLS-scoped client) against the version the admin loaded.
+ * A concurrent change returns 409 and writes nothing; adding a tracker for someone outside
+ * Marketing returns 422.
+ */
+export async function PUT(request: NextRequest) {
+  try {
+    const auth = await getCrmAuthedContext();
+
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
+    if (!isCrmAdmin(auth.context.role)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const { supabase, supabaseAdmin } = auth.context;
+    return await handleSetScopesPut({
+      request,
+      scopeValues: CRM_TRACKER_VALUES,
+      logContext: 'crm_access_grants',
+      callRpc: (input) =>
+        supabase.rpc('set_crm_access_grants', {
+          p_user_id: input.userId,
+          p_expected_version: input.expectedVersion,
+          p_trackers: input.scopes,
+        }),
+      loadPerson: async (userId) =>
+        (await loadCrmAccessPeople(supabaseAdmin, userId)).people[0] ?? null,
+    });
+  } catch (error) {
+    return internalErrorResponse('crm_access_grants_put_failed', { code: errorCode(error) });
   }
 }
