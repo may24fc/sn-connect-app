@@ -1129,6 +1129,74 @@ describe.each([UHP, CRM])('$table: rows are immutable apart from soft-deletion',
     expect(await allRows(feature, other.id)).toEqual([]);
   });
 
+  /** Every row of the person with its issuer, as stored. */
+  async function rowsWithIssuer(userId: string) {
+    return must(
+      await service
+        .from(feature.table)
+        .select(`id, ${feature.column}, deleted_at, granted_by`)
+        .eq('user_id', userId)
+        .order('id')
+    ) as Array<Record<string, string | null>>;
+  }
+
+  async function seedIssuedGrant(userId: string, scope: string, issuer: string): Promise<string> {
+    const row = must(
+      await service
+        .from(feature.table)
+        .insert({ user_id: userId, [feature.column]: scope, granted_by: issuer })
+        .select('id')
+        .single()
+    );
+    return row.id as string;
+  }
+
+  it('lets the issuer’s account be hard-deleted: granted_by becomes NULL, access unchanged', async () => {
+    const target = await newUser();
+    const issuer = await newUser();
+    const revokedId = await seedIssuedGrant(target.id, scopeA, issuer.id);
+    must(
+      await service
+        .from(feature.table)
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', revokedId)
+        .select('id')
+        .single()
+    );
+    await seedIssuedGrant(target.id, scopeB, issuer.id);
+    const before = await rowsWithIssuer(target.id);
+    expect(before.map((row) => row.granted_by)).toEqual([issuer.id, issuer.id]);
+
+    // The FK (ON DELETE SET NULL) updates both rows inside the auth server's delete.
+    const { error } = await service.auth.admin.deleteUser(issuer.id);
+    expect(error).toBeNull();
+    createdUserIds.splice(createdUserIds.indexOf(issuer.id), 1);
+
+    const after = await rowsWithIssuer(target.id);
+    expect(after).toEqual(before.map((row) => ({ ...row, granted_by: null })));
+    expect(await activeScopes(feature, target.id)).toEqual([scopeB]);
+  });
+
+  it('still refuses changing granted_by to another account, or from NULL (55000)', async () => {
+    const target = await newUser();
+    const issuer = await newUser();
+    const other = await newUser();
+    const issuedId = await seedIssuedGrant(target.id, scopeA, issuer.id);
+    const unissuedId = await seedGrant(feature, target.id, scopeB);
+    const before = await rowsWithIssuer(target.id);
+
+    for (const [id, values] of [
+      [issuedId, { granted_by: other.id }],
+      [unissuedId, { granted_by: other.id }],
+      // Nulling granted_by together with any other change is not the FK action.
+      [issuedId, { granted_by: null, deleted_at: new Date().toISOString() }],
+    ] as const) {
+      const { error } = await service.from(feature.table).update(values).eq('id', id);
+      expect({ values, code: error?.code }).toEqual({ values, code: '55000' });
+    }
+    expect(await rowsWithIssuer(target.id)).toEqual(before);
+  });
+
   it('a re-grant is a new row, so the earlier version token never becomes valid again', async () => {
     const target = await newUser();
     const first = await adminSet(feature, target.id, EMPTY_VERSION, [scopeA]);

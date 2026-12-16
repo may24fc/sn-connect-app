@@ -20,10 +20,12 @@
 --    target account exists. anon also loses INSERT/UPDATE/DELETE on both tables,
 --    and anon and authenticated lose TRUNCATE (it skips row triggers and RLS).
 -- 1) access_grants_person_lock(<scope column>): a BEFORE row trigger on both tables.
---    a) The only UPDATE allowed is a revoke: an active row (deleted_at NULL) gets a
---       deleted_at, and nothing else changes except updated_at. Moving a row,
---       changing its scope, id, granted_by or created_at, reactivating it, or
---       touching a revoked row raises 55000. A re-grant is a new row with a new id,
+--    a) Two UPDATEs are allowed: a revoke (an active row gets a deleted_at) and
+--       the issuer's account deletion (granted_by goes from a value to NULL via its
+--       ON DELETE SET NULL foreign key, on an active or revoked row), each with
+--       nothing else changing except updated_at. Moving a row, changing its scope,
+--       id or created_at, setting granted_by to another value, reactivating it, or
+--       any other change to a revoked row raises 55000. A re-grant is a new row with a new id,
 --       so a person's id-based version token never repeats.
 --    b) It takes the per-person advisory lock the set RPCs take first
 --       ('<table>:' || user_id), so every writer serialises per person and nothing
@@ -148,12 +150,26 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- a) The only allowed UPDATE is a revoke of an active row.
-  IF TG_OP = 'UPDATE' AND (
-    OLD.deleted_at IS NOT NULL
-    OR NEW.deleted_at IS NULL
-    OR (to_jsonb(NEW) - 'deleted_at' - 'updated_at')
-       IS DISTINCT FROM (to_jsonb(OLD) - 'deleted_at' - 'updated_at')
+  -- a) Two UPDATEs are allowed; everything else raises 55000:
+  --    - a revoke: an active row gets a deleted_at, nothing else changes;
+  --    - the issuer's account being deleted: granted_by goes from a value to NULL
+  --      (the ON DELETE SET NULL foreign key to auth.users), nothing else changes, on
+  --      an active or revoked row alike.
+  --    updated_at is ignored in both: the UHP table's set_updated_at trigger fires
+  --    before this one.
+  IF TG_OP = 'UPDATE' AND NOT (
+    (
+      OLD.deleted_at IS NULL
+      AND NEW.deleted_at IS NOT NULL
+      AND (to_jsonb(NEW) - 'deleted_at' - 'updated_at')
+          = (to_jsonb(OLD) - 'deleted_at' - 'updated_at')
+    )
+    OR (
+      OLD.granted_by IS NOT NULL
+      AND NEW.granted_by IS NULL
+      AND (to_jsonb(NEW) - 'granted_by' - 'updated_at')
+          = (to_jsonb(OLD) - 'granted_by' - 'updated_at')
+    )
   ) THEN
     RAISE EXCEPTION 'An access grant can only be revoked; grant again with a new row'
       USING ERRCODE = '55000';
@@ -181,7 +197,7 @@ REVOKE ALL ON FUNCTION public.access_grants_person_lock() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.access_grants_person_lock() FROM anon;
 
 COMMENT ON FUNCTION public.access_grants_person_lock() IS
-  'BEFORE row trigger for per-person access grant tables. Refuses untrusted writers (42501) before anything else, allows an UPDATE only as a revoke of an active row (else 55000), and takes the advisory lock hashtextextended(<table> || '':'' || user_id, 0) that the table''s set_*_access_grants RPC takes, so every writer serialises per person.';
+  'BEFORE row trigger for per-person access grant tables. Refuses untrusted writers (42501) before anything else, allows an UPDATE only as a revoke of an active row or as granted_by becoming NULL when the issuer is deleted (else 55000), and takes the advisory lock hashtextextended(<table> || '':'' || user_id, 0) that the table''s set_*_access_grants RPC takes, so every writer serialises per person.';
 
 DROP TRIGGER IF EXISTS trg_uhp_access_grants_person_lock ON public.uhp_access_grants;
 CREATE TRIGGER trg_uhp_access_grants_person_lock
