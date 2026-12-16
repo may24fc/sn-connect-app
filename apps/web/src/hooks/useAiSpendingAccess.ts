@@ -1,9 +1,11 @@
 'use client';
 
+import { AccessConflictError } from '@/components/access/access-manager-model';
 import { toApiError } from '@/lib/api-error';
-import { invalidateAndWait } from '@/lib/mutation-helpers';
+import { requestInvalidate } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { readAfterWrite } from '@/lib/read-after-write';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export interface AiSpendingAccessResponse {
   canAccess: boolean;
@@ -75,30 +77,56 @@ export function useAiSpendingAccessGrants(enabled = true) {
   });
 }
 
+/**
+ * Sends one grant write. Server-confirmed: nothing is written to the cache. A 409 (already
+ * granted by someone else) reads the grants after the response and rejects with
+ * `AccessConflictError(refreshed)`, so the dialog's notice reuses that read.
+ */
+async function sendGrantWrite(
+  queryClient: QueryClient,
+  method: 'POST' | 'DELETE',
+  userId: string,
+  failureMessage: string
+): Promise<AiSpendingAccessGrantsResponse> {
+  const response = await fetch('/api/ai-expenses/access-grants', {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId }),
+  });
+  if (response.status === 409) {
+    throw new AccessConflictError(
+      await readAfterWrite(
+        queryClient,
+        queryKeys.aiSpending.accessGrants(),
+        fetchAiSpendingAccessGrants
+      )
+    );
+  }
+  return readJson<AiSpendingAccessGrantsResponse>(response, failureMessage);
+}
+
+/**
+ * Settles a grant write. The row stays pending until a read that started after the write has
+ * landed, on success AND failure (a failed revoke of a grant that is already gone must still
+ * end with the server's list). A 409 already did that read.
+ */
+async function settleGrantWrite(queryClient: QueryClient, error: unknown): Promise<void> {
+  requestInvalidate(queryClient, [queryKeys.aiSpending.access()]);
+  if (error instanceof AccessConflictError) return;
+  await readAfterWrite(
+    queryClient,
+    queryKeys.aiSpending.accessGrants(),
+    fetchAiSpendingAccessGrants
+  );
+}
+
 export function useGrantAiSpendingAccess() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (userId: string): Promise<AiSpendingAccessGrantsResponse> => {
-      const response = await fetch('/api/ai-expenses/access-grants', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
-      });
-
-      return readJson<AiSpendingAccessGrantsResponse>(
-        response,
-        'Failed to grant AI spending access'
-      );
-    },
-    // Server-confirmed: wait for the refetch on success AND failure, so the caller's row
-    // stays pending until the list shows what the server holds.
-    onSettled: async () => {
-      await invalidateAndWait(queryClient, [
-        queryKeys.aiSpending.accessGrants(),
-        queryKeys.aiSpending.access(),
-      ]);
-    },
+    mutationFn: (userId: string) =>
+      sendGrantWrite(queryClient, 'POST', userId, 'Failed to grant AI spending access'),
+    onSettled: (_data, error) => settleGrantWrite(queryClient, error),
   });
 }
 
@@ -106,25 +134,8 @@ export function useRevokeAiSpendingAccess() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (userId: string): Promise<AiSpendingAccessGrantsResponse> => {
-      const response = await fetch('/api/ai-expenses/access-grants', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
-      });
-
-      return readJson<AiSpendingAccessGrantsResponse>(
-        response,
-        'Failed to revoke AI spending access'
-      );
-    },
-    // Server-confirmed: wait for the refetch on success AND failure, so the caller's row
-    // stays pending until the list shows what the server holds.
-    onSettled: async () => {
-      await invalidateAndWait(queryClient, [
-        queryKeys.aiSpending.accessGrants(),
-        queryKeys.aiSpending.access(),
-      ]);
-    },
+    mutationFn: (userId: string) =>
+      sendGrantWrite(queryClient, 'DELETE', userId, 'Failed to revoke AI spending access'),
+    onSettled: (_data, error) => settleGrantWrite(queryClient, error),
   });
 }

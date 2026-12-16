@@ -40,7 +40,7 @@ import {
   useToast,
 } from '@hr-portal/ui';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
 export interface AccessManagerPerson extends AccessRowPerson {
   departmentName?: string | null;
@@ -161,6 +161,8 @@ export function AccessManagerDialog({
   const [conflict, setConflict] = useState<ConflictNotice | null>(null);
   /** The draft row whose first control takes focus once it renders (after "Add person"). */
   const [focusUserId, setFocusUserId] = useState<string | null>(null);
+  /** Set when a close was refused because a write is in flight; cleared once none is. */
+  const [closeRefused, setCloseRefused] = useState(false);
 
   const subjectInSentence = inlineSubject(adapter.subject, adapter.inlineSubject);
   const flags = adapter.flags ?? NO_FLAGS;
@@ -203,6 +205,14 @@ export function AccessManagerDialog({
       return edit !== undefined && isDraftDirty(edit.baseLoaded, edit.draft, flagKeys);
     });
 
+  // A write that is in flight still commits if the dialog goes away, and a reopened dialog would
+  // show that person as not pending, so a second request could be sent. Refuse to close instead.
+  const hasPendingWrite = Object.values(statuses).some((status) => status.pending);
+
+  useEffect(() => {
+    if (!hasPendingWrite) setCloseRefused(false);
+  }, [hasPendingWrite]);
+
   const resetState = () => {
     setFilter('');
     setNewPeople([]);
@@ -211,11 +221,16 @@ export function AccessManagerDialog({
     setConfirm(null);
     setConflict(null);
     setFocusUserId(null);
+    setCloseRefused(false);
   };
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
       onOpenChange(true);
+      return;
+    }
+    if (hasPendingWrite) {
+      setCloseRefused(true);
       return;
     }
     if (hasUnsavedChanges) {
@@ -391,6 +406,11 @@ export function AccessManagerDialog({
           </DialogHeader>
 
           <div className="max-h-[calc(85vh-7rem)] space-y-5 overflow-y-auto pr-1">
+            {closeRefused && hasPendingWrite ? (
+              <output className="block rounded-lg border border-border bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+                Saving access. You can close this once it has finished.
+              </output>
+            ) : null}
             {conflict ? (
               <div className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                 <output className="block">{conflictMessage(conflict)}</output>
@@ -499,6 +519,11 @@ export function AccessManagerDialog({
         description="Access changes you have not saved will be lost."
         confirmLabel="Discard"
         onConfirm={() => {
+          if (hasPendingWrite) {
+            setConfirm(null);
+            setCloseRefused(true);
+            return;
+          }
           resetState();
           onOpenChange(false);
         }}

@@ -10,13 +10,7 @@ import {
   useSingleScopeGrantsState,
   useSingleScopeSave,
 } from '@/components/access/single-scope-access';
-import {
-  fetchAtsAccessGrants,
-  useAtsAccessGrants,
-  useGrantAtsAccess,
-  useRevokeAtsAccess,
-} from '@/hooks/useAtsAccess';
-import { queryKeys } from '@/lib/query-keys';
+import { useAtsAccessGrants, useGrantAtsAccess, useRevokeAtsAccess } from '@/hooks/useAtsAccess';
 import { Button } from '@hr-portal/ui';
 import { UserPlus } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -31,8 +25,6 @@ function useAtsAccessSave(): (input: AccessSaveInput) => Promise<void> {
   return useSingleScopeSave({
     grant: grant.mutateAsync,
     revoke: revoke.mutateAsync,
-    queryKey: queryKeys.ats.accessGrants(),
-    fetchGrants: fetchAtsAccessGrants,
   });
 }
 

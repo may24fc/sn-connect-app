@@ -11,12 +11,10 @@ import {
   useSingleScopeSave,
 } from '@/components/access/single-scope-access';
 import {
-  fetchRevenueForecastAccessGrants,
   useGrantRevenueForecastAccess,
   useRevenueForecastAccessGrants,
   useRevokeRevenueForecastAccess,
 } from '@/hooks/useRevenueForecastAccess';
-import { queryKeys } from '@/lib/query-keys';
 import { isMarketingOrFinanceDepartment } from '@/lib/revenue-forecast-access';
 import { Button } from '@hr-portal/ui';
 import { UserPlus } from 'lucide-react';
@@ -34,8 +32,6 @@ function useRevenueForecastAccessSave(): (input: AccessSaveInput) => Promise<voi
   return useSingleScopeSave({
     grant: grant.mutateAsync,
     revoke: revoke.mutateAsync,
-    queryKey: queryKeys.revenueForecast.accessGrants(),
-    fetchGrants: fetchRevenueForecastAccessGrants,
   });
 }
 

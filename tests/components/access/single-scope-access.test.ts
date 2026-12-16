@@ -1,5 +1,4 @@
 import {
-  AccessConflictError,
   SINGLE_SCOPE_ID,
   inlineSubject,
   isDraftDirty,
@@ -8,12 +7,9 @@ import {
 } from '@/components/access/access-manager-model';
 import {
   type SingleScopeGrantRecord,
-  refreshGrantsQuery,
   saveSingleScopeAccess,
   toSingleScopeAccessData,
 } from '@/components/access/single-scope-access';
-import { ApiError } from '@/lib/api-error';
-import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 const ALEX: SingleScopeGrantRecord = {
@@ -104,7 +100,6 @@ describe('saveSingleScopeAccess', () => {
   const actions = () => ({
     grant: vi.fn().mockResolvedValue(undefined),
     revoke: vi.fn().mockResolvedValue(undefined),
-    reload: vi.fn().mockResolvedValue(true),
   });
 
   it('grants (POST) when the draft holds the scope', async () => {
@@ -121,45 +116,12 @@ describe('saveSingleScopeAccess', () => {
     expect(a.grant).not.toHaveBeenCalled();
   });
 
-  it('turns a 409 into the conflict notice and reports whether the refetch worked', async () => {
+  it("passes the mutation's rejection through untouched (conflicts and failures are the mutation's)", async () => {
     const a = actions();
-    a.grant.mockRejectedValue(new ApiError('ATS access is already granted for this user', 409));
-    const refreshed = await saveSingleScopeAccess(
-      { userId: ALEX.userId, draft: { [SINGLE_SCOPE_ID]: {} } },
-      a
-    ).catch((error: unknown) => error);
-    expect(refreshed).toBeInstanceOf(AccessConflictError);
-    expect((refreshed as AccessConflictError).refreshed).toBe(true);
-
-    const b = actions();
-    b.grant.mockRejectedValue(new ApiError('already granted', 409));
-    b.reload.mockResolvedValue(false);
-    const stale = await saveSingleScopeAccess(
-      { userId: ALEX.userId, draft: { [SINGLE_SCOPE_ID]: {} } },
-      b
-    ).catch((error: unknown) => error);
-    expect((stale as AccessConflictError).refreshed).toBe(false);
-  });
-
-  it('rethrows other errors untouched (the mutation already refetched), e.g. the 500 on revoking a missing grant', async () => {
-    const a = actions();
-    const failure = new ApiError('Failed to revoke ATS access grant', 500);
+    const failure = new Error('Failed to revoke ATS access grant');
     a.revoke.mockRejectedValue(failure);
     await expect(saveSingleScopeAccess({ userId: ALEX.userId, draft: {} }, a)).rejects.toBe(
       failure
     );
-    expect(a.reload).not.toHaveBeenCalled();
-  });
-});
-
-describe('refreshGrantsQuery', () => {
-  it('resolves true only when its own fetch succeeds', async () => {
-    const client = new QueryClient();
-    expect(await refreshGrantsQuery(client, ['grants'], async () => ({ data: [] }))).toBe(true);
-    expect(
-      await refreshGrantsQuery(client, ['grants'], async () => {
-        throw new Error('offline');
-      })
-    ).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 'use client';
 
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import {
   type DirectoryEntry,
   type DirectoryFilters,
@@ -11,6 +12,8 @@ import { Search, X } from 'lucide-react';
 import { type ReactNode, useMemo, useRef, useState } from 'react';
 
 const RESULT_PAGE_SIZE = 25;
+/** `accept` searches read every page, so wait for the typing to pause before starting one. */
+const ACCEPT_SEARCH_DEBOUNCE_MS = 300;
 
 interface PersonSearchSelectProps {
   /** Used for the search input; pair with a `<Label htmlFor>`. */
@@ -71,8 +74,11 @@ function usePickerResults({
   excludeUserIds,
   selectedUserId,
 }: PickerResultsInput) {
+  const debouncedSearch = useDebouncedValue(search, ACCEPT_SEARCH_DEBOUNCE_MS);
+  const effectiveSearch = accept ? debouncedSearch : search;
+  const searchSettling = Boolean(accept) && search.trim() !== debouncedSearch.trim();
   const searchFilters: DirectoryFilters = {
-    ...(search.trim() ? { search: search.trim() } : {}),
+    ...(effectiveSearch.trim() ? { search: effectiveSearch.trim() } : {}),
     ...(roles?.length ? { roles } : {}),
     ...(filters ?? {}),
     excludeTerminated: true,
@@ -97,6 +103,7 @@ function usePickerResults({
   );
   return {
     resultsQuery: accept ? allPagesQuery : pagedQuery,
+    searchSettling,
     results: accept ? eligible.slice(0, RESULT_PAGE_SIZE) : eligible,
     total: accept ? eligible.length : (pagedQuery.data?.pagination?.total ?? 0),
     truncated: Boolean(accept && allPagesQuery.data?.truncated),
@@ -131,7 +138,7 @@ export function PersonSearchSelect({
     ? (selectedQuery.data?.data ?? []).find((entry) => entry.user_id === value)
     : undefined;
 
-  const { resultsQuery, results, total, truncated } = usePickerResults({
+  const { resultsQuery, searchSettling, results, total, truncated } = usePickerResults({
     enabled: isSearching,
     search,
     roles,
@@ -207,7 +214,7 @@ export function PersonSearchSelect({
             />
           </div>
           <div className="max-h-56 space-y-1 overflow-y-auto">
-            {resultsQuery.isLoading ? (
+            {resultsQuery.isLoading || searchSettling ? (
               <>
                 <Skeleton className="h-10 w-full" />
                 <Skeleton className="h-10 w-full" />

@@ -11,12 +11,10 @@ import {
   useSingleScopeSave,
 } from '@/components/access/single-scope-access';
 import {
-  fetchAiSpendingAccessGrants,
   useAiSpendingAccessGrants,
   useGrantAiSpendingAccess,
   useRevokeAiSpendingAccess,
 } from '@/hooks/useAiSpendingAccess';
-import { queryKeys } from '@/lib/query-keys';
 import { Button } from '@hr-portal/ui';
 import { UserPlus } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -31,8 +29,6 @@ function useAiSpendingAccessSave(): (input: AccessSaveInput) => Promise<void> {
   return useSingleScopeSave({
     grant: grant.mutateAsync,
     revoke: revoke.mutateAsync,
-    queryKey: queryKeys.aiSpending.accessGrants(),
-    fetchGrants: fetchAiSpendingAccessGrants,
   });
 }
 

@@ -6,14 +6,8 @@ import type {
   AccessManagerPerson,
   AccessSaveInput,
 } from '@/components/access/AccessManagerDialog';
-import { AccessConflictError, SINGLE_SCOPE_ID } from '@/components/access/access-manager-model';
-import { getApiErrorStatus } from '@/lib/api-error';
-import {
-  type QueryClient,
-  type QueryKey,
-  type UseQueryResult,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { SINGLE_SCOPE_ID } from '@/components/access/access-manager-model';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 /** The fields every single-scope grants GET (ATS, Revenue Forecast, AI Spending) returns per member. */
@@ -41,7 +35,7 @@ export function toSingleScopeAccessData(
   records: ReadonlyArray<SingleScopeGrantRecord>,
   options: SingleScopeDataOptions = {}
 ): AccessManagerData {
-  const people: AccessManagerPerson[] = records.map((record) => ({
+  const people: Array<AccessManagerPerson> = records.map((record) => ({
     userId: record.userId,
     fullName: record.fullName ?? record.email ?? 'Unknown user',
     email: record.email,
@@ -78,73 +72,34 @@ export interface SingleScopeSaveActions {
   grant: (userId: string) => Promise<unknown>;
   /** DELETE: revoke it. */
   revoke: (userId: string) => Promise<unknown>;
-  /** Refetches the grants; resolves true only when fresh data was loaded. */
-  reload: () => Promise<boolean>;
 }
 
 /**
- * Single-scope Save: a draft that holds the scope is "Grant access" (the existing
- * POST), an empty draft is "Remove access" (the existing DELETE). The mutations are
- * server-confirmed and refetch the grants whether they succeed or fail, so by the time
- * this rejects the list already shows the server's state: that is what makes a revoke
- * of a grant that no longer exists (a 500 on ATS and AI Spending) recover cleanly.
- * A 409 (already granted by someone else) becomes the dialog's conflict notice.
+ * Single-scope Save: a draft that holds the scope is "Grant access" (the existing POST), an
+ * empty draft is "Remove access" (the existing DELETE). The mutations are server-confirmed:
+ * they settle only after a read that started after the write, whether it succeeded or failed,
+ * so by the time this rejects the list already shows the server's state. That is what makes a
+ * revoke of a grant that no longer exists (a 500 on ATS and AI Spending) recover cleanly. A 409
+ * (already granted by someone else) rejects from the mutation as `AccessConflictError`, which
+ * the dialog shows as its conflict notice.
  */
-export async function saveSingleScopeAccess(
+export function saveSingleScopeAccess(
   input: Pick<AccessSaveInput, 'userId' | 'draft'>,
   actions: SingleScopeSaveActions
-): Promise<void> {
+): Promise<unknown> {
   const removing = Object.keys(input.draft).length === 0;
-  try {
-    await (removing ? actions.revoke(input.userId) : actions.grant(input.userId));
-  } catch (error) {
-    if (getApiErrorStatus(error) === 409) {
-      throw new AccessConflictError(await actions.reload());
-    }
-    throw error;
-  }
-}
-
-/**
- * Refetches a grants query and resolves true only if THIS fetch succeeded. A fetch
- * already in flight is cancelled first, so an earlier one (which may predate the
- * change being checked for) never counts as the refresh.
- */
-export async function refreshGrantsQuery(
-  client: QueryClient,
-  queryKey: QueryKey,
-  queryFn: () => Promise<unknown>
-): Promise<boolean> {
-  await client.cancelQueries({ queryKey });
-  try {
-    await client.fetchQuery({ queryKey, queryFn, staleTime: 0, retry: false });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-interface SingleScopeSaveConfig {
-  grant: (userId: string) => Promise<unknown>;
-  revoke: (userId: string) => Promise<unknown>;
-  /** The feature's grants query, refetched to tell whether a 409 notice can claim fresh data. */
-  queryKey: QueryKey;
-  fetchGrants: () => Promise<unknown>;
+  return removing ? actions.revoke(input.userId) : actions.grant(input.userId);
 }
 
 /** The `useSave` hook of a single-scope adapter, over the feature's grant and revoke mutations. */
 export function useSingleScopeSave(
-  config: SingleScopeSaveConfig
+  actions: SingleScopeSaveActions
 ): (input: AccessSaveInput) => Promise<void> {
-  const client = useQueryClient();
-  const { grant, revoke, queryKey, fetchGrants } = config;
+  const { grant, revoke } = actions;
   return useCallback(
-    (input: AccessSaveInput) =>
-      saveSingleScopeAccess(input, {
-        grant,
-        revoke,
-        reload: () => refreshGrantsQuery(client, queryKey, fetchGrants),
-      }),
-    [client, grant, revoke, queryKey, fetchGrants]
+    async (input: AccessSaveInput) => {
+      await saveSingleScopeAccess(input, { grant, revoke });
+    },
+    [grant, revoke]
   );
 }

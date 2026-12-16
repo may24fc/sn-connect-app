@@ -100,8 +100,11 @@ export interface DirectoryResponse {
   };
 }
 
-/** Fetches one page of the admin directory. */
-export async function fetchDirectoryPage(filters: DirectoryFilters): Promise<DirectoryResponse> {
+/** Fetches one page of the admin directory. `signal` aborts the request. */
+export async function fetchDirectoryPage(
+  filters: DirectoryFilters,
+  signal?: AbortSignal
+): Promise<DirectoryResponse> {
   const params = new URLSearchParams();
   if (filters.search) params.append('search', filters.search);
   if (filters.role) params.append('role', filters.role);
@@ -125,7 +128,10 @@ export async function fetchDirectoryPage(filters: DirectoryFilters): Promise<Dir
   if (filters.userIds?.length) params.append('user_ids', filters.userIds.join(','));
 
   const query = params.toString();
-  const response = await fetch(`/api/directory${query ? `?${query}` : ''}`);
+  const response = await fetch(
+    `/api/directory${query ? `?${query}` : ''}`,
+    signal ? { signal } : undefined
+  );
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: 'Failed to fetch directory' }));
@@ -142,13 +148,19 @@ const ALL_PAGES_MAX = 10;
 
 export interface DirectoryAllPages {
   entries: Array<DirectoryEntry>;
-  /** More people matched than were loaded (the page cap was reached). */
+  /** Fewer people were loaded than the directory says match (page cap, or an upstream gap). */
   truncated: boolean;
 }
 
 /**
  * Reads every page of a directory search (up to a cap), for pickers that must apply a rule
  * the directory API cannot filter on, so no eligible person is cut off by paging.
+ *
+ * The page loop stops as soon as its query is superseded (React Query aborts `signal` when the
+ * search term changes or the picker closes), so abandoned searches stop paging. It reports
+ * `truncated` when the cap was reached or when fewer unique people arrived than the last page's
+ * `pagination.total`, so the caller can say the list may be incomplete instead of implying it
+ * is complete.
  */
 export function useDirectoryAllPages(
   filters: Omit<DirectoryFilters, 'page' | 'pageSize'> = {},
@@ -157,15 +169,24 @@ export function useDirectoryAllPages(
   return useQuery({
     queryKey: queryKeys.directory.allPages(filters),
     enabled: options.enabled ?? true,
-    queryFn: async (): Promise<DirectoryAllPages> => {
+    queryFn: async ({ signal }): Promise<DirectoryAllPages> => {
       const byUserId = new Map<string, DirectoryEntry>();
       let totalPages = 1;
+      let reportedTotal = 0;
       for (let page = 1; page <= Math.min(totalPages, ALL_PAGES_MAX); page += 1) {
-        const response = await fetchDirectoryPage({ ...filters, page, pageSize: ALL_PAGES_SIZE });
+        signal.throwIfAborted();
+        const response = await fetchDirectoryPage(
+          { ...filters, page, pageSize: ALL_PAGES_SIZE },
+          signal
+        );
         for (const entry of response.data) byUserId.set(entry.user_id, entry);
         totalPages = response.pagination.totalPages;
+        reportedTotal = response.pagination.total;
       }
-      return { entries: [...byUserId.values()], truncated: totalPages > ALL_PAGES_MAX };
+      return {
+        entries: [...byUserId.values()],
+        truncated: totalPages > ALL_PAGES_MAX || byUserId.size < reportedTotal,
+      };
     },
   });
 }
