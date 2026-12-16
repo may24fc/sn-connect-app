@@ -130,7 +130,6 @@ API routes:
 - `POST /api/inquiries`
 - `GET /api/businesses`
 - `GET /api/jobs`
-- `GET /api/team`
 - `GET /api/applications`
 - `POST /api/applications`
 
@@ -229,7 +228,7 @@ These are the Supabase env values the public site needs:
 - `SUPABASE_SERVICE_ROLE_KEY`
 
 How they are used:
-- anon key: public read endpoints in `src/app/api/businesses/route.ts`, `src/app/api/jobs/route.ts`, and `src/app/api/team/route.ts`
+- anon key: public read endpoints in `src/app/api/businesses/route.ts` and `src/app/api/jobs/route.ts` (the former `/api/team` route was removed on 2026-12-16: staff data is never served to anon)
 - service-role key: write endpoints in `src/app/api/inquiries/route.ts` and `src/app/api/applications/route.ts`
 
 ### Shared local Supabase config

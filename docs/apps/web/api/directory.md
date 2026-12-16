@@ -8,6 +8,8 @@ Employee directory listing, detail view, and CSV export. Uses the `employee_dire
 **Database views:** `employee_directory`  
 **Database tables:** `users`, `employees`, `departments`, `internships`, `profile_change_requests`
 
+> **Security boundary (2026-12-16 hotfix, `20261216200000_lock_down_employee_directory`).** `employee_directory` runs with its owner's rights, so non-admin pages can show colleagues' names and photos; RLS on the base tables does **not** apply through it. It therefore projects directory-safe columns only (identity, org placement, role, status, work email, photo, active internship id/status), a signed-in caller sees rows only as a non-deleted workforce user (server roles and SECURITY DEFINER functions are not gated), `anon` has no privileges on it, and `authenticated` and `service_role` have `SELECT` only. Contact number, birthday, address, emergency contacts, personal email, payment details, termination date/reason, internship hours/school/program and pending-change counts are read by these admin routes from `employees`, `internships` and `profile_change_requests` with the caller's RLS-scoped client (`_admin-fields.ts`). Never add personal, payment or HR columns back to the view. Covered by `tests/rls/employee-directory-exposure.rls.test.ts`.
+
 ---
 
 ## Endpoints

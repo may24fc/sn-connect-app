@@ -25,6 +25,9 @@ None.
 
 ### Deferred
 - [ ] Runtime verification against local Supabase and automated tests - Deferred: no test coverage exists for `/api/users/[id]`, and the local stack was not started this session. Resume: `pnpm supabase:start`, then exercise both endpoints (date edit incl. validation errors; delete of an account with and without linked records) and add route tests.
+- [ ] `employee_directory.email` can be a personal address - Deferred (pre-existing, by design for now; 2026-12-16 directory security review): it is `COALESCE(company_email, auth email)`, and onboarding copies `personal_email` into `company_email`, so every signed-in workforce user can see some colleagues' personal emails. Resume: decide whether the directory should show only verified work addresses, then change the projection and the onboarding copy together.
+- [ ] Roster `user_id` filters in `GET /api/directory` can exceed the ~2 KB URL budget - Deferred (2026-12-16 directory security review): `user_ids` (up to 100 ids) and the quarter-eligibility ids are single `.in()` filters on the paginated, sorted and counted query, so batching them means merging pages across requests. Resume: move both into an RPC (or a POST body) instead of the query string.
+- [ ] Self-signup creates an active workforce employee (config.toml enable_signup + handle_new_user_signup); verify/disable production public signup; consider pending status until admin approval. - Deferred (pre-existing; 2026-12-16 directory security re-check).
 - [ ] Storage cleanup on permanent delete (avatar and uploaded files) - Deferred: the delete only removes database/auth rows. Resume: decide whether orphaned storage objects should be removed in the same request or by a sweep job.
 
 ### Skipped
@@ -36,6 +39,7 @@ None.
 None.
 
 ## Known Risks
+- 2026-12-16 security hotfix: the view was readable by `anon` and projected payment, contact and emergency-contact fields to every signed-in user. It now carries directory-safe columns only and `anon` has no access (`20261216200000_lock_down_employee_directory.sql`); the admin routes read those fields from `employees` under RLS. See `docs/apps/web/api/directory.md`.
 - The termination comment is HR-sensitive free text: it is intentionally absent from the `employee_directory` view and from audit metadata. Do not add it to the view or exports. `GET /api/employees/[id]` returns `select('*')` to the employee and their manager, so that route now nulls it for anyone who is not an admin or super admin (covered by `tests/api/employee-detail-termination-reason.test.ts`). The employee can still read their own `employees` row directly through RLS; terminated people cannot sign in, but revisit if that changes.
 - Pre-existing: the Active tab's search term is kept when switching to Former, where there is no search box, so the Former list can look filtered with no visible cause. Not changed here.
 - Superseded: permanent delete no longer hard-deletes rows, so the ~112 NO ACTION foreign keys (to `users`, `employees`, `auth.users`) no longer block it.

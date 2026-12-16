@@ -1,7 +1,8 @@
+import { loadEmployeeAdminFields } from '@/app/api/directory/_admin-fields';
 import { RATE_LIMITS, enforceRateLimit } from '@/lib/api/rate-limit';
 import { getActiveUserRole } from '@/lib/auth/active-role';
-import { expandEmployeeEquivalentRoles } from '@/lib/roles';
 import { escapeCsvValue } from '@/lib/csv';
+import { expandEmployeeEquivalentRoles } from '@/lib/roles';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import ExcelJS from 'exceljs';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -20,6 +21,11 @@ interface DirectoryExportRow {
   email: string | null;
   contact_number: string | null;
 }
+
+type DirectoryExportSourceRow = Omit<DirectoryExportRow, 'contact_number'> & {
+  employee_id: string | null;
+};
+
 export async function GET(request: NextRequest) {
   try {
     const supabase = await createSupabaseServerClient();
@@ -67,7 +73,7 @@ export async function GET(request: NextRequest) {
     let query = supabase
       .from('employee_directory')
       .select(
-        'full_name:legal_full_name, role, department_name, division_name, position, status, employment_type, start_date, email, contact_number'
+        'employee_id, full_name:legal_full_name, role, department_name, division_name, position, status, employment_type, start_date, email'
       )
       .order('legal_full_name', { ascending: true });
 
@@ -86,13 +92,20 @@ export async function GET(request: NextRequest) {
     const { data, error } = await query;
 
     if (error) {
-      return NextResponse.json(
-        { error: 'Failed to export directory' },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: 'Failed to export directory' }, { status: 500 });
     }
 
-    const rows: DirectoryExportRow[] = data || [];
+    // Contact numbers are HR fields kept out of the employee_directory view; this admin-only route
+    // reads them from `employees` with the caller's RLS-scoped client.
+    const sourceRows: DirectoryExportSourceRow[] = data || [];
+    const adminFields = await loadEmployeeAdminFields(
+      supabase,
+      sourceRows.map((row) => row.employee_id).filter((id): id is string => Boolean(id))
+    );
+    const rows: DirectoryExportRow[] = sourceRows.map(({ employee_id, ...row }) => ({
+      ...row,
+      contact_number: employee_id ? (adminFields.get(employee_id)?.contact_number ?? null) : null,
+    }));
 
     if (format === 'csv') {
       const headers = [
@@ -171,8 +184,7 @@ export async function GET(request: NextRequest) {
       return new NextResponse(buffer, {
         status: 200,
         headers: {
-          'Content-Type':
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="employee-directory-${new Date().toISOString().split('T')[0]}.xlsx"`,
         },
       });

@@ -1,9 +1,10 @@
+import {
+  loadEmployeeAdminFields,
+  loadPendingChangeCounts,
+} from '@/app/api/directory/_admin-fields';
 import { getActiveUserRole } from '@/lib/auth/active-role';
 import { getPersonDisplayName } from '@/lib/people/directory-people';
-import {
-  collapseEmployeeEquivalentRole,
-  expandEmployeeEquivalentRoles,
-} from '@/lib/roles';
+import { collapseEmployeeEquivalentRole, expandEmployeeEquivalentRoles } from '@/lib/roles';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -137,9 +138,7 @@ export async function GET(request: NextRequest) {
         );
       }
 
-      const eligibleUserIds = (eligibleRows || []).map(
-        (row: { user_id: string }) => row.user_id
-      );
+      const eligibleUserIds = (eligibleRows || []).map((row: { user_id: string }) => row.user_id);
       query = query.in('user_id', eligibleUserIds);
     }
 
@@ -185,7 +184,10 @@ export async function GET(request: NextRequest) {
     // Status filter (supports comma-separated values for multi-status filtering)
     // Note: 'probation' is not a valid user_status enum value.
     // Probation is tracked via employment_type='probationary', so we translate accordingly.
-    const requestedStatuses = status.split(',').map((s) => s.trim()).filter(Boolean);
+    const requestedStatuses = status
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const explicitlyIncludesTerminated = requestedStatuses.includes('terminated');
 
     if (status) {
@@ -236,12 +238,16 @@ export async function GET(request: NextRequest) {
     if (search) {
       const result = await query;
       data = (result.data || [])
-        .map((entry: DirectoryRow): DirectorySearchResult => ({
-          entry,
-          score: fuzzyScore(entry, search),
-        }))
+        .map(
+          (entry: DirectoryRow): DirectorySearchResult => ({
+            entry,
+            score: fuzzyScore(entry, search),
+          })
+        )
         .filter((item: DirectorySearchResult) => item.score >= 0)
-        .sort((left: DirectorySearchResult, right: DirectorySearchResult) => right.score - left.score)
+        .sort(
+          (left: DirectorySearchResult, right: DirectorySearchResult) => right.score - left.score
+        )
         .map((item: DirectorySearchResult) => item.entry);
       count = data.length;
 
@@ -259,10 +265,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (error) {
-      return NextResponse.json(
-        { error: 'Failed to fetch directory' },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: 'Failed to fetch directory' }, { status: 500 });
     }
 
     // Get aggregate metadata
@@ -303,30 +306,33 @@ export async function GET(request: NextRequest) {
       availableRoles,
     };
 
-    // The termination comment is HR-sensitive, so it is not part of the employee_directory
-    // view: this admin-only route attaches it to the terminated rows on the current page.
-    const terminatedEmployeeIds = (data || [])
-      .filter((entry: DirectoryRow) => entry.status === 'terminated' && entry.employee_id)
-      .map((entry: DirectoryRow) => entry.employee_id as string);
-    const terminationReasonByEmployeeId = new Map<string, string | null>();
-    if (terminatedEmployeeIds.length > 0) {
-      const { data: reasonRows } = await supabase
-        .from('employees')
-        .select('id, termination_reason')
-        .in('id', terminatedEmployeeIds);
-      for (const row of reasonRows || []) {
-        terminationReasonByEmployeeId.set(row.id, row.termination_reason);
-      }
-    }
+    // Contact number, termination details and pending-change counts are HR fields, so they are
+    // not part of the employee_directory view: this admin-only route reads them from the base
+    // tables (RLS-scoped) for the rows on the current page.
+    const pageEmployeeIds = (data || [])
+      .map((entry: DirectoryRow) => entry.employee_id)
+      .filter((id: string | null): id is string => Boolean(id));
+    const [adminFields, pendingChangeCounts] = await Promise.all([
+      loadEmployeeAdminFields(supabase, pageEmployeeIds),
+      loadPendingChangeCounts(supabase, pageEmployeeIds),
+    ]);
 
     return NextResponse.json({
-      data: (data || []).map((entry: DirectoryRow) => ({
-        ...entry,
-        full_name: getPersonDisplayName(entry.full_name, entry.email),
-        ...(entry.status === 'terminated' && entry.employee_id
-          ? { termination_reason: terminationReasonByEmployeeId.get(entry.employee_id) ?? null }
-          : {}),
-      })),
+      data: (data || []).map((entry: DirectoryRow) => {
+        const fields = entry.employee_id ? adminFields.get(entry.employee_id) : undefined;
+        return {
+          ...entry,
+          full_name: getPersonDisplayName(entry.full_name, entry.email),
+          contact_number: fields?.contact_number ?? null,
+          date_terminated: fields?.date_terminated ?? null,
+          pending_changes_count: entry.employee_id
+            ? (pendingChangeCounts.get(entry.employee_id) ?? 0)
+            : 0,
+          ...(entry.status === 'terminated' && entry.employee_id
+            ? { termination_reason: fields?.termination_reason ?? null }
+            : {}),
+        };
+      }),
       metadata,
       pagination: {
         page,
