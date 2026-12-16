@@ -35,7 +35,7 @@ The migration is one transaction with five steps. The order is the design.
 
 ### Step 0: fail fast, then lock the table
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:42-52 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:42-52 @ 389a0255
 ```sql
 -- Fail fast on a production push rather than queueing behind the index build's lock.
 SET LOCAL lock_timeout = '5s';
@@ -62,7 +62,7 @@ can corrupt the result (see [05-testing.md](05-testing.md)).
 
 ### Step 1: dedupe without changing anyone's access
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:76-84 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:76-84 @ 389a0255
 ```sql
   UPDATE public.marketing_access_grants g
   SET can_submit = r.any_submit,
@@ -88,7 +88,7 @@ widening; it is not, because the older rows already granted both.
 
 ### Step 2: the unique index
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:111-113 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:111-113 @ 389a0255
 ```sql
 CREATE UNIQUE INDEX IF NOT EXISTS uq_marketing_access_grants_active_user_platform
   ON public.marketing_access_grants (user_id, platform_id)
@@ -101,7 +101,7 @@ refuses a second active row with `23505` and that two NULL-platform rows are sti
 
 ### Step 3: the trigger that makes the lock universal
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:130-141 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:130-141 @ 389a0255
 ```sql
   IF TG_OP IN ('UPDATE', 'DELETE') THEN
     PERFORM pg_advisory_xact_lock(
@@ -122,7 +122,7 @@ transaction, so a save that already holds the lock passes through the trigger wi
 itself. The key is the same string the RPC uses, hashed with `hashtextextended`. An `UPDATE` that
 moves a row to a different user takes both people's locks.
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:153-157 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:153-157 @ 389a0255
 ```sql
 DROP TRIGGER IF EXISTS trg_marketing_access_grants_person_lock ON public.marketing_access_grants;
 CREATE TRIGGER trg_marketing_access_grants_person_lock
@@ -144,7 +144,7 @@ Postgres aborts one (`40P01`) and nothing is half-applied. The route reports tha
 
 The function runs in a fixed order, and each step's failure returns before any write.
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:180-185 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:180-185 @ 389a0255
 ```sql
   -- 1. Admins only. RLS would also refuse the writes; this gives a clean 42501.
   IF v_actor IS NULL
@@ -162,7 +162,7 @@ objects with exactly `platform_id`, `can_submit` and `can_view_overview`, no rep
 Each check is its own `IF`, because SQL does not promise the evaluation order of `OR`: a later
 check could otherwise run on a value an earlier one should have rejected (round 1, S6).
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:238-241 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:238-241 @ 389a0255
 ```sql
   -- 2. Serialise saves for this person. Released at commit or rollback.
   PERFORM pg_advisory_xact_lock(
@@ -170,7 +170,7 @@ Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:2
   );
 ```
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:243-256 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:243-256 @ 389a0255
 ```sql
   -- 3. Version check. Read after the lock, so a save that waited sees the
   --    committed result of the one before it and is refused as stale.
@@ -203,7 +203,7 @@ The writes come last, in a fixed order: soft-delete removed platforms, soft-dele
 among kept platforms, update changed flags on the newest row, insert added platforms. Then the
 audit row:
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:431-436 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:431-436 @ 389a0255
 ```sql
   -- 6. One summary audit row per save that changed something: ids and booleans only.
   IF cardinality(v_added) > 0
@@ -218,7 +218,7 @@ Added, removed, updated or duplicates removed: one summary row (`action = 'set_m
 writes nothing. The function ends by returning the new version and the person's in-domain grants,
 and the grants are locked down:
 
-Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:483-485 @ 5de8e4b6
+Source: supabase/migrations/20261215100000_marketing_access_grants_set_rpc.sql:483-485 @ 389a0255
 ```sql
 REVOKE ALL ON FUNCTION public.set_marketing_access_grants(uuid, text, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.set_marketing_access_grants(uuid, text, jsonb) FROM anon;
@@ -244,7 +244,7 @@ whole point of `SECURITY INVOKER`: the policies and the audit trigger see the re
 
 The RPC's business results and database errors are mapped in two small tables:
 
-Source: apps/web/src/app/api/marketing/access-grants/route.ts:64-73 @ 5de8e4b6
+Source: apps/web/src/app/api/marketing/access-grants/route.ts:64-73 @ 389a0255
 ```ts
 const SET_GRANTS_ERRORS: Record<string, { status: number; error: string }> = {
   stale: { status: 409, error: STALE_MESSAGE },
@@ -258,7 +258,7 @@ const SET_GRANTS_ERRORS: Record<string, { status: number; error: string }> = {
 };
 ```
 
-Source: apps/web/src/app/api/marketing/access-grants/route.ts:75-80 @ 5de8e4b6
+Source: apps/web/src/app/api/marketing/access-grants/route.ts:75-80 @ 389a0255
 ```ts
 /**
  * Database errors that mean another writer got there first, so nothing was written:
@@ -281,7 +281,7 @@ used to turn into a 500, which would tell the admin their save failed when it ha
 
 ## 3. One token, computed in two languages
 
-Source: apps/web/src/app/api/marketing/access-grants/_people.ts:55-69 @ 5de8e4b6
+Source: apps/web/src/app/api/marketing/access-grants/_people.ts:55-69 @ 389a0255
 ```ts
  * `<id>:<platformId>:<submit 0|1><overview 0|1>`, sorted by id in byte order and
  * joined with ','. No rows gives md5('').
@@ -313,9 +313,9 @@ itself was wrong, which is the keyset story below.
 
 ### The paging bug, before and after
 
-The round-1 version read pages with an offset:
+The round-1 version read pages with an offset (this code was replaced in round 2, so it is no longer in the file):
 
-Source: apps/web/src/app/api/marketing/access-grants/_people.ts:149-152 @ 5de8e4b6
+Illustrative (not from the repo):
 ```ts
     const { data, error } = await query
       .order('id', { ascending: true })
@@ -332,7 +332,7 @@ as stale rather than written wrongly.
 Round 2's fix (`6cd81fb8`) replaces the offset with a keyset cursor: order by `id`, ask for `id >
 <last id seen>`, and stop on a short page. A row's `id` does not move when other rows are deleted.
 
-Source: apps/web/src/app/api/marketing/access-grants/_people.ts:142-155 @ 6cd81fb8
+Source: apps/web/src/app/api/marketing/access-grants/_people.ts:142-155 @ 389a0255
 ```ts
   let lastId: string | null = null;
   for (;;) {
@@ -362,7 +362,7 @@ scope's flags. Three of the functions carry most of the weight.
 
 **`toggleScope`** decides what ticking a scope means:
 
-Source: apps/web/src/components/access/access-manager-model.ts:86-94 @ 5de8e4b6
+Source: apps/web/src/components/access/access-manager-model.ts:86-94 @ 389a0255
 ```ts
   if (!checked) {
     if (!hasOwn(draft, scopeId)) return draft;
@@ -385,7 +385,7 @@ it is not even offered as a save.
 
 **`saveBlockReason`** is the screen-side twin of the server's `empty_permissions`:
 
-Source: apps/web/src/components/access/access-manager-model.ts:208-219 @ 5de8e4b6
+Source: apps/web/src/components/access/access-manager-model.ts:208-219 @ 389a0255
 ```ts
   const { loaded, draft, flagKeys, scopes, noun, isNewPerson } = input;
   if (isNewPerson && Object.keys(draft).length === 0) {
@@ -416,7 +416,7 @@ person with no grants, so a newly added person starts from a token the server wi
 
 `AccessManagerDialog` holds an edit per row as a `RowEdit`:
 
-Source: apps/web/src/components/access/AccessManagerDialog.tsx:105-110 @ 5de8e4b6
+Source: apps/web/src/components/access/AccessManagerDialog.tsx:105-110 @ 389a0255
 ```ts
 /** An edit in progress, pinned to the server state it started from. */
 interface RowEdit {
@@ -432,7 +432,7 @@ admin has been editing for a minute could suddenly send a token for state they n
 
 The remove confirmation does the same:
 
-Source: apps/web/src/components/access/AccessManagerDialog.tsx:112-119 @ 5de8e4b6
+Source: apps/web/src/components/access/AccessManagerDialog.tsx:112-119 @ 389a0255
 ```ts
 /**
  * The remove prompt pins the person and the version shown when it opened, so a
@@ -449,7 +449,7 @@ refresh while the prompt is open could change what "Remove" removes.
 
 A refused save is handled in one place:
 
-Source: apps/web/src/components/access/AccessManagerDialog.tsx:275-289 @ 5de8e4b6
+Source: apps/web/src/components/access/AccessManagerDialog.tsx:275-289 @ 389a0255
 ```ts
     } catch (error) {
       if (error instanceof AccessConflictError) {
@@ -505,7 +505,7 @@ loose: a background fetch that started *before* the conflict could finish after 
 state older than the other admin's change. The fix (`6cd81fb8`) gives the 409 path its own
 refresh:
 
-Source: apps/web/src/hooks/useMarketingAccess.ts:63-77 @ 6cd81fb8
+Source: apps/web/src/hooks/useMarketingAccess.ts:63-77 @ 389a0255
 ```ts
 export async function refreshMarketingAccessPeople(client: QueryClient): Promise<boolean> {
   const queryKey = queryKeys.marketing.adSpend.accessGrants();

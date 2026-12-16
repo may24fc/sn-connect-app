@@ -1,283 +1,84 @@
 'use client';
 
-import { DirectoryResultsHint } from '@/components/admin/DirectoryResultsHint';
-import { useDirectory } from '@/hooks/useDirectory';
 import {
+  type AccessGrantsState,
+  type AccessManagerAdapter,
+  AccessManagerDialog,
+  type AccessSaveInput,
+} from '@/components/access/AccessManagerDialog';
+import {
+  useSingleScopeGrantsState,
+  useSingleScopeSave,
+} from '@/components/access/single-scope-access';
+import {
+  fetchAiSpendingAccessGrants,
   useAiSpendingAccessGrants,
   useGrantAiSpendingAccess,
   useRevokeAiSpendingAccess,
 } from '@/hooks/useAiSpendingAccess';
-import {
-  Badge,
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  Input,
-  PersonIdentity,
-  useToast,
-} from '@hr-portal/ui';
-import {
-  AlertCircle,
-  Loader2,
-  Search,
-  ShieldCheck,
-  ShieldX,
-  UserPlus,
-  Users,
-} from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { queryKeys } from '@/lib/query-keys';
+import { Button } from '@hr-portal/ui';
+import { UserPlus } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
 
-function formatRole(role: string | null): string {
-  if (!role) {
-    return 'Unknown role';
-  }
-
-  return role
-    .split('_')
-    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-    .join(' ');
+function useAiSpendingAccessGrantsState(enabled: boolean): AccessGrantsState {
+  return useSingleScopeGrantsState(useAiSpendingAccessGrants(enabled));
 }
 
-export function AiSpendingAccessManagerPanel() {
-  const { addToast } = useToast();
-  const [search, setSearch] = useState('');
-
-  const directoryQuery = useDirectory({
-    search,
-    roles: ['employee', 'associate'],
-    status: 'active',
-    sortBy: 'full_name',
-    sortOrder: 'asc',
-    page: 1,
-    pageSize: 100,
+function useAiSpendingAccessSave(): (input: AccessSaveInput) => Promise<void> {
+  const grant = useGrantAiSpendingAccess();
+  const revoke = useRevokeAiSpendingAccess();
+  return useSingleScopeSave({
+    grant: grant.mutateAsync,
+    revoke: revoke.mutateAsync,
+    queryKey: queryKeys.aiSpending.accessGrants(),
+    fetchGrants: fetchAiSpendingAccessGrants,
   });
-  const grantsQuery = useAiSpendingAccessGrants(true);
-  const grantAccess = useGrantAiSpendingAccess();
-  const revokeAccess = useRevokeAiSpendingAccess();
-
-  const grants = grantsQuery.data?.data ?? [];
-  const grantedUserIds = useMemo(() => new Set(grants.map((grant) => grant.userId)), [grants]);
-
-  const candidates = useMemo(() => {
-    return (directoryQuery.data?.data ?? []).filter((entry) => !grantedUserIds.has(entry.user_id));
-  }, [directoryQuery.data?.data, grantedUserIds]);
-
-  const isLoading = directoryQuery.isLoading || grantsQuery.isLoading;
-
-  async function handleGrant(userId: string, fullName: string) {
-    try {
-      await grantAccess.mutateAsync(userId);
-      addToast({
-        variant: 'success',
-        title: 'AI Spending access granted',
-        description: `${fullName} can now log AI expenses in the AI Spending Tracker.`,
-      });
-    } catch (error) {
-      addToast({
-        variant: 'error',
-        title: 'Failed to grant AI Spending access',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    }
-  }
-
-  async function handleRevoke(userId: string, fullName: string) {
-    try {
-      await revokeAccess.mutateAsync(userId);
-      addToast({
-        variant: 'default',
-        title: 'AI Spending access revoked',
-        description: `${fullName} no longer has AI Spending Tracker access.`,
-      });
-    } catch (error) {
-      addToast({
-        variant: 'error',
-        title: 'Failed to revoke AI Spending access',
-        description: error instanceof Error ? error.message : 'Please try again.',
-      });
-    }
-  }
-
-  return (
-    <div className="space-y-6">
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Current members</h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              These users can log AI expenses and add subcategories in the AI Spending Tracker.
-            </p>
-          </div>
-          <Badge variant="outline">{grants.length} active</Badge>
-        </div>
-
-        {grants.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border px-4 py-6 text-sm text-zinc-500 dark:text-zinc-400">
-            No AI Spending members yet.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {grants.map((grant) => {
-              const fullName = grant.fullName ?? grant.email ?? 'Unknown user';
-
-              return (
-                <div
-                  key={grant.userId}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/70 px-4 py-3"
-                >
-                  <PersonIdentity
-                    name={fullName}
-                    avatarUrl={grant.avatarUrl}
-                    meta={[grant.email ?? 'No email', formatRole(grant.role), grant.position]}
-                    nameClassName="text-zinc-900 dark:text-zinc-50"
-                  />
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleRevoke(grant.userId, fullName)}
-                    disabled={revokeAccess.isPending}
-                  >
-                    {revokeAccess.isPending ? (
-                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                    ) : (
-                      <ShieldX className="mr-1.5 h-4 w-4" />
-                    )}
-                    Revoke
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="space-y-3">
-        <div>
-          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Grant access</h3>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Search active employee and associate accounts, then grant AI Spending Tracker permissions.
-          </p>
-        </div>
-
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-          <Input
-            value={search}
-              maxLength={200}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search by name, email, or role"
-            className="pl-10"
-          />
-        </div>
-
-        {isLoading ? (
-          <div className="flex min-h-32 items-center justify-center rounded-lg border border-border text-sm text-zinc-500 dark:text-zinc-400">
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            Loading eligible users...
-          </div>
-        ) : directoryQuery.isError || grantsQuery.isError ? (
-          <div className="flex min-h-32 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-4 text-sm text-red-600 dark:border-red-900/50 dark:bg-red-950/20 dark:text-red-300">
-            <AlertCircle className="mr-2 h-4 w-4" />
-            {(directoryQuery.error instanceof Error && directoryQuery.error.message) ||
-              (grantsQuery.error instanceof Error && grantsQuery.error.message) ||
-              'Failed to load AI Spending access data.'}
-          </div>
-        ) : candidates.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border px-4 py-6 text-sm text-zinc-500 dark:text-zinc-400">
-            {search
-              ? 'No matching active employee or associate accounts found.'
-              : 'Everyone in the current result set already has AI Spending access.'}
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {candidates.map((candidate) => {
-              const fullName = candidate.full_name || candidate.email || 'Unknown user';
-
-              return (
-                <div
-                  key={candidate.user_id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/70 px-4 py-3"
-                >
-                  <PersonIdentity
-                    name={fullName}
-                    avatarUrl={candidate.avatar_url}
-                    meta={[candidate.email ?? 'No email', formatRole(candidate.role), candidate.position]}
-                    nameClassName="text-zinc-900 dark:text-zinc-50"
-                  />
-
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => void handleGrant(candidate.user_id, fullName)}
-                    disabled={grantAccess.isPending}
-                    className="bg-slate-900 text-white hover:bg-slate-800"
-                  >
-                    {grantAccess.isPending ? (
-                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                    ) : (
-                      <ShieldCheck className="mr-1.5 h-4 w-4" />
-                    )}
-                    Grant access
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        <DirectoryResultsHint
-          shownCount={candidates.length}
-          totalCount={directoryQuery.data?.pagination?.total}
-          loadedCount={directoryQuery.data?.data?.length ?? 0}
-          hasSearch={search.trim().length > 0}
-        />
-      </section>
-
-      <div className="rounded-lg border border-border bg-zinc-50 px-4 py-3 text-xs text-zinc-500 dark:bg-zinc-900/40 dark:text-zinc-400">
-        <div className="flex items-start gap-2">
-          <Users className="mt-0.5 h-4 w-4 flex-shrink-0" />
-          <p>
-            Admins and super admins always have AI Spending Tracker access. Employees and associates need an
-            active grant to log expenses and add subcategories.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
 }
+
+/** AI Spending: one yes/no grant for active employee and associate accounts. */
+export const aiSpendingAccessAdapter: AccessManagerAdapter = {
+  title: 'Manage AI Spending access',
+  description:
+    'Grant active employee or associate users access to log AI expenses and add subcategories in the AI Spending Tracker. Admins and super admins always have access.',
+  subject: 'AI Spending access',
+  inlineSubject: 'AI Spending access',
+  noun: { singular: 'permission', plural: 'permissions' },
+  eligibility: { roles: ['employee', 'associate'], filters: { status: 'active' } },
+  useGrants: useAiSpendingAccessGrantsState,
+  useSave: useAiSpendingAccessSave,
+};
 
 interface AiSpendingAccessManagerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
-export function AiSpendingAccessManagerDialog({
+/**
+ * The access manager content. It used to render inline (without a dialog); the shared
+ * manager is a dialog, so the panel now takes the same `open` / `onOpenChange` props.
+ */
+export function AiSpendingAccessManagerPanel({
   open,
   onOpenChange,
-}: AiSpendingAccessManagerDialogProps) {
+}: AiSpendingAccessManagerDialogProps): ReactNode {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-3xl overflow-hidden">
-        <DialogHeader>
-          <DialogTitle>Manage AI Spending access</DialogTitle>
-          <DialogDescription>
-            Grant active employee or associate users access to the AI Spending Tracker.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="max-h-[calc(85vh-7rem)] overflow-y-auto pr-1">
-          <AiSpendingAccessManagerPanel />
-        </div>
-      </DialogContent>
-    </Dialog>
+    <AccessManagerDialog
+      adapter={aiSpendingAccessAdapter}
+      open={open}
+      onOpenChange={onOpenChange}
+    />
   );
 }
 
-export function AiSpendingAccessManagerButton() {
+export function AiSpendingAccessManagerDialog({
+  open,
+  onOpenChange,
+}: AiSpendingAccessManagerDialogProps): ReactNode {
+  return <AiSpendingAccessManagerPanel open={open} onOpenChange={onOpenChange} />;
+}
+
+export function AiSpendingAccessManagerButton(): ReactNode {
   const [open, setOpen] = useState(false);
 
   return (

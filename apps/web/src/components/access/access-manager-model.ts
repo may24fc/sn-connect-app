@@ -224,6 +224,15 @@ export function orderedScopeIds(draft: AccessDraft, scopes: ReadonlyArray<Access
   return scopes.filter((scope) => hasOwn(draft, scope.id)).map((scope) => scope.id);
 }
 
+/**
+ * The subject as it reads mid-sentence ("Alex no longer has ad spend access").
+ * Lowercasing the title-style subject is right for "Ad spend access" but breaks
+ * acronyms and proper nouns ("ATS access"), so those features pass their own wording.
+ */
+export function inlineSubject(subject: string, override?: string): string {
+  return override ?? subject.toLowerCase();
+}
+
 /** Trigger text: the names when two or fewer are ticked, otherwise "3 of 5 platforms". */
 export function scopeSummary(
   draft: AccessDraft,

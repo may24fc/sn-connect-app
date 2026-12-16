@@ -15,6 +15,7 @@ import {
   type AccessScope,
   EMPTY_ACCESS_VERSION,
   SINGLE_SCOPE_ID,
+  inlineSubject,
   isDraftDirty,
   matchesPersonFilter,
   orderedScopeIds,
@@ -85,6 +86,8 @@ export interface AccessManagerAdapter {
   description: string;
   /** Toast subject, e.g. "Ad spend access". */
   subject: string;
+  /** The subject mid-sentence; defaults to the lowercased subject. Set it for acronyms ("ATS access"). */
+  inlineSubject?: string;
   /** Multi-scope noun, e.g. platform / platforms. */
   noun: AccessNoun;
   flags?: AccessFlagDefinition[];
@@ -157,6 +160,7 @@ export function AccessManagerDialog({
   /** The draft row whose first control takes focus once it renders (after "Add person"). */
   const [focusUserId, setFocusUserId] = useState<string | null>(null);
 
+  const subjectInSentence = inlineSubject(adapter.subject, adapter.inlineSubject);
   const flags = adapter.flags ?? NO_FLAGS;
   const flagKeys = useMemo(() => flags.map((flag) => flag.key), [flags]);
   const scopes = grants.data?.scopes;
@@ -264,7 +268,7 @@ export function AccessManagerDialog({
           ? {
               variant: 'default',
               title: `${adapter.subject} removed`,
-              description: `${person.fullName} no longer has ${adapter.subject.toLowerCase()}.`,
+              description: `${person.fullName} no longer has ${subjectInSentence}.`,
             }
           : {
               variant: 'success',
@@ -291,7 +295,7 @@ export function AccessManagerDialog({
       setStatuses((current) => ({ ...current, [person.userId]: { error: message } }));
       addToast({
         variant: 'error',
-        title: `Failed to update ${adapter.subject.toLowerCase()}`,
+        title: `Failed to update ${subjectInSentence}`,
         description: message,
       });
     }
@@ -474,7 +478,7 @@ export function AccessManagerDialog({
           if (!next) setConfirm(null);
         }}
         title="Remove access?"
-        description={`${confirmPerson?.fullName ?? 'This person'} will lose all ${adapter.subject.toLowerCase()}. You can grant it again later.`}
+        description={`${confirmPerson?.fullName ?? 'This person'} will lose all ${subjectInSentence}. You can grant it again later.`}
         confirmLabel="Remove access"
         onConfirm={() => {
           const pinned = confirm?.kind === 'remove' ? confirm : null;

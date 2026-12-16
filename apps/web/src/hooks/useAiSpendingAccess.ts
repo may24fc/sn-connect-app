@@ -1,6 +1,7 @@
 'use client';
 
-import { requestInvalidate } from '@/lib/mutation-helpers';
+import { toApiError } from '@/lib/api-error';
+import { invalidateAndWait } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -35,8 +36,7 @@ interface AiSpendingAccessGrantsResponse {
 
 async function readJson<T>(response: Response, fallbackMessage: string): Promise<T> {
   if (!response.ok) {
-    const payload = await response.json().catch(() => ({ error: fallbackMessage }));
-    throw new Error(payload.error || fallbackMessage);
+    throw await toApiError(response, fallbackMessage);
   }
 
   return response.json() as Promise<T>;
@@ -58,17 +58,20 @@ export function useAiSpendingAccess(enabled = true) {
   });
 }
 
+/** Admin only: everyone holding an active grant. Exported so a 409 can refetch it directly. */
+export async function fetchAiSpendingAccessGrants(): Promise<AiSpendingAccessGrantsResponse> {
+  const response = await fetch('/api/ai-expenses/access-grants');
+  return readJson<AiSpendingAccessGrantsResponse>(
+    response,
+    'Failed to load AI spending access grants'
+  );
+}
+
 export function useAiSpendingAccessGrants(enabled = true) {
   return useQuery({
     queryKey: queryKeys.aiSpending.accessGrants(),
     enabled,
-    queryFn: async (): Promise<AiSpendingAccessGrantsResponse> => {
-      const response = await fetch('/api/ai-expenses/access-grants');
-      return readJson<AiSpendingAccessGrantsResponse>(
-        response,
-        'Failed to load AI spending access grants'
-      );
-    },
+    queryFn: fetchAiSpendingAccessGrants,
   });
 }
 
@@ -88,9 +91,13 @@ export function useGrantAiSpendingAccess() {
         'Failed to grant AI spending access'
       );
     },
-    onSuccess: () => {
-      requestInvalidate(queryClient, [queryKeys.aiSpending.accessGrants()]);
-      requestInvalidate(queryClient, [queryKeys.aiSpending.access()]);
+    // Server-confirmed: wait for the refetch on success AND failure, so the caller's row
+    // stays pending until the list shows what the server holds.
+    onSettled: async () => {
+      await invalidateAndWait(queryClient, [
+        queryKeys.aiSpending.accessGrants(),
+        queryKeys.aiSpending.access(),
+      ]);
     },
   });
 }
@@ -111,9 +118,13 @@ export function useRevokeAiSpendingAccess() {
         'Failed to revoke AI spending access'
       );
     },
-    onSuccess: () => {
-      requestInvalidate(queryClient, [queryKeys.aiSpending.accessGrants()]);
-      requestInvalidate(queryClient, [queryKeys.aiSpending.access()]);
+    // Server-confirmed: wait for the refetch on success AND failure, so the caller's row
+    // stays pending until the list shows what the server holds.
+    onSettled: async () => {
+      await invalidateAndWait(queryClient, [
+        queryKeys.aiSpending.accessGrants(),
+        queryKeys.aiSpending.access(),
+      ]);
     },
   });
 }

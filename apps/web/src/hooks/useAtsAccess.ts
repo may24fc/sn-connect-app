@@ -1,6 +1,7 @@
 'use client';
 
-import { requestInvalidate } from '@/lib/mutation-helpers';
+import { toApiError } from '@/lib/api-error';
+import { invalidateAndWait } from '@/lib/mutation-helpers';
 import { queryKeys } from '@/lib/query-keys';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -33,8 +34,7 @@ interface AtsAccessGrantsResponse {
 
 async function readJson<T>(response: Response, fallbackMessage: string): Promise<T> {
   if (!response.ok) {
-    const payload = await response.json().catch(() => ({ error: fallbackMessage }));
-    throw new Error(payload.error || fallbackMessage);
+    throw await toApiError(response, fallbackMessage);
   }
 
   return response.json() as Promise<T>;
@@ -53,14 +53,17 @@ export function useAtsAccess(enabled = true) {
   });
 }
 
+/** Admin only: everyone holding an active grant. Exported so a 409 can refetch it directly. */
+export async function fetchAtsAccessGrants(): Promise<AtsAccessGrantsResponse> {
+  const response = await fetch('/api/ats/access-grants');
+  return readJson<AtsAccessGrantsResponse>(response, 'Failed to load ATS access grants');
+}
+
 export function useAtsAccessGrants(enabled = true) {
   return useQuery({
     queryKey: queryKeys.ats.accessGrants(),
     enabled,
-    queryFn: async (): Promise<AtsAccessGrantsResponse> => {
-      const response = await fetch('/api/ats/access-grants');
-      return readJson<AtsAccessGrantsResponse>(response, 'Failed to load ATS access grants');
-    },
+    queryFn: fetchAtsAccessGrants,
   });
 }
 
@@ -77,9 +80,10 @@ export function useGrantAtsAccess() {
 
       return readJson<AtsAccessGrantsResponse>(response, 'Failed to grant ATS access');
     },
-    onSuccess: () => {
-      requestInvalidate(queryClient, [queryKeys.ats.accessGrants()]);
-      requestInvalidate(queryClient, [queryKeys.ats.access()]);
+    // Server-confirmed: wait for the refetch on success AND failure, so the caller's row
+    // stays pending until the list shows what the server holds.
+    onSettled: async () => {
+      await invalidateAndWait(queryClient, [queryKeys.ats.accessGrants(), queryKeys.ats.access()]);
     },
   });
 }
@@ -97,9 +101,10 @@ export function useRevokeAtsAccess() {
 
       return readJson<AtsAccessGrantsResponse>(response, 'Failed to revoke ATS access');
     },
-    onSuccess: () => {
-      requestInvalidate(queryClient, [queryKeys.ats.accessGrants()]);
-      requestInvalidate(queryClient, [queryKeys.ats.access()]);
+    // Server-confirmed: wait for the refetch on success AND failure, so the caller's row
+    // stays pending until the list shows what the server holds.
+    onSettled: async () => {
+      await invalidateAndWait(queryClient, [queryKeys.ats.accessGrants(), queryKeys.ats.access()]);
     },
   });
 }

@@ -363,7 +363,7 @@ Six lessons from the review rounds and the browser specs. The fixtures and examp
   dashboard's own data fetch only runs after hydration, so the spec waits for that response and
   then clicks once:
 
-Source: e2e/integration/access-manager-ad-spend.spec.ts:201-210 @ 5de8e4b6
+Source: e2e/integration/access-manager-ad-spend.spec.ts:201-210 @ 389a0255
 ```ts
     // The page is server-rendered, so "Grant Access" is visible before React hydrates, and a
     // click before hydration is dropped (measured: the dialog stays closed for 120 s). The
