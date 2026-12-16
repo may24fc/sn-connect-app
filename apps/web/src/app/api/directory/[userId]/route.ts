@@ -6,6 +6,17 @@ import { type NextRequest, NextResponse } from 'next/server';
 
 const ADMIN_ROLES = ['admin', 'super_admin'];
 
+/** SQLSTATE (e.g. 42501) or PostgREST (e.g. PGRST116) codes; anything else is not logged. */
+const SAFE_ERROR_CODE = /^(?:[0-9A-Z]{5}|PGRST\d{3})$/;
+
+function safeErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const { code } = err as { code: unknown };
+    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) return code;
+  }
+  return 'unexpected';
+}
+
 /**
  * Personal, payment and HR fields. They are not part of the employee_directory view (it runs
  * with owner rights so staff can see colleagues); this admin route reads them from `employees`
@@ -52,10 +63,7 @@ export async function GET(
       .maybeSingle();
 
     if (dirError) {
-      return NextResponse.json(
-        { error: 'Failed to fetch directory entry', details: dirError.message },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: 'Failed to fetch directory entry' }, { status: 500 });
     }
 
     if (!directoryEntry) {
@@ -216,7 +224,9 @@ export async function GET(
       },
     });
   } catch (err) {
-    console.error('Error in GET /api/directory/[userId]:', err);
+    // Fixed message plus an allowlisted Postgres/PostgREST code only: raw errors can carry
+    // personal or payment values from the rows being read.
+    console.error('[directory-detail] request failed', { code: safeErrorCode(err) });
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

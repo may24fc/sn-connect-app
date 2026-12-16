@@ -14,8 +14,11 @@ export interface EmployeeAdminFields {
   termination_reason: string | null;
 }
 
-/** Ids per PostgREST `in` filter: 50 UUIDs keep each request URL near 2 KB. */
-const ID_BATCH_SIZE = 50;
+/**
+ * Ids per PostgREST `in` filter. Each UUID adds 39 bytes once its comma is URL-encoded, so 45
+ * keep the filter near 1.8 KB and the whole URL within a ~2 KB budget (long URLs get HTTP 414).
+ */
+const ID_BATCH_SIZE = 45;
 
 function idBatches(ids: Array<string>): Array<Array<string>> {
   const unique = [...new Set(ids.filter(Boolean))];

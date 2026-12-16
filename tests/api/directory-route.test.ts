@@ -252,7 +252,7 @@ describe('/api/directory route', () => {
     expect(body.data[2].termination_reason).toBeNull();
   });
 
-  it('reads HR fields in batches of 50 ids to keep request URLs short', async () => {
+  it('reads HR fields in batches of 45 ids to keep request URLs near 2 KB', async () => {
     const rows = Array.from({ length: 60 }, (_, index) => ({
       user_id: `user-${index}`,
       employee_id: `employee-${index}`,
@@ -287,7 +287,7 @@ describe('/api/directory route', () => {
     const batchSizes = employeesQuery.in.mock.calls.map(
       (call: unknown[]) => (call[1] as string[]).length
     );
-    expect(batchSizes).toEqual([50, 10]);
+    expect(batchSizes).toEqual([45, 15]);
     expect(changesQuery.in).toHaveBeenCalledTimes(2);
   });
 

@@ -25,6 +25,8 @@ None.
 
 ### Deferred
 - [ ] Runtime verification against local Supabase and automated tests - Deferred: no test coverage exists for `/api/users/[id]`, and the local stack was not started this session. Resume: `pnpm supabase:start`, then exercise both endpoints (date edit incl. validation errors; delete of an account with and without linked records) and add route tests.
+- [ ] `employee_directory.email` can be a personal address - Deferred (pre-existing, by design for now; 2026-12-16 directory security review): it is `COALESCE(company_email, auth email)`, and onboarding copies `personal_email` into `company_email`, so every signed-in workforce user can see some colleagues' personal emails. Resume: decide whether the directory should show only verified work addresses, then change the projection and the onboarding copy together.
+- [ ] Roster `user_id` filters in `GET /api/directory` can exceed the ~2 KB URL budget - Deferred (2026-12-16 directory security review): `user_ids` (up to 100 ids) and the quarter-eligibility ids are single `.in()` filters on the paginated, sorted and counted query, so batching them means merging pages across requests. Resume: move both into an RPC (or a POST body) instead of the query string.
 - [ ] Storage cleanup on permanent delete (avatar and uploaded files) - Deferred: the delete only removes database/auth rows. Resume: decide whether orphaned storage objects should be removed in the same request or by a sweep job.
 
 ### Skipped

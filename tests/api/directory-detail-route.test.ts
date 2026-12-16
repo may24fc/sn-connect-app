@@ -178,6 +178,51 @@ describe('GET /api/directory/[userId]', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Failed to fetch employee record' });
   });
 
+  it('does not echo the database error message to the client', async () => {
+    mockClient({
+      employee_directory: createThenableQuery({
+        data: null,
+        error: { message: 'fictional detail marker', code: '42P01' },
+      }),
+    });
+
+    const response = await request();
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'Failed to fetch directory entry' });
+  });
+
+  it.each([
+    [
+      'an allowlisted code',
+      Object.assign(new Error('fictional row marker'), { code: '42501' }),
+      '42501',
+    ],
+    ['no code', new Error('fictional row marker'), 'unexpected'],
+    [
+      'a code outside the allowlist',
+      Object.assign(new Error('fictional row marker'), { code: 'fictional row marker' }),
+      'unexpected',
+    ],
+  ])('logs a fixed message with %s and never the raw error', async (_label, thrown, code) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(createSupabaseServerClient).mockResolvedValue({
+      auth: {
+        getUser: vi.fn(async () => ({ data: { user: { id: 'viewer-admin' } }, error: null })),
+      },
+      from: vi.fn(() => {
+        throw thrown;
+      }),
+    } as never);
+
+    const response = await request();
+
+    expect(response.status).toBe(500);
+    expect(errorLog).toHaveBeenCalledWith('[directory-detail] request failed', { code });
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('fictional row marker');
+    errorLog.mockRestore();
+  });
+
   it('refuses non-admins before reading anything', async () => {
     vi.mocked(getActiveUserRole).mockResolvedValue('employee');
     const from = mockClient({});
