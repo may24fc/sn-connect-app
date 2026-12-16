@@ -93,12 +93,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      # No base/head: the action picks the range per event (PR diff, pushed commits, or the
+      # whole history on schedule/workflow_dispatch). Passing base=default branch and
+      # head=HEAD made the nightly run compare a commit with itself and fail without scanning.
       - name: TruffleHog OSS
         uses: trufflesecurity/trufflehog@main
         with:
           path: ./
-          base: ${{ github.event.repository.default_branch }}
-          head: HEAD
           extra_args: --debug --only-verified
 
   # License compliance check
@@ -150,27 +151,35 @@ jobs:
     name: SAST Analysis
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    # returntocorp/semgrep-action@v1 is deprecated and its bundled engine rejects current
+    # registry rule severities ("invalid rule severity value: MEDIUM"), so the scan never ran.
+    container:
+      image: semgrep/semgrep
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # Report-only: findings go to code scanning alerts via SARIF and do not fail the job.
       - name: Run Semgrep
-        uses: returntocorp/semgrep-action@v1
-        with:
-          config: >-
-            p/security-audit
-            p/secrets
-            p/owasp-top-ten
-            p/typescript
-            p/react
-          generateSarif: true
+        run: >-
+          semgrep scan
+          --config p/security-audit
+          --config p/secrets
+          --config p/owasp-top-ten
+          --config p/typescript
+          --config p/react
+          --sarif --output semgrep.sarif
 
       - name: Upload SARIF file
         uses: github/codeql-action/upload-sarif@v3
-        if: always()
+        if: always() && hashFiles('semgrep.sarif') != ''
         with:
           sarif_file: semgrep.sarif
+          category: semgrep
 
   # Container security scanning (if using Docker)
   container-scan:
