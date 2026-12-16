@@ -22,7 +22,7 @@ export function isMarketingOrFinanceDepartment(value: string | null | undefined)
 
 /**
  * The CRM access department rule, mirroring SQL `public.crm_department_is_marketing(text)`
- * (migration 20261216100000; owner decision 2026-12-16): the trimmed name contains
+ * (migration 20261216300000; owner decision 2026-12-16): the trimmed name contains
  * "marketing", case-insensitive; NULL is false. Only the access picker uses it, to
  * pre-filter candidates; the `crm_access_grants_require_eligible` trigger is the authority.
  */

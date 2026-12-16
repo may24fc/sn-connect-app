@@ -27,7 +27,7 @@ const SET_SCOPES_ERRORS: Record<string, { status: number; error: string }> = {
  * unique violation (a concurrent insert won the index), a deadlock with a direct write on
  * the same row (Postgres aborted this transaction), or `55000` from the grant-row trigger
  * (the row was already revoked or otherwise changed under this write; migration
- * 20261216100000).
+ * 20261216300000).
  */
 export const CONFLICT_CODES = new Set(['23505', '40P01', '55000']);
 
