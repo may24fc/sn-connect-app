@@ -1,6 +1,7 @@
 {
   "$comment": "Maps changed paths to validation. `pnpm e2e:affected` also matches app route/component folders to specs that visit the same route automatically; add rules here for shared code that has no route of its own. Layers: smoke (mock-auth @smoke specs), integration (real-stack specs), rls (tests/rls). `realAuthSpecs` lists specs that open a route whose server-side gate (requireUhpModule, getFinanceContext, marketing/SFO contexts) needs a real Supabase session; they 404 or redirect under mock auth. `pnpm e2e:affected` prints them with PLAYWRIGHT_MOCK_AUTH=false (seed local accounts with `pnpm e2e:seed`), and e2e/fixtures fails them fast if run under mock auth.",
   "realAuthSpecs": [
+    "e2e/access-manager-uhp-crm.spec.ts",
     "e2e/finance-redesign.spec.ts",
     "e2e/marketing-reports-pagination.spec.ts",
     "e2e/sfo-pricing-lookup.spec.ts",
@@ -219,6 +220,27 @@
       ],
       "specs": ["e2e/access-manager-single-scope.spec.ts"],
       "layers": ["smoke"]
+    },
+    {
+      "paths": [
+        "apps/web/src/components/access/**",
+        "apps/web/src/components/uhp/UhpAccessManagerDialog.tsx",
+        "apps/web/src/components/admin/CrmAccessManagerDialog.tsx",
+        "apps/web/src/components/crm/CrmPageContent.tsx",
+        "apps/web/src/components/people/PersonSearchSelect.tsx",
+        "apps/web/src/hooks/scope-access-hooks.ts",
+        "apps/web/src/hooks/useUhpAccess.ts",
+        "apps/web/src/hooks/useCrmAccess.ts",
+        "apps/web/src/lib/access/**",
+        "apps/web/src/app/api/uhp/access-grants/**",
+        "apps/web/src/app/api/crm/access-grants/**",
+        "supabase/migrations/*_uhp_crm_access_grants_set_rpcs.sql"
+      ],
+      "specs": [
+        "e2e/access-manager-uhp-crm.spec.ts",
+        "e2e/integration/access-manager-uhp.spec.ts"
+      ],
+      "layers": ["smoke", "integration", "rls"]
     }
   ]
 }
