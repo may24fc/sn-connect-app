@@ -15,6 +15,7 @@ import {
   type AccessScope,
   EMPTY_ACCESS_VERSION,
   SINGLE_SCOPE_ID,
+  inlineSubject,
   isDraftDirty,
   matchesPersonFilter,
   orderedScopeIds,
@@ -39,7 +40,7 @@ import {
   useToast,
 } from '@hr-portal/ui';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
 export interface AccessManagerPerson extends AccessRowPerson {
   departmentName?: string | null;
@@ -85,12 +86,16 @@ export interface AccessManagerAdapter {
   description: string;
   /** Toast subject, e.g. "Ad spend access". */
   subject: string;
+  /** The subject mid-sentence; defaults to the lowercased subject. Set it for acronyms ("ATS access"). */
+  inlineSubject?: string;
   /** Multi-scope noun, e.g. platform / platforms. */
   noun: AccessNoun;
   flags?: AccessFlagDefinition[];
   eligibility: {
     roles: string[];
     filters?: Pick<DirectoryFilters, 'status' | 'department' | 'departments'>;
+    /** A rule the directory API cannot filter on; see `PersonSearchSelect`'s `accept`. */
+    accept?: (entry: DirectoryEntry) => boolean;
   };
   useGrants: (enabled: boolean) => AccessGrantsState;
   useSave: () => (input: AccessSaveInput) => Promise<void>;
@@ -156,7 +161,10 @@ export function AccessManagerDialog({
   const [conflict, setConflict] = useState<ConflictNotice | null>(null);
   /** The draft row whose first control takes focus once it renders (after "Add person"). */
   const [focusUserId, setFocusUserId] = useState<string | null>(null);
+  /** Set when a close was refused because a write is in flight; cleared once none is. */
+  const [closeRefused, setCloseRefused] = useState(false);
 
+  const subjectInSentence = inlineSubject(adapter.subject, adapter.inlineSubject);
   const flags = adapter.flags ?? NO_FLAGS;
   const flagKeys = useMemo(() => flags.map((flag) => flag.key), [flags]);
   const scopes = grants.data?.scopes;
@@ -197,6 +205,14 @@ export function AccessManagerDialog({
       return edit !== undefined && isDraftDirty(edit.baseLoaded, edit.draft, flagKeys);
     });
 
+  // A write that is in flight still commits if the dialog goes away, and a reopened dialog would
+  // show that person as not pending, so a second request could be sent. Refuse to close instead.
+  const hasPendingWrite = Object.values(statuses).some((status) => status.pending);
+
+  useEffect(() => {
+    if (!hasPendingWrite) setCloseRefused(false);
+  }, [hasPendingWrite]);
+
   const resetState = () => {
     setFilter('');
     setNewPeople([]);
@@ -205,11 +221,16 @@ export function AccessManagerDialog({
     setConfirm(null);
     setConflict(null);
     setFocusUserId(null);
+    setCloseRefused(false);
   };
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
       onOpenChange(true);
+      return;
+    }
+    if (hasPendingWrite) {
+      setCloseRefused(true);
       return;
     }
     if (hasUnsavedChanges) {
@@ -264,7 +285,7 @@ export function AccessManagerDialog({
           ? {
               variant: 'default',
               title: `${adapter.subject} removed`,
-              description: `${person.fullName} no longer has ${adapter.subject.toLowerCase()}.`,
+              description: `${person.fullName} no longer has ${subjectInSentence}.`,
             }
           : {
               variant: 'success',
@@ -291,7 +312,7 @@ export function AccessManagerDialog({
       setStatuses((current) => ({ ...current, [person.userId]: { error: message } }));
       addToast({
         variant: 'error',
-        title: `Failed to update ${adapter.subject.toLowerCase()}`,
+        title: `Failed to update ${subjectInSentence}`,
         description: message,
       });
     }
@@ -385,6 +406,11 @@ export function AccessManagerDialog({
           </DialogHeader>
 
           <div className="max-h-[calc(85vh-7rem)] space-y-5 overflow-y-auto pr-1">
+            {closeRefused && hasPendingWrite ? (
+              <output className="block rounded-lg border border-border bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+                Saving access. You can close this once it has finished.
+              </output>
+            ) : null}
             {conflict ? (
               <div className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                 <output className="block">{conflictMessage(conflict)}</output>
@@ -415,6 +441,7 @@ export function AccessManagerDialog({
                 excludeUserIds={excludeUserIds}
                 roles={adapter.eligibility.roles}
                 filters={adapter.eligibility.filters}
+                accept={adapter.eligibility.accept}
                 emptyLabel="Search for someone to give access"
                 disabled={grants.isLoading || Boolean(grants.error)}
               />
@@ -474,7 +501,7 @@ export function AccessManagerDialog({
           if (!next) setConfirm(null);
         }}
         title="Remove access?"
-        description={`${confirmPerson?.fullName ?? 'This person'} will lose all ${adapter.subject.toLowerCase()}. You can grant it again later.`}
+        description={`${confirmPerson?.fullName ?? 'This person'} will lose all ${subjectInSentence}. You can grant it again later.`}
         confirmLabel="Remove access"
         onConfirm={() => {
           const pinned = confirm?.kind === 'remove' ? confirm : null;
@@ -492,6 +519,11 @@ export function AccessManagerDialog({
         description="Access changes you have not saved will be lost."
         confirmLabel="Discard"
         onConfirm={() => {
+          if (hasPendingWrite) {
+            setConfirm(null);
+            setCloseRefused(true);
+            return;
+          }
           resetState();
           onOpenChange(false);
         }}

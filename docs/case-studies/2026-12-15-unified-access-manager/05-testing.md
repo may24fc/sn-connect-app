@@ -58,7 +58,7 @@ deterministic:
 
 The assertion is the safety property, not one particular outcome:
 
-Source: tests/rls/marketing-access-grants-set.rls.test.ts:399-410 @ 5de8e4b6
+Source: tests/rls/marketing-access-grants-set.rls.test.ts:399-410 @ 389a0255
 ```ts
       // Never: the revoke reported success, the save reported success, and A is active again.
       expect(revokeSucceeded && saveSucceeded && activeA).toBe(false);
@@ -116,7 +116,7 @@ The route's 52 tests are grouped by what they defend:
 The people-view test reproduces round 2's bug with a fake admin client whose table can change
 *between* page requests:
 
-Source: tests/api/marketing-access-people.test.ts:176-182 @ 6cd81fb8
+Source: tests/api/marketing-access-people.test.ts:176-182 @ 389a0255
 ```ts
     const rows = grantsAcrossUsers(GRANT_PAGE_SIZE + 3, GRANT_PAGE_SIZE - 1);
     // After page 1 is served, revoke a row that page 1 already returned. With offset
@@ -129,7 +129,7 @@ Source: tests/api/marketing-access-people.test.ts:176-182 @ 6cd81fb8
 
 The assertion follows the load:
 
-Source: tests/api/marketing-access-people.test.ts:186-198 @ 6cd81fb8
+Source: tests/api/marketing-access-people.test.ts:186-198 @ 389a0255
 ```ts
     const sam = people.find((person) => person.userId === SAM);
     const samRows = rows.filter((row) => row.user_id === SAM);

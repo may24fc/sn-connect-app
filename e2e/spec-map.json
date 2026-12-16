@@ -203,6 +203,22 @@
         "e2e/integration/access-manager-ad-spend.spec.ts"
       ],
       "layers": ["smoke", "integration"]
+    },
+    {
+      "paths": [
+        "apps/web/src/components/access/**",
+        "apps/web/src/components/admin/AtsAccessManagerDialog.tsx",
+        "apps/web/src/components/admin/RevenueForecastAccessManagerDialog.tsx",
+        "apps/web/src/components/admin/AiSpendingAccessManagerPanel.tsx",
+        "apps/web/src/components/people/PersonSearchSelect.tsx",
+        "apps/web/src/hooks/useAtsAccess.ts",
+        "apps/web/src/hooks/useRevenueForecastAccess.ts",
+        "apps/web/src/hooks/useAiSpendingAccess.ts",
+        "apps/web/src/hooks/useDirectory.ts",
+        "apps/web/src/lib/revenue-forecast-access.ts"
+      ],
+      "specs": ["e2e/access-manager-single-scope.spec.ts"],
+      "layers": ["smoke"]
     }
   ]
 }

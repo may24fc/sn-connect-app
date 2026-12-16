@@ -11,7 +11,8 @@ All people in examples are fictional.
 |---|---|
 | PR1: shared `AccessManagerDialog`, Ad Spend adapter, marketing RPC and migration (this study) | Implemented on `feat/unified-access-manager`, through review rounds 1 and 2; not merged |
 | Migration `20261215100000` | Applied to the **local** database only. Production is a release step after the local gates and a clean `supabase db push --linked --dry-run` that lists only this migration |
-| PR2 (ATS, Revenue Forecast, AI Spending), PR3 (UHP and CRM), PR4 (PA Tasks) | Not started; each begins after PR1 merges |
+| PR2 (ATS, Revenue Forecast, AI Spending) | Implemented on `feat/access-manager-single-scope`, off the merge of PR1 (`389a0255`); see "PR2" below |
+| PR3 (UHP and CRM), PR4 (PA Tasks) | Not started |
 | Users affected today | None: nothing is deployed |
 
 ## What shipped
@@ -91,6 +92,44 @@ data), and it ran as two independent reviewers. Both were Codex, per the project
 | One row, one save | No cross-person atomicity: ten people are ten saves, and one can fail while another succeeds |
 | Version token over row ids | Any change to a person's rows moves the token, including ones that do not change effective access (a duplicate collapsing), so such a save is conservative rather than clever |
 
+## PR2: single-scope adapters (2026-12-16)
+
+PR2 moves ATS, Revenue Forecast and AI Spending onto the same `AccessManagerDialog`, with no
+migration and no route change. Counts are from the working tree at the time of writing; the
+PR is not merged, and the browser checks are written and run by the verifier lane afterwards, so
+no browser result is claimed here.
+
+| File | Before | After |
+|---|---|---|
+| `AtsAccessManagerDialog.tsx` | 273 lines | 76 |
+| `RevenueForecastAccessManagerDialog.tsx` | 296 lines | 91 |
+| `AiSpendingAccessManagerPanel.tsx` | 292 lines | 93 |
+| `components/access/single-scope-access.ts` (new, shared by the three) | n/a | 150 |
+
+The three old dialogs held 861 lines of near-identical list, search and grant markup. The three
+adapters plus the one shared helper are 410. The shared component gained one optional field
+(`inlineSubject`), and Ad Spend is unchanged.
+
+What changed for the person using it:
+
+- The same layout as Ad Spend: a "People with access" list with a filter, an "Add person" picker
+  that already excludes people who have access, and an actions menu with "Remove access" behind a
+  confirmation. Closing with an ungranted draft asks "Discard unsaved changes?".
+- A grant or revoke keeps the row pending until the list has refetched. Any failure also refetches,
+  so a revoke of a grant that no longer exists (a 500 on ATS and AI Spending) ends with the person
+  gone from the list instead of a stale row.
+- A "already granted" 409 shows the shared "Someone else changed ... Review it and save again."
+  notice.
+- The picker's eligibility is unchanged: ATS employee and associate; Revenue Forecast employee and
+  associate in Marketing or Finance (still super-admin only); AI Spending employee and associate
+  with status active. The server rules are untouched. Revenue Forecast's department rule is one
+  function (`lib/revenue-forecast-access.ts`) used by both the route and the picker, which reads
+  every page of the directory so nobody eligible is cut off.
+
+Tests added in `tests/components/access/single-scope-access.test.ts`: 13 unit tests of the mapping,
+the grant, revoke and 409 paths, the "rethrow other errors" path, the single-scope row rules and the
+subject wording. The browser spec (`e2e/access-manager-single-scope.spec.ts`) is the verifier's.
+
 ## Open items
 
 - **Audit-action reservation (system-wide, deferred).** The summary row's `action` is
@@ -107,13 +146,15 @@ data), and it ran as two independent reviewers. Both were Codex, per the project
   not describe them, so the detail here is as reported by the implementer lane.
 - **Release.** After merge: the local gates, then `supabase db push --linked --dry-run` listing
   only this migration, then the push. Never `pnpm db:migrate` for local work.
-- **PR2, PR3, PR4.** PR3 adds a second migration with two RPCs that copy this pattern (token, lock,
+- **PR3, PR4.** PR3 adds a second migration with two RPCs that copy this pattern (token, lock,
   and the same trigger idea for UHP and CRM, where the tables already have unique indexes). CRM's
   server-side Marketing-department rule belongs there, with RLS tests: denied on add for a
   non-Marketing employee, allowed on remove. PA Tasks needs a plan addendum first, because a
   manager can also grant.
-- **Case-study excerpts.** After the PR merges, pin the excerpts to the merge commit with
-  `node scripts/case-studies/check.mjs docs/case-studies/2026-12-15-unified-access-manager --pin <sha>`.
+- **Case-study excerpts.** Pinned to PR1's merge commit (`389a0255`) with
+  `node scripts/case-studies/check.mjs docs/case-studies/2026-12-15-unified-access-manager --pin 389a0255`.
+  The earlier pins named branch commits that are not in main's history. One "before" snippet (the
+  round-1 offset paging) is no longer in the file, so it is marked illustrative.
 - **A stale pointer in the migration's header.** Its comment says the token is also computed in
   `.../access-grants/people.ts`; the file is `_people.ts`. A comment-only fix for the implementer
   lane, since this study changes no source or migration.
