@@ -15,7 +15,7 @@ import {
   useRevenueForecastAccessGrants,
   useRevokeRevenueForecastAccess,
 } from '@/hooks/useRevenueForecastAccess';
-import { isMarketingOrFinanceDepartment } from '@/lib/revenue-forecast-access';
+import { isMarketingOrFinanceDepartment } from '@/lib/access/department-rules';
 import { Button } from '@hr-portal/ui';
 import { UserPlus } from 'lucide-react';
 import { type ReactNode, useState } from 'react';

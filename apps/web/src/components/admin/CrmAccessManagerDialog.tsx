@@ -12,6 +12,7 @@ import {
   useCrmAccessPeople,
   useSetCrmAccessGrants,
 } from '@/hooks/useCrmAccess';
+import { isCrmMarketingDepartment } from '@/lib/access/department-rules';
 import { Button } from '@hr-portal/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { UserPlus } from 'lucide-react';
@@ -52,7 +53,9 @@ export const crmAccessAdapter: AccessManagerAdapter = {
   noun: { singular: 'tracker', plural: 'trackers' },
   eligibility: {
     roles: ['employee', 'associate'],
-    filters: { department: 'Marketing' },
+    // Pre-filters the picker with the server's rule (`crm_department_is_marketing`, a
+    // substring match); the crm_access_grants trigger decides.
+    accept: (entry) => isCrmMarketingDepartment(entry.department_name),
   },
   useGrants: useCrmAccessGrantsState,
   useSave: useCrmAccessSave,

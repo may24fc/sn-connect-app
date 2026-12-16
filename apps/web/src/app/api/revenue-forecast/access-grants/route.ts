@@ -4,7 +4,7 @@ import {
   listRevenueForecastAccessGrants,
 } from '@/app/api/revenue-forecast/_lib';
 import { logActivity } from '@/lib/audit';
-import { isMarketingOrFinanceDepartment } from '@/lib/revenue-forecast-access';
+import { isMarketingOrFinanceDepartment } from '@/lib/access/department-rules';
 import { revenueForecastGrantSchema } from '@/lib/schemas/revenue-forecast.schema';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import { type NextRequest, NextResponse } from 'next/server';

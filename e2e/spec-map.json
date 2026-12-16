@@ -215,7 +215,7 @@
         "apps/web/src/hooks/useRevenueForecastAccess.ts",
         "apps/web/src/hooks/useAiSpendingAccess.ts",
         "apps/web/src/hooks/useDirectory.ts",
-        "apps/web/src/lib/revenue-forecast-access.ts"
+        "apps/web/src/lib/access/department-rules.ts"
       ],
       "specs": ["e2e/access-manager-single-scope.spec.ts"],
       "layers": ["smoke"]
