@@ -6,7 +6,7 @@ import { anonClient, serviceClient, signInAs } from './local-supabase';
 import { SqlSession } from './sql-session';
 
 /**
- * `set_uhp_access_grants` and `set_crm_access_grants` (migration 20261216300000): the atomic
+ * `set_uhp_access_grants` and `set_crm_access_grants` (migration 20261216210000): the atomic
  * per-person UHP module and CRM tracker saves. Local stack only. Targets are scratch users (and
  * two scratch departments) created here and removed afterwards; the sample accounts are only
  * callers and their grants are never touched.

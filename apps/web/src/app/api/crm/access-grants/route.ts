@@ -32,7 +32,7 @@ function getTrackerQueryParam(value: string | null): CrmTrackerKey | null {
 }
 
 /**
- * Raised by the `crm_access_grants_require_eligible` trigger (migration 20261216300000),
+ * Raised by the `crm_access_grants_require_eligible` trigger (migration 20261216210000),
  * which enforces who can hold a CRM grant for every writer, this route included.
  */
 const TARGET_NOT_FOUND_CODE = 'UA404';

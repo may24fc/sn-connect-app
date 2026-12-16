@@ -87,7 +87,7 @@ function byteOrder(a: string, b: string): number {
 
 /**
  * The person's version token. It must equal the one `set_uhp_access_grants` and
- * `set_crm_access_grants` compute (migration 20261216300000): md5 over the person's
+ * `set_crm_access_grants` compute (migration 20261216210000): md5 over the person's
  * active rows formatted as `<id>:<scope>`, sorted by id in byte order and joined
  * with ','. No rows gives md5('').
  */
