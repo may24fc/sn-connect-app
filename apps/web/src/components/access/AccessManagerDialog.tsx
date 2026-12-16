@@ -94,6 +94,8 @@ export interface AccessManagerAdapter {
   eligibility: {
     roles: string[];
     filters?: Pick<DirectoryFilters, 'status' | 'department' | 'departments'>;
+    /** A rule the directory API cannot filter on; see `PersonSearchSelect`'s `accept`. */
+    accept?: (entry: DirectoryEntry) => boolean;
   };
   useGrants: (enabled: boolean) => AccessGrantsState;
   useSave: () => (input: AccessSaveInput) => Promise<void>;
@@ -419,6 +421,7 @@ export function AccessManagerDialog({
                 excludeUserIds={excludeUserIds}
                 roles={adapter.eligibility.roles}
                 filters={adapter.eligibility.filters}
+                accept={adapter.eligibility.accept}
                 emptyLabel="Search for someone to give access"
                 disabled={grants.isLoading || Boolean(grants.error)}
               />

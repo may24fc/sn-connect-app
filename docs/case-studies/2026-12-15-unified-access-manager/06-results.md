@@ -122,7 +122,9 @@ What changed for the person using it:
   notice.
 - The picker's eligibility is unchanged: ATS employee and associate; Revenue Forecast employee and
   associate in Marketing or Finance (still super-admin only); AI Spending employee and associate
-  with status active. The server rules are untouched.
+  with status active. The server rules are untouched. Revenue Forecast's department rule is one
+  function (`lib/revenue-forecast-access.ts`) used by both the route and the picker, which reads
+  every page of the directory so nobody eligible is cut off.
 
 Tests added in `tests/components/access/single-scope-access.test.ts`: 13 unit tests of the mapping,
 the grant, revoke and 409 paths, the "rethrow other errors" path, the single-scope row rules and the

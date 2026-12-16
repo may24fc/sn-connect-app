@@ -17,6 +17,7 @@ import {
   useRevokeRevenueForecastAccess,
 } from '@/hooks/useRevenueForecastAccess';
 import { queryKeys } from '@/lib/query-keys';
+import { isMarketingOrFinanceDepartment } from '@/lib/revenue-forecast-access';
 import { Button } from '@hr-portal/ui';
 import { UserPlus } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -52,7 +53,8 @@ export const revenueForecastAccessAdapter: AccessManagerAdapter = {
   noun: { singular: 'permission', plural: 'permissions' },
   eligibility: {
     roles: ['employee', 'associate'],
-    filters: { departments: ['Marketing', 'Finance'] },
+    // The server's own rule (a substring match on the department name), applied to every page.
+    accept: (entry) => isMarketingOrFinanceDepartment(entry.department_name),
   },
   useGrants: useRevenueForecastAccessGrantsState,
   useSave: useRevenueForecastAccessSave,

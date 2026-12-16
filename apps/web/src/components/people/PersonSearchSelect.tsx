@@ -1,6 +1,11 @@
 'use client';
 
-import { type DirectoryEntry, type DirectoryFilters, useDirectory } from '@/hooks/useDirectory';
+import {
+  type DirectoryEntry,
+  type DirectoryFilters,
+  useDirectory,
+  useDirectoryAllPages,
+} from '@/hooks/useDirectory';
 import { Button, Input, PersonMeta, Skeleton, UserAvatar, formatPersonRole } from '@hr-portal/ui';
 import { Search, X } from 'lucide-react';
 import { type ReactNode, useMemo, useRef, useState } from 'react';
@@ -23,6 +28,12 @@ interface PersonSearchSelectProps {
   filters?: Pick<DirectoryFilters, 'status' | 'department' | 'departments'> | undefined;
   /** Called with the chosen directory entry, so callers can show the person without a refetch. */
   onSelectEntry?: (entry: DirectoryEntry) => void;
+  /**
+   * A rule the directory API cannot filter on (for example a substring match on the department
+   * name). When set, the picker reads every page of the search and keeps the people it accepts,
+   * so nobody eligible is cut off by paging.
+   */
+  accept?: ((entry: DirectoryEntry) => boolean) | undefined;
 }
 
 function PersonRow({ entry }: { entry: DirectoryEntry }): ReactNode {
@@ -35,6 +46,61 @@ function PersonRow({ entry }: { entry: DirectoryEntry }): ReactNode {
       </span>
     </span>
   );
+}
+
+interface PickerResultsInput {
+  enabled: boolean;
+  search: string;
+  roles: Array<string> | undefined;
+  filters: PersonSearchSelectProps['filters'];
+  accept: PersonSearchSelectProps['accept'];
+  excludeUserIds: ReadonlyArray<string | null | undefined>;
+  selectedUserId: string | null;
+}
+
+/**
+ * The picker's results. Without `accept` it is one server page; with `accept` it reads every
+ * page and filters, so an eligible person on a later page is still offered.
+ */
+function usePickerResults({
+  enabled,
+  search,
+  roles,
+  filters,
+  accept,
+  excludeUserIds,
+  selectedUserId,
+}: PickerResultsInput) {
+  const searchFilters: DirectoryFilters = {
+    ...(search.trim() ? { search: search.trim() } : {}),
+    ...(roles?.length ? { roles } : {}),
+    ...(filters ?? {}),
+    excludeTerminated: true,
+  };
+  const pagedQuery = useDirectory(
+    { ...searchFilters, page: 1, pageSize: RESULT_PAGE_SIZE },
+    { enabled: enabled && !accept }
+  );
+  const allPagesQuery = useDirectoryAllPages(searchFilters, {
+    enabled: enabled && Boolean(accept),
+  });
+
+  const excluded = useMemo(
+    () => new Set(excludeUserIds.filter((userId): userId is string => Boolean(userId))),
+    [excludeUserIds]
+  );
+  const candidates = accept
+    ? (allPagesQuery.data?.entries ?? []).filter(accept)
+    : (pagedQuery.data?.data ?? []);
+  const eligible = candidates.filter(
+    (entry) => !excluded.has(entry.user_id) && entry.user_id !== selectedUserId
+  );
+  return {
+    resultsQuery: accept ? allPagesQuery : pagedQuery,
+    results: accept ? eligible.slice(0, RESULT_PAGE_SIZE) : eligible,
+    total: accept ? eligible.length : (pagedQuery.data?.pagination?.total ?? 0),
+    truncated: Boolean(accept && allPagesQuery.data?.truncated),
+  };
 }
 
 /**
@@ -51,6 +117,7 @@ export function PersonSearchSelect({
   disabled = false,
   filters,
   onSelectEntry,
+  accept,
 }: PersonSearchSelectProps): ReactNode {
   const [isSearching, setIsSearching] = useState(false);
   const [search, setSearch] = useState('');
@@ -64,26 +131,15 @@ export function PersonSearchSelect({
     ? (selectedQuery.data?.data ?? []).find((entry) => entry.user_id === value)
     : undefined;
 
-  const resultsQuery = useDirectory(
-    {
-      ...(search.trim() ? { search: search.trim() } : {}),
-      ...(roles?.length ? { roles } : {}),
-      ...(filters ?? {}),
-      page: 1,
-      pageSize: RESULT_PAGE_SIZE,
-      excludeTerminated: true,
-    },
-    { enabled: isSearching }
-  );
-
-  const excluded = useMemo(
-    () => new Set(excludeUserIds.filter((userId): userId is string => Boolean(userId))),
-    [excludeUserIds]
-  );
-  const results = (resultsQuery.data?.data ?? []).filter(
-    (entry) => !excluded.has(entry.user_id) && entry.user_id !== value
-  );
-  const total = resultsQuery.data?.pagination?.total ?? 0;
+  const { resultsQuery, results, total, truncated } = usePickerResults({
+    enabled: isSearching,
+    search,
+    roles,
+    filters,
+    accept,
+    excludeUserIds,
+    selectedUserId: value,
+  });
 
   const choose = (userId: string | null, entry?: DirectoryEntry): void => {
     if (entry) onSelectEntry?.(entry);
@@ -176,6 +232,10 @@ export function PersonSearchSelect({
           {total > RESULT_PAGE_SIZE ? (
             <p className="px-2 text-xs text-muted-foreground">
               Showing the first {RESULT_PAGE_SIZE} of {total}. Type to narrow the list.
+            </p>
+          ) : truncated ? (
+            <p className="px-2 text-xs text-muted-foreground">
+              Some people may not be listed. Type to narrow the list.
             </p>
           ) : null}
         </div>

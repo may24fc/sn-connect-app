@@ -65,4 +65,50 @@ describe('PersonSearchSelect', () => {
     // The person being edited is never offered as their own manager.
     await waitFor(() => expect(screen.queryByText('Self Person')).toBeNull());
   });
+
+  it('with `accept`, reads every page and keeps only the accepted people (nobody is cut off by paging)', async () => {
+    const page = (
+      entries: Array<{ user_id: string; full_name: string; department_name: string }>,
+      pageNumber: number
+    ) => ({
+      ok: true,
+      json: async () => ({
+        data: entries.map((entry) => ({
+          ...entry,
+          avatar_url: null,
+          position: null,
+          role: 'employee',
+        })),
+        pagination: { page: pageNumber, pageSize: 100, total: 150, totalPages: 2 },
+      }),
+    });
+    // Page 1 holds only people outside the rule; the eligible person is on page 2.
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('page=2')
+        ? page(
+            [{ user_id: 'p2', full_name: 'Jordan Blake', department_name: 'Digital Marketing' }],
+            2
+          )
+        : page([{ user_id: 'p1', full_name: 'Sam Lee', department_name: 'Operations' }], 1)
+    );
+
+    const onChange = vi.fn();
+    renderWithClient(
+      <PersonSearchSelect
+        id="rf"
+        value={null}
+        onChange={onChange}
+        accept={(entry) => (entry.department_name ?? '').toLowerCase().includes('marketing')}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose' }));
+    fireEvent.click(await screen.findByText('Jordan Blake'));
+
+    expect(onChange).toHaveBeenCalledWith('p2');
+    expect(
+      fetchMock.mock.calls.map((call) => String(call[0])).some((url) => url.includes('page=2'))
+    ).toBe(true);
+    expect(screen.queryByText('Sam Lee')).toBeNull();
+  });
 });

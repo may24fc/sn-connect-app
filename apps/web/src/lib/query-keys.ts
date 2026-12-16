@@ -569,6 +569,8 @@ export const queryKeys = {
     all: ['directory'] as const,
     lists: () => [...queryKeys.directory.all, 'list'] as const,
     list: (filters: DirectoryFilters) => [...queryKeys.directory.lists(), filters] as const,
+    allPages: (filters: DirectoryFilters) =>
+      [...queryKeys.directory.all, 'all-pages', filters] as const,
     details: () => [...queryKeys.directory.all, 'detail'] as const,
     detail: (userId: string) => [...queryKeys.directory.details(), userId] as const,
     export: (filters: DirectoryFilters) => [...queryKeys.directory.all, 'export', filters] as const,
