@@ -274,7 +274,7 @@ describe('admin directory routes on the real stack', () => {
  * live in transactions that are always rolled back (the local stack is shared).
  */
 describe('employee_directory caller gate', () => {
-  const password = `rls-${randomUUID()}`;
+  const password = randomUUID();
   const createdUserIds: Array<string> = [];
   let reviewerClient: Awaited<ReturnType<typeof signInAs>>['client'];
   let reviewerId: string;
