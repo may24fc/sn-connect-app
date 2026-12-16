@@ -28,14 +28,22 @@ export function loadUhpAccessPeople(
     admin,
     scopes: UHP_ACCESS_SCOPES,
     ...(onlyUserId ? { onlyUserId } : {}),
-    readPage: async ({ afterId, limit, onlyUserId: userId }) => {
+    readPage: async ({ after, limit, onlyUserId: userId }) => {
       let query = admin
         .from('uhp_access_grants')
         .select('id, user_id, module')
         .is('deleted_at', null);
       if (userId) query = query.eq('user_id', userId);
-      if (afterId) query = query.gt('id', afterId);
-      const { data, error } = await query.order('id', { ascending: true }).limit(limit);
+      if (after) {
+        // Ids are UUIDs from the database, so they are safe inside the filter string.
+        query = query.or(
+          `user_id.gt.${after.userId},and(user_id.eq.${after.userId},id.gt.${after.id})`
+        );
+      }
+      const { data, error } = await query
+        .order('user_id', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(limit);
       if (error) throw error;
       return (data ?? []).map((row) => ({ id: row.id, userId: row.user_id, scope: row.module }));
     },

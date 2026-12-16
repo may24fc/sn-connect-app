@@ -1,5 +1,10 @@
 import { loadUhpAccessPeople } from '@/app/api/uhp/access-grants/_people';
-import { errorCode, handleSetScopesPut } from '@/lib/access/scope-access-route';
+import {
+  errorCode,
+  handleSetScopesPut,
+  legacyWriteErrorResponse,
+  parseAccessView,
+} from '@/lib/access/scope-access-route';
 import { internalErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { uhpAccessGrantSchema } from '@/lib/schemas/uhp.schema';
@@ -81,7 +86,9 @@ export async function GET(request: NextRequest) {
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   if (!isUhpAdmin(auth.context.role))
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  if (request.nextUrl.searchParams.get('view') === 'people') {
+  const view = parseAccessView(request.nextUrl.searchParams);
+  if (!view.ok) return view.response;
+  if (view.view === 'people') {
     try {
       return NextResponse.json({ data: await loadUhpAccessPeople(auth.context.admin) });
     } catch (error) {
@@ -92,11 +99,15 @@ export async function GET(request: NextRequest) {
     const result = await listGrants(parseModule(request.nextUrl.searchParams.get('module')));
     return NextResponse.json({ data: result.ok ? result.data : [] });
   } catch (error) {
-    console.error('Failed to list UHP grants:', error);
-    return NextResponse.json({ error: 'Failed to list UHP access grants' }, { status: 500 });
+    return internalErrorResponse('uhp_access_grants_list_failed', { code: errorCode(error) });
   }
 }
 
+/**
+ * Grants one module (kept for existing callers; the access manager uses PUT). A re-grant
+ * inserts a new row: grants are never reactivated (the database refuses it), so a
+ * person's version token never repeats.
+ */
 export async function POST(request: NextRequest) {
   const auth = await getUhpAuthedContext();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -105,11 +116,14 @@ export async function POST(request: NextRequest) {
   const parsed = uhpAccessGrantSchema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
 
-  const { data: user } = await auth.context.admin
+  const { data: user, error: userError } = await auth.context.admin
     .from('users')
     .select('id, role, status, deleted_at')
     .eq('id', parsed.data.userId)
     .maybeSingle();
+  if (userError) {
+    return internalErrorResponse('uhp_access_grant_user_lookup_failed', { code: userError.code });
+  }
   if (!user || user.deleted_at)
     return NextResponse.json({ error: 'User not found' }, { status: 404 });
   if (
@@ -122,31 +136,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { data: oldGrant } = await auth.context.admin
+  const result = await auth.context.admin
     .from('uhp_access_grants')
+    .insert({
+      user_id: parsed.data.userId,
+      module: parsed.data.module,
+      granted_by: auth.context.userId,
+    })
     .select('id')
-    .eq('user_id', parsed.data.userId)
-    .eq('module', parsed.data.module)
-    .not('deleted_at', 'is', null)
-    .maybeSingle();
-  const now = new Date().toISOString();
-  const result = oldGrant
-    ? await auth.context.admin
-        .from('uhp_access_grants')
-        .update({ deleted_at: null, granted_by: auth.context.userId, updated_at: now })
-        .eq('id', oldGrant.id)
-        .select('id')
-        .single()
-    : await auth.context.admin
-        .from('uhp_access_grants')
-        .insert({
-          user_id: parsed.data.userId,
-          module: parsed.data.module,
-          granted_by: auth.context.userId,
-        })
-        .select('id')
-        .single();
-  if (result.error) return NextResponse.json({ error: 'Failed to grant access' }, { status: 500 });
+    .single();
+  if (result.error) return legacyWriteErrorResponse('uhp_access_grant_failed', result.error);
 
   void logActivity(auth.context.admin, {
     userId: auth.context.userId,
@@ -175,8 +174,8 @@ export async function DELETE(request: NextRequest) {
     .is('deleted_at', null)
     .select('id')
     .maybeSingle();
-  if (error || !data)
-    return NextResponse.json({ error: 'Active grant not found' }, { status: 404 });
+  if (error) return legacyWriteErrorResponse('uhp_access_revoke_failed', error);
+  if (!data) return NextResponse.json({ error: 'Active grant not found' }, { status: 404 });
   void logActivity(auth.context.admin, {
     userId: auth.context.userId,
     action: 'revoke_uhp_access',

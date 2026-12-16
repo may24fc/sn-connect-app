@@ -398,69 +398,226 @@ describe.each([UHP, CRM])('$name access-grants route', (feature) => {
   });
 });
 
-describe('CRM POST: Marketing department only (owner decision 2026-12-15)', () => {
-  /** A chainable admin client: `users` and `employee_directory` lookups, the grant insert. */
-  function crmAdmin(options: { departmentName: string | null; role?: string }) {
-    const insert = vi.fn();
-    const from = vi.fn((table: string) => {
-      const chain: Record<string, unknown> = {};
-      for (const method of ['select', 'eq', 'is', 'in', 'order']) {
-        chain[method] = () => chain;
-      }
-      chain.maybeSingle = async () => {
-        if (table === 'users') {
-          return {
-            data: { id: ALEX, role: options.role ?? 'employee', deleted_at: null },
-            error: null,
-          };
-        }
-        if (table === 'employee_directory') {
-          return { data: { department_name: options.departmentName }, error: null };
-        }
-        return { data: null, error: null };
-      };
-      chain.insert = (...args: Array<unknown>) => {
-        insert(...args);
-        return {
-          select: () => ({ single: async () => ({ data: { id: 'grant-1' }, error: null }) }),
-        };
-      };
+/**
+ * A chainable PostgREST stand-in. Every builder method returns the chain; the chain
+ * resolves (await, `single`, `maybeSingle`) to the response configured for its table and
+ * operation. Records insert and update payloads.
+ */
+function chainClient(
+  responses: Partial<
+    Record<string, { data: unknown; error: { code?: string; message?: string } | null }>
+  >
+) {
+  const inserts: Array<{ table: string; values: unknown }> = [];
+  const updates: Array<{ table: string; values: unknown }> = [];
+  const from = vi.fn((table: string) => {
+    let operation = 'select';
+    const respond = async () => responses[`${table}:${operation}`] ?? { data: [], error: null };
+    const chain: Record<string, unknown> = {};
+    for (const method of ['select', 'eq', 'is', 'in', 'not', 'order', 'gt', 'or', 'limit']) {
+      chain[method] = () => chain;
+    }
+    chain.insert = (values: unknown) => {
+      operation = 'insert';
+      inserts.push({ table, values });
       return chain;
-    });
-    vi.mocked(createSupabaseAdminClient).mockReturnValue({ from } as never);
-    return { insert };
-  }
+    };
+    chain.update = (values: unknown) => {
+      operation = 'update';
+      updates.push({ table, values });
+      return chain;
+    };
+    chain.single = respond;
+    chain.maybeSingle = respond;
+    // biome-ignore lint/suspicious/noThenProperty: a PostgREST builder is awaited directly.
+    chain.then = (resolve: (value: unknown) => void, reject: (reason: unknown) => void) =>
+      respond().then(resolve, reject);
+    return chain;
+  });
+  return { from, inserts, updates };
+}
 
+describe('GET ?view= validation', () => {
+  it.each([UHP, CRM])('$name rejects an unknown view with 400', async (feature) => {
+    feature.signedInAs('admin');
+    const response = await feature.route.GET(request(`${feature.url}?view=everyone`, 'GET'));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid view' });
+    expect(feature.loader).not.toHaveBeenCalled();
+  });
+
+  it('CRM without a view returns the legacy per-tracker list', async () => {
+    CRM.signedInAs('admin');
+    vi.mocked(listCrmAccessGrants).mockResolvedValue([] as never);
+    const response = await crmRoute.GET(request(`${CRM.url}?tracker=meta_leads`, 'GET'));
+    expect(response.status).toBe(200);
+    expect(listCrmAccessGrants).toHaveBeenCalledWith('meta_leads');
+    expect(loadCrmAccessPeople).not.toHaveBeenCalled();
+  });
+});
+
+describe('CRM POST: eligibility comes from the database trigger', () => {
   const post = (body: unknown) => crmRoute.POST(request(CRM.url, 'POST', body));
 
-  it.each([null, 'Operations', 'Finance'])(
-    'refuses to add a tracker for someone in department %s with 422 and inserts nothing',
-    async (departmentName) => {
-      CRM.signedInAs('admin');
-      const { insert } = crmAdmin({ departmentName });
-      const response = await post({ userId: ALEX, tracker: 'meta_leads' });
-      expect(response.status).toBe(422);
-      expect(await response.json()).toEqual({
-        error: "This person can't be given access.",
-        code: 'ineligible_user',
-      });
-      expect(insert).not.toHaveBeenCalled();
-    }
-  );
+  function withInsertResult(result: {
+    data: unknown;
+    error: { code?: string; message?: string } | null;
+  }) {
+    const client = chainClient({ 'crm_access_grants:insert': result });
+    vi.mocked(createSupabaseAdminClient).mockReturnValue({ from: client.from } as never);
+    return client;
+  }
 
-  it.each(['Marketing', 'Digital marketing'])(
-    'adds a tracker for someone in %s',
-    async (departmentName) => {
-      CRM.signedInAs('admin');
-      vi.mocked(listCrmAccessGrants).mockResolvedValue([] as never);
-      const { insert } = crmAdmin({ departmentName });
-      const response = await post({ userId: ALEX, tracker: 'meta_leads' });
-      expect(response.status).toBe(201);
-      expect(insert).toHaveBeenCalledWith({
-        user_id: ALEX,
-        tracker: 'meta_leads',
-        granted_by: ADMIN_ID,
-      });
-    }
-  );
+  it('reads no department or role itself: it only inserts', async () => {
+    CRM.signedInAs('admin');
+    vi.mocked(listCrmAccessGrants).mockResolvedValue([] as never);
+    const client = withInsertResult({ data: { id: 'grant-1' }, error: null });
+    const response = await post({ userId: ALEX, tracker: 'meta_leads' });
+    expect(response.status).toBe(201);
+    expect(client.from.mock.calls.map(([table]) => table)).toEqual(['crm_access_grants']);
+    expect(client.inserts).toEqual([
+      {
+        table: 'crm_access_grants',
+        values: { user_id: ALEX, tracker: 'meta_leads', granted_by: ADMIN_ID },
+      },
+    ]);
+  });
+
+  it.each([
+    ['UA422', 422, { error: "This person can't be given access.", code: 'ineligible_user' }],
+    ['UA404', 404, { error: 'User not found' }],
+    ['23505', 409, { error: 'CRM access is already granted for this user and tracker' }],
+  ])('maps the trigger or index error %s to %i', async (code, status, body) => {
+    CRM.signedInAs('admin');
+    withInsertResult({ data: null, error: { code, message: `detail with ${ALEX}` } });
+    const response = await post({ userId: ALEX, tracker: 'meta_leads' });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(body);
+  });
+
+  it('maps a deadlock (40P01) to 409', async () => {
+    CRM.signedInAs('admin');
+    withInsertResult({ data: null, error: { code: '40P01', message: 'deadlock' } });
+    const response = await post({ userId: ALEX, tracker: 'meta_leads' });
+    expect(response.status).toBe(409);
+  });
+
+  it('logs any other insert error by code only', async () => {
+    CRM.signedInAs('admin');
+    withInsertResult({
+      data: null,
+      error: { code: 'XX000', message: `Key (user_id)=(${ALEX}) for ${ALEX_EMAIL}` },
+    });
+    const response = await post({ userId: ALEX, tracker: 'meta_leads' });
+    expect(response.status).toBe(500);
+    expect(loggedText()).toContain('XX000');
+    expect(loggedText()).not.toContain(ALEX_EMAIL);
+    expect(loggedText()).not.toContain(ALEX);
+  });
+});
+
+describe('CRM DELETE: conflicts and missing grants', () => {
+  const del = () =>
+    crmRoute.DELETE(request(CRM.url, 'DELETE', { userId: ALEX, tracker: 'meta_leads' }));
+
+  function withUpdateResult(result: {
+    data: unknown;
+    error: { code?: string; message?: string } | null;
+  }) {
+    const client = chainClient({ 'crm_access_grants:update': result });
+    vi.mocked(createSupabaseAdminClient).mockReturnValue({ from: client.from } as never);
+  }
+
+  it.each(['40P01', '23505'])('maps %s to 409', async (code) => {
+    CRM.signedInAs('admin');
+    withUpdateResult({ data: null, error: { code, message: `detail ${ALEX}` } });
+    const response = await del();
+    expect(response.status).toBe(409);
+    expect(loggedText()).not.toContain(ALEX);
+  });
+
+  it('returns 404 when there is no active grant', async () => {
+    CRM.signedInAs('admin');
+    withUpdateResult({ data: null, error: null });
+    expect((await del()).status).toBe(404);
+  });
+
+  it('logs another database error by code only', async () => {
+    CRM.signedInAs('admin');
+    withUpdateResult({ data: null, error: { code: 'XX000', message: ALEX_EMAIL } });
+    const response = await del();
+    expect(response.status).toBe(500);
+    expect(loggedText()).toContain('XX000');
+    expect(loggedText()).not.toContain(ALEX_EMAIL);
+  });
+});
+
+describe('UHP POST and DELETE (retained per-module handlers)', () => {
+  const body = { userId: ALEX, module: 'client_tracker' };
+  const activeEmployee = {
+    data: { id: ALEX, role: 'employee', status: 'active', deleted_at: null },
+    error: null,
+  };
+
+  function useAdmin(client: ReturnType<typeof chainClient>) {
+    adminClient.from.mockImplementation(client.from);
+  }
+
+  it('a re-grant inserts a new row and never reactivates an old one', async () => {
+    UHP.signedInAs('admin');
+    const client = chainClient({
+      'users:select': activeEmployee,
+      'uhp_access_grants:insert': { data: { id: 'grant-2' }, error: null },
+    });
+    useAdmin(client);
+    const response = await uhpRoute.POST(request(UHP.url, 'POST', body));
+    expect(response.status).toBe(201);
+    expect(client.updates).toEqual([]);
+    expect(client.inserts).toEqual([
+      {
+        table: 'uhp_access_grants',
+        values: { user_id: ALEX, module: 'client_tracker', granted_by: ADMIN_ID },
+      },
+    ]);
+  });
+
+  it.each(['23505', '40P01'])('POST maps %s to 409', async (code) => {
+    UHP.signedInAs('admin');
+    useAdmin(
+      chainClient({
+        'users:select': activeEmployee,
+        'uhp_access_grants:insert': { data: null, error: { code, message: `detail ${ALEX}` } },
+      })
+    );
+    const response = await uhpRoute.POST(request(UHP.url, 'POST', body));
+    expect(response.status).toBe(409);
+    expect(loggedText()).not.toContain(ALEX);
+  });
+
+  it.each(['23505', '40P01'])('DELETE maps %s to 409', async (code) => {
+    UHP.signedInAs('admin');
+    useAdmin(
+      chainClient({
+        'uhp_access_grants:update': { data: null, error: { code, message: `detail ${ALEX}` } },
+      })
+    );
+    const response = await uhpRoute.DELETE(request(UHP.url, 'DELETE', body));
+    expect(response.status).toBe(409);
+  });
+
+  it('DELETE returns 404 when there is no active grant, and 500 (code only) on another error', async () => {
+    UHP.signedInAs('admin');
+    useAdmin(chainClient({ 'uhp_access_grants:update': { data: null, error: null } }));
+    expect((await uhpRoute.DELETE(request(UHP.url, 'DELETE', body))).status).toBe(404);
+
+    useAdmin(
+      chainClient({
+        'uhp_access_grants:update': { data: null, error: { code: 'XX000', message: ALEX_EMAIL } },
+      })
+    );
+    const response = await uhpRoute.DELETE(request(UHP.url, 'DELETE', body));
+    expect(response.status).toBe(500);
+    expect(loggedText()).toContain('XX000');
+    expect(loggedText()).not.toContain(ALEX_EMAIL);
+  });
 });

@@ -83,31 +83,107 @@ describe('computeScopeAccessVersion', () => {
 });
 
 describe('loadScopeAccessPeople', () => {
-  it('reads past a full page by keyset, so the view never stops at the max-rows limit', async () => {
-    const rows: Array<ScopeAccessGrantRow> = Array.from(
-      { length: SCOPE_GRANT_PAGE_SIZE + 1 },
-      (_unused, index) => ({
-        id: `row-${String(index).padStart(5, '0')}`,
-        userId: index === SCOPE_GRANT_PAGE_SIZE ? JORDAN : ALEX,
-        scope: index === SCOPE_GRANT_PAGE_SIZE ? 'volume_points' : 'client_tracker',
-      })
+  /** Serves rows ordered by (userId, id), strictly after the cursor, like the route readers. */
+  function pager(rows: Array<ScopeAccessGrantRow>) {
+    const sorted = [...rows].sort((x, y) =>
+      x.userId === y.userId ? (x.id < y.id ? -1 : 1) : x.userId < y.userId ? -1 : 1
     );
-    const readPage = vi.fn(async ({ afterId, limit }: { afterId: string | null; limit: number }) =>
-      rows.filter((row) => afterId === null || row.id > afterId).slice(0, limit)
+    return vi.fn(
+      async ({
+        after,
+        limit,
+      }: {
+        after: { userId: string; id: string } | null;
+        limit: number;
+      }) =>
+        sorted
+          .filter(
+            (row) =>
+              after === null ||
+              row.userId > after.userId ||
+              (row.userId === after.userId && row.id > after.id)
+          )
+          .slice(0, limit)
     );
+  }
 
-    const { people } = await loadScopeAccessPeople({
-      admin: adminClient(),
-      scopes: SCOPES,
-      readPage,
-    });
+  it('reads past a full page by a (user, id) keyset, so the view never stops at max-rows', async () => {
+    // 1,000 rows for Alex fill the first page; Jordan's row is on the second.
+    const rows: Array<ScopeAccessGrantRow> = [
+      ...Array.from({ length: SCOPE_GRANT_PAGE_SIZE }, (_unused, index) => ({
+        id: `row-${String(index).padStart(5, '0')}`,
+        userId: ALEX,
+        scope: 'client_tracker',
+      })),
+      { id: 'row-00000', userId: JORDAN, scope: 'volume_points' },
+    ];
+    const readPage = pager(rows);
+    const result = await loadScopeAccessPeople({ admin: adminClient(), scopes: SCOPES, readPage });
 
     expect(readPage).toHaveBeenCalledTimes(2);
     expect(readPage.mock.calls[1]?.[0]).toMatchObject({
-      afterId: rows[SCOPE_GRANT_PAGE_SIZE - 1]?.id,
+      after: { userId: ALEX, id: `row-${String(SCOPE_GRANT_PAGE_SIZE - 1).padStart(5, '0')}` },
     });
-    expect(people.map((p) => p.fullName)).toEqual(['Alex Rivera', 'Jordan Blake']);
-    expect(people.find((p) => p.userId === JORDAN)?.grants).toEqual([{ scopeId: 'volume_points' }]);
+    expect(result.truncated).toBe(false);
+    expect(result.people.map((p) => p.fullName)).toEqual(['Alex Rivera', 'Jordan Blake']);
+  });
+
+  it('caps the people and says so, keeping every listed person complete', async () => {
+    const rows: Array<ScopeAccessGrantRow> = [
+      { id: 'a1', userId: ALEX, scope: 'client_tracker' },
+      { id: 'a2', userId: ALEX, scope: 'volume_points' },
+      { id: 'j1', userId: JORDAN, scope: 'portal_reminders' },
+      { id: 'c1', userId: CASEY, scope: 'client_tracker' },
+    ];
+    const result = await loadScopeAccessPeople({
+      admin: adminClient(),
+      scopes: SCOPES,
+      readPage: pager(rows),
+      maxPeople: 2,
+    });
+    expect(result.truncated).toBe(true);
+    // The first two people in (user id) order, each with all of their grants.
+    expect(result.people.map((p) => p.userId).sort()).toEqual([ALEX, JORDAN]);
+    expect(result.people.find((p) => p.userId === ALEX)?.grants).toEqual([
+      { scopeId: 'client_tracker' },
+      { scopeId: 'volume_points' },
+    ]);
+  });
+
+  it('is not truncated at exactly the cap', async () => {
+    const rows: Array<ScopeAccessGrantRow> = [
+      { id: 'a1', userId: ALEX, scope: 'client_tracker' },
+      { id: 'j1', userId: JORDAN, scope: 'portal_reminders' },
+    ];
+    const result = await loadScopeAccessPeople({
+      admin: adminClient(),
+      scopes: SCOPES,
+      readPage: pager(rows),
+      maxPeople: 2,
+    });
+    expect(result.truncated).toBe(false);
+    expect(result.people).toHaveLength(2);
+  });
+
+  it('stops after a bounded number of pages and leaves out a possibly partial last person', async () => {
+    // A misbehaving reader that always returns a full page for new people: the loader
+    // must still stop (maxPeople 1, 3 scopes -> ceil(2 * 3 / 1000) = 1 page).
+    const readPage = vi.fn(async () =>
+      Array.from({ length: SCOPE_GRANT_PAGE_SIZE }, (_unused, index) => ({
+        id: `x${index}`,
+        userId: ALEX,
+        scope: 'client_tracker',
+      }))
+    );
+    const result = await loadScopeAccessPeople({
+      admin: adminClient(),
+      scopes: SCOPES,
+      readPage,
+      maxPeople: 1,
+    });
+    expect(readPage).toHaveBeenCalledTimes(1);
+    expect(result.truncated).toBe(true);
+    expect(result.people).toEqual([]);
   });
 
   it('lists grants in scope order and sorts people by name', async () => {
@@ -116,12 +192,13 @@ describe('loadScopeAccessPeople', () => {
       { id: 'r2', userId: JORDAN, scope: 'client_tracker' },
       { id: 'r3', userId: CASEY, scope: 'portal_reminders' },
     ]);
-    const { scopes, people } = await loadScopeAccessPeople({
+    const { scopes, people, truncated } = await loadScopeAccessPeople({
       admin: adminClient(),
       scopes: SCOPES,
       readPage,
     });
     expect(scopes).toEqual(SCOPES);
+    expect(truncated).toBe(false);
     expect(people.map((p) => p.fullName)).toEqual(['Casey Morgan', 'Jordan Blake']);
     expect(people[1]?.grants).toEqual([
       { scopeId: 'client_tracker' },

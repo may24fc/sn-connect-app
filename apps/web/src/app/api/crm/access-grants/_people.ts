@@ -28,25 +28,24 @@ export function loadCrmAccessPeople(
     admin,
     scopes: CRM_ACCESS_SCOPES,
     ...(onlyUserId ? { onlyUserId } : {}),
-    readPage: async ({ afterId, limit, onlyUserId: userId }) => {
+    readPage: async ({ after, limit, onlyUserId: userId }) => {
       let query = admin
         .from('crm_access_grants')
         .select('id, user_id, tracker')
         .is('deleted_at', null);
       if (userId) query = query.eq('user_id', userId);
-      if (afterId) query = query.gt('id', afterId);
-      const { data, error } = await query.order('id', { ascending: true }).limit(limit);
+      if (after) {
+        // Ids are UUIDs from the database, so they are safe inside the filter string.
+        query = query.or(
+          `user_id.gt.${after.userId},and(user_id.eq.${after.userId},id.gt.${after.id})`
+        );
+      }
+      const { data, error } = await query
+        .order('user_id', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(limit);
       if (error) throw error;
       return (data ?? []).map((row) => ({ id: row.id, userId: row.user_id, scope: row.tracker }));
     },
   });
-}
-
-/**
- * The CRM department rule (owner decision 2026-12-15), shared by the POST route and the
- * picker: the directory's department name contains "marketing". `set_crm_access_grants`
- * applies the same rule in SQL.
- */
-export function isMarketingDepartment(value: string | null | undefined): boolean {
-  return typeof value === 'string' && value.trim().toLowerCase().includes('marketing');
 }

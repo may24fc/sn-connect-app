@@ -53,6 +53,8 @@ export interface AccessManagerData {
   /** Multi-scope features list their active scopes; single-scope features leave this out. */
   scopes?: AccessScope[];
   people: AccessManagerPerson[];
+  /** True when the server left people out because too many hold access. */
+  truncated?: boolean;
 }
 
 export interface AccessGrantsState {
@@ -459,6 +461,13 @@ export function AccessManagerDialog({
                   placeholder="Filter people"
                 />
               </div>
+
+              {grants.data?.truncated ? (
+                <output className="block rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  More people have access than this list can show. Only the first {people.length}{' '}
+                  are listed.
+                </output>
+              ) : null}
 
               {grants.isLoading ? (
                 <div className="space-y-2">

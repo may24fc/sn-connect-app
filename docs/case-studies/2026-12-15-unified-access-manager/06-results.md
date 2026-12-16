@@ -186,3 +186,15 @@ The non-Marketing cases are in the RLS suite: an employee outside Marketing, or 
 is refused on add (`ineligible_user`, nothing written, no audit row), and an admin can still remove
 that person's existing tracker or save it unchanged.
 
+### PR3 review round 1
+
+The security review blocked the first PR3 commit on three points, all fixed in one round:
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| B1: an admin could bypass the CRM Marketing rule by writing the table directly | A `BEFORE INSERT OR UPDATE` trigger enforces eligibility for every writer | RLS cases for a direct admin insert, a service-role insert and an unknown account; soft-deletes and deletes of legacy grants still work |
+| B2: a department transfer could commit between the check and the insert | The trigger reads the person under `FOR SHARE` row locks | Two race tests (transfer during a grant, grant during a transfer), both red with the locks removed |
+| B3: two copies of the department rule | One SQL function; the owner then chose a substring match (2026-12-16) | Function cases for accepted and rejected names |
+
+After the round: RLS 70 tests (from 41), route 103 (from 89), people view 9 (from 6).
+

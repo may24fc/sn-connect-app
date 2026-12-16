@@ -1,5 +1,10 @@
-import { isMarketingDepartment, loadCrmAccessPeople } from '@/app/api/crm/access-grants/_people';
-import { errorCode, handleSetScopesPut } from '@/lib/access/scope-access-route';
+import { loadCrmAccessPeople } from '@/app/api/crm/access-grants/_people';
+import {
+  errorCode,
+  handleSetScopesPut,
+  legacyWriteErrorResponse,
+  parseAccessView,
+} from '@/lib/access/scope-access-route';
 import { internalErrorResponse } from '@/lib/api/responses';
 import { logActivity } from '@/lib/audit';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
@@ -27,9 +32,17 @@ function getTrackerQueryParam(value: string | null): CrmTrackerKey | null {
 }
 
 /**
+ * Raised by the `crm_access_grants_require_eligible` trigger (migration 20261216100000),
+ * which enforces who can hold a CRM grant for every writer, this route included.
+ */
+const TARGET_NOT_FOUND_CODE = 'UA404';
+const TARGET_INELIGIBLE_CODE = 'UA422';
+
+/**
  * Admin only.
  * - `?view=people`: every tracker and everyone holding one, for the access manager.
- * - otherwise (`?tracker=` optional): the per-tracker grant list (kept for existing callers).
+ * - no `view` (`?tracker=` optional): the per-tracker grant list (kept for existing callers).
+ * - any other `view`: 400.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -43,23 +56,27 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    if (request.nextUrl.searchParams.get('view') === 'people') {
-      try {
-        return NextResponse.json({ data: await loadCrmAccessPeople(auth.context.supabaseAdmin) });
-      } catch (error) {
-        return internalErrorResponse('crm_access_people_get_failed', { code: errorCode(error) });
-      }
+    const view = parseAccessView(request.nextUrl.searchParams);
+    if (!view.ok) return view.response;
+
+    if (view.view === 'people') {
+      return NextResponse.json({ data: await loadCrmAccessPeople(auth.context.supabaseAdmin) });
     }
 
     const tracker = getTrackerQueryParam(request.nextUrl.searchParams.get('tracker'));
 
     return NextResponse.json({ data: await listCrmAccessGrants(tracker ?? undefined) });
   } catch (error) {
-    console.error('Unexpected error in GET /api/crm/access-grants:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return internalErrorResponse('crm_access_grants_get_failed', { code: errorCode(error) });
   }
 }
 
+/**
+ * Grants one tracker (kept for existing callers; the access manager uses PUT). Who may
+ * hold a grant (an active employee or associate in Marketing) is decided by the
+ * database trigger at the insert, in the same transaction, so this route does not
+ * re-check it: a refusal comes back as 422 (or 404 for no such account).
+ */
 export async function POST(request: NextRequest) {
   try {
     const auth = await getCrmAuthedContext();
@@ -83,64 +100,6 @@ export async function POST(request: NextRequest) {
     const { userId, tracker } = parsed.data;
     const admin = createSupabaseAdminClient();
 
-    const { data: targetUser, error: targetUserError } = await admin
-      .from('users')
-      .select('id, role, deleted_at')
-      .eq('id', userId)
-      .maybeSingle();
-
-    if (targetUserError) {
-      console.error('Failed to load CRM grant target user:', targetUserError);
-      return NextResponse.json({ error: 'Failed to validate user' }, { status: 500 });
-    }
-
-    if (!targetUser || targetUser.deleted_at) {
-      return NextResponse.json({ error: 'User not found' }, { status: 404 });
-    }
-
-    if (!['employee', 'associate'].includes(targetUser.role)) {
-      return NextResponse.json(
-        { error: 'Only employee or associate users can receive CRM access grants' },
-        { status: 400 }
-      );
-    }
-
-    // Marketing department only (owner decision 2026-12-15), the same rule as the picker
-    // and set_crm_access_grants. Existing grants are untouched, and DELETE always works.
-    const { data: directoryEntry, error: directoryError } = await admin
-      .from('employee_directory')
-      .select('department_name')
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (directoryError) {
-      return internalErrorResponse('crm_access_grant_department_check_failed', {
-        code: directoryError.code,
-      });
-    }
-
-    if (!isMarketingDepartment(directoryEntry?.department_name)) {
-      return NextResponse.json(
-        { error: "This person can't be given access.", code: 'ineligible_user' },
-        { status: 422 }
-      );
-    }
-
-    const { data: existingGrant } = await admin
-      .from('crm_access_grants')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('tracker', tracker)
-      .is('deleted_at', null)
-      .maybeSingle();
-
-    if (existingGrant?.id) {
-      return NextResponse.json(
-        { error: 'CRM access is already granted for this user and tracker' },
-        { status: 409 }
-      );
-    }
-
     const { data: insertedGrant, error: insertError } = await admin
       .from('crm_access_grants')
       .insert({
@@ -151,9 +110,23 @@ export async function POST(request: NextRequest) {
       .select('id')
       .single();
 
+    if (insertError?.code === TARGET_INELIGIBLE_CODE) {
+      return NextResponse.json(
+        { error: "This person can't be given access.", code: 'ineligible_user' },
+        { status: 422 }
+      );
+    }
+    if (insertError?.code === TARGET_NOT_FOUND_CODE) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    }
+    if (insertError?.code === '23505') {
+      return NextResponse.json(
+        { error: 'CRM access is already granted for this user and tracker' },
+        { status: 409 }
+      );
+    }
     if (insertError || !insertedGrant) {
-      console.error('Failed to create CRM access grant:', insertError);
-      return NextResponse.json({ error: 'Failed to create CRM access grant' }, { status: 500 });
+      return legacyWriteErrorResponse('crm_access_grant_failed', insertError);
     }
 
     void logActivity(admin, {
@@ -166,8 +139,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ data: await listCrmAccessGrants(tracker) }, { status: 201 });
   } catch (error) {
-    console.error('Unexpected error in POST /api/crm/access-grants:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return internalErrorResponse('crm_access_grants_post_failed', { code: errorCode(error) });
   }
 }
 
@@ -202,11 +174,13 @@ export async function DELETE(request: NextRequest) {
       .eq('tracker', tracker)
       .is('deleted_at', null)
       .select('id')
-      .single();
+      .maybeSingle();
 
-    if (revokeError || !grant) {
-      console.error('Failed to revoke CRM access grant:', revokeError);
-      return NextResponse.json({ error: 'Failed to revoke CRM access grant' }, { status: 500 });
+    if (revokeError) {
+      return legacyWriteErrorResponse('crm_access_revoke_failed', revokeError);
+    }
+    if (!grant) {
+      return NextResponse.json({ error: 'Active grant not found' }, { status: 404 });
     }
 
     void logActivity(admin, {
@@ -219,8 +193,7 @@ export async function DELETE(request: NextRequest) {
 
     return NextResponse.json({ data: await listCrmAccessGrants(tracker) });
   } catch (error) {
-    console.error('Unexpected error in DELETE /api/crm/access-grants:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return internalErrorResponse('crm_access_grants_delete_failed', { code: errorCode(error) });
   }
 }
 

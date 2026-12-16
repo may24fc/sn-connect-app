@@ -273,5 +273,6 @@ Production: migrations are pushed only after the local gates and a clean `supaba
 
 1. **PA Tasks joins as PR4.** It moves onto the shared manager after PRs 1–3. The level (member, manager or admin) becomes a dropdown on each person row and can be changed after granting. PR4 needs its own short plan addendum before it starts: managers can grant, so the admin check differs from the other features.
 2. **CRM department rule is enforced on the server (PR3).** `set_crm_access_grants`, and the existing CRM POST, refuse to ADD a tracker for someone outside the Marketing department (422 "This person can't be given access."). Existing grants are untouched, and removing access always works. Add RLS tests for a non-Marketing employee: denied on add, allowed on remove.
+3. **What counts as Marketing for CRM (2026-12-16).** A department name counts as Marketing when, trimmed, it contains "marketing" (case-insensitive). The owner accepted the reviewer's broader-match risk: names such as "Sales and Marketing Operations" count. The rule lives in one SQL function, `crm_department_is_marketing`, used by the CRM eligibility trigger (and through it, the set RPC and the legacy POST).
 
 <!-- END OF PLAN -->

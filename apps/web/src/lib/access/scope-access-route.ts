@@ -27,12 +27,47 @@ const SET_SCOPES_ERRORS: Record<string, { status: number; error: string }> = {
  * unique violation (a concurrent insert won the index) or a deadlock with a direct write
  * on the same row (Postgres aborted this transaction).
  */
-const CONFLICT_CODES = new Set(['23505', '40P01']);
+export const CONFLICT_CODES = new Set(['23505', '40P01']);
 
 const setScopesResultSchema = z.union([
   z.object({ error: z.string() }),
   z.object({ version: z.string(), scopes: z.array(z.string()) }),
 ]);
+
+/** `?view=`: absent selects the legacy per-scope list, `people` the access manager view. */
+const viewSchema = z.enum(['people']).optional();
+
+export function parseAccessView(
+  searchParams: URLSearchParams
+): { ok: true; view: 'people' | 'legacy' } | { ok: false; response: NextResponse } {
+  const raw = searchParams.get('view');
+  const parsed = viewSchema.safeParse(raw ?? undefined);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Invalid view' }, { status: 400 }),
+    };
+  }
+  return { ok: true, view: parsed.data ?? 'legacy' };
+}
+
+/**
+ * A database error from a retained per-scope POST or DELETE, as a response: another
+ * writer winning (unique violation or deadlock) is 409; anything else is a generic 500
+ * logged by code only (a 23505 detail, for one, contains ids).
+ */
+export function legacyWriteErrorResponse(
+  context: string,
+  error: { code?: string } | null
+): NextResponse {
+  if (error?.code && CONFLICT_CODES.has(error.code)) {
+    return NextResponse.json(
+      { error: SCOPE_ACCESS_STALE_MESSAGE, code: 'conflict' },
+      { status: 409 }
+    );
+  }
+  return internalErrorResponse(context, { code: error?.code ?? 'unknown' });
+}
 
 /** A thrown value's code (a PostgREST error's SQLSTATE), never its message or details. */
 export function errorCode(error: unknown): unknown {
