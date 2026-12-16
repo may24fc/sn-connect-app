@@ -273,7 +273,9 @@ async function pickJordan(page: Page, adapter: AdapterConfig): Promise<Locator> 
 const DIRECTORY = [[directoryEntry(JORDAN, 'Jordan Blake', 'Digital Marketing')]];
 
 for (const adapter of ADAPTERS) {
-  test.describe(`${adapter.key} access manager (ui-mocked)`, { tag: '@smoke' }, () => {
+  // Only the grant flow per feature is @smoke (CI's post-merge budget, AGENTS.md "critical flow");
+  // the rest run locally with the file.
+  test.describe(`${adapter.key} access manager (ui-mocked)`, () => {
     test.beforeEach(async ({ loginAs }) => {
       await loginAs('super_admin');
     });
@@ -294,38 +296,44 @@ for (const adapter of ADAPTERS) {
       await expectNoA11yViolations(page, { include: '[role="dialog"]' });
     });
 
-    test('Add person, then Grant access sends the POST and leaves pending only after the refetch', async ({
-      page,
-    }) => {
-      const stub = await installStub(page, adapter, { directory: DIRECTORY });
-      await openManager(page, adapter);
-      await expect(rowOf(page, 'Alex Rivera')).toBeVisible();
+    test(
+      'Add person, then Grant access sends the POST and leaves pending only after the refetch',
+      {
+        tag: '@smoke',
+      },
+      async ({ page }) => {
+        const stub = await installStub(page, adapter, { directory: DIRECTORY });
+        await openManager(page, adapter);
+        await expect(rowOf(page, 'Alex Rivera')).toBeVisible();
 
-      const row = await pickJordan(page, adapter);
-      // Nothing is sent until the admin presses Grant access.
-      expect(stub.posts).toHaveLength(0);
+        const row = await pickJordan(page, adapter);
+        // Nothing is sent until the admin presses Grant access.
+        expect(stub.posts).toHaveLength(0);
 
-      // Hold the refetch the grant triggers, so the pending state can be observed.
-      const release = stub.holdGets();
-      const getsBefore = stub.gets();
-      await row.getByRole('button', { name: 'Grant access' }).click();
-      await expect.poll(() => stub.posts.length).toBe(1);
-      expect(stub.posts[0]).toEqual({ userId: JORDAN });
+        // Hold the refetch the grant triggers, so the pending state can be observed.
+        const release = stub.holdGets();
+        const getsBefore = stub.gets();
+        await row.getByRole('button', { name: 'Grant access' }).click();
+        await expect.poll(() => stub.posts.length).toBe(1);
+        expect(stub.posts[0]).toEqual({ userId: JORDAN });
 
-      // The server has the grant, but the row stays pending until the list has refetched.
-      await expect.poll(() => stub.gets()).toBeGreaterThan(getsBefore);
-      await expect(row).toHaveAttribute('aria-busy', 'true');
-      await expect(row.getByRole('button', { name: 'Grant access' })).toBeDisabled();
-      await expect(page.getByText(`${adapter.subject} saved`, { exact: true })).toHaveCount(0);
+        // The server has the grant, but the row stays pending until the list has refetched.
+        await expect.poll(() => stub.gets()).toBeGreaterThan(getsBefore);
+        await expect(row).toHaveAttribute('aria-busy', 'true');
+        await expect(row.getByRole('button', { name: 'Grant access' })).toBeDisabled();
+        await expect(page.getByText(`${adapter.subject} saved`, { exact: true })).toHaveCount(0);
 
-      release();
-      await expect(page.getByText(`${adapter.subject} saved`, { exact: true })).toBeVisible();
-      // Now Jordan is a listed person: a normal row with an actions menu and no Grant button.
-      const listed = rowOf(page, 'Jordan Blake');
-      await expect(listed.getByRole('button', { name: 'Actions for Jordan Blake' })).toBeVisible();
-      await expect(listed.getByRole('button', { name: 'Grant access' })).toHaveCount(0);
-      await expect(listed).not.toHaveAttribute('aria-busy', 'true');
-    });
+        release();
+        await expect(page.getByText(`${adapter.subject} saved`, { exact: true })).toBeVisible();
+        // Now Jordan is a listed person: a normal row with an actions menu and no Grant button.
+        const listed = rowOf(page, 'Jordan Blake');
+        await expect(
+          listed.getByRole('button', { name: 'Actions for Jordan Blake' })
+        ).toBeVisible();
+        await expect(listed.getByRole('button', { name: 'Grant access' })).toHaveCount(0);
+        await expect(listed).not.toHaveAttribute('aria-busy', 'true');
+      }
+    );
 
     test('closing while a grant is pending keeps the dialog open with a message', async ({
       page,

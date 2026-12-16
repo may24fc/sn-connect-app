@@ -208,15 +208,16 @@ jobs:
   #   - RLS tests (tests/rls) with real user sessions
   #   - @smoke UI specs with mock auth (UI-only evidence)
   #   - real-stack specs (e2e/integration) with real auth, API routes, and RLS
-  # Post-merge safety net only (about 22 min): PR-time evidence is the local Playwright
-  # verification required by AGENTS.md plus the Vercel preview.
+  # Post-merge safety net only (about 40 min): PR-time evidence is the local Playwright
+  # verification required by AGENTS.md plus the Vercel preview. Keep @smoke to critical
+  # flows: on 2026-12-16 tagging a whole 27-test spec pushed this job past its old 45-min cap.
   e2e:
     name: E2E and RLS
     if: github.event_name != 'pull_request'
     # Pinned: ubuntu-latest (26.04) is not supported by the repo's Playwright version.
     runs-on: ubuntu-24.04
     needs: [quality]
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout code
