@@ -76,8 +76,13 @@ for (const rule of map.rules) {
   }
 }
 for (const spec of map.realAuthSpecs ?? []) {
-  if (!fs.existsSync(path.join(rootDir, spec))) {
+  const specPath = path.join(rootDir, spec);
+  if (!fs.existsSync(specPath)) {
     errors.push(`e2e/spec-map.json realAuthSpecs: missing ${spec}`);
+  } else if (/@smoke\b/.test(fs.readFileSync(specPath, 'utf8'))) {
+    // CI's smoke step runs `--grep @smoke` with mock auth, where these specs always fail.
+    // Cover the flow in CI with a real-stack spec under e2e/integration instead.
+    errors.push(`${spec}: @smoke on a realAuthSpecs spec (CI runs @smoke with mock auth)`);
   }
 }
 

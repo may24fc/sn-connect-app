@@ -382,7 +382,9 @@ for (const adapter of ADAPTERS) {
       await expect(listed).not.toHaveAttribute('aria-busy', 'true');
     });
 
-    test('grants a person access and then removes it', { tag: '@smoke' }, async ({ page }) => {
+    // Not tagged for CI smoke: this spec needs real auth (realAuthSpecs) and the smoke step uses mock auth.
+    // CI covers the UHP save round trip in e2e/integration/access-manager-uhp.spec.ts.
+    test('grants a person access and then removes it', async ({ page }) => {
       const stub = await installStub(page, adapter, { directory: DIRECTORY });
       await openManager(page, adapter);
       const row = await pickJordan(page, adapter, [labels[0] ?? '']);
