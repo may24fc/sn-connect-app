@@ -11,11 +11,11 @@ process.on('warning', (warning) => {
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || '.next',
   transpilePackages: ['@hr-portal/ui', '@hr-portal/database', '@hr-portal/ai'],
-  // mammoth and jszip run in the .docx Worker (src/lib/docx/docx-extract-worker.cjs), which Node
-  // loads from node_modules at runtime. Kept external so the routes' traces ship both packages.
+  // mammoth and jszip run in the .docx child process (src/lib/docx/docx-extract-worker.cjs), which
+  // Node loads from node_modules at runtime. Kept external so the routes' traces ship both packages.
   serverExternalPackages: ['googleapis', 'pdfkit', 'mammoth', 'jszip'],
   outputFileTracingRoot: path.join(__dirname, '../../'),
-  // The Worker file is loaded by path at runtime, which output file tracing cannot see. Every
+  // The worker file is forked by path at runtime, which output file tracing cannot see. Every
   // route that reads a .docx (directly or through an Inngest function) must be listed here.
   outputFileTracingIncludes: {
     '/api/ai/sources/upload': ['./src/lib/docx/docx-extract-worker.cjs'],
