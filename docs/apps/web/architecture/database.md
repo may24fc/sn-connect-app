@@ -188,7 +188,7 @@ Tracks sensitive operations. Insert-only (no update/delete).
 
 | View | Description |
 |------|-------------|
-| `employee_directory` | Joins users + employees + active internships. Full-name, role, department, position, contact, internship fields |
+| `employee_directory` | Joins users + employees + active internships. Owner-rights, so directory-safe columns only: name, role, department/division, position, status, work email, photo, active internship id/status. No anon access; never add personal, payment or HR fields (read those from `employees` under RLS) |
 | `individual_performance_summary` | Aggregated KPIs (count, avg progress, completed), OKRs, reviews per employee |
 | `root_reports` | Top-level reports (`parent_report_id IS NULL`) with computed `child_count` |
 

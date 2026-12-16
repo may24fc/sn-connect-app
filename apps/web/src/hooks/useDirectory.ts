@@ -47,34 +47,10 @@ export interface DirectoryEntry {
   employment_type: string | null;
   start_date: string | null;
   email: string | null;
+  /** Admin-only fields below are read from `employees` under RLS, never from the directory view. */
   contact_number: string | null;
-  birthday: string | null;
-  nationality: string | null;
-  education: string | null;
-  address: string | null;
-  city: string | null;
-  province: string | null;
-  postal_code: string | null;
-  linkedin_profile_url: string | null;
-  emergency_contact_name: string | null;
-  emergency_contact_number: string | null;
-  emergency_contact_relationship: string | null;
-  personal_email: string | null;
-  payment_bank_name?: string | null;
-  payment_account_name: string | null;
-  payment_account_number: string | null;
-  payment_email: string | null;
-  payment_phone_number: string | null;
-  payment_address: string | null;
-  payment_city: string | null;
-  payment_province: string | null;
-  payment_zipcode: string | null;
   internship_id: string | null;
   internship_status: string | null;
-  completed_hours: number | null;
-  required_hours: number | null;
-  school: string | null;
-  program: string | null;
   pending_changes_count: number | null;
   date_terminated: string | null;
   /** Admin-entered comment on a terminated entry; only set for terminated rows. */
@@ -235,7 +211,33 @@ export function useDirectoryExport(filters: DirectoryFilters = {}) {
 
 // ─── Directory Detail ────────────────────────────────────────────────
 
+/** Personal, payment and internship fields: only the admin detail route returns these. */
 export interface DirectoryDetailEntry extends DirectoryEntry {
+  birthday: string | null;
+  nationality: string | null;
+  education: string | null;
+  address: string | null;
+  city: string | null;
+  province: string | null;
+  postal_code: string | null;
+  linkedin_profile_url: string | null;
+  emergency_contact_name: string | null;
+  emergency_contact_number: string | null;
+  emergency_contact_relationship: string | null;
+  personal_email: string | null;
+  payment_bank_name?: string | null;
+  payment_account_name: string | null;
+  payment_account_number: string | null;
+  payment_email: string | null;
+  payment_phone_number: string | null;
+  payment_address: string | null;
+  payment_city: string | null;
+  payment_province: string | null;
+  payment_zipcode: string | null;
+  completed_hours: number | null;
+  required_hours: number | null;
+  school: string | null;
+  program: string | null;
   pending_change_requests: Array<{
     id: string;
     changes: Record<string, { old: string | null; new: string | null }>;

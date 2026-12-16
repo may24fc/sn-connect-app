@@ -13244,22 +13244,12 @@ export type Database = {
       employee_directory: {
         Row: {
           account_kind: Database["public"]["Enums"]["account_kind"] | null
-          address: string | null
           avatar_url: string | null
-          birthday: string | null
-          city: string | null
-          completed_hours: number | null
-          contact_number: string | null
-          date_terminated: string | null
           department_id: string | null
           department_name: string | null
           division_id: string | null
           division_name: string | null
-          education: string | null
           email: string | null
-          emergency_contact_name: string | null
-          emergency_contact_number: string | null
-          emergency_contact_relationship: string | null
           employee_id: string | null
           employment_type: Database["public"]["Enums"]["employment_type"] | null
           first_name: string | null
@@ -13270,27 +13260,10 @@ export type Database = {
             | null
           last_name: string | null
           legal_full_name: string | null
-          linkedin_profile_url: string | null
           middle_name: string | null
-          nationality: string | null
-          payment_account_name: string | null
-          payment_account_number: string | null
-          payment_address: string | null
-          payment_city: string | null
-          payment_email: string | null
-          payment_phone_number: string | null
-          payment_province: string | null
-          payment_zipcode: string | null
-          pending_changes_count: number | null
-          personal_email: string | null
           position: string | null
-          postal_code: string | null
           preferred_name: string | null
-          program: string | null
-          province: string | null
-          required_hours: number | null
           role: Database["public"]["Enums"]["user_role"] | null
-          school: string | null
           start_date: string | null
           status: Database["public"]["Enums"]["user_status"] | null
           user_created_at: string | null

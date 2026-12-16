@@ -119,7 +119,6 @@ A feature flag hides these routes (see Section 7):
 | `GET /api/health` | Health check | — | — |
 | `GET /api/businesses` | Read business units | `business_units` | anon |
 | `GET /api/jobs` | Read job postings | `job_postings` | anon |
-| `GET /api/team` | Read team members | `employee_directory` | anon |
 | `GET /api/public/stats` | Read counts | `users`, `departments` | anon |
 | `POST /api/inquiries` | Store a business inquiry, send two emails | `public_inquiries` | service role |
 | `GET /api/applications` | Read job applications | `job_applications` | service role |

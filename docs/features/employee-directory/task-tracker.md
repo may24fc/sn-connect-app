@@ -36,6 +36,7 @@ None.
 None.
 
 ## Known Risks
+- 2026-12-16 security hotfix: the view was readable by `anon` and projected payment, contact and emergency-contact fields to every signed-in user. It now carries directory-safe columns only and `anon` has no access (`20261216200000_lock_down_employee_directory.sql`); the admin routes read those fields from `employees` under RLS. See `docs/apps/web/api/directory.md`.
 - The termination comment is HR-sensitive free text: it is intentionally absent from the `employee_directory` view and from audit metadata. Do not add it to the view or exports. `GET /api/employees/[id]` returns `select('*')` to the employee and their manager, so that route now nulls it for anyone who is not an admin or super admin (covered by `tests/api/employee-detail-termination-reason.test.ts`). The employee can still read their own `employees` row directly through RLS; terminated people cannot sign in, but revisit if that changes.
 - Pre-existing: the Active tab's search term is kept when switching to Former, where there is no search box, so the Former list can look filtered with no visible cause. Not changed here.
 - Superseded: permanent delete no longer hard-deletes rows, so the ~112 NO ACTION foreign keys (to `users`, `employees`, `auth.users`) no longer block it.
