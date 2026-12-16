@@ -86,12 +86,7 @@ interface StubPerson {
   grants: Array<{ scopeId: string }>;
 }
 
-function person(
-  userId: string,
-  fullName: string,
-  version: string,
-  scopeIds: string[]
-): StubPerson {
+function person(userId: string, fullName: string, version: string, scopeIds: string[]): StubPerson {
   return {
     userId,
     fullName,
@@ -214,7 +209,11 @@ async function installStub(
         const entry = options.directory.flat().find((item) => item.user_id === body.userId);
         const existing = current.find((candidate) => candidate.userId === body.userId);
         const saved = existing
-          ? { ...existing, version: NEW_VERSION, grants: body.scopes.map((scopeId) => ({ scopeId })) }
+          ? {
+              ...existing,
+              version: NEW_VERSION,
+              grants: body.scopes.map((scopeId) => ({ scopeId })),
+            }
           : person(body.userId, entry?.full_name ?? 'Unknown user', NEW_VERSION, body.scopes);
         current = [
           ...current.filter((candidate) => candidate.userId !== body.userId),
@@ -383,31 +382,27 @@ for (const adapter of ADAPTERS) {
       await expect(listed).not.toHaveAttribute('aria-busy', 'true');
     });
 
-    test(
-      'grants a person access and then removes it',
-      { tag: '@smoke' },
-      async ({ page }) => {
-        const stub = await installStub(page, adapter, { directory: DIRECTORY });
-        await openManager(page, adapter);
-        const row = await pickJordan(page, adapter, [labels[0] ?? '']);
-        await saveButton(row).click();
-        await expect(page.getByText(`${adapter.subject} saved`, { exact: true })).toBeVisible();
-        expect(stub.puts).toEqual([
-          { userId: JORDAN, expectedVersion: EMPTY_VERSION, scopes: [ids[0]] },
-        ]);
+    test('grants a person access and then removes it', { tag: '@smoke' }, async ({ page }) => {
+      const stub = await installStub(page, adapter, { directory: DIRECTORY });
+      await openManager(page, adapter);
+      const row = await pickJordan(page, adapter, [labels[0] ?? '']);
+      await saveButton(row).click();
+      await expect(page.getByText(`${adapter.subject} saved`, { exact: true })).toBeVisible();
+      expect(stub.puts).toEqual([
+        { userId: JORDAN, expectedVersion: EMPTY_VERSION, scopes: [ids[0]] },
+      ]);
 
-        const listed = rowOf(page, 'Jordan Blake');
-        await listed.getByRole('button', { name: 'Actions for Jordan Blake' }).click();
-        await page.getByRole('menuitem', { name: 'Remove all access' }).click();
-        await page
-          .getByRole('dialog', { name: 'Remove access?' })
-          .getByRole('button', { name: 'Remove access' })
-          .click();
-        await expect(page.getByText(`${adapter.subject} removed`, { exact: true })).toBeVisible();
-        expect(stub.puts[1]).toEqual({ userId: JORDAN, expectedVersion: NEW_VERSION, scopes: [] });
-        await expect(rowOf(page, 'Jordan Blake')).toHaveCount(0);
-      }
-    );
+      const listed = rowOf(page, 'Jordan Blake');
+      await listed.getByRole('button', { name: 'Actions for Jordan Blake' }).click();
+      await page.getByRole('menuitem', { name: 'Remove all access' }).click();
+      await page
+        .getByRole('dialog', { name: 'Remove access?' })
+        .getByRole('button', { name: 'Remove access' })
+        .click();
+      await expect(page.getByText(`${adapter.subject} removed`, { exact: true })).toBeVisible();
+      expect(stub.puts[1]).toEqual({ userId: JORDAN, expectedVersion: NEW_VERSION, scopes: [] });
+      await expect(rowOf(page, 'Jordan Blake')).toHaveCount(0);
+    });
 
     test('untick one scope on a holder, and Save sends the rest with their version', async ({
       page,
@@ -504,10 +499,7 @@ for (const adapter of ADAPTERS) {
 
     test.describe('refused saves', () => {
       test.use({
-        allowedResponses: [
-          [/^(403|422) PUT \/api\/(uhp|crm)\/access-grants$/],
-          { scope: 'test' },
-        ],
+        allowedResponses: [[/^(403|422) PUT \/api\/(uhp|crm)\/access-grants$/], { scope: 'test' }],
       });
 
       test('a 403 is shown on the row and the draft stays so it can be retried', async ({
@@ -686,9 +678,9 @@ test.describe('CRM picker (ui-mocked)', () => {
     // The match is case-insensitive.
     await expect(page.getByRole('button', { name: /Sam Lee/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /Riley Quinn/ })).toHaveCount(0);
-    expect(
-      stub.directoryUrls.some((url) => new URL(url).searchParams.get('page') === '2')
-    ).toBe(true);
+    expect(stub.directoryUrls.some((url) => new URL(url).searchParams.get('page') === '2')).toBe(
+      true
+    );
 
     // Picking the page-2 person adds a draft row that can be saved once a tracker is ticked.
     await page.getByRole('button', { name: /Jordan Blake/ }).click();

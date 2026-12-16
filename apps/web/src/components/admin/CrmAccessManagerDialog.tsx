@@ -50,6 +50,7 @@ export const crmAccessAdapter: AccessManagerAdapter = {
   title: 'Manage CRM access',
   description: 'Choose the CRM trackers each Marketing team member can use.',
   subject: 'CRM access',
+  inlineSubject: 'CRM access',
   noun: { singular: 'tracker', plural: 'trackers' },
   eligibility: {
     roles: ['employee', 'associate'],

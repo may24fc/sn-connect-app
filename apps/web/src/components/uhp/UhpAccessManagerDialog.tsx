@@ -45,6 +45,7 @@ export const uhpAccessAdapter: AccessManagerAdapter = {
   title: 'Manage UHP access',
   description: 'Choose the UHP workspace areas each person can use.',
   subject: 'UHP access',
+  inlineSubject: 'UHP access',
   noun: { singular: 'area', plural: 'areas' },
   eligibility: {
     roles: ['employee', 'associate'],

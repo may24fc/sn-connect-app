@@ -234,7 +234,10 @@ test.describe('UHP access manager', { tag: '@real-stack' }, () => {
       const accessBody = (await access.json()) as {
         data: { grantedModules: string[]; isAdmin: boolean };
       };
-      expect([...accessBody.data.grantedModules].sort()).toEqual(['client_tracker', 'volume_points']);
+      expect([...accessBody.data.grantedModules].sort()).toEqual([
+        'client_tracker',
+        'volume_points',
+      ]);
       expect(accessBody.data.isAdmin).toBe(false);
       // A module that was not granted stays closed.
       const reminders = await employeePage.request.get('/api/uhp/reminders', {
